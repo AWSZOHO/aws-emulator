@@ -32,7 +32,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::emulator::Emulator;
+use crate::emulator::{is_invocation_record, Emulator};
 
 /// The namespace an `ecs:service:DesiredCount` target is registered in.
 const NAMESPACE: &str = "ecs";
@@ -481,15 +481,20 @@ async fn a_published_breach_executes_the_policy_the_alarm_names() {
              got {state:?}"
         );
 
-        // And the movement is recorded as the ONE activity it leaves: the record naming the
-        // capacity it set, caused by the alarm and policy that asked for it.
+        // And the movement is recorded as the newest activity it leaves: the record naming the
+        // capacity it set, caused by the alarm and policy that asked for it, with the record of
+        // the invocation that performed it beside it.
         let listed = activities(&emulator, &resource_id, case).await;
+        let movements: Vec<&Value> = listed
+            .iter()
+            .filter(|activity| !is_invocation_record(activity))
+            .collect();
         assert_eq!(
-            listed.len(),
+            movements.len(),
             1,
             "case {case:?}: expected the one movement the breach asked for, got {listed:?}"
         );
-        let activity = &listed[0];
+        let activity = movements[0];
         let expected_description = format!("Setting desired count to {}.", row.capacity);
         assert_eq!(
             activity["Description"],

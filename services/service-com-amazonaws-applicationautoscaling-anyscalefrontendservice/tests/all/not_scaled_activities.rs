@@ -40,7 +40,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 
 use super::emulator::{
-    alarm_triggered_cause, is_not_scaled_record, Emulator, PolicyAlarm, NOT_SCALED_DESCRIPTION,
+    alarm_triggered_cause, is_invocation_record, Emulator, PolicyAlarm, NOT_SCALED_DESCRIPTION,
 };
 
 /// How long a case polls for what the clock performs: well past the quarter-second the
@@ -235,7 +235,7 @@ async fn a_decision_a_bound_withholds_is_recorded_as_a_not_scaled_activity() {
         let listed = activities(&emulator, &target, true).await;
         let scaled: Vec<Value> = listed
             .iter()
-            .filter(|activity| activity["NotScaledReasons"].is_null())
+            .filter(|activity| !is_invocation_record(activity))
             .cloned()
             .collect();
         assert_eq!(
@@ -255,7 +255,7 @@ async fn a_decision_a_bound_withholds_is_recorded_as_a_not_scaled_activity() {
             scaled[0]
         );
         assert!(
-            !is_not_scaled_record(&scaled[0]),
+            !is_invocation_record(&scaled[0]),
             "case {case:?}: expected no delivered movement to carry the wording of a decision \
              that moved nothing, got {:?}",
             scaled[0]
@@ -534,6 +534,7 @@ async fn a_decision_a_suspended_direction_withholds_is_dropped_rather_than_repla
         let listed = activities(&emulator, &target, true).await;
         let descriptions: Vec<String> = listed
             .iter()
+            .filter(|activity| !is_invocation_record(activity))
             .map(|activity| {
                 activity["Description"]
                     .as_str()
@@ -544,7 +545,7 @@ async fn a_decision_a_suspended_direction_withholds_is_dropped_rather_than_repla
         assert_eq!(
             descriptions,
             vec![format!("Setting desired count to {}.", row.transitioned)],
-            "case {case:?}: expected the fresh transition's movement to be the one activity of \
+            "case {case:?}: expected the fresh transition's movement to be the one movement of \
              the target, got {listed:?}"
         );
         let cause = listed[0]["Cause"].as_str().unwrap_or_default().to_string();
@@ -948,9 +949,9 @@ async fn drive_maintenance_window(row: &MaintenanceRow) {
     let listed = activities(&emulator, &target, true).await;
     assert_eq!(
         listed.len(),
-        before + 1,
-        "case {case:?}: expected that transition to add the one movement it asked for, \
-         got {listed:?}"
+        before + 2,
+        "case {case:?}: expected that transition to add the one movement it asked for and the \
+         record of the invocation that performed it, got {listed:?}"
     );
     let newest = &listed[0];
     assert_eq!(

@@ -81,9 +81,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::emulator::{
-    alarm_triggered_cause, is_not_scaled_record, Emulator, PolicyAlarm,
-};
+use crate::emulator::{alarm_triggered_cause, is_invocation_record, Emulator, PolicyAlarm};
 
 /// The namespace an `ecs:service:DesiredCount` target is registered in.
 const NAMESPACE: &str = "ecs";
@@ -436,15 +434,20 @@ async fn an_alarm_breach_executes_the_policy_clamped_into_the_registered_window(
             row.capacity
         );
 
-        // The movement is reported as the ONE activity it leaves: the record naming the
-        // capacity it set, caused by the alarm and policy that asked for it.
+        // The movement is reported as the NEWEST activity it leaves: the record naming the
+        // capacity it set, caused by the alarm and policy that asked for it, with the record of
+        // the invocation that performed it beside it.
         let listed = activities(&emulator, &resource_id, case).await;
+        let movements: Vec<&Value> = listed
+            .iter()
+            .filter(|activity| !is_invocation_record(activity))
+            .collect();
         assert_eq!(
-            listed.len(),
+            movements.len(),
             1,
             "case {case:?}: expected the one movement the breach asked for, got {listed:?}"
         );
-        let activity = &listed[0];
+        let activity = movements[0];
         let expected_description = format!("Setting desired count to {}.", row.capacity);
         assert_eq!(
             activity["Description"],
@@ -594,13 +597,17 @@ async fn one_transition_is_executed_once_and_the_next_waits_for_the_cooldown() {
     );
 
     // The alarm is STILL in ALARM: that is the same transition, which has already been
-    // performed, so no further pass performs it again — the log keeps the one record that one
-    // movement left.
+    // performed, so no further pass performs it again — the log keeps the one movement that one
+    // execution left, beside the record of the invocation that performed it.
     for _ in 0..3 {
         let listed = activities(&emulator, &resource_id, case).await;
+        let movements = listed
+            .iter()
+            .filter(|activity| !is_invocation_record(activity))
+            .count();
         assert_eq!(
-            listed.len(),
-            1,
+            (movements, listed.len()),
+            (1, 2),
             "case {case:?}: expected the one transition to be executed once, got {listed:?}"
         );
         tokio::time::sleep(CLOCK_POLL).await;
@@ -617,9 +624,13 @@ async fn one_transition_is_executed_once_and_the_next_waits_for_the_cooldown() {
     emulator.set_alarm_state(alarm_name, "OK").await;
     emulator.set_alarm_state(alarm_name, "ALARM").await;
     let listed = activities(&emulator, &resource_id, case).await;
+    let movements = listed
+        .iter()
+        .filter(|activity| !is_invocation_record(activity))
+        .count();
     assert_eq!(
-        listed.len(),
-        1,
+        (movements, listed.len()),
+        (1, 2),
         "case {case:?}: expected a breach inside the cooldown to record no activity, \
          got {listed:?}"
     );
@@ -1157,7 +1168,7 @@ async fn movement_descriptions(emulator: &Emulator, resource_id: &str, case: &st
     listed.reverse();
     listed
         .iter()
-        .filter(|activity| !is_not_scaled_record(activity))
+        .filter(|activity| !is_invocation_record(activity))
         .filter(|activity| activity["NotScaledReasons"] == Value::Null)
         .map(|activity| {
             activity["Description"]
@@ -2142,18 +2153,22 @@ async fn drive_settled(row: &SettledRow) {
         row.capacity
     );
     let listed = activities(&emulator, &resource_id, case).await;
-    let successful: Vec<&Value> = listed
+    let movements: Vec<&Value> = listed
+        .iter()
+        .filter(|activity| !is_invocation_record(activity))
+        .collect();
+    let successful: Vec<&&Value> = movements
         .iter()
         .filter(|activity| activity["StatusCode"] == json!(SUCCESSFUL))
         .collect();
     assert_eq!(
         successful.len(),
         1,
-        "case {case:?}: expected the fulfilled movement to be the one successful activity, \
+        "case {case:?}: expected the fulfilled movement to be the one successful movement, \
          got {listed:?}"
     );
     assert_eq!(
-        listed.len(),
+        movements.len(),
         1,
         "case {case:?}: expected the breach to record its one movement in all, got {listed:?}"
     );
@@ -2704,7 +2719,7 @@ async fn drive_twin(row: &TwinRow) {
     let listed = activities(&emulator, &resource_id, case).await;
     let by_control: Vec<String> = listed
         .iter()
-        .filter(|activity| !is_not_scaled_record(activity))
+        .filter(|activity| !is_invocation_record(activity))
         .filter_map(|activity| activity["Cause"].as_str())
         .filter(|cause| cause.ends_with(&format!("triggered policy {CONTROL_POLICY}")))
         .map(ToString::to_string)
@@ -3361,7 +3376,7 @@ async fn drive_resumed(row: &ResumedRow) {
     listed.reverse();
     let causes: Vec<String> = listed
         .iter()
-        .filter(|activity| !is_not_scaled_record(activity))
+        .filter(|activity| !is_invocation_record(activity))
         .map(|activity| activity["Cause"].as_str().unwrap_or_default().to_string())
         .collect();
     assert_eq!(
@@ -3374,8 +3389,9 @@ async fn drive_resumed(row: &ResumedRow) {
     );
     assert_eq!(
         listed.len(),
-        causes.len(),
-        "case {case:?}: expected the movements to be every activity of the target, got {listed:?}"
+        causes.len() * 2,
+        "case {case:?}: expected the log to hold each movement beside the record of the \
+         invocation that performed it, got {listed:?}"
     );
 }
 

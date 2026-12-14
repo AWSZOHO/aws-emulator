@@ -946,20 +946,29 @@ pub fn alarm_triggered_cause(alarm_name: &str, policy_name: &str) -> String {
     format!("monitor alarm {alarm_name} in state ALARM triggered policy {policy_name}")
 }
 
-/// The `Description` of an activity that moved NO capacity: the fixed text that names the
-/// trigger rather than a capacity, because a decision a registered bound withheld set no
-/// capacity for it to name.
+/// The `Description` of the record an alarm-raised policy INVOCATION leaves: the fixed text
+/// that names the trigger rather than a capacity, because what that record reports is the
+/// attempt the alarm asked for and not a capacity of its own.
 ///
-/// A decision that DID move capacity names the capacity it set instead ("Setting desired count
-/// to 3."), so this wording belongs only to a record that carries its `NotScaledReasons`.
+/// Every invocation an alarm raises leaves one: the invocation of a decision that MOVED capacity,
+/// which is terminal the instant the change is issued, and the not-scaled record of a decision a
+/// registered bound withheld, which carries its `NotScaledReasons`. The capacity a movement set
+/// is named by the movement's own record beside it ("Setting desired count to 3.").
 /// Spelled HERE, once, so every suite reads one wording.
 pub const NOT_SCALED_DESCRIPTION: &str = "Attempting to scale due to alarm triggered";
 
-/// Whether `activity` is the record of a decision that moved NO capacity rather than of a
-/// capacity movement, by the `Description` only the former carries
-/// ([`NOT_SCALED_DESCRIPTION`]).
-pub fn is_not_scaled_record(activity: &Value) -> bool {
+/// Whether `activity` is such an invocation record rather than the record of a capacity
+/// MOVEMENT, by the `Description` only the former carries ([`NOT_SCALED_DESCRIPTION`]). What a
+/// count of the movements the log holds filters out.
+pub fn is_invocation_record(activity: &Value) -> bool {
     activity["Description"] == NOT_SCALED_DESCRIPTION
+}
+
+/// Whether `activity` is the record of a decision that moved NO capacity: the invocation record
+/// of one a registered bound withheld, which is the one that carries `NotScaledReasons` ("only
+/// available when IncludeNotScaledActivities is set to true").
+pub fn is_not_scaled_record(activity: &Value) -> bool {
+    is_invocation_record(activity) && activity["NotScaledReasons"].is_array()
 }
 
 /// How many hexadecimal digits a scalable target's own identifier carries.

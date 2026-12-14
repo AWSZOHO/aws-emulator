@@ -59,7 +59,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-use crate::emulator::{alarm_kind, alarm_kinds, Emulator};
+use crate::emulator::{alarm_kind, alarm_kinds, is_invocation_record, Emulator};
 
 /// How long a poll that waits for a clock keeps looking, and how long it sleeps between
 /// looks. Generous: both the alarm clock and the scaling clock wake up several times inside
@@ -539,15 +539,20 @@ async fn a_breach_moves_the_capacity_the_target_value_asks_for() {
             row.capacity
         );
 
-        // The movement is reported as the ONE activity it leaves: the record naming the
-        // capacity it set, caused by the alarm and policy that asked for it.
+        // The movement is reported as the newest activity it leaves: the record naming the
+        // capacity it set, caused by the alarm and policy that asked for it, with the record of
+        // the invocation that performed it beside it.
         let listed = activities(&emulator, &target, case).await;
+        let movements: Vec<&Value> = listed
+            .iter()
+            .filter(|activity| !is_invocation_record(activity))
+            .collect();
         assert_eq!(
-            listed.len(),
+            movements.len(),
             1,
             "case {case:?}: expected the one movement the breach asked for, got {listed:?}"
         );
-        let activity = &listed[0];
+        let activity = movements[0];
         let expected_description = format!(
             "Setting {} to {}.",
             capacity_noun(row.tracked),
@@ -623,9 +628,12 @@ async fn a_suspended_scale_out_is_dropped_rather_than_replayed_when_the_suspensi
         row.capacity
     );
     let control_activities = activities(&emulator, &control_target, case).await;
+    let control_movements = control_activities
+        .iter()
+        .filter(|activity| !is_invocation_record(activity))
+        .count();
     assert_eq!(
-        control_activities.len(),
-        1,
+        control_movements, 1,
         "case {case:?}: expected the control to record the one movement its breach asked for, \
          got {control_activities:?}"
     );
@@ -899,15 +907,19 @@ async fn a_managed_alarm_is_graded_with_no_cloudwatch_request_at_all() {
             activities(&emulator, &target, case).await,
         );
 
-        // And the movement is explained: the one record it leaves, naming the capacity it set
-        // and the policy's own scale-out alarm that caused it.
+        // And the movement is explained: the one movement record it leaves, naming the capacity it
+        // set and the policy's own scale-out alarm that caused it.
         let listed = activities(&emulator, &target, case).await;
+        let movements: Vec<&Value> = listed
+            .iter()
+            .filter(|activity| !is_invocation_record(activity))
+            .collect();
         assert_eq!(
-            listed.len(),
+            movements.len(),
             1,
             "case {case:?}: expected the one movement the breach asked for, got {listed:?}"
         );
-        let activity = &listed[0];
+        let activity = movements[0];
         let expected_description = format!(
             "Setting {} to {}.",
             capacity_noun(row.tracked),
@@ -1447,9 +1459,12 @@ async fn a_reading_past_the_target_moves_once_to_the_capacity_it_asks_for() {
         let deadline = Instant::now() + REST_WATCH;
         loop {
             let listed = activities(&emulator, &target, case).await;
+            let movements = listed
+                .iter()
+                .filter(|activity| !is_invocation_record(activity))
+                .count();
             assert_eq!(
-                listed.len(),
-                1,
+                movements, 1,
                 "case {case:?}: expected the one movement the breach asked for, got {listed:?}"
             );
             let held = capacity_of(&emulator, row, resource).await;

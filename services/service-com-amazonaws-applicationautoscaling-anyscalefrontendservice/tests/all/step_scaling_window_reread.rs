@@ -35,7 +35,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::emulator::{is_not_scaled_record, Emulator, PolicyAlarm};
+use crate::emulator::{is_invocation_record, Emulator, PolicyAlarm};
 
 /// The namespace an `ecs:service:DesiredCount` target is registered in.
 const NAMESPACE: &str = "ecs";
@@ -325,19 +325,24 @@ async fn a_breach_is_clamped_into_the_window_registered_when_it_is_dispatched() 
              movement was clamped into"
         );
 
-        // The movement is the ONE activity the breach left, and it names the capacity it set.
+        // The movement is the newest activity the breach left — the invocation that performed it
+        // is the record beside it — and it names the capacity it set.
         let listed = activities(&emulator, &resource_id, case).await;
+        let movements: Vec<&Value> = listed
+            .iter()
+            .filter(|activity| !is_invocation_record(activity))
+            .collect();
         assert_eq!(
-            listed.len(),
+            movements.len(),
             1,
             "case {case:?}: expected the one movement the breach asked for, got {listed:?}"
         );
         let expected_description = format!("Setting desired count to {}.", row.capacity);
         assert_eq!(
-            listed[0]["Description"],
+            movements[0]["Description"],
             json!(expected_description),
             "case {case:?}: expected Description {expected_description:?}, got {:?}",
-            listed[0]
+            movements[0]
         );
 
         // And the window the movement was held by is the one the target reports.
@@ -411,17 +416,18 @@ async fn each_breach_of_one_policy_is_clamped_into_the_window_of_its_own_instant
     let listed = activities(&emulator, &resource_id, case).await;
     let movements: Vec<&Value> = listed
         .iter()
-        .filter(|activity| !is_not_scaled_record(activity))
+        .filter(|activity| !is_invocation_record(activity))
         .collect();
     assert_eq!(
         movements.len(),
         3,
         "case {case:?}: expected one movement per breach, got {listed:?}"
     );
+    // Beside each movement the log holds the record of the INVOCATION that performed it, which
+    // is one record per breach and not a second movement.
+    let invocations = listed.len() - movements.len();
     assert_eq!(
-        listed.len(),
-        3,
-        "case {case:?}: expected each breach to record exactly its own movement, \
-         got {listed:?}"
+        invocations, 3,
+        "case {case:?}: expected one invocation record per breach, got {listed:?}"
     );
 }

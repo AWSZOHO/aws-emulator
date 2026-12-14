@@ -38,8 +38,8 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 
 use crate::emulator::{
-    alarm_triggered_cause, is_not_scaled_record, resource_id_for, Emulator, PolicyAlarm,
-    NOT_SCALED_DESCRIPTION,
+    alarm_triggered_cause, is_invocation_record, is_not_scaled_record, resource_id_for, Emulator,
+    PolicyAlarm, NOT_SCALED_DESCRIPTION,
 };
 
 /// The status a movement carries until the capacity it set is in effect.
@@ -285,11 +285,12 @@ async fn the_newest_record_carrying_an_end_time_is_the_movement_that_named_a_cap
     // target already sits at withholds, which is recorded as the not-scaled activity.
     emulator.set_alarm_state(ALARM, "OK").await;
     emulator.set_alarm_state(ALARM, "ALARM").await;
-    let held = poll_for_activities(&emulator, &target, 2, case).await;
+    let held = poll_for_activities(&emulator, &target, 3, case).await;
     assert_eq!(
         held.len(),
-        2,
-        "case {case:?}: expected the movement and the withheld decision beside it, got {held:?}"
+        3,
+        "case {case:?}: expected the movement, the invocation that performed it and the withheld \
+         decision beside them, got {held:?}"
     );
 
     // The withheld decision never started, so it has no `EndTime` to report however new it is …
@@ -324,29 +325,28 @@ async fn the_newest_record_carrying_an_end_time_is_the_movement_that_named_a_cap
         .iter()
         .filter(|activity| activity["EndTime"].as_f64().is_some())
         .collect();
+    let newest_ended = ended.first().unwrap_or_else(|| {
+        panic!("case {case:?}: expected a record carrying an EndTime, got {held:?}")
+    });
     assert_eq!(
-        ended.len(),
-        1,
-        "case {case:?}: expected only the movement to report an EndTime, got {held:?}"
-    );
-    assert_eq!(
-        ended[0]["Description"],
+        newest_ended["Description"],
         json!(expected_description),
         "case {case:?}: expected the newest record carrying an EndTime to name the capacity it \
          set, got {ended:?}"
     );
     assert_eq!(
-        ended[0]["ActivityId"], movement["ActivityId"],
+        newest_ended["ActivityId"], movement["ActivityId"],
         "case {case:?}: expected that record to be the movement's own, got {ended:?}"
     );
 
-    // And the default view of the log holds the movement alone: the withheld decision is reported
-    // "only when IncludeNotScaledActivities is set to true".
+    // And the default view of the log holds the movement and the invocation that performed it:
+    // the withheld decision is reported "only when IncludeNotScaledActivities is set to true".
     let default_view = activities(&emulator, &target, false, case).await;
     assert_eq!(
         default_view.len(),
-        1,
-        "case {case:?}: expected the default view to hold the movement alone, got {default_view:?}"
+        2,
+        "case {case:?}: expected the default view to hold the movement and its invocation, got \
+         {default_view:?}"
     );
     assert_eq!(
         default_view[0]["ActivityId"], movement["ActivityId"],
@@ -464,11 +464,15 @@ async fn poll_until_ended(emulator: &Emulator, target: &Value, case: &str) -> Va
     let deadline = SystemTime::now() + POLL_FOR;
     loop {
         let listed = activities(emulator, target, true, case).await;
+        let movements: Vec<&Value> = listed
+            .iter()
+            .filter(|activity| !is_invocation_record(activity))
+            .collect();
         assert!(
-            listed.len() <= 1,
+            movements.len() <= 1,
             "case {case:?}: expected one capacity movement to leave one record, got {listed:?}"
         );
-        if let Some(activity) = listed.first() {
+        if let Some(activity) = movements.first() {
             if activity["StatusCode"] == json!(IN_PROGRESS) {
                 assert_eq!(
                     activity["EndTime"],
@@ -477,7 +481,7 @@ async fn poll_until_ended(emulator: &Emulator, target: &Value, case: &str) -> Va
                      got {activity:?}"
                 );
             } else {
-                return activity.clone();
+                return (*activity).clone();
             }
         }
         assert!(
@@ -505,15 +509,19 @@ async fn poll_for_activities(
     listed
 }
 
-/// The ONE activity the log holds for `target`.
+/// The ONE capacity MOVEMENT the log holds for `target`.
 async fn sole_activity(emulator: &Emulator, target: &Value, case: &str) -> Value {
     let listed = activities(emulator, target, true, case).await;
+    let movements: Vec<&Value> = listed
+        .iter()
+        .filter(|activity| !is_invocation_record(activity))
+        .collect();
     assert_eq!(
-        listed.len(),
+        movements.len(),
         1,
         "case {case:?}: expected the log to hold the one movement, got {listed:?}"
     );
-    listed[0].clone()
+    movements[0].clone()
 }
 
 /// The scaling activities of `target`, newest first, in the view `include_not_scaled` asks for.

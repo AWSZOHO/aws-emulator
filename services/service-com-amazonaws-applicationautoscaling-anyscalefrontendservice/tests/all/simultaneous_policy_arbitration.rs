@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::emulator::{is_not_scaled_record, Emulator};
+use super::emulator::{is_invocation_record, Emulator};
 
 /// The namespace and dimension every row scales: "ecs:service:DesiredCount - The task count of
 /// an ECS service".
@@ -414,10 +414,15 @@ async fn drive(row: &ArbitrationRow) {
         .map(|activity| activity["Cause"].as_str().unwrap_or_default().to_string())
         .collect();
     if row.one_activity {
+        let movements = listed
+            .iter()
+            .filter(|activity| !is_invocation_record(activity))
+            .count();
         assert_eq!(
-            listed.len(),
-            1,
-            "case {case:?}: expected the one movement the pair settled on, got {causes:?}"
+            (movements, listed.len()),
+            (1, 2),
+            "case {case:?}: expected the one movement the pair settled on, beside the record of \
+             the invocation that performed it, got {causes:?}"
         );
     }
     // The movement the target ended on is the winner's, whatever else the log holds: it names
@@ -832,7 +837,7 @@ async fn drive_cooldown_direction(row: &CooldownDirectionRow) {
     let descriptions: Vec<String> = listed
         .iter()
         .rev()
-        .filter(|activity| !is_not_scaled_record(activity))
+        .filter(|activity| !is_invocation_record(activity))
         .map(|activity| {
             activity["Description"]
                 .as_str()

@@ -61,7 +61,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use service_com_amazonaws_applicationautoscaling_anyscalefrontendservice::state::ACTIVITY_FULFILMENT;
 
-use crate::emulator::{is_not_scaled_record, resource_id_for, Emulator};
+use crate::emulator::{is_invocation_record, resource_id_for, Emulator};
 
 /// The status a movement carries until the owning service has the capacity it set in effect.
 const IN_PROGRESS: &str = "InProgress";
@@ -936,20 +936,33 @@ async fn a_target_tracking_movement_settles_on_the_count_the_ecs_service_realise
         if !row.runs_tasks {
             // The loop's movement landed on an estate with nowhere to run what the count asks
             // for, so Amazon ECS never realises it: the movement's activity is still in flight
-            // with no `EndTime`, and NO activity of this target has succeeded — the ledger holds
-            // exactly the one record that movement left.
+            // with no `EndTime`, and no MOVEMENT of this target has succeeded — what the ledger
+            // does report as having succeeded is the INVOCATION that issued the change, which
+            // this service finished the instant it issued it.
             let stalled =
                 watched_status(&emulator, &target, IN_PROGRESS, stalled_watch(), case).await;
             assert_awaiting(&stalled, ECS_NOUN, row.capacity, "ecs", case);
             let listed = activities(&emulator, &target, case).await;
             let successful: Vec<&Value> = listed
                 .iter()
+                .filter(|entry| !is_invocation_record(entry))
                 .filter(|entry| field(entry, "StatusCode") == SUCCESSFUL)
                 .collect();
             assert!(
                 successful.is_empty(),
-                "case {case:?}: expected no activity to be {SUCCESSFUL} for a count Amazon ECS \
+                "case {case:?}: expected no movement to be {SUCCESSFUL} for a count Amazon ECS \
                  cannot realise, got {listed:?}"
+            );
+            let invocations: Vec<&Value> = listed
+                .iter()
+                .filter(|entry| is_invocation_record(entry))
+                .collect();
+            assert!(
+                invocations
+                    .iter()
+                    .all(|entry| field(entry, "StatusCode") == SUCCESSFUL),
+                "case {case:?}: expected the invocation that issued the change to be \
+                 {SUCCESSFUL}, got {listed:?}"
             );
             continue;
         }
@@ -973,16 +986,17 @@ async fn a_target_tracking_movement_settles_on_the_count_the_ecs_service_realise
         let listed = activities(&emulator, &target, case).await;
         let successful: Vec<&Value> = listed
             .iter()
+            .filter(|entry| !is_invocation_record(entry))
             .filter(|entry| field(entry, "StatusCode") == SUCCESSFUL)
             .collect();
         assert_eq!(
             successful.len(),
             1,
-            "case {case:?}: expected the one movement to be the only {SUCCESSFUL} activity in \
+            "case {case:?}: expected the one movement to be the only {SUCCESSFUL} movement in \
              the ledger, got {listed:?}"
         );
         assert!(
-            !is_not_scaled_record(successful[0]),
+            !is_invocation_record(successful[0]),
             "case {case:?}: expected that activity to be described by the capacity it set, \
              got {listed:?}"
         );
@@ -1285,21 +1299,20 @@ async fn given_invoked_policy(
     Some(alarm_name)
 }
 
-/// The ONE activity the invocation left for `target`, which is every activity the ledger holds
-/// for it: a movement records one record and nothing else.
+/// The ONE capacity MOVEMENT the invocation left for `target`: a movement records one such
+/// record, beside the record of the invocation that performed it.
 async fn sole_activity(emulator: &Emulator, target: &Value, case: &str) -> Value {
     let listed = activities(emulator, target, case).await;
+    let movements: Vec<&Value> = listed
+        .iter()
+        .filter(|activity| !is_invocation_record(activity))
+        .collect();
     assert_eq!(
-        listed.len(),
+        movements.len(),
         1,
-        "case {case:?}: expected the one activity the movement left, got {listed:?}"
+        "case {case:?}: expected the one movement the invocation left, got {listed:?}"
     );
-    assert!(
-        !is_not_scaled_record(&listed[0]),
-        "case {case:?}: expected a delivered movement to name the capacity it set rather than \
-         carry the wording of a decision that moved nothing, got {listed:?}"
-    );
-    listed[0].clone()
+    movements[0].clone()
 }
 
 #[tokio::test]
@@ -1359,9 +1372,9 @@ async fn one_alarm_driven_movement_leaves_exactly_one_activity() {
              got {sizing:?}"
         );
 
-        // And it stays the ONE record for the whole of a watch, however long the alarm goes on
+        // And it stays the ONE movement for the whole of a watch, however long the alarm goes on
         // standing in `ALARM`: an estate that cannot realise the capacity keeps it in flight
-        // with no `EndTime` throughout rather than adding a second, settled record.
+        // with no `EndTime` throughout rather than adding a second, settled movement.
         let watch = if row.runs_tasks {
             settled_watch()
         } else {

@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::emulator::{Emulator, REGION};
+use crate::emulator::{is_invocation_record, Emulator, REGION};
 
 /// The cluster the capacity is launched into, and the service that runs on it.
 const CLUSTER: &str = "metricdriven";
@@ -427,16 +427,23 @@ async fn a_metric_driven_policy_scales_an_ecs_service_running_on_launched_ec2_ca
     let watch_until = Instant::now() + QUIET_WATCH;
     loop {
         let listed = activities(&emulator, &resource_id).await;
+        let movements: Vec<&Value> = listed
+            .iter()
+            .filter(|activity| !is_invocation_record(activity))
+            .collect();
         assert_eq!(
-            listed.len(),
+            movements.len(),
             1,
-            "expected the fed alarm's scale-out to be the only scaling activity, got {listed:?}"
+            "expected the fed alarm's scale-out to be the only capacity movement, got {listed:?}"
         );
-        let cause = listed[0]["Cause"].as_str().unwrap_or_default().to_string();
+        let cause = movements[0]["Cause"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
         assert_eq!(
             cause,
             format!("monitor alarm {FED_ALARM} in state ALARM triggered policy {POLICY}"),
-            "expected the one activity to be caused by the fed alarm, got {cause:?}"
+            "expected the one movement to be caused by the fed alarm, got {cause:?}"
         );
         assert!(
             !cause.contains(UNFED_ALARM),

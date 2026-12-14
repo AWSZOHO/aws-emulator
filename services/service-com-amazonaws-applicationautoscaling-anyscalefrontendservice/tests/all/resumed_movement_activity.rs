@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::emulator::{alarm_kind, alarm_triggered_cause, is_not_scaled_record, Emulator};
+use crate::emulator::{alarm_kind, alarm_triggered_cause, is_invocation_record, Emulator};
 
 /// How long a poll that waits for a clock keeps looking, and how long it sleeps between looks.
 ///
@@ -292,9 +292,9 @@ async fn a_resumed_movement_records_one_activity(row: &Row) {
         "case {case:?}: expected Description {expected_description:?}, got {delivered:?}"
     );
     assert!(
-        !is_not_scaled_record(&delivered),
+        !is_invocation_record(&delivered),
         "case {case:?}: expected the delivered movement to name the capacity it set rather than \
-         carry the wording of a decision that moved nothing, got {delivered:?}"
+         carry the wording of the invocation that performed it, got {delivered:?}"
     );
     let expected_cause = alarm_triggered_cause(&alarm_name, POLICY);
     assert_eq!(
@@ -315,21 +315,24 @@ async fn a_resumed_movement_records_one_activity(row: &Row) {
     );
 
     // One movement, one scaled record.
-    let scaled = activities(&emulator, &target, false).await;
+    let scaled: Vec<Value> = activities(&emulator, &target, false)
+        .await
+        .into_iter()
+        .filter(|activity| !is_invocation_record(activity))
+        .collect();
     assert_eq!(
         scaled.len(),
         1,
         "case {case:?}: expected the one scaled record of the delivered movement, got {scaled:?}"
     );
-    // And the wording that names the trigger instead of a capacity is carried only by a record
-    // that moved nothing, whatever else the resumed target's log holds.
+    // And the records carrying `NotScaledReasons` are exactly the ones described by the trigger
+    // rather than by a capacity, whatever else the resumed target's log holds.
     for activity in activities(&emulator, &target, true).await {
         let withheld = activity["NotScaledReasons"].is_array();
-        assert_eq!(
-            is_not_scaled_record(&activity),
-            withheld,
-            "case {case:?}: expected the wording of a decision that moved nothing on exactly the \
-             records carrying NotScaledReasons, got {activity:?}"
+        assert!(
+            !withheld || is_invocation_record(&activity),
+            "case {case:?}: expected a record carrying NotScaledReasons to be described by the \
+             trigger, got {activity:?}"
         );
     }
 }
@@ -540,7 +543,7 @@ async fn activities(emulator: &Emulator, target: &Value, include_not_scaled: boo
         .unwrap_or_default()
 }
 
-/// Poll the log until the newest SCALED record of `target` has settled, and answer it.
+/// Poll the log until the newest capacity MOVEMENT of `target` has settled, and answer it.
 ///
 /// The wait is on that CONDITION — the owning service realises the capacity on a clock of its own
 /// and nothing in the emulator sleeps for it — bounded by [`CLOCK_WAIT`] so a failure is a failure
@@ -549,7 +552,10 @@ async fn await_settled_activity(emulator: &Emulator, target: &Value, case: &str)
     let deadline = Instant::now() + CLOCK_WAIT;
     loop {
         let listed = activities(emulator, target, false).await;
-        let newest = listed.first().cloned();
+        let newest = listed
+            .iter()
+            .find(|activity| !is_invocation_record(activity))
+            .cloned();
         if newest
             .as_ref()
             .is_some_and(|activity| activity["StatusCode"] == json!(SUCCESSFUL))

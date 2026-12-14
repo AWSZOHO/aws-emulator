@@ -34,7 +34,7 @@ use super::custom_resource_endpoint_targets::{
     application_auto_scaling, dynamodb, given_capacity_table, given_endpoint, given_item, router,
     CAPACITY_TABLE, DEPLOYED_STAGE, DIMENSION, DIMENSION_PATH,
 };
-use super::emulator::REGION;
+use super::emulator::{is_invocation_record, REGION};
 
 /// The metric namespace the rows publish their load into. A customer namespace, so every
 /// datapoint goes over the wire exactly as a client's does.
@@ -498,8 +498,9 @@ async fn a_target_tracking_policy_drives_a_custom_resource_endpoint() {
              with {last_body:?}"
         );
 
-        // And the decision is recorded as the ONE activity the movement leaves: the record
-        // naming the capacity it set, caused by the alarm and the policy that asked for it.
+        // And the decision is recorded as the ONE movement record it leaves: the record naming the
+        // capacity it set, caused by the alarm and the policy that asked for it, with the record
+        // of the invocation that performed it beside it.
         let deadline = SystemTime::now() + POLL_FOR;
         let mut listed = activities(&router, &resource_id).await;
         while !listed
@@ -510,8 +511,12 @@ async fn a_target_tracking_policy_drives_a_custom_resource_endpoint() {
             tokio::time::sleep(POLL_EVERY).await;
             listed = activities(&router, &resource_id).await;
         }
+        let movements: Vec<&Value> = listed
+            .iter()
+            .filter(|activity| !is_invocation_record(activity))
+            .collect();
         assert_eq!(
-            listed.len(),
+            movements.len(),
             1,
             "case {case:?}: expected the one movement the breach asked for, got {listed:?}"
         );
@@ -523,9 +528,9 @@ async fn a_target_tracking_policy_drives_a_custom_resource_endpoint() {
         });
         for (name, want) in expected.as_object().expect("an object of members") {
             assert_eq!(
-                &listed[0][name], want,
+                &movements[0][name], want,
                 "case {case:?}: expected {name} {want:?}, got {:?}",
-                listed[0]
+                movements[0]
             );
         }
     }

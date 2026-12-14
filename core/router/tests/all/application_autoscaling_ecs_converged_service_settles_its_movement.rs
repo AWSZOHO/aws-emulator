@@ -762,9 +762,9 @@ async fn activities(router: &MultiServiceRouter, case: &str) -> Vec<Value> {
         .unwrap_or_else(|| panic!("case {case:?}: expected a ScalingActivities list, got {body}"))
 }
 
-/// The `Description` of an activity that moved NO capacity: the fixed text that names the
-/// trigger rather than a capacity, which AWS writes only on a record carrying its
-/// `NotScaledReasons`.
+/// The `Description` of the record an alarm-raised policy INVOCATION leaves: the fixed text that
+/// names the trigger rather than a capacity, which is what a count of capacity MOVEMENTS leaves
+/// out.
 const NOT_SCALED_DESCRIPTION: &str = "Attempting to scale due to alarm triggered";
 
 /// That same log in the view that holds the activities a policy declined to scale on too
@@ -992,17 +992,20 @@ pub(crate) async fn a_converged_service_settles_its_movement(row: &Row) {
          got {cause:?}"
     );
 
-    // And the ONE movement the policy made is the one terminal activity a client filtering the
-    // log on that status finds, in the view that holds the not-scaled activities too.
+    // And the ONE movement the policy made is the one terminal MOVEMENT a client filtering the
+    // log on that status finds, in the view that holds the not-scaled activities too — beside the
+    // record of the invocation that performed it, which was terminal from the instant the change
+    // was issued.
     let whole_log = activities_including_not_scaled(&router, case).await;
     let terminal: Vec<&Value> = whole_log
         .iter()
         .filter(|activity| activity["StatusCode"] == json!(SUCCESSFUL))
+        .filter(|activity| activity["Description"] != json!(NOT_SCALED_DESCRIPTION))
         .collect();
     assert_eq!(
         terminal.len(),
         1,
-        "case {case:?}: expected the one movement to be the only {SUCCESSFUL} activity once \
+        "case {case:?}: expected the one movement to be the only {SUCCESSFUL} movement once \
          Amazon ECS had reconciled to {}, got {terminal:?} of {whole_log:?}",
         row.scaled
     );

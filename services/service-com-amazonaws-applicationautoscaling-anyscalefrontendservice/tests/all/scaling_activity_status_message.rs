@@ -36,7 +36,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use service_com_amazonaws_applicationautoscaling_anyscalefrontendservice::state::ACTIVITY_FULFILMENT;
 
-use crate::emulator::{resource_id_for, Emulator, PolicyAlarm};
+use crate::emulator::{is_invocation_record, resource_id_for, Emulator, PolicyAlarm};
 
 /// How long a case waits before expecting a movement to have reached its terminal status: the
 /// span the service gives a capacity movement, plus room for the request that reads it.
@@ -506,29 +506,45 @@ async fn a_clamped_step_scaling_breach_reports_the_capacity_it_landed_on() {
             "IncludeNotScaledActivities": true,
         });
         let listed = activities(&emulator, target.clone(), case).await;
+        let movements: Vec<&Value> = listed
+            .iter()
+            .filter(|activity| !is_invocation_record(activity))
+            .collect();
         assert_eq!(
-            listed.len(),
+            movements.len(),
             1,
             "case {case:?}: expected the one movement the breach asked for, got {listed:?}"
         );
-        assert_reports_capacity(&listed[0], ECS_NOUN, row.capacity, "ecs", case);
+        assert_reports_capacity(movements[0], ECS_NOUN, row.capacity, "ecs", case);
         assert_eq!(
-            listed[0]["NotScaledReasons"],
+            movements[0]["NotScaledReasons"],
             Value::Null,
             "case {case:?}: expected a performed movement to carry no NotScaledReasons, \
              got {:?}",
-            listed[0]
+            movements[0]
         );
 
-        tokio::time::sleep(fulfilment_wait()).await;
-        let settled = activities(&emulator, target, case).await;
+        // And once the capacity it set has been realised that same movement reports it settled.
+        // The wait is on that CONDITION, polled until it holds rather than slept through.
+        let deadline = std::time::Instant::now() + fulfilment_wait();
+        let settled = loop {
+            let listed = activities(&emulator, target.clone(), case).await;
+            let newest = listed
+                .iter()
+                .find(|activity| !is_invocation_record(activity))
+                .cloned()
+                .unwrap_or(Value::Null);
+            if newest["StatusCode"] == json!(SUCCESSFUL) || std::time::Instant::now() >= deadline {
+                break newest;
+            }
+            tokio::time::sleep(CLOCK_POLL).await;
+        };
         assert_eq!(
-            settled[0]["StatusCode"],
+            settled["StatusCode"],
             json!(SUCCESSFUL),
             "case {case:?}: expected the movement to be {SUCCESSFUL} once its fulfilment \
-             instant has passed, got {:?}",
-            settled[0]
+             instant has passed, got {settled:?}"
         );
-        assert_reports_capacity(&settled[0], ECS_NOUN, row.capacity, "ecs", case);
+        assert_reports_capacity(&settled, ECS_NOUN, row.capacity, "ecs", case);
     }
 }

@@ -2,16 +2,17 @@
 
 //! WHAT the activity log holds for ONE capacity movement an alarm-driven policy delivered.
 //!
-//! The rule under test: a delivered capacity movement appends exactly ONE scaling activity to
-//! the target's history, and that activity NAMES the capacity it set —
+//! The rule under test: a delivered capacity movement appends exactly ONE record of that movement
+//! to the target's history, and that record NAMES the capacity it set —
 //! `ScalingActivity$Description` is "a simple description of what action the scaling activity
 //! intends to accomplish", rendered as `Setting <scaling property> to <N>.` from the property
 //! phrasing of the scalable dimension and the capacity actually set (the policy's adjustment
 //! clamped into the target's registered window) — while the alarm and the policy that caused it
 //! are carried by `ScalingActivity$Cause`, "a simple description of what caused the scaling
-//! activity to happen". The fixed text that names the trigger instead of a capacity belongs only
-//! to an activity that moved NOTHING and carries its `NotScaledReasons`, "only available when
-//! IncludeNotScaledActivities is set to true" (`crate::not_scaled_activities` pins that half).
+//! activity to happen". The fixed text that names the trigger instead of a capacity belongs to the
+//! record of the INVOCATION beside it, which for a decision that moved NOTHING carries its
+//! `NotScaledReasons`, "only available when IncludeNotScaledActivities is set to true"
+//! (`crate::not_scaled_activities` pins that half).
 //!
 //! The rows differ along what the rule generalises over: the scalable DIMENSION, and so the
 //! property phrasing its activities use and whether this emulator owns the service holding the
@@ -23,7 +24,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 
 use super::emulator::{
-    alarm_triggered_cause, is_not_scaled_record, resource_id_for, Emulator, PolicyAlarm,
+    alarm_triggered_cause, is_invocation_record, resource_id_for, Emulator, PolicyAlarm,
 };
 
 /// How long a row polls for what the clock performs: well past the quarter-second the in-process
@@ -143,24 +144,29 @@ async fn a_delivered_movement_records_one_activity(row: &Row) {
     let target = given_target(&emulator, row).await;
     given_breaching_policy(&emulator, row, &target).await;
 
-    // The movement the breach asked for, as the log reports it once the clock has performed it.
+    // The movement the breach asked for, as the log reports it once the clock has performed it:
+    // the newest record, with the invocation that performed it beside it.
     let expected_description = format!("Setting {} to {}.", row.property, row.scaled);
-    let listed = poll_for_activities(&emulator, &target, 1).await;
+    let listed = poll_for_activities(&emulator, &target, 2).await;
+    let movements: Vec<&Value> = listed
+        .iter()
+        .filter(|activity| !is_invocation_record(activity))
+        .collect();
     assert_eq!(
-        listed.len(),
+        movements.len(),
         1,
-        "case {case:?}: expected the one activity the delivered movement records, got {listed:?}"
+        "case {case:?}: expected the one movement the delivered change records, got {listed:?}"
     );
-    let activity = &listed[0];
+    let activity = movements[0];
     assert_eq!(
         activity["Description"],
         json!(expected_description),
         "case {case:?}: expected Description {expected_description:?}, got {activity:?}"
     );
     assert!(
-        !is_not_scaled_record(activity),
+        !is_invocation_record(activity),
         "case {case:?}: expected the delivered movement to name the capacity it set rather than \
-         carry the wording of a decision that moved nothing, got {activity:?}"
+         carry the wording of the invocation that performed it, got {activity:?}"
     );
     let expected_cause = alarm_triggered_cause(ALARM, POLICY);
     assert_eq!(
@@ -176,20 +182,24 @@ async fn a_delivered_movement_records_one_activity(row: &Row) {
          {activity:?}"
     );
 
-    // And it stays the ONE activity while the alarm goes on standing in `ALARM`: a client
+    // And it stays the ONE movement while the alarm goes on standing in `ALARM`: a client
     // counting scaling events counts one per movement, in either view of the log.
     let deadline = SystemTime::now() + WATCH_FOR;
     loop {
         for include_not_scaled in [false, true] {
             let held = activities(&emulator, &target, include_not_scaled).await;
+            let moved: Vec<&Value> = held
+                .iter()
+                .filter(|activity| !is_invocation_record(activity))
+                .collect();
             assert_eq!(
-                held.len(),
+                moved.len(),
                 1,
-                "case {case:?}: expected the one movement to stay the only activity with \
+                "case {case:?}: expected the one movement to stay the only one with \
                  IncludeNotScaledActivities {include_not_scaled}, got {held:?}"
             );
             assert_eq!(
-                held[0]["Description"],
+                moved[0]["Description"],
                 json!(expected_description),
                 "case {case:?}: expected the log to go on reporting {expected_description:?}, \
                  got {held:?}"

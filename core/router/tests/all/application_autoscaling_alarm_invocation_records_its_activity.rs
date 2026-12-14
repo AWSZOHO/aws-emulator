@@ -477,13 +477,13 @@ fn scaled_only(log: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-/// The `Description` of an activity that moved NO capacity: the fixed text that names the
-/// trigger rather than a capacity, which AWS writes only on a record carrying its
-/// `NotScaledReasons`.
+/// The `Description` of the record an alarm-raised policy INVOCATION leaves: the fixed text that
+/// names the trigger rather than a capacity. It is what both the invocation of a decision that
+/// moved capacity and the not-scaled record of one that moved nothing are described by.
 const NOT_SCALED_DESCRIPTION: &str = "Attempting to scale due to alarm triggered";
 
 /// The activities of `log` that are capacity MOVEMENTS: the ones that name a capacity rather
-/// than carry the wording of a decision that moved nothing ([`NOT_SCALED_DESCRIPTION`]).
+/// than carry the wording of the invocation that performed them ([`NOT_SCALED_DESCRIPTION`]).
 fn movements_only(log: &[Value]) -> Vec<Value> {
     log.iter()
         .filter(|activity| activity["Description"] != json!(NOT_SCALED_DESCRIPTION))
@@ -571,9 +571,10 @@ async fn invocation_records_its_activity(row: &Row) {
          {activity}"
     );
 
-    // ONE invocation, one activity: the log holds exactly one activity that scaled, it is the
-    // record of the movement, and the capacity it says it set is the capacity the owning service
-    // holds.
+    // ONE invocation, one movement: the log holds exactly one activity that scaled and moved
+    // capacity, it is the record of the movement, and the capacity it says it set is the capacity
+    // the owning service holds — beside it the log holds the record of the invocation that
+    // performed it, which names the trigger rather than a capacity.
     let log = whole_log(&router, case).await;
     let scaled = scaled_only(&log);
     let movements = movements_only(&scaled);
@@ -585,8 +586,9 @@ async fn invocation_records_its_activity(row: &Row) {
     );
     assert_eq!(
         scaled.len(),
-        movements.len(),
-        "case {case:?}: expected that movement to be every activity that scaled, got {scaled:?}"
+        movements.len() + 1,
+        "case {case:?}: expected that movement and the record of the invocation that performed it \
+         to be every activity that scaled, got {scaled:?}"
     );
     let moved = desired_count(&router, case).await;
     assert_eq!(

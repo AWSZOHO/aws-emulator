@@ -57,6 +57,11 @@ const SCALABLE_DIMENSION: &str = "custom-resource:ResourceType:Property";
 /// The table the endpoint's one item lives in.
 const CAPACITY_TABLE: &str = "endpoint_capacity";
 
+/// The `Description` of the record an alarm-raised policy INVOCATION leaves: the fixed text that
+/// names the trigger rather than a capacity, which is what a count of capacity MOVEMENTS leaves
+/// out.
+const INVOCATION_DESCRIPTION: &str = "Attempting to scale due to alarm triggered";
+
 /// The capacity the endpoint starts at, and the floor every row registers.
 const STARTING_CAPACITY: i64 = 1;
 const MIN_CAPACITY: i64 = 1;
@@ -819,8 +824,9 @@ async fn drives_the_endpoint(
          with {last_body:?}"
     );
 
-    // And the decision is recorded as the ONE activity the movement leaves: the record naming
-    // the capacity it set, caused by the alarm and the policy that asked for it.
+    // And the decision is recorded as the ONE movement record it leaves: the record naming the
+    // capacity it set, caused by the alarm and the policy that asked for it, with the record of
+    // the invocation that performed it beside it.
     let deadline = Instant::now() + LEG_BUDGET;
     let mut listed;
     loop {
@@ -849,8 +855,12 @@ async fn drives_the_endpoint(
         }
         tokio::time::sleep(LEG_POLL).await;
     }
+    let movements: Vec<&Value> = listed
+        .iter()
+        .filter(|activity| activity["Description"] != json!(INVOCATION_DESCRIPTION))
+        .collect();
     assert_eq!(
-        listed.len(),
+        movements.len(),
         1,
         "case {case:?}: expected the one movement the breach asked for, got {listed:?}"
     );
@@ -862,9 +872,9 @@ async fn drives_the_endpoint(
     });
     for (name, want) in expected.as_object().expect("an object of members") {
         assert_eq!(
-            &listed[0][name], want,
+            &movements[0][name], want,
             "case {case:?}: expected {name} {want:?}, got {:?}",
-            listed[0]
+            movements[0]
         );
     }
 }
