@@ -34,7 +34,7 @@ pub use phone_numbers::*;
 pub use pools::{
     OriginationIdentity, PoolRecord, KEYWORDS_PER_POOL_REASON, MAX_POOLS_PER_ACCOUNT,
     MESSAGE_TYPE_MISMATCH_REASON, POOLED_NUMBER_REASON, POOL_ACTIVE, POOL_CREATING,
-    POOL_CREATION_SPAN,
+    POOL_CREATION_SPAN, POOL_DELETING,
 };
 
 /// This service's SigV4 signing name, which is also its ARN namespace.

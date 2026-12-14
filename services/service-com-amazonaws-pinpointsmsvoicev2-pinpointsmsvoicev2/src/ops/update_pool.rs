@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdatePool
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdatePool`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdatePool::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: writes every setting the request carries onto the stored pool
+//! ([`crate::state::PoolRecord`]) and answers from the record it wrote, so a setting this
+//! request changed is what every later read of the pool reports — deletion protection
+//! included, which is what `DeletePool` weighs its documented precondition against — and a
+//! setting the request omits is left as it was.
+//!
+//! Two-way messaging and self-managed opt-outs both need a two-way channel for an incoming
+//! message to be delivered to, so a request that would leave either of them on while the pool
+//! names no channel is refused with the modelled validation reason and nothing is written.
 //!
 //! ## Shape of an operation
 //!
@@ -129,6 +130,18 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The `ValidationExceptionReason` a request that would leave a pool receiving incoming
+/// messages with no two-way channel to deliver them to carries.
+const TWO_WAY_NOT_ENABLED_REASON: &str = "TWO_WAY_NOT_ENABLED";
+
+/// The `ValidationExceptionField` name such a refusal reports, as this service names a
+/// request member in `Fields`: the member's name with a leading lower-case letter.
+const TWO_WAY_CHANNEL_ARN_FIELD: &str = "twoWayChannelArn";
+
+/// The requirement that `Fields` entry states.
+const TWO_WAY_CHANNEL_REQUIREMENT: &str =
+    "Member is required while two way messaging or self-managed opt-outs are enabled";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -202,18 +215,137 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdatePool` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdatePoolErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdatePool"))
+        let _ = ctx;
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdatePoolErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the origination-identity store is unavailable".to_string()),
+                    request_id: None,
+                },
+            )
+            .into());
+        };
+        let mut state = store.lock();
+
+        // A pool reaches `ACTIVE` without anybody asking, so the transition the clock
+        // already owes is materialised before this response reports any status.
+        state.settle_pool_creations(::std::time::SystemTime::now());
+
+        // The pool's opt-out list, when the request names one: the member is an
+        // `OptOutListNameOrArn`, so it may name the list by ARN, and it has to name a list
+        // this account holds — a pool pointing at a list nobody created would honour no
+        // opt-out at all.
+        let opt_out_list_name = match input.opt_out_list_name.as_deref() {
+            Some(named) => {
+                let name = crate::state::name_from_name_or_arn(named).to_string();
+                if !state.opt_out_lists.contains_key(&name) {
+                    return Err(UpdatePoolErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: Some(crate::state::resource_not_found_message(
+                                "opt-out-list",
+                                &name,
+                            )),
+                            resource_type: Some("opt-out-list".to_string()),
+                            resource_id: Some(name),
+                        },
+                    )
+                    .into());
+                }
+                Some(name)
+            }
+            None => None,
+        };
+
+        // `PoolId` is a `PoolIdOrArn`, so the pool is found by either form — and it must name
+        // a pool this account holds.
+        let Some(record) = state.find_pool_mut(&input.pool_id) else {
+            let named = crate::state::origination_identity_resource(&input.pool_id);
+            return Err(UpdatePoolErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::resource_not_found_message(
+                        &named.resource_type,
+                        &named.resource_id,
+                    )),
+                    resource_type: Some(named.resource_type),
+                    resource_id: Some(named.resource_id),
+                },
+            )
+            .into());
+        };
+
+        // Two-way messaging is what carries an incoming message back to the caller, and
+        // self-managed opt-outs make the ACCOUNT responsible for answering the HELP and STOP
+        // messages its recipients send — so both need a two-way CHANNEL for an incoming
+        // message to be delivered to. A request that would leave either of them on while
+        // neither it nor the stored record names a channel is refused with the modelled
+        // reason, naming the member that is missing, and nothing is written.
+        let two_way_enabled = input.two_way_enabled.unwrap_or(record.two_way_enabled);
+        let self_managed_opt_outs_enabled = input
+            .self_managed_opt_outs_enabled
+            .unwrap_or(record.self_managed_opt_outs_enabled);
+        let two_way_channel_arn = input
+            .two_way_channel_arn
+            .as_ref()
+            .or(record.two_way_channel_arn.as_ref());
+        if (two_way_enabled || self_managed_opt_outs_enabled) && two_way_channel_arn.is_none() {
+            return Err(UpdatePoolErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::validation_error_message(
+                        TWO_WAY_NOT_ENABLED_REASON,
+                        TWO_WAY_CHANNEL_ARN_FIELD,
+                    )),
+                    reason: Some(TWO_WAY_NOT_ENABLED_REASON.to_string()),
+                    fields: Some(vec![ValidationExceptionField {
+                        name: TWO_WAY_CHANNEL_ARN_FIELD.to_string(),
+                        message: TWO_WAY_CHANNEL_REQUIREMENT.to_string(),
+                    }]),
+                },
+            )
+            .into());
+        }
+
+        // The write: every setting the request carries is written onto the stored record and
+        // every setting it omits is left as it was, so a pool's configuration is whatever the
+        // last request naming each setting set. `MessageType` is not among them — "after the
+        // pool is created the MessageType can't be changed" (`CreatePool`) — and neither is
+        // the status, which is the clock's.
+        if let Some(two_way_enabled) = input.two_way_enabled {
+            record.two_way_enabled = two_way_enabled;
+        }
+        if let Some(two_way_channel_arn) = input.two_way_channel_arn {
+            record.two_way_channel_arn = Some(two_way_channel_arn);
+        }
+        if let Some(two_way_channel_role) = input.two_way_channel_role {
+            record.two_way_channel_role = Some(two_way_channel_role);
+        }
+        if let Some(self_managed_opt_outs_enabled) = input.self_managed_opt_outs_enabled {
+            record.self_managed_opt_outs_enabled = self_managed_opt_outs_enabled;
+        }
+        if let Some(name) = opt_out_list_name {
+            record.opt_out_list_name = name;
+        }
+        if let Some(shared_routes_enabled) = input.shared_routes_enabled {
+            record.shared_routes_enabled = shared_routes_enabled;
+        }
+        if let Some(deletion_protection_enabled) = input.deletion_protection_enabled {
+            record.deletion_protection_enabled = deletion_protection_enabled;
+        }
+
+        // The response is read back off the stored record, so what the caller sees is what
+        // was persisted rather than what was passed in.
+        Ok(UpdatePoolOutput {
+            pool_arn: Some(record.arn.clone()),
+            pool_id: Some(record.id.clone()),
+            status: Some(record.status.clone()),
+            message_type: Some(record.message_type.clone()),
+            two_way_enabled: record.two_way_enabled,
+            two_way_channel_arn: record.two_way_channel_arn.clone(),
+            two_way_channel_role: record.two_way_channel_role.clone(),
+            self_managed_opt_outs_enabled: record.self_managed_opt_outs_enabled,
+            opt_out_list_name: Some(record.opt_out_list_name.clone()),
+            shared_routes_enabled: record.shared_routes_enabled,
+            deletion_protection_enabled: record.deletion_protection_enabled,
+            created_timestamp: Some(crate::state::to_timestamp(record.created_timestamp)),
+        })
     }
 }

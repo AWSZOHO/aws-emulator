@@ -31,6 +31,10 @@ pub const MAX_POOLS_PER_ACCOUNT: usize = 1_000;
 pub const POOL_CREATING: &str = "CREATING";
 /// See [`POOL_CREATING`].
 pub const POOL_ACTIVE: &str = "ACTIVE";
+/// The terminal `PoolStatus` — "the pool is being deleted" — which is the status a delete
+/// reports the pool it removed in, exactly as a release reports a phone number in
+/// [`super::NUMBER_DELETED`].
+pub const POOL_DELETING: &str = "DELETING";
 
 /// How long after the create a pool is reported as [`POOL_ACTIVE`].
 ///
@@ -168,6 +172,13 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
         self.pools.values().find(|record| record.arn == identity)
     }
 
+    /// The write side of [`Self::find_pool`], resolving the pool by either of the forms that
+    /// name it, so a pool read and a pool write always reach the same record.
+    pub fn find_pool_mut(&mut self, identity: &str) -> Option<&mut PoolRecord> {
+        let id = self.find_pool(identity)?.id.clone();
+        self.pools.get_mut(&id)
+    }
+
     /// The resource a `PhoneOrPoolIdOrArn` names AND this account holds, or `None` when it
     /// holds none.
     ///
@@ -291,7 +302,8 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
         }
     }
 
-    /// Close the pool `id` names, answering the record as it read when it still existed.
+    /// Close the pool `id` names, answering the record it removed in the terminal
+    /// [`POOL_DELETING`] status.
     ///
     /// "Deleting a pool disassociates all origination identities from that pool"
     /// (`DeletePool`), so every number that was an origination identity of it becomes a
@@ -301,7 +313,8 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
     ///
     /// `None` when the store holds no pool under that id, so nothing is written.
     pub fn close_pool(&mut self, id: &str) -> Option<PoolRecord> {
-        let closed = self.pools.remove(id)?;
+        let mut closed = self.pools.remove(id)?;
+        closed.status = POOL_DELETING.to_string();
         for number in self.phone_numbers.values_mut() {
             if number.pool_id.as_deref() == Some(id) {
                 number.pool_id = None;

@@ -4,9 +4,9 @@
 //!
 //! IMPLEMENTED: closes the pool the request names
 //! ([`crate::state::ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State::close_pool`]),
-//! disassociating every origination identity that was in it, and answers the record as it
-//! read while it still existed — so a later read of the pool is a not-found and a later read
-//! of the numbers reports them standalone again.
+//! disassociating every origination identity that was in it, and answers the record it
+//! removed in the terminal [`crate::state::POOL_DELETING`] status — so a later read of the
+//! pool is a not-found and a later read of the numbers reports them standalone again.
 //!
 //! "If the pool status isn't active or if deletion protection is enabled, an error is
 //! returned": a pool under deletion protection is refused with the modelled conflict, and
@@ -250,7 +250,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // The response is the record that was REMOVED: the pool as it read while it existed.
+        // The response is the record that was REMOVED, reported in the terminal status the
+        // delete put it in rather than the status it held while it was still in use.
         Ok(DeletePoolOutput {
             pool_arn: Some(closed.arn),
             pool_id: Some(closed.id),

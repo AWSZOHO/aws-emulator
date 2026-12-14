@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteOptedOutNumber
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteOptedOutNumber`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteOptedOutNumber::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: takes one destination phone number back off the opt-out list the request
+//! names ([`crate::state::OptOutList::opted_out_numbers`]) and answers from the record it
+//! removed, so every later read of that list reports the number no more and a list left with
+//! no entries reports an empty `OptedOutNumbers`.
 //!
 //! ## Shape of an operation
 //!
@@ -167,18 +163,65 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteOptedOutNumber` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteOptedOutNumberErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteOptedOutNumber"))
+        let _ = ctx;
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(DeleteOptedOutNumberErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the opt-out-list store is unavailable".to_string()),
+                    request_id: None,
+                },
+            )
+            .into());
+        };
+        let mut state = store.lock();
+
+        // An opted-out number lives IN one opt-out list, so the list must be one this
+        // account holds. `OptOutListName` here is an `OptOutListNameOrArn`, so the caller
+        // may name the list by ARN; the store is keyed by name.
+        let name = crate::state::name_from_name_or_arn(&input.opt_out_list_name).to_string();
+        let Some(list) = state.opt_out_lists.get_mut(&name) else {
+            return Err(DeleteOptedOutNumberErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::resource_not_found_message(
+                        "opt-out-list",
+                        &name,
+                    )),
+                    resource_type: Some("opt-out-list".to_string()),
+                    resource_id: Some(name),
+                },
+            )
+            .into());
+        };
+
+        // The write: the entry stops existing, so every later read of the list reports the
+        // number no more. It is found however the request spells it, since the optional `+`
+        // is not part of a number's identity — and "if the specified destination phone
+        // number doesn't exist … an error is returned", so a number the list holds none of
+        // removes nothing.
+        let key = crate::state::opted_out_number_key(&input.opted_out_number);
+        let Some(removed) = list.opted_out_numbers.remove(&key) else {
+            return Err(DeleteOptedOutNumberErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::resource_not_found_message(
+                        "opted-out-number",
+                        &input.opted_out_number,
+                    )),
+                    resource_type: Some("opted-out-number".to_string()),
+                    resource_id: Some(input.opted_out_number),
+                },
+            )
+            .into());
+        };
+
+        // The response is the record that was REMOVED, read out of the entry rather than
+        // echoed from the request: the number as the put that added it spelled it, and the
+        // instant and the opt-out origin that entry carried.
+        Ok(DeleteOptedOutNumberOutput {
+            opt_out_list_arn: Some(list.arn.clone()),
+            opt_out_list_name: Some(list.name.clone()),
+            opted_out_number: Some(removed.opted_out_number),
+            opted_out_timestamp: Some(crate::state::to_timestamp(removed.opted_out_timestamp)),
+            end_user_opted_out: removed.end_user_opted_out,
+        })
     }
 }
