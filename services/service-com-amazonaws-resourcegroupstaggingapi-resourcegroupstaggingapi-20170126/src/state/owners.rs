@@ -1031,12 +1031,11 @@ fn dynamodb<Eng: Send + Sync + 'static>(
 /// becomes taggable through this API with it.
 ///
 /// An id that service holds no resource for is [`Resolution::Absent`] carrying that
-/// service's OWN refusal for the id — the one its `CreateTags` and `DeleteTags` answer
-/// ([`owner_ec2::state::untaggable_resource_id`]), so a client reading
-/// `FailedResourcesMap` gets the kind's own `Invalid<Kind>.NotFound`, its status and its
-/// sentence, and the ARN is never written into this crate's store as if it had been
-/// tagged. The cap a write is held to, and the store budget it is charged against, are that
-/// service's own.
+/// service's OWN refusal for an ARN its tag plane cannot resolve
+/// ([`owner_ec2::state::unresolvable_tagged_arn`]), so a client reading
+/// `FailedResourcesMap` gets that service's code, its status and its sentence, and the ARN
+/// is never written into this crate's store as if it had been tagged. The cap a write is
+/// held to, and the store budget it is charged against, are that service's own.
 fn ec2<Eng: Send + Sync + 'static>(
     engine: &Eng,
     arn: &ParsedArn,
@@ -1130,12 +1129,16 @@ fn ec2_failure(refusal: owner_ec2::scaffolded::ServiceError) -> Resolution {
     absent_with_status(i32::from(refusal.status), refusal.code, refusal.message)
 }
 
-/// The per-resource failure for an EC2 ARN whose resource id that service holds nothing
-/// under: the refusal its OWN tagging calls answer that id with
-/// ([`owner_ec2::state::untaggable_resource_id`] — the kind's `Invalid<Kind>.NotFound` for
-/// a well-formed id of a kind it publishes, and its `InvalidID` for a value that is no id
-/// of any taggable kind), carried through [`ec2_failure`] so the code, the status and the
-/// sentence are that service's own and this crate words none of them.
+/// The per-resource failure for an EC2 ARN whose resource that service holds nothing under:
+/// the refusal its tag plane answers for an ARN it cannot resolve
+/// ([`owner_ec2::state::unresolvable_tagged_arn`] — its `InvalidID`, the one answer it has
+/// for an opaque resource it holds nothing under, whatever kind the ARN names), carried
+/// through [`ec2_failure`] so the code, the status and the sentence are that service's own
+/// and this crate words none of them.
+///
+/// NOT the kind's `Invalid<Kind>ID.NotFound` its own `CreateTags` and `DeleteTags` answer:
+/// those calls are given the typed id members a kind's own question can be asked of, while
+/// this one hands that plane an ARN.
 fn ec2_unresolved(resource_id: &str) -> Resolution {
     use owner_ec2::scaffolded::Scaffolded;
 
@@ -1147,7 +1150,7 @@ fn ec2_unresolved(resource_id: &str) -> Resolution {
     // Every arm is named rather than caught by a wildcard: a channel that service grows is
     // then a compile error here, instead of silently making an EC2 ARN naming nothing an
     // ARN this crate's own store takes the tags of.
-    match owner_ec2::state::untaggable_resource_id::<std::convert::Infallible>(resource_id) {
+    match owner_ec2::state::unresolvable_tagged_arn::<std::convert::Infallible>(resource_id) {
         Scaffolded::ServiceError(refusal) => ec2_failure(refusal),
         Scaffolded::Modeled(uninhabited) => match uninhabited {},
         // Neither is reachable: that function words every id as one of that service's own

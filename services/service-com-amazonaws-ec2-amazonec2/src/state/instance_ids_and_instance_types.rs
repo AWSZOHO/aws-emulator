@@ -184,6 +184,20 @@ pub fn untaggable_resource_id<E>(resource_id: &str) -> crate::scaffolded::Scaffo
         .unwrap_or_else(|| crate::scaffolded::Scaffolded::invalid_id(resource_id))
 }
 
+/// The refusal EC2's tag plane answers for a resource it holds nothing under when the
+/// resource was addressed by its ARN rather than by a typed id member — the way a tagging
+/// call made THROUGH the Resource Groups Tagging API reaches this service.
+///
+/// That plane is handed one opaque resource, not a `VpcId` or a `SubnetId` it could ask a
+/// kind's own question of, so it has one answer for every resource it cannot resolve: its
+/// `InvalidID`. The typed reading, which tells a kind's deleted resource
+/// (`Invalid<Kind>ID.NotFound`) from a value that is no id at all, is
+/// [`untaggable_resource_id`] — the refusal this service's own `CreateTags` and `DeleteTags`
+/// answer, where the request names the ids themselves.
+pub fn unresolvable_tagged_arn<E>(resource_id: &str) -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::invalid_id(resource_id)
+}
+
 /// Refuse a tag key longer than EC2 documents ([`MAX_TAG_KEY_CHARS`]).
 ///
 /// Split out of [`validate_tag_size`] so a caller that carries a KEY and no value — the

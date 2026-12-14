@@ -5,14 +5,21 @@
 //!
 //! The rule under test: **for an ARN in a namespace whose owning service this emulator
 //! resolves, a resource that service holds nothing under is reported in
-//! `FailedResourcesMap` with THAT service's own error — its code, its HTTP status and its own
-//! sentence — while the live ARNs of the same batch are tagged.** `FailureInfo` carries "any
-//! valid error code returned by the Amazon Web Services service that hosts the resource that
-//! the ARN key represents" beside "the HTTP status code of the common error" and "the error
-//! message that accompanies the failure"
+//! `FailedResourcesMap` with THAT service's own error for an ARN it cannot resolve — its
+//! code, its HTTP status and its own sentence — while the live ARNs of the same batch are
+//! tagged.** `FailureInfo` carries "any valid error code returned by the Amazon Web Services
+//! service that hosts the resource that the ARN key represents" beside "the HTTP status code
+//! of the common error" and "the error message that accompanies the failure"
 //! (`smithy_query(query="shape",shape="FailureInfo")`), and `TagResources` /
 //! `UntagResources` answer HTTP 200 with that map, so a batch mixing a live and an absent
 //! resource is a partial success rather than a whole-batch error.
+//!
+//! What EC2 answers there is its tag plane's ONE refusal for a resource it holds nothing
+//! under, `InvalidID`, whatever kind the ARN names: this API hands that plane an opaque
+//! resource, not the typed id member (`VpcId`, `SubnetId`) a request of EC2's own tagging
+//! calls carries, so the kind's `Invalid<Kind>ID.NotFound` — the refusal its own `CreateTags`
+//! answers for the very same id — is not the one reported here. The second test below pins
+//! both halves of that against each other.
 //!
 //! Two consequences nothing else pins follow from it, and both are asserted here: the live
 //! resource of the same batch really is tagged — EC2's own `DescribeTags` reports the pairs —
@@ -48,12 +55,12 @@ struct Row {
     kind: &'static str,
     /// The operation EC2 deletes a resource of this kind with, and the member it names it by.
     delete: (&'static str, &'static str),
-    /// The error code EC2 answers for an id of this kind it holds no resource for. Source:
-    /// that service's own refusal for the id, which its `CreateTags` and `DeleteTags` answer
-    /// — the second test below reads it back off that operation rather than trusting this
-    /// column.
+    /// The error code EC2's OWN tagging call answers for an id of this kind it holds no
+    /// resource for, where the request names the typed id itself. Source: that service's
+    /// refusal for the id, which its `CreateTags` and `DeleteTags` answer — the second test
+    /// below reads it back off that operation rather than trusting this column.
     code: &'static str,
-    /// How that service names the resource inside the sentence it words this refusal with,
+    /// How that service names the resource inside the sentence it words that refusal with,
     /// `The <named> '<id>' does not exist`.
     named: &'static str,
 }
@@ -97,6 +104,17 @@ const ROWS: &[Row] = &[
         named: "routeTable ID",
     },
 ];
+
+/// The code EC2's TAG PLANE answers for a resource it holds nothing under, whichever kind
+/// the ARN names — the one this API reports, because an ARN reaches that plane as an opaque
+/// resource. Source: that service's own refusal for an ARN it cannot resolve
+/// (`ec2::state::unresolvable_tagged_arn`).
+const TAG_PLANE_CODE: &str = "InvalidID";
+
+/// The sentence that refusal carries, whose only variable part is the resource the ARN named.
+fn tag_plane_sentence(resource_id: &str) -> String {
+    format!("The ID '{resource_id}' is not valid")
+}
 
 /// One row's two resources: the one EC2 still holds, and the one it no longer does.
 struct Pair {
@@ -227,9 +245,10 @@ fn failures(case: &str, answered: &Value) -> BTreeMap<String, (i64, String, Stri
         .collect()
 }
 
-/// THE RULE: the absent ARN of a batch is its own `FailedResourcesMap` entry carrying EC2's
-/// own code, status and sentence, the live ARN beside it is tagged on EC2's own tag set, and
-/// the absent one never enters this API's index.
+/// THE RULE: the absent ARN of a batch is its own `FailedResourcesMap` entry carrying the
+/// refusal EC2's tag plane answers for an ARN it cannot resolve — its code, its status and its
+/// sentence — the live ARN beside it is tagged on EC2's own tag set, and the absent one never
+/// enters this API's index.
 #[tokio::test]
 async fn an_absent_ec2_arn_fails_per_resource_while_the_live_one_is_tagged() {
     let estate = Estate::create("the EC2 estate half of which is deleted").await;
@@ -254,8 +273,8 @@ async fn an_absent_ec2_arn_fails_per_resource_while_the_live_one_is_tagged() {
                 pair.absent_arn.clone(),
                 (
                     400,
-                    row.code.to_string(),
-                    sentence(row, &pair.absent_id),
+                    TAG_PLANE_CODE.to_string(),
+                    tag_plane_sentence(&pair.absent_id),
                 ),
             )]
             .into_iter()
@@ -305,36 +324,50 @@ async fn an_absent_ec2_arn_fails_per_resource_while_the_live_one_is_tagged() {
     }
 }
 
-/// THE RULE names the OWNING service's error, so the entry is word for word the refusal EC2
-/// itself answers for that id — read off its own `CreateTags` rather than written out here —
-/// which also covers a value that is no id of any taggable kind.
+/// THE RULE names the refusal EC2's TAG PLANE answers for an ARN it cannot resolve, which is
+/// told apart here from the refusal that service's own `CreateTags` answers for the very same
+/// id: the entry carries `InvalidID` for every unresolvable resource, while the typed call
+/// states the kind's own `Invalid<Kind>ID.NotFound` for an id of a kind EC2 publishes and the
+/// same `InvalidID` for a value that is no issued id at all.
 #[tokio::test]
-async fn the_entry_is_the_refusal_ec2_answers_for_the_same_id() {
-    let case = "the refusal both surfaces word";
+async fn the_entry_states_the_tag_planes_refusal_not_the_typed_calls() {
+    let case = "the refusal each surface words";
     let estate = Estate::create(case).await;
 
-    // Every absent id of the estate, plus two values EC2 mints no resource of any kind under:
-    // one that is no id at all, and one in a long form above the one EC2 issues ids in (that
-    // form carries a leading `0`, so a 17-digit value above it is hand-written). The rule is
-    // about what the owner answers for the id, whatever that answer is.
-    let mut probes: Vec<(String, String)> = estate
+    // Every absent id of the estate, with the code EC2's own typed call answers for it, plus
+    // two values EC2 mints no resource of any kind under: one that is no id at all, and one in
+    // a long form above the one EC2 issues ids in (that form carries a leading `0`, so a
+    // 17-digit value above it is hand-written). Those two are no kind's id, so the typed call
+    // words them the same way the tag plane words every unresolvable resource.
+    let mut probes: Vec<(String, String, &'static str, String)> = estate
         .pairs
         .iter()
         .zip(ROWS)
-        .map(|(pair, row)| (pair.absent_id.clone(), arn(row.kind, &pair.absent_id)))
+        .map(|(pair, row)| {
+            (
+                pair.absent_id.clone(),
+                arn(row.kind, &pair.absent_id),
+                row.code,
+                sentence(row, &pair.absent_id),
+            )
+        })
         .collect();
     probes.push((
         "not-a-resource-id".to_string(),
         arn("instance", "not-a-resource-id"),
+        TAG_PLANE_CODE,
+        tag_plane_sentence("not-a-resource-id"),
     ));
     probes.push((
         "vpc-b1c2d3e4f5a697889".to_string(),
         arn("vpc", "vpc-b1c2d3e4f5a697889"),
+        TAG_PLANE_CODE,
+        tag_plane_sentence("vpc-b1c2d3e4f5a697889"),
     ));
 
-    for (resource_id, probe_arn) in probes {
-        // What EC2 itself answers for the id: the refusal its own tag writer returns, as the
-        // HTTP status and the `<Code>` / `<Message>` of its error document.
+    for (resource_id, probe_arn, typed_code, typed_sentence) in probes {
+        // What EC2's own TYPED tagging call answers for the id, as the HTTP status and the
+        // `<Code>` / `<Message>` of its error document.
         let (status, refused) = ec2_call(
             &estate.router,
             "CreateTags",
@@ -356,6 +389,12 @@ async fn the_entry_is_the_refusal_ec2_answers_for_the_same_id() {
             .into_iter()
             .next()
             .unwrap_or_else(|| panic!("case {resource_id:?}: no <Message> in {refused}"));
+        assert_eq!(
+            (status, owners_code.as_str(), owners_message.as_str()),
+            (400, typed_code, typed_sentence.as_str()),
+            "case {resource_id:?}: expected the typed call to answer {typed_code} with \
+             {typed_sentence:?}, got {refused}"
+        );
 
         let answered = tagging_ok(
             &estate.router,
@@ -370,14 +409,18 @@ async fn the_entry_is_the_refusal_ec2_answers_for_the_same_id() {
         let got = failures(&resource_id, &answered);
         let want: BTreeMap<String, (i64, String, String)> = [(
             probe_arn.clone(),
-            (i64::from(status), owners_code, owners_message),
+            (
+                400,
+                TAG_PLANE_CODE.to_string(),
+                tag_plane_sentence(&resource_id),
+            ),
         )]
         .into_iter()
         .collect();
         assert_eq!(
             got, want,
-            "case {resource_id:?}: expected the per-resource failure to carry the refusal EC2 \
-             answers for the same id, {want:?}, got {got:?}"
+            "case {resource_id:?}: expected the per-resource failure to carry the refusal EC2's \
+             tag plane answers for an ARN it cannot resolve, {want:?}, got {got:?}"
         );
     }
 }

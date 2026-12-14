@@ -176,7 +176,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // crawl in progress is what blocks another of the SAME crawler, whatever any
             // other crawler is doing.
             if crawler.crawl_in_progress() {
-                return Err(already_running());
+                return Err(already_running(&input.name));
             }
             crate::state::CrawlPlan::of(crawler, &region)
         };
@@ -227,7 +227,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(not_found(&input.name));
         };
         if crawler.crawl_in_progress() {
-            return Err(already_running());
+            return Err(already_running(&input.name));
         }
 
         // What the crawl FOUND, held on the crawler until the clock brings the crawl to rest:
@@ -295,11 +295,12 @@ fn not_found(name: &str) -> StartCrawlerError {
 /// crawler is already running."
 ///
 /// ONE constructor, so the refusal a crawl in progress earns is worded the same whether it
-/// is read before the data is walked or after it. The sentence names NOTHING of the request
-/// ([`crate::state::messages::CRAWLER_ALREADY_RUNNING`]), which is why it takes no argument.
-fn already_running() -> StartCrawlerError {
+/// is read before the data is walked or after it. The sentence NAMES the crawler the request
+/// addressed ([`crate::state::messages::crawler_already_started`]), which is why it takes the
+/// requested `Name`.
+fn already_running(name: &str) -> StartCrawlerError {
     StartCrawlerErrorModeled::CrawlerRunningException(CrawlerRunningException {
-        message: Some(crate::state::messages::CRAWLER_ALREADY_RUNNING.to_string()),
+        message: Some(crate::state::messages::crawler_already_started(name)),
     })
     .into()
 }

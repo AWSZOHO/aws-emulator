@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The WORDING of the refusals the crawler-RUN surface answers with: the miss `StartCrawler`
-//! states for a crawler this account does not hold, and the conflict `DeleteCrawler` states
-//! for a crawler whose crawl is in progress.
+//! states for a crawler this account does not hold, the conflict it states for a crawler whose
+//! crawl is already under way, and the conflict `DeleteCrawler` states for a crawler whose
+//! crawl is in progress.
 //!
 //! Every call goes over the wire through the shared [`crate::wire`] harness, so what is
 //! asserted is HTTP behaviour and not a direct call into a handler.
@@ -319,6 +320,79 @@ async fn deleting_a_crawling_crawler_states_the_delete_it_refuses() {
             "EntityNotFoundException",
         )
         .await;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Starting a crawl of a crawler whose crawl is already in progress
+// ---------------------------------------------------------------------------
+
+/// `StartCrawler` for a crawler whose crawl is already under way states the START's own
+/// conflict, and that sentence NAMES the crawler the request addressed: fixed text, the
+/// requested name echoed as sent, fixed tail. Each row addresses a different name, so a
+/// sentence that carried a constant instead of the request's name fails every row but the
+/// one it was written for.
+#[tokio::test]
+async fn starting_a_crawling_crawler_names_the_crawler_in_its_conflict() {
+    for (case, name) in held_names() {
+        let (router, engine) = emulator_with_s3();
+        stage(&router, BUCKET, &[("data/rows.csv", "id\n1\n")]).await;
+        given_database(&router, DATABASE).await;
+        given_crawler_over(
+            &router,
+            &name,
+            json!([{ "Path": format!("s3://{BUCKET}/{PREFIX}") }]),
+            json!({}),
+        )
+        .await;
+
+        ok(&router, "StartCrawler", &json!({ "Name": &name })).await;
+        // Held open, so the window in which the crawl is in progress is observable without
+        // sleeping for it.
+        set_due_instant(&engine, far_future());
+
+        let answer = refused(
+            &router,
+            &case,
+            "StartCrawler",
+            &json!({ "Name": &name }),
+            "CrawlerRunningException",
+        )
+        .await;
+        let actual = error_message(&answer);
+        let expected = format!("Crawler with name {name} has already started");
+        assert_eq!(
+            actual, expected,
+            "case {case}: expected {expected:?}, got {actual:?}"
+        );
+
+        // The sentence is the START's own: the delete of that very crawler is refused with the
+        // same error class and a different sentence.
+        let delete = error_message(
+            &refused(
+                &router,
+                &case,
+                "DeleteCrawler",
+                &json!({ "Name": &name }),
+                "CrawlerRunningException",
+            )
+            .await,
+        );
+        assert_ne!(
+            actual, delete,
+            "case {case}: the start and the delete word the conflict differently, got \
+             {actual:?} for both"
+        );
+
+        // The refused start began nothing: once the finish the clock owed the FIRST crawl is
+        // due, the crawler is back at rest.
+        set_due_instant(&engine, already_past());
+        let settled = ok(&router, "GetCrawler", &json!({ "Name": &name })).await;
+        assert_eq!(
+            settled.pointer("/Crawler/State").and_then(Value::as_str),
+            Some(CRAWLER_STATE_READY),
+            "case {case}: the owed finish brings the crawler back to rest, got {settled}"
+        );
     }
 }
 

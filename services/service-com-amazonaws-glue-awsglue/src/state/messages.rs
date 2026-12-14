@@ -111,21 +111,23 @@ pub fn cannot_delete_running_crawler(name: &str) -> String {
 /// already running, returns a `CrawlerRunningException`" (the operation's own
 /// documentation).
 ///
-/// RECORDED constant, and the whole message: the crawl surface states the run state it
-/// found and echoes back NOTHING of the request — not the crawler the request addressed,
-/// not the state it is in — so the sentence is fixed and carries no variable part. It is
-/// the START's own sentence and not [`crawler_running`]'s: each operation words the refusal
-/// a crawl in progress earns itself, which is why the DELETE's names the crawler
-/// ([`cannot_delete_running_crawler`]) where this one names nothing.
-pub const CRAWLER_ALREADY_RUNNING: &str = "Crawler is already running.";
+/// RECORDED template, reproduced as the start words this error class: the sentence NAMES the
+/// crawler the request addressed and states that its crawl has already begun, so the only
+/// variable part is the request's `Name`, echoed exactly as sent. It is the START's own
+/// sentence and not [`crawler_running`]'s: each operation words the refusal a crawl in
+/// progress earns itself, which is why the DELETE's runs the name straight into its fixed
+/// text ([`cannot_delete_running_crawler`]) where this one sets it off.
+pub fn crawler_already_started(name: &str) -> String {
+    format!("Crawler with name {name} has already started")
+}
 
 /// `StopCrawler` for a crawler that has no crawl under way: "if the specified crawler is
 /// running, stops the crawl", so a crawler sitting in the state with no run in it
 /// ([`super::CRAWLER_STATE_READY`]) has no crawl for the call to stop.
 ///
-/// RECORDED constant, and the whole message, on the same grounds as
-/// [`CRAWLER_ALREADY_RUNNING`]: the stop states the run state it found and echoes back
-/// nothing of the request.
+/// RECORDED constant, and the whole message: the stop states the run state it found and
+/// echoes back nothing of the request — unlike the START's refusal, which names the crawler
+/// ([`crawler_already_started`]).
 pub const CRAWLER_NOT_RUNNING: &str = "Crawler is not running.";
 
 /// `StopCrawler` for a crawler whose crawl has ALREADY been asked to stop and has not
@@ -135,6 +137,7 @@ pub const CRAWLER_NOT_RUNNING: &str = "Crawler is not running.";
 /// NOT recorded itself; worded as the SAME operation's recorded refusal above words this
 /// family — the run state it found, in fixed text that echoes nothing of the request.
 pub const CRAWLER_STOPPING: &str = "Crawler is stopping.";
+
 
 /// A request to suspend the schedule of a crawler that has NO schedule at all — one
 /// carrying no cron expression to run ([`super::CrawlerEntry::has_schedule`]) — so there
