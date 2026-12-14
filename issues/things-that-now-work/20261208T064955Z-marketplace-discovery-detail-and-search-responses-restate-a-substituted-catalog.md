@@ -24,6 +24,68 @@ Issue-Commit: 97879d070f43e79d619c8d5d0ee1255ff0b38872
 
 # Detail and search responses restate a substituted catalog record and announce an unfetchable fulfillment URL
 
+## Resolution: DECLINED, all four causes — the rules hold; the steps still diverge on values this report does not claim
+
+Every rule the four causes state holds in the current checkout, each computed from the stored
+record and each pinned by a suite of this crate. The replay of the two bound fixtures still
+reports a divergence, and every remaining key is CONTENT of the recorded AWS catalog or a
+per-environment value — which this report itself states is not a requirement ("the recorded
+ids/names are the recording's values", "NOT claimed: any recorded or generated id, name, host,
+port or timestamp on either side"). The model fixes no content and no ranking function, and this
+service declares no create operation, so the catalog a read restates is the emulator's own
+seeded data.
+
+* **Cause 1 — GetListing restates the record the requested `listingId` names.**
+  `src/ops/get_listing.rs` looks the record up by the requested id, reports that record's own
+  `listingName`, `publisher`, `categories` (stored order) and `useCases`, resolves each
+  `associatedEntities` entry as the record's product paired with the first offer the listing
+  associates that covers that product, and projects `resources` from the set the record's own
+  seller publishes (`src/state/seller_publishing.rs`), every entry carrying its stored
+  `resourceType` and `contentType` — a list of one to four entries depending on the seller,
+  never a fixed-length derived pair. Pinned by `tests/all/detail_view_own_record.rs`,
+  `tests/all/associated_entity_records.rs`, `tests/all/record_carried_content.rs` and
+  `tests/all/catalog_record_breadth.rs`. Residual keys (`$.listingName`,
+  `$.publisher.sellerProfileId`, `$.categories[*].displayName`, `$.associatedEntities[*]`,
+  `$.resources[*]`, `$.resources[*].resourceType`) are the names, seller profiles, category
+  entries and resource sets of one recorded AWS listing; the two-entry resource list the replay
+  reports is the whole set that record's seller publishes (a support portal and its
+  documentation), not a truncation of it.
+* **Cause 2 — GetProduct restates the record the requested `productId` names.**
+  `src/ops/get_product.rs` reports the stored `productName`, `manufacturer`, `categories` and
+  the same seller-published `resources` projection. Pinned by the suites above plus
+  `tests/all/catalog_record_content.rs`, which compares a listing's view against its product's.
+  Residual keys are the recorded product's own content values.
+* **Cause 3 — a published SaaS `fulfillmentUrl` names the scheme and authority the answering
+  request arrived on.** `ListFulfillmentOptions` stamps `state::announced_page_base(ctx)` onto
+  the option's registration path, and that reading takes the authority the request arrived on
+  (a forwarding front end's statement first, then the request's own) wherever it can lead back
+  to this process, falling back to the base this process is served at only where it cannot
+  (`src/state/announced_address.rs`). Pinned by `tests/all/announced_address_authority.rs`,
+  `tests/all/drilldown_reachable_addresses.rs` — which fetches every published address back at
+  the authority it was announced on and requires 200 — and
+  `tests/all/announced_address_over_a_socket.rs`, which closes the same round trip against a
+  served socket. The residual `$.fulfillmentOptions[*]` difference is the recorded
+  `https://example.com/...` host, the recorded fulfillment-option id and the recorded
+  `availableFromTime`, all explicitly not claimed.
+* **Cause 4 — page 1 position 0 is the top-ranked match of the query's match set.**
+  `src/ops/search_listings.rs` scores the shared match set once per query and orders it by that
+  score with the listing id as the tie-break, `sortOrder` reversing the whole ordering, so a
+  page is a prefix of one stable ordering and a repeated call answers the same head. Pinned by
+  `tests/all/search_result_page_composition.rs` and
+  `tests/all/search_head_of_page_restates_its_own_record.rs`. The residual
+  `$.listingSummaries[*]` difference is the whole recorded record at that position, and
+  `$.nextToken` is the per-run opaque continuation value this report does not claim either.
+
+One suite is added with this resolution,
+`tests/all/seller_published_channels.rs`, for the one half of causes 1 and 2 no suite pinned: that
+the `resources` and `sellerEngagements` a record publishes are its own SELLER's — the same kinds,
+in the same order, across every record that seller published, each at pages of that record's own —
+and that the catalog holds sellers whose channel sets differ in kind, classification and length,
+so a response carrying another record's row or a list derived per response is detectable from the
+wire.
+
+Nothing in the remaining divergence is a defect of this emulator.
+
 > _Note: this issue was identified against the code base at commit `97879d070f43e79d619c8d5d0ee1255ff0b38872`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
