@@ -21,10 +21,13 @@
 //! balancer at, because a published value is dialled as it stands
 //! ([`super::load_balancer_endpoint`]). It is still a value a client was HANDED and then
 //! RESOLVES — `DNSName` is "the public DNS name of the load balancer" — so it stands for this
-//! load balancer's nodes exactly as the name Elastic Load Balancing's own form gives it does
+//! load balancer's NODES exactly as the name Elastic Load Balancing's own form gives it does
 //! ([`super::LoadBalancerRecord::published_host`]): both are answered here, with the zonal names
-//! sitting under each ([`published_names`]). The zone a name of this load balancer sits in is
-//! that name's ([`zone_authority`]).
+//! sitting under each ([`published_names`]). What such a value never resolves to is ITSELF: the
+//! address this emulator serves the load balancer at stands in for a node only where the value
+//! asked about is a NAME, because a resolver asked for an address answers nothing — an address
+//! is dialled as it stands ([`PublishedLoadBalancerNames::asked`]). The zone a name of this load
+//! balancer sits in is that name's ([`zone_authority`]).
 //!
 //! WHICH addresses a node answers at is the SCHEME's and the ADDRESS TYPE's: "the nodes of an
 //! Internet-facing load balancer have public IP addresses. … The DNS name of an Internet-facing
@@ -203,8 +206,16 @@ impl PublishedLoadBalancerNames {
                                 record.family(),
                                 record.scheme.as_deref().unwrap_or_default(),
                             ),
-                        served_host: super::service_interfaces::served_node_address(record)
-                            .and_then(|host| host.parse::<IpAddr>().ok()),
+                        // The address this emulator serves the load balancer at stands in for a
+                        // node only where the value ASKED about is a NAME: a resolver asked for
+                        // an address answers nothing about it — an address is dialled as it
+                        // stands, and answering it with itself would make the published address
+                        // a name a resolver resolves, which no address is.
+                        served_host: match is_a_host_name(asked) {
+                            true => super::service_interfaces::served_node_address(record)
+                                .and_then(|host| host.parse::<IpAddr>().ok()),
+                            false => None,
+                        },
                     },
                 ));
             }
@@ -287,6 +298,13 @@ fn published_names(record: &super::LoadBalancerRecord) -> Vec<String> {
         }
     }
     names
+}
+
+/// Whether `value` is a host NAME rather than an ADDRESS a client dials: a value carrying no port
+/// and no address literal, which is what a resolver answers an address OF at all.
+fn is_a_host_name(value: &str) -> bool {
+    let host = ::service_common::data_plane_addressing::host_only(value);
+    host == value && !value.starts_with('[') && value.parse::<IpAddr>().is_err()
 }
 
 /// The IPv6 addresses one interface holds, for a load balancer reached over IPv6 as well: the

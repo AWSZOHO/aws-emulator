@@ -21,8 +21,13 @@
 //!   for anything the model does not express: a signing name shared by several
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
-//!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table. Return `Some(op)` to route one yourself.
+//!   correctly. EDITED HERE: every routable request is served through the wrapper
+//!   [`identifier_refusal::LAYER`], which delegates to the operation the generated
+//!   routing table names and then states WHICH error class a refusal of a value that is
+//!   no identifier carries — the one wire fact about such a refusal that neither a
+//!   handler nor the refusal seam can state (see [`identifier_refusal`]). Nothing about
+//!   routing changes: a request the table cannot serve is declined here, so it stays
+//!   the framework's routing failure.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. EDITED HERE: everything about such a refusal stays the
 //!   framework's — the envelope, each clause, the member paths and every requirement
@@ -48,6 +53,10 @@ use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,
 };
 use std::sync::Arc;
+
+/// WHICH error shape this service names a refusal of a value that is no IDENTIFIER with — the
+/// one wire fact about such a refusal that only the rendered response can state.
+pub mod identifier_refusal;
 
 /// The `com-amazonaws-securityagent-securityagent` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -95,7 +104,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // correctly; `None` (the default) lets the generated routing table resolve
         // it. `req` is the whole request, so a decision that depends on the body —
         // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
+        // Every routable request is served through the one wrapper that can state how a
+        // refusal of a value that is no identifier names its error shape
+        // ([`identifier_refusal`]): it delegates to the operation this service's own routing
+        // table names, so the framework keeps the whole deserialize -> validate -> handle ->
+        // serialize walk and every status, shape and sentence it answers with. A request the
+        // table cannot serve is declined, so it stays the framework's routing failure.
+        if service_common::restated_refusal::routes(&self.entry, req) {
+            return Some(&identifier_refusal::LAYER);
+        }
         None
     }
 

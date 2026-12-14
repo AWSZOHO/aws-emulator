@@ -163,11 +163,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The id's FORM first: a value outside the `applicationId` grammar the service
         // publishes names no application under any state of the store, so it is a bad
         // request rather than a delete of nothing — the same split every operation that
-        // takes an `applicationId` applies (`crate::state::application_id_violation`).
+        // takes an `applicationId` applies
+        // (`crate::service::identifier_refusal::application_id_refusal`, which states the
+        // sentence `crate::state::application_id_violation` words and records the error class
+        // this service's wire names such a refusal with).
         // `@idempotent` is about an id that COULD name a record and does not; it does not
         // make a value that could never be an identifier a request this service can act
         // on.
-        if let Some(violation) = crate::state::application_id_violation(&input.application_id) {
+        if let Some(violation) =
+            crate::service::identifier_refusal::application_id_refusal(&input.application_id)
+        {
             return Err(DeleteApplicationErrorModeled::ValidationException(
                 ValidationException {
                     message: violation,

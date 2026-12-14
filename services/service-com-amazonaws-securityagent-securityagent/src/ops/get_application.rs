@@ -150,8 +150,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // publishes names no application under any state of the store, so it is a bad
         // request (400) rather than a resource the account is missing (404) — the same
         // split every operation that takes an `applicationId` applies
-        // (`crate::state::application_id_violation`).
-        if let Some(violation) = crate::state::application_id_violation(&input.application_id) {
+        // (`crate::service::identifier_refusal::application_id_refusal`, which states the
+        // sentence `crate::state::application_id_violation` words and records the error
+        // class this service's wire names such a refusal with).
+        if let Some(violation) =
+            crate::service::identifier_refusal::application_id_refusal(&input.application_id)
+        {
             return Err(GetApplicationErrorModeled::ValidationException(
                 ValidationException {
                     message: violation,

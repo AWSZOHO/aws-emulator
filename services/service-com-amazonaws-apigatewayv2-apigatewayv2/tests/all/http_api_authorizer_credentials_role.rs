@@ -56,8 +56,7 @@ const REGION: &str = "us-east-1";
 /// The service principal API Gateway assumes a credentials role as, and the action a trust
 /// policy has to admit for it ("the trust relationship policy document that grants an entity
 /// permission to assume the role", `CreateRole$AssumeRolePolicyDocument`).
-const GATEWAY_PRINCIPAL: &str = "apigateway.amazonaws.com";
-const ASSUME_ROLE_ACTION: &str = "sts:AssumeRole";
+const GATEWAY_PRINCIPAL: &str = "apigateway.amazonaws.com";const ASSUME_ROLE_ACTION: &str = "sts:AssumeRole";
 
 /// The action an invocation of a function performs, which the credentials role has to hold for
 /// the authorizer to run ("`Invoke` … requires permission for the `lambda:InvokeFunction`
@@ -260,6 +259,47 @@ async fn iam(emulator: &MultiServiceRouter, case: &str, action: &str, params: &[
         status, 200,
         "case {case:?}: IAM {action} must succeed, got {status} {answered}"
     );
+}
+
+/// The EXECUTION role of the function every row creates, as the shared helper that creates it
+/// names it (`http_api_backend_dispatch`'s `ROLE`,
+/// `arn:aws:iam::<account>:role/service-role/lambda-exec`): the path IAM holds it under and the
+/// name it holds it by.
+///
+/// A function RUNS AS that role and Lambda ASSUMES it to run the function, so a create whose
+/// role this account's IAM holds nothing under — or holds without Lambda's own principal in its
+/// trust policy — is refused. Every row of this suite mounts IAM, so the role has to be a record
+/// IAM holds before the function is created ([`given_execution_role`]); the suites that mount no
+/// IAM leave Lambda nobody to ask and need none.
+const EXECUTION_ROLE_PATH: &str = "/service-role/";
+const EXECUTION_ROLE_NAME: &str = "lambda-exec";
+
+/// The principal a function's execution role has to let assume it, which is Lambda's own.
+const EXECUTION_ROLE_PRINCIPAL: &str = "lambda.amazonaws.com";
+
+/// Write the function's execution role into this emulator's IAM, so the create of the row's
+/// function resolves it ([`EXECUTION_ROLE_NAME`]).
+async fn given_execution_role(emulator: &MultiServiceRouter, case: &str) {
+    let trust = json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Allow",
+            "Principal": {"Service": EXECUTION_ROLE_PRINCIPAL},
+            "Action": ASSUME_ROLE_ACTION,
+        }],
+    })
+    .to_string();
+    iam(
+        emulator,
+        case,
+        "CreateRole",
+        &[
+            ("RoleName", EXECUTION_ROLE_NAME.to_string()),
+            ("Path", EXECUTION_ROLE_PATH.to_string()),
+            ("AssumeRolePolicyDocument", trust),
+        ],
+    )
+    .await;
 }
 
 /// The ARN of the role named `name` in the account this emulator serves.
@@ -551,6 +591,7 @@ async fn a_request_authorizer_is_invoked_only_under_a_role_the_gateway_may_assum
         // One emulator per row, so each row's records are its own.
         let (emulator, engine) = emulator();
         let function = format!("credentials-row-{index}");
+        given_execution_role(&emulator, case).await;
         let function_arn =
             given_ungranted_function(&emulator, &engine, case, &function, GATE_AND_BACKEND).await;
         started(&emulator, case, &function).await;
