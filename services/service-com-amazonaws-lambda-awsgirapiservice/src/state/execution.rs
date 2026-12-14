@@ -642,6 +642,17 @@ pub const CALLBACK_SUSPENSION_CEILING: Duration = Duration::from_secs(600);
 /// How long after its budget is spent a run is still waited for before it is abandoned.
 pub const ABANDON_GRACE: Duration = Duration::from_secs(2);
 
+/// The fixed part of what this service reports when the CALLER's own wait ran out while the
+/// run was still in flight — the span that was waited follows it.
+///
+/// This is a bound of THIS HOST and of nothing the handler did: the run was neither stopped at
+/// a bound of its own nor answered, so the sentence says nothing about what the handler came
+/// to. It is named here, beside the spans the wait is built from ([`HOST_WAIT_CEILING`],
+/// [`INIT_PHASE_LIMIT`], [`ENVIRONMENT_BUILD_SPAN`], [`ABANDON_GRACE`]), so everything that has
+/// to tell such an answer from a run's own reads ONE wording of it rather than a copy that can
+/// drift away from the sentence the service really produces.
+pub const RUN_GIVEN_UP_ON: &str = "the invocation was given up on after";
+
 /// How many abandoned runs may be outstanding before an invocation is throttled instead of
 /// starting another.
 pub const MAX_ABANDONED_RUNS: usize = 8;
@@ -1470,7 +1481,7 @@ pub async fn run_invocation(
             // thread ends, and its share of the run envelope stays claimed for exactly as
             // long, because the engine still holding that memory is the thread's.
             return Err(Unrunnable::Internal(format!(
-                "the invocation was given up on after {} seconds",
+                "{RUN_GIVEN_UP_ON} {} seconds",
                 wait.as_secs()
             )));
         }

@@ -21,6 +21,8 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use serde_json::{json, Value};
+use service_com_amazonaws_lambda_awsgirapiservice::state::execution::RUN_GIVEN_UP_ON;
+use service_com_amazonaws_lambda_awsgirapiservice::state::execution_slot::ACCOUNT_CONCURRENCY_REASON;
 use service_com_amazonaws_lambda_awsgirapiservice::state::ACTIVATION_DELAY;
 use service_com_amazonaws_lambda_awsgirapiservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -472,21 +474,37 @@ async fn delete_function(router: &MultiServiceRouter, case: &str, name: &str) {
 /// Whether an answer of `status` carrying `body` reports one of the EMULATOR's own host
 /// bounds instead of what the run came to.
 ///
-/// Those bounds are shared by every suite of this test binary and belong to none of
-/// them: the run slots an invocation waits for, whose refusal says to retry the request;
-/// the memory bound read from the WHOLE process, which stops whichever run is in
-/// flight once the test binary as a whole is over it; and the host time one run may take,
-/// which this emulator gives a run up at whatever span its function's `Timeout` allows
-/// (`state::execution::HOST_WAIT_CEILING`), so a run doing the work its row asked for is
-/// stopped for the CPU every suite of this binary is competing for. None of them says
-/// anything about what a run came to, so a row answered with one has nothing of a run to
+/// Those bounds are shared by every suite of this test binary and belong to none of them:
+/// the capacity a run is admitted on — the engine memory this process runs handlers in and
+/// the pool of deployment packages it holds inflated at once, each of which answers the
+/// modelled throttle under the ACCOUNT's own reason
+/// (`state::execution_slot::ACCOUNT_CONCURRENCY_REASON`) when none came free inside the
+/// caller's wait; the caller's wait itself running out on a run still in flight
+/// (`state::execution::RUN_GIVEN_UP_ON`); the memory bound read from the WHOLE process, which
+/// stops whichever run is in flight once the test binary as a whole is over it; and the host
+/// time one run may take, which this emulator gives a run up at whatever span its function's
+/// `Timeout` allows (`state::execution::HOST_WAIT_CEILING`), so a run doing the work its row
+/// asked for is stopped for the CPU every suite of this binary is competing for. None of them
+/// says anything about what a run came to, so a row answered with one has nothing of a run to
 /// read, and a row driven through [`invoke_run`] is made again rather than read.
+///
+/// What is NOT one of them is a refusal the request itself asked for — above all the throttle
+/// of a function's OWN reservation
+/// (`state::execution_slot::RESERVED_FUNCTION_CONCURRENCY_REASON`), which is a rule under test
+/// and names a reason this one is a suffix of, so the reason is read as the field it is rather
+/// than searched for in the text.
+///
+/// Every sentence and reason it reads is the emulator's OWN public constant, so this reading
+/// cannot drift away from what the service really answers.
 ///
 /// `pub(crate)` so the sibling suites that read what a RUN answered share this one reading
 /// of it.
 pub(crate) fn is_host_bound(status: u16, body: &str) -> bool {
     if status != 200 {
-        return body.contains("invocations are running in this emulator");
+        let document: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+        let throttled_on_shared_capacity = document.get("Reason").and_then(Value::as_str)
+            == Some(ACCOUNT_CONCURRENCY_REASON);
+        return throttled_on_shared_capacity || body.contains(RUN_GIVEN_UP_ON);
     }
     (body.contains(RUNTIME_OUT_OF_MEMORY) && body.contains(RUNTIME_KILLED))
         || (body.contains(RUNTIME_EXIT_ERROR) && body.contains(HOST_TIME_GIVEN_UP))
@@ -703,4 +721,255 @@ async fn an_answer_that_invoked_nothing_names_a_fresh_request_id() {
              invocation"
         );
     }
+}
+
+/// A handler that returns at once, so a row that really RAN is told from one a bound ended.
+const RETURNS_AT_ONCE: &str = "def lambda_handler(event, context):\n    return {'ran': True}\n";
+
+/// The `Reason` the modelled throttle names when the FUNCTION's own reservation is full,
+/// which is a rule under test rather than a bound of this host
+/// (`state::execution_slot::RESERVED_FUNCTION_CONCURRENCY_REASON`).
+const RESERVED_FUNCTION_CONCURRENCY_REASON: &str =
+    "ReservedFunctionConcurrentInvocationLimitExceeded";
+
+/// The sentence Lambda words every throttled invocation with
+/// (`state::execution_slot::THROTTLED_INVOCATION_MESSAGE`), whichever capacity was full — so
+/// the capacity is told from the `Reason` and never from the message.
+const THROTTLED_INVOCATION_MESSAGE: &str = "Rate Exceeded.";
+
+/// The sentence the refusal of the pool of deployment packages this process holds INFLATED at
+/// once carries (`state::execution`'s refusal of the mount readers), which is answered under
+/// the account's own reason exactly as the run envelope's refusal is.
+const MOUNT_READERS_FULL_MESSAGE: &str =
+    "Too many invocations are reading their deployment packages in this emulator. \
+     Retry the request.";
+
+/// The `errorType` a run its FUNCTION's own `Timeout` ended is reported under
+/// (`state::execution`'s report for `Stop::Deadline`), which is the function's bound and not
+/// this host's.
+const SANDBOX_TIMEDOUT: &str = "Sandbox.Timedout";
+
+/// The error document the PLATFORM answers a run it ended with: the class of the bound, then
+/// the sentence about it (`state::execution`'s `sandbox_error_document`).
+fn sandbox_document(class: &str, message: &str) -> String {
+    json!({ "errorType": class, "errorMessage": message }).to_string()
+}
+
+/// The modelled throttle document an invocation that was not admitted answers with: the
+/// sentence and the `Reason` naming WHICH capacity was full (`Invoke`'s
+/// `TooManyRequestsException`).
+fn throttle_document(reason: &str, message: &str) -> String {
+    json!({ "Type": "User", "message": message, "Reason": reason }).to_string()
+}
+
+/// The document a `ServiceException` answers with (`Invoke`'s own modelled server failure).
+fn service_failure_document(message: &str) -> String {
+    json!({ "Type": "Server", "message": message }).to_string()
+}
+
+/// An answer that reports a bound every suite of this test binary SHARES is told apart from a
+/// run of the handler and from a refusal the request itself asked for.
+///
+/// The rule: a suite reads a row only from an answer that is a RUN, and an answer reporting one
+/// of the bounds this process shares — the capacity a run is admitted on, the caller's wait
+/// running out on a run still in flight, the process memory ceiling, the host time one run may
+/// take — is driven again instead, because none of them says anything about what the handler
+/// did. A refusal the REQUEST asked for is not one of them and must still fail the row that
+/// did not ask for it.
+///
+/// The rows differ along which bound or refusal the answer reports, the status it carries
+/// (a 200 the platform wrote a document into, the modelled 429, a 404, a 500) and whether the
+/// capacity named is this process's or the function's own reservation — the last of which is
+/// the row a reading that SEARCHED the text for the account's reason gets wrong, since the
+/// function's reason ends in it. Two rows are taken off the WIRE: a run this test really drove
+/// and the throttle of a reservation it really wrote.
+#[tokio::test]
+async fn an_answer_of_a_bound_this_binary_shares_is_told_from_a_run() {
+    let _stream = one_invocation_stream_at_a_time().await;
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&engine);
+    let name = "probe-host-bound-reading";
+    given_active_function(&router, name, RETURNS_AT_ONCE).await;
+
+    // A real run of the handler, driven through the emulator itself.
+    let ran = invoke_run(&router, name, &[]).await;
+    assert_eq!(
+        ran.status,
+        200,
+        "the probe function must run, got {} {}",
+        ran.status,
+        ran.text()
+    );
+    // And a real refusal the REQUEST asked for: a reservation of zero admits no invocation of
+    // the function, which is the function's own capacity and not this host's.
+    reserve(&router, name, 0).await;
+    let reserved = invoke(&router, name, &[]).await;
+    assert_eq!(
+        reserved.status,
+        429,
+        "a reservation of zero must answer the modelled throttle, got {} {}",
+        reserved.status,
+        reserved.text()
+    );
+    assert_eq!(
+        reserved.json().get("Reason").and_then(Value::as_str),
+        Some(RESERVED_FUNCTION_CONCURRENCY_REASON),
+        "the throttle of the function's own reservation must name the function-level reason, \
+         got {}",
+        reserved.text()
+    );
+
+    let gave_up = service_failure_document(&format!("{RUN_GIVEN_UP_ON} 42 seconds"));
+    let killed = sandbox_document(
+        RUNTIME_OUT_OF_MEMORY,
+        "RequestId: 00000000-0000-4000-8000-000000000000 Error: Runtime exited with error: \
+         signal: killed",
+    );
+    let host_ceiling = sandbox_document(RUNTIME_EXIT_ERROR, HOST_TIME_GIVEN_UP);
+    let timed_out = sandbox_document(
+        SANDBOX_TIMEDOUT,
+        "RequestId: 00000000-0000-4000-8000-000000000000 Error: Task timed out after 3.00 \
+         seconds",
+    );
+    let envelope_full =
+        throttle_document(ACCOUNT_CONCURRENCY_REASON, THROTTLED_INVOCATION_MESSAGE);
+    let readers_full = throttle_document(ACCOUNT_CONCURRENCY_REASON, MOUNT_READERS_FULL_MESSAGE);
+    let reservation_full =
+        throttle_document(RESERVED_FUNCTION_CONCURRENCY_REASON, THROTTLED_INVOCATION_MESSAGE);
+    let not_started =
+        service_failure_document("the invocation thread could not be started: no threads left");
+    let no_function = json!({ "Type": "User", "Message": "Function not found" }).to_string();
+    let raised = json!({
+        "errorType": "ValueError",
+        "errorMessage": "the handler said no",
+        "stackTrace": ["  File \"/var/task/lambda_function.py\", line 2, in lambda_handler\n"],
+    })
+    .to_string();
+    let ran_body = ran.text();
+    let reserved_body = reserved.text();
+
+    // (case, status, body, whether the answer reports a bound this binary shares)
+    let cases: &[(&str, u16, &str, bool)] = &[
+        (
+            "the engine memory this process runs handlers in, none of it free in the wait",
+            429,
+            &envelope_full,
+            true,
+        ),
+        (
+            "the pool of deployment packages this process holds inflated at once",
+            429,
+            &readers_full,
+            true,
+        ),
+        (
+            "the caller's own wait running out on a run still in flight",
+            500,
+            &gave_up,
+            true,
+        ),
+        (
+            "the memory bound read from the whole process",
+            200,
+            &killed,
+            true,
+        ),
+        (
+            "the host time one run may take",
+            200,
+            &host_ceiling,
+            true,
+        ),
+        (
+            "the function's own reservation, whose reason ends in the account's",
+            429,
+            &reservation_full,
+            false,
+        ),
+        (
+            "a run the function's own Timeout ended",
+            200,
+            &timed_out,
+            false,
+        ),
+        ("a handler that raised", 200, &raised, false),
+        ("a refusal of an unresolvable function", 404, &no_function, false),
+        (
+            "a server failure that is not the caller giving up",
+            500,
+            &not_started,
+            false,
+        ),
+        ("what a run returned", 200, "{\"ran\": true}", false),
+        ("an answer with no document at all", 204, "", false),
+        // The two rows taken off the wire.
+        ("a run this test really drove", ran.status, &ran_body, false),
+        (
+            "the throttle of a reservation this test really wrote",
+            reserved.status,
+            &reserved_body,
+            false,
+        ),
+    ];
+    for (case, status, body, shared) in cases {
+        let read = is_host_bound(*status, body);
+        assert_eq!(
+            read, *shared,
+            "case {case:?}: expected is_host_bound to answer {shared} for the {status} answer \
+             {body:?}, got {read}"
+        );
+    }
+}
+
+/// Create the function `name` out of `source` and WAIT until it reports `Active`, looking
+/// again until it does rather than for a span of this host's time.
+async fn given_active_function(router: &MultiServiceRouter, name: &str, source: &str) {
+    let created = call(
+        router,
+        "POST",
+        FUNCTIONS_URI,
+        &serde_json::to_vec(&json!({
+            "FunctionName": name,
+            "Role": ROLE,
+            "Runtime": "python3.12",
+            "Handler": handler_of("python3.12"),
+            "Timeout": FUNCTION_TIMEOUT_SECONDS,
+            "Code": {
+                "ZipFile": base64::engine::general_purpose::STANDARD
+                    .encode(module("python3.12", source)),
+            },
+        }))
+        .expect("the create body serializes"),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        created.status,
+        201,
+        "CreateFunction {name:?} must succeed, got {} {}",
+        created.status,
+        created.text()
+    );
+    crate::event_source_mappings::await_function_active(router, "the host-bound reading", name)
+        .await;
+}
+
+/// `PutFunctionConcurrency` (`PUT /2017-10-31/functions/{FunctionName}/concurrency`).
+async fn reserve(router: &MultiServiceRouter, name: &str, reserved: i64) {
+    let stored = call(
+        router,
+        "PUT",
+        &format!("/2017-10-31/functions/{name}/concurrency"),
+        &serde_json::to_vec(&json!({ "ReservedConcurrentExecutions": reserved }))
+            .expect("the concurrency body serializes"),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        stored.status,
+        200,
+        "PutFunctionConcurrency {reserved} on {name:?} must succeed, got {} {}",
+        stored.status,
+        stored.text()
+    );
 }
