@@ -173,14 +173,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 service: Some(published.service().to_string()),
                 resource_type: Some(published.resource_type.to_string()),
                 // "The CloudFormation resource type identifiers for this resource type":
-                // a list, because one supported type can cover several of them.
-                cfn_resource_types: Some(
+                // a list, because one supported type can cover several of them. The member
+                // is OPTIONAL and carries neither `@required` nor `@default`, so a type
+                // CloudFormation models no resource for does not carry it AT ALL: `None`,
+                // which the serializer leaves out, rather than `Some(vec![])`, which would
+                // publish it as an empty list and tell a client the type is
+                // CloudFormation-manageable with zero types.
+                cfn_resource_types: (!published.cfn_resource_types.is_empty()).then(|| {
                     published
                         .cfn_resource_types
                         .iter()
                         .map(|cfn| (*cfn).to_string())
-                        .collect(),
-                ),
+                        .collect()
+                }),
             })
             .collect();
 

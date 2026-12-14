@@ -42,6 +42,17 @@
 //! so a namespace is published whole rather than represented by whichever of its rows happens
 //! to be written down here.
 //!
+//! A CloudFormation type is therefore never evidence FOR a row either: the catalogue follows
+//! what the service indexes, not what CloudFormation models, so a resource type the service
+//! does not publish is absent even where a CloudFormation type for it exists. The reference
+//! below lists more identifiers than the service's own answer carries, and the recorded
+//! `ListSupportedResourceTypes` response is what settles a disagreement: it carries no
+//! `cloudfront:streaming-distribution` and no `codebuild:report-group` row, though
+//! CloudFormation models `AWS::CloudFront::StreamingDistribution` and
+//! `AWS::CodeBuild::ReportGroup`, so neither identifier is a row here. A row whose type
+//! CloudFormation models no resource for carries an EMPTY `cfn_resource_types`, which the
+//! operation publishes as an absent `CFNResourceTypes` member rather than as an empty list.
+//!
 //! Source: Resource Explorer's published "Supported resource types" reference, which
 //! lists the `<service>:<type>` identifier and the CloudFormation type of every type the
 //! service indexes. [`CATALOGUE`] is held in ascending `ResourceType` order, which is the
@@ -327,10 +338,6 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
         "cloudfront:response-headers-policy",
         &["AWS::CloudFront::ResponseHeadersPolicy"],
     ),
-    entry(
-        "cloudfront:streaming-distribution",
-        &["AWS::CloudFront::StreamingDistribution"],
-    ),
     entry("cloudtrail:channel", &["AWS::CloudTrail::Channel"]),
     entry(
         "cloudtrail:eventdatastore",
@@ -344,7 +351,6 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
     entry("codeartifact:domain", &["AWS::CodeArtifact::Domain"]),
     entry("codeartifact:repository", &["AWS::CodeArtifact::Repository"]),
     entry("codebuild:project", &["AWS::CodeBuild::Project"]),
-    entry("codebuild:report-group", &["AWS::CodeBuild::ReportGroup"]),
     entry("codecommit:repository", &["AWS::CodeCommit::Repository"]),
     entry(
         "codeconnections:connection",

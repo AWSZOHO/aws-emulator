@@ -1823,7 +1823,11 @@ async fn the_published_catalogue_is_resource_explorers_fixed_service_metadata() 
                 "AWS::Backup::BackupVault",
             ],
         ),
+        // A type CloudFormation models no resource for: the row carries no
+        // `CFNResourceTypes` member at all, in each of the services that have one.
         ("apprunner:connection", "apprunner", vec![]),
+        ("ec2:image", "ec2", vec![]),
+        ("ec2:snapshot", "ec2", vec![]),
         (
             "appconfig:application/environment",
             "appconfig",
@@ -1915,10 +1919,15 @@ async fn the_published_catalogue_is_resource_explorers_fixed_service_metadata() 
             json!(service),
             "case {case:?}: expected the service associated with this type, got {entry}"
         );
+        // `CFNResourceTypes` is OPTIONAL and carries no `@default`, so a type
+        // CloudFormation models no resource for carries no member at all rather than an
+        // empty list.
+        let expected_cfn = (!cfn_resource_types.is_empty()).then(|| json!(cfn_resource_types));
+        let actual_cfn = entry.get("CFNResourceTypes").cloned();
         assert_eq!(
-            entry["CFNResourceTypes"],
-            json!(cfn_resource_types),
-            "case {case:?}: expected this type's CloudFormation identifiers, got {entry}"
+            actual_cfn, expected_cfn,
+            "case {case:?}: expected this type's CloudFormation identifiers {expected_cfn:?}, \
+             got {entry}"
         );
     }
 
@@ -1942,10 +1951,23 @@ async fn the_published_catalogue_is_resource_explorers_fixed_service_metadata() 
             json!(service),
             "case {case:?}: Service is the identifier's first segment, got {entry}"
         );
-        let cfn = entry["CFNResourceTypes"]
-            .as_array()
-            .unwrap_or_else(|| panic!("case {case:?}: expected a CFNResourceTypes list, got {entry}"));
-        for identifier in cfn {
+        // `CFNResourceTypes` is OPTIONAL with no `@default`: a row carries at least one
+        // CloudFormation identifier or carries no member at all, never an empty list.
+        let cfn = match entry.get("CFNResourceTypes") {
+            Some(value) => {
+                let list = value.as_array().unwrap_or_else(|| {
+                    panic!("case {case:?}: expected a CFNResourceTypes list, got {entry}")
+                });
+                assert!(
+                    !list.is_empty(),
+                    "case {case:?}: a type with no CloudFormation identifier carries no \
+                     CFNResourceTypes member at all, got {entry}"
+                );
+                list.clone()
+            }
+            None => Vec::new(),
+        };
+        for identifier in &cfn {
             let identifier = identifier
                 .as_str()
                 .unwrap_or_else(|| panic!("case {case:?}: a CloudFormation identifier is a string"));
@@ -2038,7 +2060,10 @@ async fn the_published_catalogue_is_the_set_of_types_the_service_indexes() {
         ("bedrock:agent", vec!["AWS::Bedrock::Agent"]),
         ("appstream:app-block", vec!["AWS::AppStream::AppBlock"]),
         ("appstream:application", vec!["AWS::AppStream::Application"]),
+        // The same rule from the other side of the catalogue: no identifiers, no member.
         ("apprunner:connection", vec![]),
+        ("ec2:image", vec![]),
+        ("ec2:snapshot", vec![]),
         (
             "backup:backup-vault",
             vec![
@@ -2077,11 +2102,13 @@ async fn the_published_catalogue_is_the_set_of_types_the_service_indexes() {
             json!(service),
             "case {case:?}: expected Service to be the identifier's first segment, got {entry}"
         );
+        // The same optional-member rule: no identifiers means no member.
+        let expected_cfn = (!cfn_resource_types.is_empty()).then(|| json!(cfn_resource_types));
+        let actual_cfn = entry.get("CFNResourceTypes").cloned();
         assert_eq!(
-            entry["CFNResourceTypes"],
-            json!(cfn_resource_types),
-            "case {case:?}: expected every CloudFormation identifier registered for this type, \
-             got {entry}"
+            actual_cfn, expected_cfn,
+            "case {case:?}: expected every CloudFormation identifier registered for this type \
+             ({expected_cfn:?}), got {entry}"
         );
     }
 
@@ -2090,6 +2117,10 @@ async fn the_published_catalogue_is_the_set_of_types_the_service_indexes() {
     for absent in [
         "apigateway:restapis/models",
         "appconfig:application/configurationprofile",
+        // A CloudFormation type is no evidence for a row either: both of these are
+        // modelled by CloudFormation and neither identifier is one the service indexes.
+        "cloudfront:streaming-distribution",
+        "codebuild:report-group",
         "ec2:not-a-resource-type",
     ] {
         let case = absent;
