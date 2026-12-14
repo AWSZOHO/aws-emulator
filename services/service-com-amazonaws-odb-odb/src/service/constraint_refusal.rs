@@ -1404,4 +1404,177 @@ mod tests {
              Member must have length {direction} than or equal to {bound}"
         )
     }
+
+    /// RULE, over the PAGINATED surface as a whole: a page size outside the `@range` the
+    /// model declares on it, or a filter outside its `@length`, is refused HTTP 400
+    /// `ValidationException` stating the clause count under the fixed preamble, the member
+    /// name and the MODELLED bound — never the value the caller submitted, on any listing
+    /// and at either end of any bound.
+    ///
+    /// The bounds below are each operation's own, read from the model rather than from one
+    /// run (`smithy_query(query="operation",
+    /// operation="ListAutonomousDatabasePeers,ListAutonomousDatabases,ListCloudExadataInfrastructures,ListDbNodes,ListExadbVmClusters,ListExascaleDbStorageVaults,ListFlexComponents,ListGiVersions,ListOdbNetworks")`):
+    /// every `maxResults` targets `Integer` with `@range {min:1,max:1000}`, every
+    /// `nextToken` a `String` with `@length {min:1,max:8192}`, and the `shape` filter a
+    /// `String` whose ceiling DIFFERS between the two listings that take one — 255 for grid
+    /// infrastructure versions, 256 for flex components — which is why a row carries its
+    /// own bound instead of one shared constant. Rows span listings with no other member,
+    /// listings with a required parent, listings with an optional parent, both ends of the
+    /// range, both classes of bound, and listings no report cited.
+    #[tokio::test]
+    async fn a_paging_or_filter_bound_is_stated_without_the_value_on_every_listing() {
+        // `@length max 255` on one listing's filter, 256 on the other: one character past
+        // each ceiling, so each row states exactly that listing's bound.
+        let over_255 = "s".repeat(256);
+        let over_256 = "s".repeat(257);
+        // (case, operation, request, the whole message the refusal states)
+        let rows: Vec<(&str, &str, Value, String)> = vec![
+            (
+                "a page size over the ceiling, on a listing of peers under a required parent",
+                "ListAutonomousDatabasePeers",
+                json!({"autonomousDatabaseId": IN_BOUND_ID, "maxResults": 1001}),
+                range_message("maxResults", "less", 1000),
+            ),
+            (
+                "a page size under the floor, on a listing with no other member",
+                "ListAutonomousDatabases",
+                json!({"maxResults": 0}),
+                range_message("maxResults", "greater", 1),
+            ),
+            (
+                "a page size under the floor, on a listing of nodes under a parent cluster",
+                "ListDbNodes",
+                json!({"cloudVmClusterId": IN_BOUND_ID, "maxResults": 0}),
+                range_message("maxResults", "greater", 1),
+            ),
+            (
+                "a page size under the floor, on a listing with an optional parent",
+                "ListExadbVmClusters",
+                json!({"maxResults": 0}),
+                range_message("maxResults", "greater", 1),
+            ),
+            (
+                "a page size over the ceiling, on a listing of storage vaults",
+                "ListExascaleDbStorageVaults",
+                json!({"maxResults": 1001}),
+                range_message("maxResults", "less", 1000),
+            ),
+            (
+                "a page size at the top of the integer line",
+                "ListExascaleDbStorageVaults",
+                json!({"maxResults": i32::MAX}),
+                range_message("maxResults", "less", 1000),
+            ),
+            (
+                "a page size under the floor, on a catalog of flex components",
+                "ListFlexComponents",
+                json!({"maxResults": 0}),
+                range_message("maxResults", "greater", 1),
+            ),
+            (
+                "a page size under the floor, on a listing of infrastructures",
+                "ListCloudExadataInfrastructures",
+                json!({"maxResults": 0}),
+                range_message("maxResults", "greater", 1),
+            ),
+            (
+                "a page size under the floor, on the one listing that is implemented",
+                "ListOdbNetworks",
+                json!({"maxResults": 0}),
+                range_message("maxResults", "greater", 1),
+            ),
+            (
+                "a shape filter one character over its ceiling",
+                "ListGiVersions",
+                json!({"shape": over_255}),
+                length_message("shape", "less", 255),
+            ),
+            (
+                "the other listing's shape filter, one character over ITS higher ceiling",
+                "ListFlexComponents",
+                json!({"shape": over_256}),
+                length_message("shape", "less", 256),
+            ),
+            (
+                "a shape filter under its length floor",
+                "ListGiVersions",
+                json!({"shape": ""}),
+                length_message("shape", "greater", 1),
+            ),
+            (
+                "an empty paging token, a member no report cited",
+                "ListFlexComponents",
+                json!({"nextToken": ""}),
+                length_message("nextToken", "greater", 1),
+            ),
+        ];
+
+        let router = emulator();
+        for (case, operation, request, expected) in rows {
+            let (status, body) = call(&router, operation, &request).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected {operation} to be refused HTTP 400, got {status} and \
+                 {body}"
+            );
+            let code = body.get("__type").and_then(Value::as_str).unwrap_or_default();
+            assert!(
+                code.ends_with("ValidationException"),
+                "case {case:?}: expected the modelled ValidationException, got {body}"
+            );
+            let message = body.get("message").and_then(Value::as_str).unwrap_or_default();
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected the value-free clause {expected:?}, got {message:?}"
+            );
+        }
+    }
+
+    /// RULE, the other side of those same bounds: a page size or a filter AT a published
+    /// bound satisfies the constraint, so no clause is stated about it — including the
+    /// filter whose ceiling is the higher of the two.
+    #[tokio::test]
+    async fn a_page_size_or_filter_at_its_published_bound_states_no_clause() {
+        let at_255 = "s".repeat(255);
+        let at_256 = "s".repeat(256);
+        // (case, operation, request)
+        let rows: Vec<(&str, &str, Value)> = vec![
+            (
+                "a page size at the range ceiling, on a listing of peers",
+                "ListAutonomousDatabasePeers",
+                json!({"autonomousDatabaseId": IN_BOUND_ID, "maxResults": 1000}),
+            ),
+            (
+                "a page size at the range floor, on a catalog of flex components",
+                "ListFlexComponents",
+                json!({"maxResults": 1}),
+            ),
+            (
+                "a page size at the range floor, on a listing of storage vaults",
+                "ListExascaleDbStorageVaults",
+                json!({"maxResults": 1}),
+            ),
+            (
+                "a shape filter at its length ceiling",
+                "ListGiVersions",
+                json!({"shape": at_255}),
+            ),
+            (
+                "the other listing's shape filter at ITS higher ceiling",
+                "ListFlexComponents",
+                json!({"shape": at_256}),
+            ),
+        ];
+
+        let router = emulator();
+        for (case, operation, request) in rows {
+            let (status, body) = call(&router, operation, &request).await;
+            let message = body.get("message").and_then(Value::as_str).unwrap_or_default();
+            assert!(
+                !(status == 400 && message.contains(CONSTRAINT_MARKER.trim_end())),
+                "case {case:?}: expected {operation} to state no constraint clause about a value \
+                 at its published bound, got {status} and {body}"
+            );
+        }
+    }
 }
