@@ -31,6 +31,12 @@
 //!    what a strict RFC 3339 reader sees, and (1) alone cannot show it because a row there
 //!    never leaves the projection and the end-to-end rows of (2) read whatever offset the
 //!    host clock happened to hand over.
+//! 4. The SCOPE the rows reporting such an instant were selected by, over the whole
+//!    unfiltered listing — every policy of the signing region, each holding its own instant —
+//!    and over the pages that listing is walked in: one page carrying everything, and one row
+//!    per page. The rows of (3) are selected by a `policyArn` filter, so no row there is
+//!    served by the unfiltered branch the listing's own ordering and paging run over, which is
+//!    the scope a client enumerating policies reads.
 
 use std::time::{Duration, SystemTime};
 
@@ -385,8 +391,14 @@ async fn a_guardrail_reports_its_instants_at_millisecond_resolution() {
 /// trailing zero and a whole second carries no fraction at all — the form
 /// `aws_smithy_types` writes for every instant it states in full.
 fn expected_text(millis: u32) -> String {
+    instant_text(AT_SECONDS, millis)
+}
+
+/// The RFC 3339 text an instant of `seconds` whole seconds plus `millis` whole milliseconds
+/// must be served as, written the same way [`expected_text`] writes the table's own second.
+fn instant_text(seconds: u64, millis: u32) -> String {
     let whole = ::aws_smithy_types::DateTime::from_secs(
-        i64::try_from(AT_SECONDS).expect("the table's second fits a wire timestamp"),
+        i64::try_from(seconds).expect("the table's second fits a wire timestamp"),
     )
     .fmt(::aws_smithy_types::date_time::Format::DateTime)
     .expect("a whole second renders");
@@ -503,6 +515,151 @@ async fn a_listed_summary_serves_a_recorded_instant_at_whole_milliseconds() {
                 text, expected,
                 "case {view}: expected {expected:?}, got {text:?}"
             );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// 4. The UNFILTERED listing: every policy of the region, over the pages it is walked in.
+// ---------------------------------------------------------------------------------------
+
+/// The policies the unfiltered listing is driven over: names differing in spelling, each a
+/// record of its own, so the listing carries several rows and each one reports its OWN
+/// recorded instant.
+const LISTED_POLICY_NAMES: &[&str] = &[
+    "unfiltered instant probe",
+    "unfiltered-instant-probe-two",
+    "unfiltered_instant_probe_3",
+];
+
+/// The page sizes the listing is walked with: the whole listing at once (`maxResults`
+/// absent, so the member's own modelled default of 25 rows, past this table's row count) and
+/// one row per page, which is the smallest `maxResults` the member admits
+/// (`smithy_query(query="operation",operation="ListAutomatedReasoningPolicies")`: `range
+/// 1..1000`).
+const PAGE_SIZES: &[Option<usize>] = &[None, Some(1)];
+
+/// The row of `rows` whose `policyArn` is `policy_arn`, panicking when the walk collected
+/// none.
+fn collected_row<'a>(case: &str, rows: &'a [Value], policy_arn: &str) -> &'a Value {
+    rows.iter()
+        .find(|row| row.get("policyArn").and_then(Value::as_str) == Some(policy_arn))
+        .unwrap_or_else(|| {
+            panic!("case {case}: the listing must carry the row {policy_arn:?}, got {rows:?}")
+        })
+}
+
+/// Every row of the unfiltered listing, collected page by page: `page_size` is the
+/// `maxResults` each request carries, and the walk resumes at the `nextToken` the previous
+/// page issued until a page issues none.
+async fn walk_unfiltered_listing(
+    case: &str,
+    emu: &Emulator,
+    page_size: Option<usize>,
+) -> Vec<Value> {
+    let mut rows: Vec<Value> = Vec::new();
+    let mut token: Option<String> = None;
+    // The walk is bounded by the rows there are to collect: one page per row at the smallest
+    // page size, plus the request that finds the listing exhausted.
+    for _ in 0..=LISTED_POLICY_NAMES.len() {
+        let mut query: Vec<String> = Vec::new();
+        if let Some(size) = page_size {
+            query.push(format!("maxResults={size}"));
+        }
+        if let Some(token) = token.as_deref() {
+            query.push(format!("nextToken={}", label(token)));
+        }
+        let path = if query.is_empty() {
+            "/automated-reasoning-policies".to_string()
+        } else {
+            format!("/automated-reasoning-policies?{}", query.join("&"))
+        };
+        let page = emu.call("GET", &path, None).await;
+        assert_eq!(
+            page.status, 200,
+            "case {case}: ListAutomatedReasoningPolicies must answer 200, got {} {:?}",
+            page.status, page.body
+        );
+        let served = page
+            .get("automatedReasoningPolicySummaries")
+            .as_array()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case}: the listing reports its summaries as a list, got {:?}",
+                    page.body
+                )
+            })
+            .clone();
+        rows.extend(served);
+        token = page
+            .get("nextToken")
+            .as_str()
+            .map(::std::string::ToString::to_string);
+        if token.is_none() {
+            return rows;
+        }
+    }
+    panic!("case {case}: the paged walk must reach the end of the listing, got {rows:?}")
+}
+
+#[tokio::test]
+async fn the_unfiltered_listing_serves_every_recorded_instant_at_whole_milliseconds() {
+    let emu = emulator();
+    let mut policies: Vec<String> = Vec::new();
+    for name in LISTED_POLICY_NAMES {
+        let created = create_policy(&emu, name).await;
+        assert_eq!(
+            created.status, 200,
+            "case {name:?}: CreateAutomatedReasoningPolicy must answer 200, got {} {:?}",
+            created.status, created.body
+        );
+        policies.push(created.text("policyArn"));
+    }
+
+    // Rows differ in the sub-second offset every stored instant holds, spanning the span a
+    // millisecond truncation can move; each policy is fixed at its OWN whole second, so a
+    // row that reported another policy's instant would be caught too.
+    for row in OFFSET_CASES {
+        for (index, policy_arn) in policies.iter().enumerate() {
+            record_instants_at(
+                &emu,
+                policy_arn,
+                SystemTime::UNIX_EPOCH
+                    + Duration::new(
+                        AT_SECONDS + u64::try_from(index).expect("a row index fits a second"),
+                        row.nanos,
+                    ),
+            );
+        }
+
+        for page_size in PAGE_SIZES {
+            let case = match page_size {
+                Some(size) => format!("{} / maxResults={size}", row.case),
+                None => format!("{} / the whole listing", row.case),
+            };
+            let rows = walk_unfiltered_listing(&case, &emu, *page_size).await;
+            assert_eq!(
+                rows.len(),
+                policies.len(),
+                "case {case}: the unfiltered listing reports the working draft of every policy \
+                 of the region, got {rows:?}"
+            );
+            for (index, policy_arn) in policies.iter().enumerate() {
+                let summary = collected_row(&case, &rows, policy_arn);
+                let expected = instant_text(
+                    AT_SECONDS + u64::try_from(index).expect("a row index fits a second"),
+                    row.millis,
+                );
+                for member in ["createdAt", "updatedAt"] {
+                    let text = row_text(&case, summary, member);
+                    let view = format!("{case} / {policy_arn} / {member}");
+                    assert_millisecond_instant(&view, &text);
+                    assert_eq!(
+                        text, expected,
+                        "case {view}: expected {expected:?}, got {text:?}"
+                    );
+                }
+            }
         }
     }
 }
