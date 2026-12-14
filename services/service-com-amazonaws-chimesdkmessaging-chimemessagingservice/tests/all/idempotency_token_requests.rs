@@ -650,7 +650,10 @@ async fn a_create_channel_flow_token_carrying_a_different_request_conflicts() {
 ///
 /// The rows span the members `SendChannelMessage` carries beside its content: the message
 /// `Type` and `Persistence`, its `Metadata` and `ContentType`, its `PushNotification`, its
-/// `MessageAttributes` map and its `Target` list.
+/// `MessageAttributes` map and its `Target` list — each of them appearing, changing value
+/// and disappearing, because any of the three makes the second send a different request.
+/// Every row also reads the appended message back through `GetChannelMessage`, so a send
+/// answered as a replay while the member it asked to change was discarded cannot pass.
 #[tokio::test]
 async fn a_send_channel_message_token_carrying_a_different_message_conflicts() {
     let cases = [
@@ -685,10 +688,28 @@ async fn a_send_channel_message_token_carrying_a_different_message_conflicts() {
             second: Some(json!("{\"kind\":\"note\"}")),
         },
         TokenCase {
+            label: "the metadata changes value",
+            member: "Metadata",
+            first: Some(json!("{\"kind\":\"note\"}")),
+            second: Some(json!("{\"kind\":\"alert\"}")),
+        },
+        TokenCase {
+            label: "the metadata disappears",
+            member: "Metadata",
+            first: Some(json!("{\"kind\":\"note\"}")),
+            second: None,
+        },
+        TokenCase {
             label: "the content type changes",
             member: "ContentType",
             first: Some(json!("text/plain")),
             second: Some(json!("application/json")),
+        },
+        TokenCase {
+            label: "the content type disappears",
+            member: "ContentType",
+            first: Some(json!("text/plain")),
+            second: None,
         },
         TokenCase {
             label: "a push notification appears",
@@ -701,6 +722,12 @@ async fn a_send_channel_message_token_carrying_a_different_message_conflicts() {
             member: "PushNotification",
             first: Some(json!({ "Title": "hi", "Body": "there", "Type": "DEFAULT" })),
             second: Some(json!({ "Title": "hi", "Body": "there", "Type": "VOIP" })),
+        },
+        TokenCase {
+            label: "a push notification disappears",
+            member: "PushNotification",
+            first: Some(json!({ "Title": "hi", "Body": "there", "Type": "DEFAULT" })),
+            second: None,
         },
         TokenCase {
             label: "message attributes appear",
@@ -724,6 +751,12 @@ async fn a_send_channel_message_token_carrying_a_different_message_conflicts() {
             })),
         },
         TokenCase {
+            label: "the message attributes disappear",
+            member: "MessageAttributes",
+            first: Some(json!({ "topic": { "StringValues": ["ops"] } })),
+            second: None,
+        },
+        TokenCase {
             label: "a target appears",
             member: "Target",
             first: None,
@@ -734,6 +767,12 @@ async fn a_send_channel_message_token_carrying_a_different_message_conflicts() {
             member: "Target",
             first: Some(json!([{ "MemberArn": MEMBER }])),
             second: Some(json!([{ "MemberArn": BOT }])),
+        },
+        TokenCase {
+            label: "the target disappears",
+            member: "Target",
+            first: Some(json!([{ "MemberArn": MEMBER }])),
+            second: None,
         },
     ];
 
@@ -763,6 +802,15 @@ async fn a_send_channel_message_token_carrying_a_different_message_conflicts() {
             .unwrap_or_else(|| panic!("case {:?}: no MessageId, body {:?}", case.label, sent.body))
             .to_string();
         let stored_before = emulator.call(CREATOR, "GET", &messages_uri, None).await;
+        // What a later reader sees of the message the FIRST send appended, read through the
+        // single-message reader as well as the listing.
+        let message_uri = format!("{messages_uri}/{}", encode(&message_id));
+        let read_before = emulator.call(CREATOR, "GET", &message_uri, None).await;
+        assert_eq!(
+            read_before.status, 200,
+            "case {:?}: the appended message must be readable, got {} {:?}",
+            case.label, read_before.status, read_before.body
+        );
 
         let second = with_member(&base, case.member, case.second.as_ref());
         let reply = emulator
@@ -776,6 +824,26 @@ async fn a_send_channel_message_token_carrying_a_different_message_conflicts() {
             "case {:?}: the refused send must append no message and change none",
             case.label
         );
+        let read_after = emulator.call(CREATOR, "GET", &message_uri, None).await;
+        assert_eq!(
+            read_after.body, read_before.body,
+            "case {:?}: the refused send must leave the stored message as the first send wrote it",
+            case.label
+        );
+        // The member the second send asked to change still carries what the FIRST request
+        // asked for, for every one of them `ChannelMessage` reports
+        // (`smithy_query(query="shape", shape="ChannelMessage")`: `Content`, `Metadata`,
+        // `Type`, `Persistence`, `ContentType`, `MessageAttributes`, `Target`).
+        let reported = read_after.body["ChannelMessage"].get(case.member);
+        if let Some(reported) = reported {
+            assert_eq!(
+                Some(reported),
+                case.first.as_ref(),
+                "case {:?}: GetChannelMessage reports {reported:?} for {}, not the first request's value",
+                case.label,
+                case.member
+            );
+        }
 
         let replay = emulator
             .call(CREATOR, "POST", &messages_uri, Some(&first))
