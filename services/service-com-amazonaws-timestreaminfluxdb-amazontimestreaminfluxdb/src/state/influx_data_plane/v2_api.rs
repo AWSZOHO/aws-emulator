@@ -15,9 +15,9 @@
 //! * `POST /api/v2/write?org=&bucket=&precision=` — the points the body carries as
 //!   InfluxDB line protocol are parsed by the format's own reader
 //!   (`influxdb_line_protocol`) and stored in the named bucket.
-//! * `POST /api/v2/query?org=` — Flux. This emulator runs no Flux engine (see
-//!   [`FLUX_UNSERVED`]), so the request is answered with InfluxDB's own
-//!   `not implemented` error rather than with a result nothing computed.
+//! * `POST /api/v2/query?org=` — Flux. The query is read and evaluated over the points the
+//!   instance holds ([`super::flux`]) and answered as the annotated CSV the API's own
+//!   dialect writes.
 //!
 //! Every other path is answered with InfluxDB's own `not found` error: this socket serves
 //! one DB instance's API and nothing else.
@@ -33,13 +33,6 @@ use std::collections::BTreeMap;
 use ::base64::Engine as _;
 
 use super::time_series::{FieldValue, Point, SharedTimeSeries};
-
-/// Why `/api/v2/query` is not served: stated once, and stated to the client verbatim, so a
-/// caller is told what this emulator does rather than given a result nothing produced.
-pub const FLUX_UNSERVED: &str =
-    "this endpoint serves no Flux engine, so a Flux query cannot be evaluated here; \
-     points written with /api/v2/write are stored and can be read back through the \
-     emulator's own state";
 
 /// The InfluxDB API line this plane speaks. Timestream for InfluxDB runs InfluxDB v2 (the
 /// default DB parameter group of this service configures `InfluxDBv2Parameters`), and
@@ -237,16 +230,101 @@ fn write(store: &SharedTimeSeries, request: &::http::Request<Vec<u8>>) -> ::http
     empty(NO_CONTENT)
 }
 
-/// `POST /api/v2/query`: Flux, which this emulator runs no engine for.
+/// `POST /api/v2/query`: the Flux read, evaluated over the points this instance holds.
 ///
-/// Answered with InfluxDB's own `not implemented` error, carrying [`FLUX_UNSERVED`]: a
-/// caller is told that this endpoint evaluates no Flux rather than handed a result set
-/// nothing computed from the points it wrote.
+/// The query is read first and the points only then, so a query this endpoint cannot answer
+/// is reported before anything is read: a query that is not Flux is the API's `invalid`, and
+/// one carrying a function this endpoint does not evaluate is its `not implemented`, naming
+/// the function. The result is the annotated CSV the API's own dialect writes, out of the
+/// instance's own points and nothing else.
 fn query(store: &SharedTimeSeries, request: &::http::Request<Vec<u8>>) -> ::http::Response<Vec<u8>> {
     if !authenticated(store, request) {
         return unauthorized();
     }
-    error(NOT_IMPLEMENTED, CODE_NOT_IMPLEMENTED, FLUX_UNSERVED)
+    let parameters = query_parameters(request);
+    let Some(organization) = parameters.get("org") else {
+        return error(BAD_REQUEST, CODE_INVALID, "missing the org parameter");
+    };
+    let source = match flux_source(request) {
+        Ok(source) => source,
+        Err(refusal) => return refusal,
+    };
+    let read_at = ::std::time::SystemTime::now()
+        .duration_since(::std::time::SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| i64::try_from(since.as_nanos()).unwrap_or(i64::MAX));
+    let plan = match super::flux::compile(&source, read_at) {
+        Ok(plan) => plan,
+        Err(fault) => return flux_fault(&fault),
+    };
+    let held = store.lock().unwrap_or_else(::std::sync::PoisonError::into_inner);
+    if !held.has_organization(organization) {
+        return error(
+            NOT_FOUND,
+            CODE_NOT_FOUND,
+            &format!("organization not found: {organization}"),
+        );
+    }
+    if !held.has_bucket(&plan.bucket) {
+        return error(
+            NOT_FOUND,
+            CODE_NOT_FOUND,
+            &format!("bucket not found: {}", plan.bucket),
+        );
+    }
+    let tables = match super::flux::evaluate(&plan, held.points(&plan.bucket)) {
+        Ok(tables) => tables,
+        Err(fault) => return flux_fault(&fault),
+    };
+    let body = super::flux::annotated_csv::render(&tables, &plan.result_name);
+    drop(held);
+    csv(OK, body)
+}
+
+/// The Flux the request carries: the body itself for the language's own content type, and
+/// the `query` member for the JSON query document an InfluxDB client library sends.
+fn flux_source(
+    request: &::http::Request<Vec<u8>>,
+) -> Result<String, ::http::Response<Vec<u8>>> {
+    let Ok(body) = ::std::str::from_utf8(request.body()) else {
+        return Err(error(
+            BAD_REQUEST,
+            CODE_INVALID,
+            "the request body is not valid UTF-8",
+        ));
+    };
+    let content_type = request
+        .headers()
+        .get(::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    if !content_type.contains("json") {
+        return Ok(body.to_string());
+    }
+    let Ok(document) = ::serde_json::from_str::<::serde_json::Value>(body) else {
+        return Err(error(
+            BAD_REQUEST,
+            CODE_INVALID,
+            "the request body is not a JSON query document",
+        ));
+    };
+    match document.get("query").and_then(::serde_json::Value::as_str) {
+        Some(query) => Ok(query.to_string()),
+        None => Err(error(
+            BAD_REQUEST,
+            CODE_INVALID,
+            "the query document carries no query",
+        )),
+    }
+}
+
+/// What a query this endpoint could not answer is refused with: the API's `invalid` for a
+/// query that is not the language, and its `not implemented` for Flux this endpoint does not
+/// evaluate — each carrying what the reader said about it.
+fn flux_fault(fault: &super::flux::FluxFault) -> ::http::Response<Vec<u8>> {
+    if fault.is_unsupported() {
+        return error(NOT_IMPLEMENTED, CODE_NOT_IMPLEMENTED, fault.message());
+    }
+    error(BAD_REQUEST, CODE_INVALID, fault.message())
 }
 
 // =============================================================================
@@ -464,6 +542,19 @@ fn json(status: u16, body: &::serde_json::Value) -> ::http::Response<Vec<u8>> {
         ::http::header::CONTENT_TYPE,
         ::http::HeaderValue::from_static("application/json; charset=utf-8"),
     );
+    response
+}
+
+/// One answer in the annotated-CSV dialect the query API writes its results in.
+fn csv(status: u16, body: String) -> ::http::Response<Vec<u8>> {
+    let mut response = ::http::Response::new(body.into_bytes());
+    *response.status_mut() =
+        ::http::StatusCode::from_u16(status).unwrap_or(::http::StatusCode::INTERNAL_SERVER_ERROR);
+    if let Ok(value) = ::http::HeaderValue::from_str(super::flux::annotated_csv::CONTENT_TYPE) {
+        response
+            .headers_mut()
+            .insert(::http::header::CONTENT_TYPE, value);
+    }
     response
 }
 
@@ -747,37 +838,157 @@ mod tests {
         }
     }
 
-    /// RULE: a Flux query is answered with InfluxDB's own `not implemented`, carrying what
-    /// this emulator does not do — never with a result set.
+    /// RULE: a Flux read is evaluated over the points this instance holds and answered as
+    /// the annotated CSV the query API's dialect writes — the rows of the series the query
+    /// selected, and no other.
     #[test]
-    fn a_flux_query_is_refused_rather_than_answered_with_a_result() {
+    fn a_flux_query_is_answered_from_the_points_the_instance_holds() {
         let plane = plane();
+        let written = answered(
+            &plane,
+            &request(
+                "POST",
+                "/api/v2/write?org=sim2real&bucket=metrics&precision=ns",
+                &[("authorization", basic("admin", "supersecret1"))],
+                "cpu,host=check value=42 1700000000000000000\n\
+                 mem,host=check free=7 1700000000000000000",
+            ),
+        );
+        assert_eq!(
+            written.status().as_u16(),
+            NO_CONTENT,
+            "case \"the points to read back\": expected 204, got {}",
+            written.status().as_u16()
+        );
         let answer = answered(
             &plane,
             &request(
                 "POST",
                 "/api/v2/query?org=sim2real",
-                &[("authorization", basic("admin", "supersecret1"))],
-                "from(bucket:\"metrics\") |> range(start:-1h)",
+                &[
+                    ("authorization", basic("admin", "supersecret1")),
+                    ("content-type", "application/vnd.flux".to_string()),
+                    ("accept", "application/csv".to_string()),
+                ],
+                "from(bucket:\"metrics\") |> range(start: 2023-01-01T00:00:00Z) \
+                 |> filter(fn: (r) => r._measurement == \"cpu\")",
             ),
         );
         assert_eq!(
             answer.status().as_u16(),
-            NOT_IMPLEMENTED,
-            "case \"a Flux query\": expected 501"
-        );
-        let body: ::serde_json::Value =
-            ::serde_json::from_slice(answer.body()).expect("a JSON body");
-        assert_eq!(
-            body["code"].as_str(),
-            Some(CODE_NOT_IMPLEMENTED),
-            "case \"a Flux query\": expected InfluxDB's own code, got {body}"
+            OK,
+            "case \"a Flux read\": expected 200, got {} with {:?}",
+            answer.status().as_u16(),
+            String::from_utf8_lossy(answer.body())
         );
         assert_eq!(
-            body["message"].as_str(),
-            Some(FLUX_UNSERVED),
-            "case \"a Flux query\": the refusal must say what is not served, got {body}"
+            answer
+                .headers()
+                .get(::http::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some(super::super::flux::annotated_csv::CONTENT_TYPE),
+            "case \"a Flux read\": expected the dialect's content type"
         );
+        let body = String::from_utf8_lossy(answer.body()).to_string();
+        assert!(
+            body.contains(",42,value,cpu,check"),
+            "case \"a Flux read\": expected the written point in the CSV, got {body:?}"
+        );
+        assert!(
+            !body.contains("mem"),
+            "case \"a Flux read\": the measurement the query filtered out must not be \
+             reported, got {body:?}"
+        );
+    }
+
+    /// RULE: a query that is not this language is the API's `invalid`, and one carrying a
+    /// function this endpoint does not evaluate is its `not implemented` naming the
+    /// function — neither is answered with a result.
+    #[test]
+    fn a_query_that_cannot_be_answered_is_told_apart_from_one_that_is_not_flux() {
+        let plane = plane();
+        for (case, source, expected) in [
+            ("a body that is not Flux", "select * from cpu", BAD_REQUEST),
+            ("a read with no window", "from(bucket:\"metrics\")", BAD_REQUEST),
+            (
+                "an aggregate this endpoint does not evaluate",
+                "from(bucket:\"metrics\") |> range(start:-5m) |> mean()",
+                NOT_IMPLEMENTED,
+            ),
+            (
+                "a bucket this instance does not hold",
+                "from(bucket:\"other\") |> range(start:-5m)",
+                NOT_FOUND,
+            ),
+        ] {
+            let answer = answered(
+                &plane,
+                &request(
+                    "POST",
+                    "/api/v2/query?org=sim2real",
+                    &[("authorization", basic("admin", "supersecret1"))],
+                    source,
+                ),
+            );
+            assert_eq!(
+                answer.status().as_u16(),
+                expected,
+                "case {case:?}: expected {expected}, got {} with {:?}",
+                answer.status().as_u16(),
+                String::from_utf8_lossy(answer.body())
+            );
+        }
+    }
+
+    /// RULE: the Flux of a request is its body for the language's own content type and the
+    /// `query` member for the JSON query document a client library sends; both read the same
+    /// points.
+    #[test]
+    fn the_query_is_read_from_either_body_form() {
+        let plane = plane();
+        answered(
+            &plane,
+            &request(
+                "POST",
+                "/api/v2/write?org=sim2real&bucket=metrics&precision=ns",
+                &[("authorization", basic("admin", "supersecret1"))],
+                "cpu,host=check value=42 1700000000000000000",
+            ),
+        );
+        let read = "from(bucket:\"metrics\") |> range(start: 2023-01-01T00:00:00Z)";
+        for (case, content_type, body) in [
+            ("the language's own content type", "application/vnd.flux", read.to_string()),
+            (
+                "a JSON query document",
+                "application/json",
+                ::serde_json::json!({ "query": read, "type": "flux" }).to_string(),
+            ),
+        ] {
+            let answer = answered(
+                &plane,
+                &request(
+                    "POST",
+                    "/api/v2/query?org=sim2real",
+                    &[
+                        ("authorization", basic("admin", "supersecret1")),
+                        ("content-type", content_type.to_string()),
+                    ],
+                    &body,
+                ),
+            );
+            assert_eq!(
+                answer.status().as_u16(),
+                OK,
+                "case {case:?}: expected 200, got {} with {:?}",
+                answer.status().as_u16(),
+                String::from_utf8_lossy(answer.body())
+            );
+            assert!(
+                String::from_utf8_lossy(answer.body()).contains(",42,value,cpu,check"),
+                "case {case:?}: expected the written point in the CSV, got {:?}",
+                String::from_utf8_lossy(answer.body())
+            );
+        }
     }
 
     /// RULE: a path this plane does not serve is `not found`.

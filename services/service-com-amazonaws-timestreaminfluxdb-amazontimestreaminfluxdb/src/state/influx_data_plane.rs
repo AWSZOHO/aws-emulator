@@ -51,6 +51,10 @@ use ::http_body_util::BodyExt as _;
 /// The InfluxDB v2 HTTP API this socket serves.
 pub mod v2_api;
 
+/// The Flux query language the API's read path is written in, and the annotated CSV it is
+/// answered with.
+pub mod flux;
+
 /// One DB instance's own data: the admin user its plane authenticates and the points its
 /// buckets hold.
 pub mod time_series;

@@ -24599,6 +24599,7 @@ dependencies = [
  "aws-smithy-types",
  "base64 0.22.1",
  "bytes",
+ "csv",
  "hex",
  "http",
  "http-body-util",

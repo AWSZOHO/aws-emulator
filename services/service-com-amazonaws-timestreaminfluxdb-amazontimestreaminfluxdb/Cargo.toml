@@ -50,6 +50,10 @@ influxdb-line-protocol = "2.0"
 # Decodes the `Authorization: Basic` credential an InfluxDB client presents on that
 # plane; the codec is the crate's, not this emulator's.
 base64 = "0.22"
+# Writes the annotated CSV the InfluxDB v2 query API answers a Flux read with
+# (`src/state/influx_data_plane/flux/annotated_csv.rs`): the row framing and the quoting of
+# a cell are the format's own writer, not this emulator's.
+csv = "1.4"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
