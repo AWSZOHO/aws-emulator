@@ -222,14 +222,22 @@ async fn the_task_maps_ceiling_falls_on_the_oldest_stopped_records_and_never_on_
 
     // Both rows are reclaimed once the stopped records pass what the store keeps, oldest stop
     // first: the batch the caller stopped went first, so it is the first to go.
-    let oldest = caller_stopped.first().cloned().expect("a stopped batch");
+    //
+    // The WHOLE batch is what is waited for, record by record, not the one record that happens
+    // to go first: the ceiling reclaims as many of the oldest stops as there are records past
+    // it, and the fill's own stops fall due one after another, so a pass that finds the stopped
+    // records a few over the ceiling reclaims only the few oldest — the rest of this batch goes
+    // as the later stops arrive. Waiting for one record and then asserting the other nine is
+    // waiting for less than the rule says, which is why the condition below is the batch.
     poll_until(
         case,
-        "the oldest stopped record to be reclaimed",
+        "the whole of the oldest stopped batch to be reclaimed",
         || async {
-            json!({ "lastStatus": status_of(&router, &oldest, case).await })
+            json!({
+                "tasks": list(&describe(&router, &caller_stopped, case).await, "tasks", case),
+            })
         },
-        |reported| reported["lastStatus"].is_null(),
+        |reported| list(reported, "tasks", case).is_empty(),
     )
     .await;
     for arn in &caller_stopped {
