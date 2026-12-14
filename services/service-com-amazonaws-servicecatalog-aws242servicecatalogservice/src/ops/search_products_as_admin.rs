@@ -1,16 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op SearchProductsAsAdmin
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `SearchProductsAsAdmin`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`SearchProductsAsAdmin::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
-//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -155,18 +145,134 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `SearchProductsAsAdmin` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(SearchProductsAsAdminErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+
+        // The search terms, read off the filter map before anything is matched — the same
+        // vocabulary the end-user search reads, so one filter key cannot select two
+        // different sets.
+        let filters = crate::state::ProductSearchFilters::from_request(input.filters.as_ref())
+            .map_err(invalid_parameters)?;
+
+        // "The sort field. If no value is specified, the results are not sorted."
+        let sort_by =
+            crate::state::product_sort_field(input.sort_by.as_deref()).map_err(invalid_parameters)?;
+
+        // A page token is this service's own opaque cursor: the position in the RESULT
+        // the next page resumes at, because that result is the caller's own filter and
+        // sort order rather than a range of the store. Anything that is not one of ours
+        // is a bad parameter.
+        let resume_at = match input.page_token.as_deref().filter(|token| !token.is_empty()) {
+            Some(token) => match crate::state::decode_page_cursor(token)
+                .and_then(|cursor| cursor.parse::<usize>().ok())
+            {
+                Some(offset) => offset,
+                None => {
+                    return Err(invalid_parameters(
+                        "PageToken is not a valid page token.".to_string(),
+                    ))
+                }
+            },
+            None => 0,
+        };
+
+        // `PageSize` is modelled `0..20` with a default of 0, and 0 asks for no
+        // caller-imposed bound: the whole remaining result is returned, which the
+        // account's product quota (`crate::state::MAX_PRODUCTS`) already bounds, so one
+        // small request cannot ask for an unbounded response.
+        let page_size = if input.page_size > 0 {
+            input.page_size as usize
+        } else {
+            crate::state::MAX_PRODUCTS
+        };
+
+        // "The portfolio identifier": the products of ONE portfolio, which the stored
+        // product-portfolio associations decide.
+        let portfolio_id = input.portfolio_id.as_deref().filter(|id| !id.is_empty());
+
+        // The other member that narrows the catalog is `ProductSource`, the "access level
+        // of the source of the product", whose modelled enum admits exactly `ACCOUNT`
+        // (`smithy_query query="shape" shape="ProductSource"`) and is refused before this
+        // handler runs. That access level names the products sourced from the CALLING
+        // ACCOUNT's own catalog, and every product this store holds was authored in this
+        // account — `CreateProduct` and `CopyProduct` are the only ways one gets here — so
+        // the only access level a request can ask for selects all of them.
+
+        // "Gets information about the products for the specified portfolio or all
+        // products": the ADMINISTRATOR's search, so it is not narrowed by what a principal
+        // can launch — a product that sits in no portfolio at all is reported, which is
+        // exactly what the end-user search (`SearchProducts`) cannot see.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("SearchProductsAsAdmin"))
+        // A pure read: this operation reports the products `CreateProduct` and
+        // `CopyProduct` stored and writes nothing, page tokens included — a token is
+        // derived from the position it resumes at, so handing one back records nothing.
+        // The stored set is bounded by the account's product quota, and the guard is
+        // dropped before any matching or sorting runs, so one caller's search never holds
+        // up another request.
+        let mut matched: Vec<crate::state::ProductCandidate> = {
+            let state = state.lock();
+            // A portfolio this account does not hold has no products to report: that is
+            // the not-found case, not an empty page.
+            if let Some(portfolio_id) =
+                portfolio_id.filter(|id| !state.portfolios.contains_key(*id))
+            {
+                return Err(
+                    SearchProductsAsAdminErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: Some(format!("Portfolio not found: {portfolio_id}")),
+                        },
+                    )
+                    .into(),
+                );
+            }
+            state
+                .products
+                .values()
+                .filter(|product| {
+                    portfolio_id
+                        .is_none_or(|portfolio_id| product.launch_path_ids.contains_key(portfolio_id))
+                })
+                .map(crate::state::ProductCandidate::of)
+                .collect()
+        };
+        // "If no search filters are specified, the output includes all products to which
+        // the administrator has access": a filter NARROWS that set, so a product is
+        // reported only when it satisfies every filter the request carries.
+        matched.retain(|candidate| filters.selects(candidate));
+
+        // Sorted by the field the request names, in the order it asks for.
+        crate::state::sort_candidates(&mut matched, sort_by, input.sort_order.as_deref());
+
+        // The product `Status` every reported view carries is DERIVED from the due instant
+        // its create — or the copy still filling it in — stored, so one instant is read for
+        // the whole page and every product of it agrees with what `DescribeProductAsAdmin`
+        // answers.
+        let now = ::std::time::SystemTime::now();
+        let total_matched = matched.len();
+        let product_view_details: Vec<ProductViewDetail> = matched
+            .iter()
+            .skip(resume_at)
+            .take(page_size)
+            .map(|candidate| candidate.detail(now))
+            .collect();
+        // More remain: hand back a cursor that resumes after this page. "If there are no
+        // additional results, this value is null."
+        let next_page_token = (resume_at + product_view_details.len() < total_matched).then(|| {
+            crate::state::encode_page_cursor(&(resume_at + product_view_details.len()).to_string())
+        });
+
+        Ok(SearchProductsAsAdminOutput {
+            product_view_details: Some(product_view_details),
+            next_page_token,
+        })
     }
+}
+
+/// This operation's parameter error, carrying `message`.
+fn invalid_parameters(message: String) -> SearchProductsAsAdminError {
+    SearchProductsAsAdminErrorModeled::InvalidParametersException(InvalidParametersException {
+        message: Some(message),
+    })
+    .into()
 }

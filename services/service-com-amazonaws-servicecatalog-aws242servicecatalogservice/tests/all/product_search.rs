@@ -44,15 +44,16 @@ const POLL_DEADLINE: Duration = Duration::from_secs(60);
 /// How long a poll waits between two looks.
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-/// Create one product whose searchable attributes this suite varies, and answer the id
+/// Create one product whose searchable attributes a search suite varies, and answer the id
 /// the service minted.
 ///
 /// The shared seeder (`harness::create_product_of_type`) fixes the owner and carries
 /// neither a description nor a distributor, and those are exactly the attributes a search
-/// selects and aggregates on — so this suite spells the create that varies them, and
-/// nothing else.
+/// selects and aggregates on — so the create that varies them is spelled here, once, and
+/// the administrator search's own suite (`crate::admin_product_search`) drives this same
+/// one rather than a second copy of it.
 #[allow(clippy::too_many_arguments)]
-async fn create_searchable_product(
+pub(crate) async fn create_searchable_product(
     router: &MultiServiceRouter,
     name: &str,
     owner: &str,

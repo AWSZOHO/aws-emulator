@@ -70,6 +70,12 @@ mod stack_set_launch;
 
 pub use stack_set_launch::*;
 
+/// What a product SEARCH selects and how it orders what it selected: its own concern, in
+/// its own file, shared by the end-user search and the administrator search.
+mod product_search;
+
+pub use product_search::*;
+
 use crate::ops::types::{
     BudgetDetail, ConstraintDetail, ConstraintSummary, PortfolioDetail, ProductViewDetail,
     ProductViewSummary, ProvisionedProductAttribute, ProvisionedProductDetail,
