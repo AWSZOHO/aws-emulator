@@ -19,6 +19,15 @@
 //! how many of them the version is cut over, whether the locales are built as they are
 //! created, whether the alias carries a description and per-locale settings, and where the
 //! resolved version is read — a resource PROPERTY of the alias and an `Outputs` entry.
+//!
+//! The second rule the suite pins is the one a client reads the deployment through: **a stack
+//! that reached `CREATE_COMPLETE` reports every declared `Output` as a COMPLETE pair — an
+//! `OutputKey` and the `OutputValue` its expression resolved to — and the value a `Ref` output
+//! carries is the resource's own physical identity**, which for a type whose schema declares a
+//! composite primary identifier is the halves of that identifier joined, each half as the
+//! owning service minted it (`BotId|BotVersion` for a version, `BotAliasId|BotId` for an
+//! alias). Those halves are what `DescribeBotVersion` and `DescribeBotAlias` are then addressed
+//! with, so the read-backs are part of the same row.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -28,7 +37,7 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::query_wire::{elements, form_encode, opt_element, outputs_of};
+use crate::query_wire::{elements, form_encode, opt_element, outputs_of, physical_ids_of};
 
 /// The region every request here is signed for, and so the region the stack and its bot
 /// belong to.
@@ -824,6 +833,328 @@ async fn deleting_the_stack_deletes_the_bot_estate_it_created() {
             status, 404,
             "case {case:?}: expected the {what} to be gone with its stack, got {status} with \
              {gone}"
+        );
+    }
+}
+
+/// The keys the `Ref` rows below declare, each of which the settled stack must report WITH a
+/// value.
+const REF_OUTPUT_KEYS: &[&str] = &[
+    "BotId",
+    "BotVersionNumber",
+    "VersionRef",
+    "BotAliasId",
+    "AliasArn",
+];
+
+/// One row of the `Ref` table: a template reading each Lex resource's own identity, and what
+/// the owning service must then report for the halves of those identities.
+struct IdentityRow {
+    case: &'static str,
+    stack_name: &'static str,
+    template: String,
+    /// The logical ids the version and the alias are declared under, which is what their
+    /// `PhysicalResourceId` is read back by.
+    version_logical_id: &'static str,
+    alias_logical_id: &'static str,
+    /// The `Description` the version declaration states, or `None` where it states none — the
+    /// value `DescribeBotVersion` must then report, or not report at all.
+    version_description: Option<&'static str>,
+    /// The `DetectSentiment` the alias declaration states, which `DescribeBotAlias` reports
+    /// under `sentimentAnalysisSettings`.
+    detect_sentiment: bool,
+    alias_name: &'static str,
+}
+
+/// The rows differ along what the rule generalises over: the template spelling, the logical ids
+/// the resources are declared under, whether the bot's locale is built as it is created,
+/// whether the version states a description, and the value the alias's sentiment setting
+/// carries.
+fn identity_rows() -> Vec<IdentityRow> {
+    vec![
+        IdentityRow {
+            case: "json, long-form intrinsics: a built locale, a described version, sentiment on",
+            stack_name: "lex-ref-outputs-json",
+            template: json!({
+                "Resources": {
+                    "BotRole": role_declaration(),
+                    "Bot": {
+                        "Type": BOT,
+                        "Properties": {
+                            "Name": "RefOutputsBotWithCFN",
+                            "Description": "the bot the stack declares",
+                            "RoleArn": { "Fn::GetAtt": ["BotRole", "Arn"] },
+                            "DataPrivacy": { "ChildDirected": false },
+                            "IdleSessionTTLInSeconds": 300,
+                            "AutoBuildBotLocales": true,
+                            "BotLocales": [locale_declaration("en_US", false)],
+                        },
+                    },
+                    "BotVersion": {
+                        "Type": BOT_VERSION,
+                        "Properties": {
+                            "BotId": { "Ref": "Bot" },
+                            "Description": "the version the stack cut",
+                            "BotVersionLocaleSpecification": [{
+                                "LocaleId": "en_US",
+                                "BotVersionLocaleDetails": { "SourceBotVersion": DRAFT },
+                            }],
+                        },
+                    },
+                    "BotAlias": {
+                        "Type": BOT_ALIAS,
+                        "Properties": {
+                            "BotId": { "Ref": "Bot" },
+                            "BotAliasName": "live",
+                            "BotVersion": { "Fn::GetAtt": ["BotVersion", VERSION_ATTRIBUTE] },
+                            "SentimentAnalysisSettings": { "DetectSentiment": true },
+                        },
+                    },
+                },
+                "Outputs": {
+                    "BotId": { "Value": { "Ref": "Bot" } },
+                    "BotVersionNumber": {
+                        "Value": { "Fn::GetAtt": ["BotVersion", VERSION_ATTRIBUTE] },
+                    },
+                    "VersionRef": { "Value": { "Ref": "BotVersion" } },
+                    "BotAliasId": { "Value": { "Ref": "BotAlias" } },
+                    "AliasArn": { "Value": { "Fn::GetAtt": ["BotAlias", "Arn"] } },
+                },
+            })
+            .to_string(),
+            version_logical_id: "BotVersion",
+            alias_logical_id: "BotAlias",
+            version_description: Some("the version the stack cut"),
+            detect_sentiment: true,
+            alias_name: "live",
+        },
+        IdentityRow {
+            case: "yaml, short-form tags: an unbuilt locale, no version description, \
+                   sentiment off",
+            stack_name: "lex-ref-outputs-yaml",
+            template: format!(
+                "\
+Resources:
+  BotRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lexv2.amazonaws.com
+            Action: sts:AssumeRole
+  Bot:
+    Type: {BOT}
+    Properties:
+      Name: RefOutputsYamlBotWithCFN
+      RoleArn: !GetAtt BotRole.Arn
+      DataPrivacy:
+        ChildDirected: false
+      IdleSessionTTLInSeconds: 600
+      BotLocales: {locales}
+  Snapshot:
+    Type: {BOT_VERSION}
+    Properties:
+      BotId: !Ref Bot
+      BotVersionLocaleSpecification: {specification}
+  Live:
+    Type: {BOT_ALIAS}
+    Properties:
+      BotId: !Ref Bot
+      BotAliasName: Staging
+      BotVersion: !GetAtt Snapshot.{VERSION_ATTRIBUTE}
+      SentimentAnalysisSettings:
+        DetectSentiment: false
+Outputs:
+  BotId:
+    Value: !Ref Bot
+  BotVersionNumber:
+    Value: !GetAtt Snapshot.{VERSION_ATTRIBUTE}
+  VersionRef:
+    Value: !Ref Snapshot
+  BotAliasId:
+    Value: !Ref Live
+  AliasArn:
+    Value: !GetAtt Live.Arn
+",
+                locales = serde_json::to_string(&json!([locale_declaration("en_US", false)]))
+                    .expect("the locales serialize"),
+                specification = serde_json::to_string(&json!([
+                    { "LocaleId": "en_US", "BotVersionLocaleDetails": { "SourceBotVersion": DRAFT } },
+                ]))
+                .expect("the specification serializes"),
+            ),
+            version_logical_id: "Snapshot",
+            alias_logical_id: "Live",
+            version_description: None,
+            detect_sentiment: false,
+            alias_name: "Staging",
+        },
+    ]
+}
+
+/// The two halves of a composite primary identifier, which is what `Ref` returns for a type
+/// whose schema declares two properties as its identifier; `None` for a value that is not such
+/// a pair.
+fn identity_parts(identity: &str) -> Option<(String, String)> {
+    let (first, second) = identity.split_once('|')?;
+    (!first.is_empty() && !second.is_empty()).then(|| (first.to_string(), second.to_string()))
+}
+
+/// A stack that reached `CREATE_COMPLETE` reports every declared `Output` as a COMPLETE pair —
+/// an `OutputKey` AND the `OutputValue` the expression resolved to — and the value a `Ref`
+/// output carries is the resource's own physical identity: for a type whose schema declares a
+/// COMPOSITE primary identifier, the halves of that identifier joined, each half the value the
+/// owning service minted. So a client reads the version number and the alias id off the stack it
+/// just deployed and addresses the owning service with them.
+#[tokio::test]
+async fn a_completed_lex_stack_publishes_every_output_with_its_resolved_value() {
+    for row in identity_rows() {
+        let router = build_router();
+        let case = row.case;
+        let body = create_and_settle(&router, case, row.stack_name, &row.template).await;
+        assert_eq!(
+            opt_element(&body, "StackStatus").as_deref(),
+            Some("CREATE_COMPLETE"),
+            "case {case:?}: expected the create to complete, got {:?} with reasons {:?}",
+            opt_element(&body, "StackStatusReason"),
+            failure_reasons(&router, row.stack_name).await
+        );
+
+        // Every output the answer names is an output it carries a VALUE for: the keys the
+        // document holds and the pairs a client reads off it are the same set, so no declared
+        // output is served as a key with no `OutputValue`.
+        let outputs = outputs_of(&body);
+        let keys = elements(&body, "OutputKey");
+        assert_eq!(
+            keys.len(),
+            outputs.len(),
+            "case {case:?}: every reported OutputKey must carry an OutputValue, got keys \
+             {keys:?} against pairs {outputs:?} in {body}"
+        );
+        for key in REF_OUTPUT_KEYS {
+            assert!(
+                outputs.get(*key).is_some_and(|value| !value.is_empty()),
+                "case {case:?}: output {key:?} must carry its resolved value, got {outputs:?}"
+            );
+        }
+
+        let bot_id = output(&outputs, case, "BotId", &body);
+        assert!(
+            is_a_minted_lex_id(&bot_id),
+            "case {case:?}: expected Ref on the bot to publish the minted \
+             ^[0-9a-zA-Z]{{10}}$ id, got {bot_id:?}"
+        );
+        let version = output(&outputs, case, "BotVersionNumber", &body);
+        assert!(
+            is_a_numeric_bot_version(&version),
+            "case {case:?}: expected the published version to be a NumericalBotVersion, got \
+             {version:?}"
+        );
+
+        // `Ref` on the VERSION: the `(BotId, BotVersion)` pair its schema declares as the
+        // type's primary identifier, whose second half is the number Amazon Lex assigned.
+        let version_ref = output(&outputs, case, "VersionRef", &body);
+        assert_eq!(
+            identity_parts(&version_ref),
+            Some((bot_id.clone(), version.clone())),
+            "case {case:?}: expected Ref on the version to publish <botId>|<botVersion>, got \
+             {version_ref:?}"
+        );
+
+        // `Ref` on the ALIAS: the `(BotAliasId, BotId)` pair ITS schema declares, whose first
+        // half Amazon Lex minted as it created the alias.
+        let alias_ref = output(&outputs, case, "BotAliasId", &body);
+        let (alias_id, alias_bot_id) = identity_parts(&alias_ref).unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected Ref on the alias to publish <botAliasId>|<botId>, got \
+                 {alias_ref:?}"
+            )
+        });
+        assert!(
+            is_a_minted_lex_id(&alias_id) && alias_bot_id == bot_id,
+            "case {case:?}: expected the alias identity to pair a minted botAliasId with the \
+             bot {bot_id:?}, got {alias_ref:?}"
+        );
+        assert_eq!(
+            output(&outputs, case, "AliasArn", &body),
+            format!("arn:aws:lex:{REGION}:000000000000:bot-alias/{bot_id}/{alias_id}"),
+            "case {case:?}: expected the alias ARN around the minted ids, got {body}"
+        );
+
+        // The identity an output publishes is the identity the stack RECORDS for the resource:
+        // `Ref` and `PhysicalResourceId` are one value, not two readings.
+        let (status, resources) = cloudformation(
+            &router,
+            "DescribeStackResources",
+            &[("StackName", row.stack_name)],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from DescribeStackResources, got {status} with \
+             {resources}"
+        );
+        let physical = physical_ids_of(&resources);
+        assert_eq!(
+            (
+                physical.get(row.version_logical_id).map(String::as_str),
+                physical.get(row.alias_logical_id).map(String::as_str),
+            ),
+            (Some(version_ref.as_str()), Some(alias_ref.as_str())),
+            "case {case:?}: expected the recorded identities to be the ones the outputs \
+             publish, got {physical:?}"
+        );
+
+        // ...and both halves of each published identity address the owning service, which is
+        // what the outputs are read FOR: the version the stack cut carries the description the
+        // declaration states, and the alias carries the sentiment setting it states.
+        let (status, reported) = lex(
+            &router,
+            "GET",
+            &format!("/bots/{bot_id}/botversions/{version}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected Amazon Lex to hold the published version {version:?}, got \
+             {status} with {reported}"
+        );
+        assert_eq!(
+            reported.get("description").and_then(Value::as_str),
+            row.version_description,
+            "case {case:?}: expected the version's declared description, got {reported}"
+        );
+        let (status, alias) = lex(
+            &router,
+            "GET",
+            &format!("/bots/{bot_id}/botaliases/{alias_id}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected Amazon Lex to resolve the published alias {alias_id:?}, \
+             got {status} with {alias}"
+        );
+        assert_eq!(
+            (
+                alias.get("botAliasName").and_then(Value::as_str),
+                alias.get("botVersion").and_then(Value::as_str),
+                alias
+                    .get("sentimentAnalysisSettings")
+                    .and_then(|settings| settings.get("detectSentiment"))
+                    .and_then(Value::as_bool),
+            ),
+            (
+                Some(row.alias_name),
+                Some(version.as_str()),
+                Some(row.detect_sentiment),
+            ),
+            "case {case:?}: expected the alias the declaration states, got {alias}"
         );
     }
 }
