@@ -255,6 +255,22 @@ impl Operator {
         self == Self::Power
     }
 
+    /// Whether an operand that has no datapoint at a time stamp the other operand has one at is
+    /// read as 0 there, so the combination still answers that time stamp.
+    ///
+    /// A sum, a difference, a comparison and a logical operator read an unreported observation
+    /// as 0 — the value that leaves the present operand's own number standing across a sum —
+    /// so they answer every time stamp either side reports. A product, a quotient, a remainder
+    /// and a power have no such reading: they are not defined by one side alone, so a time
+    /// stamp only one operand reports carries NO datapoint and the combined series' time stamps
+    /// are the INTERSECTION of the two operands' ([`Evaluation::zip_indexed`]).
+    fn reads_an_absent_operand_as_zero(self) -> bool {
+        !matches!(
+            self,
+            Self::Multiply | Self::Divide | Self::Modulo | Self::Power
+        )
+    }
+
     /// The operator applied to two numbers. A comparison and a logical operator answer 1 for
     /// true and 0 for false, which is what makes them operands of arithmetic and of `IF`.
     fn apply(self, left: f64, right: f64) -> f64 {
@@ -1421,20 +1437,18 @@ impl<'a> Evaluation<'a> {
         Ok(point_map(series))
     }
 
-    /// `operator` over the UNION of the time stamps `series` and the series `aligned` indexes
-    /// carry: an operand with no datapoint at a time stamp the other one has is taken as 0, so
-    /// the bucket still yields a value.
+    /// `operator` over the time stamps `series` and the series `aligned` indexes carry, aligned
+    /// by time stamp: which time stamps the combination answers is the OPERATOR's own
+    /// ([`Operator::reads_an_absent_operand_as_zero`]).
     ///
-    /// CloudWatch answers an arithmetic expression over two metrics for every period in which
-    /// ANY operand has data, with the ABSENT operand read as zero. The recorded expressions
-    /// pin that from three sides: `m1 + m2` keeps the period in which only `m1` was published
-    /// and over a metric nothing has ever written the sum is the other operand's own series,
-    /// while `m1 * m2` answers that same period with ZERO rather than with the present
-    /// operand's value (which is what ignoring the absent one would give) and rather than
-    /// leaving the period out (which is what dropping the bucket would give). So the rule is
-    /// the operand, not the operator: a period either side has data in is answered, and the
-    /// side that has none contributes 0 to whatever the operator does with it — a product with
-    /// it is zero, and a quotient by it is no finite number and so no datapoint at all.
+    /// An operator that reads an absent operand as 0 answers every period either side has data
+    /// in: `m1 + m2` keeps the period in which only `m1` was published, and over a metric
+    /// nothing has ever written the sum is the other operand's own series. A multiplicative
+    /// operator answers only the periods BOTH sides report, so a rate, a ratio or a product
+    /// carries exactly the time stamps its two operands share and none computed from an operand
+    /// that was never reported; a period whose two values leave the operator no finite number
+    /// (a quotient by a published zero) carries no datapoint either, and is reported as a
+    /// dropped one.
     ///
     /// `indexed_is_left` says which side of the operator the INDEXED series is, so an operator
     /// that does not commute is applied the way the expression wrote it.
@@ -1456,9 +1470,10 @@ impl<'a> Evaluation<'a> {
                 metric: None,
             };
         }
-        // The union of the two sides' time stamps, in time order: this series' own points,
-        // plus the keys only the indexed series carries. A `BTreeMap` is what orders them,
-        // oldest first, however the two series were spaced.
+        // Both sides' time stamps, in time order: this series' own points, plus the keys only
+        // the indexed series carries, each carrying whether THIS side reported it so the walk
+        // below can tell an unreported bucket from a reported one. A `BTreeMap` is what orders
+        // them, oldest first, however the two series were spaced.
         let mut union: BTreeMap<i64, Option<f64>> = series
             .points
             .iter()
@@ -1467,11 +1482,19 @@ impl<'a> Evaluation<'a> {
         for key in aligned.keys() {
             union.entry(*key).or_insert(None);
         }
+        let fills_an_absent_operand = operator.reads_an_absent_operand_as_zero();
         let mut points = Vec::with_capacity(union.len());
         for (key, value) in union {
+            let held = aligned.get(&key).copied();
+            // A bucket only ONE side reports is not a bucket a multiplicative operator has a
+            // value for, and leaving it out is not dropping a datapoint: nothing was computed
+            // there at all.
+            if !fills_an_absent_operand && (value.is_none() || held.is_none()) {
+                continue;
+            }
             // The operand with no datapoint in this bucket counts as 0 on either side.
             let own = value.unwrap_or(0.0);
-            let other = aligned.get(&key).copied().unwrap_or(0.0);
+            let other = held.unwrap_or(0.0);
             let (left, right) = if indexed_is_left {
                 (other, own)
             } else {
