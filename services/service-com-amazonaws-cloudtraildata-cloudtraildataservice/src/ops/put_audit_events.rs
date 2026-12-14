@@ -191,6 +191,16 @@ const CHANNEL_INSUFFICIENT_PERMISSION_MESSAGE: &str =
 const DUPLICATED_AUDIT_EVENT_ID_MESSAGE: &str =
     "Two or more entries in the request have the same event ID.";
 
+/// The message of `UnsupportedOperationException`, as the model documents the shape: "The
+/// operation requested is not supported in this region or account."
+/// (`smithy_query(query="doc", shape="UnsupportedOperationException")`).
+///
+/// The sentence leaves no slot for a caller value and states nothing of why this
+/// particular call could not be served, so it is stated verbatim for every request
+/// answered under the shape and reports nothing of what serves this operation here.
+const UNSUPPORTED_OPERATION_MESSAGE: &str =
+    "The operation requested is not supported in this region or account.";
+
 /// The error code the wire carries for a request this service refuses because it is
 /// outside a rule the model does not express as a constraint — the code the framework's
 /// own refusal channel renders ([`crate::scaffolded::Scaffolded::validation`]) and the
@@ -645,6 +655,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The engine is reachable from `&self` (constructor-injected); never build one
         // here, or the ingest log this request appends to is dropped on return.
+        //
+        // A mount whose engine holds no store for this service can ingest nothing, which
+        // is the fault the model declares `UnsupportedOperationException` for: the
+        // refusal travels as that shape, under the status the model gives it, and states
+        // the one sentence the model documents for it — a sentence with no slot for a
+        // caller value, so it restates nothing of the request and reports nothing of what
+        // serves the operation here.
         let Some(state) = crate::state::service_state(&*self.engine) else {
             record_access(
                 ctx,
@@ -654,11 +671,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
             return Err(PutAuditEventsErrorModeled::UnsupportedOperationException(
                 UnsupportedOperationException {
-                    message: Some(
-                        "PutAuditEvents is not supported here: this emulator engine holds no \
-                         CloudTrail Data state."
-                            .to_string(),
-                    ),
+                    message: Some(UNSUPPORTED_OPERATION_MESSAGE.to_string()),
                 },
             )
             .into());

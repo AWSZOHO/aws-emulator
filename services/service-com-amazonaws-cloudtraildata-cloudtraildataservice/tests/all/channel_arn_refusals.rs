@@ -40,6 +40,10 @@
 //!    sentence, so the ownership fault and the external-id fault of
 //!    `ChannelInsufficientPermission` are worded alike and neither reports what this
 //!    emulator's registry holds for the channel.
+//! 9. The same holds for the refusal decided by the MOUNT rather than by the request: a
+//!    mount whose engine holds no store for this service answers
+//!    `UnsupportedOperationException` with the sentence the model documents for that
+//!    shape, and states nothing of its own about what serves the operation there.
 //!
 //! The client is this crate's one test harness, reached from the suite that owns it.
 
@@ -1744,4 +1748,196 @@ async fn every_fault_of_the_insufficient_permission_shape_states_the_models_sent
          ingest log, got {:?}",
         harness.ingest_log(&guarded)
     );
+}
+
+/// The sentence `UnsupportedOperationException` carries, as the model documents the shape
+/// (`smithy_query(query="doc", shape="UnsupportedOperationException")`): "The operation
+/// requested is not supported in this region or account."
+const UNSUPPORTED_OPERATION: &str =
+    "The operation requested is not supported in this region or account.";
+
+/// An engine type this service's store cannot be reached from: `state::service_state`
+/// answers by downcasting to the shared `engine::InMemoryEngine`, so a mount built on any
+/// other engine holds no store for this service and can ingest nothing.
+#[derive(Debug, Default)]
+struct EngineHoldingNoStore;
+
+/// One request to a mount that holds no store for this service.
+struct Unserved {
+    case: &'static str,
+    /// The channel reference the request carries — always a WELL-FORMED channel ARN, so
+    /// what the mount answers is not the channel-ARN refusal the layer in front of the
+    /// handler takes for a value naming no channel at all. Whether a channel is registered
+    /// under it decides nothing here, because the mount holds no registry to look in.
+    channel: String,
+    external_id: Option<&'static str>,
+    events: Vec<Ev>,
+}
+
+/// THE RULE again, on the last refusal of this operation that is decided by the MOUNT
+/// rather than by the request: a refusal answered under one of this operation's modelled
+/// error shapes states the sentence the model documents for THAT SHAPE, verbatim where its
+/// wording leaves no slot for a caller value — so a mount whose engine holds no store for
+/// this service answers `UnsupportedOperationException` with the model's "The operation
+/// requested is not supported in this region or account." and never with a sentence of its
+/// own about what serves the operation here.
+///
+/// The rows differ along what the rule generalises over: the form and Region of the
+/// channel reference, whether the request presents an external id, how many events the
+/// batch carries, and what else the same request got wrong (a repeated event id, an event
+/// declaring no schema) — none of which this mount can read, so each is answered alike.
+/// Every answer is compared with the others as well as with the documented sentence.
+///
+/// A reference this service resolves to NO channel is not one of these rows: it is
+/// answered by the layer in front of the handler, which reads only the request, so such a
+/// request never reaches the store this mount does not have (the table for it is
+/// `a_fault_the_model_declares_is_answered_under_the_shape_it_declares`).
+#[tokio::test]
+async fn the_refusal_of_a_mount_holding_no_store_states_the_models_sentence() {
+    // An `eventData` payload that declares no audit event schema: the base payload with
+    // its `version` member removed.
+    let no_schema = crate::put_audit_events::audit_event_with(serde_json::json!({
+        "version": serde_json::Value::Null
+    }));
+
+    let rows: Vec<Unserved> = vec![
+        Unserved {
+            case: "a channel ARN of the caller's own account",
+            channel: channel_arn("d7e8f90a-1b2c-3d4e-5f60-718293041526"),
+            external_id: None,
+            events: vec![ev("evt-1", GOOD_EVENT)],
+        },
+        Unserved {
+            case: "a channel ARN in another Region",
+            channel: format!(
+                "arn:aws:cloudtrail:eu-west-3:{}:channel/e8f90a1b-2c3d-4e5f-6071-829304152637",
+                engine::emulator_account_id()
+            ),
+            external_id: None,
+            events: vec![ev("evt-1", GOOD_EVENT), ev("evt-2", GOOD_EVENT)],
+        },
+        Unserved {
+            case: "a request presenting an external id",
+            channel: channel_arn("f90a1b2c-3d4e-5f60-7182-930415263748"),
+            external_id: Some(REQUIRED_EXTERNAL_ID),
+            events: vec![ev("evt-1", GOOD_EVENT)],
+        },
+        Unserved {
+            case: "an event carrying more than the schema's required content",
+            channel: channel_arn("2c3d4e5f-6071-8293-0415-263748596071"),
+            external_id: None,
+            events: vec![ev(
+                "evt-1",
+                crate::put_audit_events::audit_event_with(serde_json::json!({
+                    "eventName": "Purchase",
+                    "requestParameters": { "amount": 42 },
+                })),
+            )],
+        },
+        Unserved {
+            case: "a batch repeating an event id",
+            channel: channel_arn("0a1b2c3d-4e5f-6071-8293-041526374859"),
+            external_id: None,
+            events: vec![ev("evt-1", GOOD_EVENT), ev("evt-1", GOOD_EVENT)],
+        },
+        Unserved {
+            case: "an event whose payload declares no audit event schema",
+            channel: channel_arn("1b2c3d4e-5f60-7182-9304-152637485960"),
+            external_id: None,
+            events: vec![ev("evt-1", no_schema.as_str())],
+        },
+    ];
+
+    let mut router = smithy_server_runtime::MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(EmulatedService::new(Arc::new(EngineHoldingNoStore)));
+
+    let mut answers: Vec<(&str, WireAnswer)> = Vec::new();
+    for row in &rows {
+        let case = row.case;
+        let reply = crate::put_audit_events::put_through(
+            &router,
+            crate::put_audit_events::DEFAULT_ACCESS_KEY_ID,
+            &row.channel,
+            row.external_id,
+            &row.events,
+        )
+        .await;
+        assert!(
+            MODELLED_ERROR_CODES.contains(&reply.error_code().as_str()),
+            "case {case:?}: this refusal must travel as one of the shapes the model \
+             declares ({MODELLED_ERROR_CODES:?}), got body {}",
+            reply.body
+        );
+        assert_eq!(
+            (reply.status, reply.error_code().as_str()),
+            (MODELLED_ERROR_STATUS, "UnsupportedOperationException"),
+            "case {case:?}: expected the modelled ({MODELLED_ERROR_STATUS}, \
+             \"UnsupportedOperationException\"), got {} with body {}",
+            reply.status,
+            reply.body
+        );
+        // The modelled shapes of this service state their prose in `message`.
+        assert!(
+            reply.body.get("message").is_some(),
+            "case {case:?}: the modelled shape states its sentence in `message`, got body {}",
+            reply.body
+        );
+        let stated = message_of(&reply);
+        assert_eq!(
+            stated, UNSUPPORTED_OPERATION,
+            "case {case:?}: expected the sentence the model documents for the shape \
+             ({UNSUPPORTED_OPERATION:?}), got {stated:?}"
+        );
+        // The sentence has no slot for a caller value and none for a fact about what
+        // serves this operation: neither the reference, the external id presented, the
+        // operation's own name nor anything about the store may appear in it.
+        for withheld in [row.channel.as_str(), "PutAuditEvents", "emulator", "state"]
+            .into_iter()
+            .chain(row.external_id)
+        {
+            assert!(
+                !stated.contains(withheld),
+                "case {case:?}: the message must not state {withheld:?}, got {stated:?}"
+            );
+        }
+        answers.push((
+            case,
+            WireAnswer {
+                status: reply.status,
+                code: reply.error_code(),
+                message: stated,
+            },
+        ));
+    }
+
+    let (first_case, first_answer) = answers
+        .first()
+        .cloned()
+        .expect("the table drove at least one request");
+    for (case, answered) in &answers[1..] {
+        assert_eq!(
+            *answered, first_answer,
+            "case {case:?}: expected the answer case {first_case:?} took ({first_answer:?}), \
+             got {answered:?}"
+        );
+    }
+
+    // The control: the SAME requests against a mount that DOES hold this service's store,
+    // with each row's channel registered there, are answered on what the request carried —
+    // served, or refused under the shape of the fault it carries — so the rows above are
+    // keyed on the mount and this shape is never the answer where the store can be read.
+    let harness = Harness::new();
+    for row in &rows {
+        let case = row.case;
+        harness.register(Channel::from_arn(&row.channel, "Custom").expect("a channel ARN"));
+        let reply = harness.put(&row.channel, row.external_id, &row.events).await;
+        assert_ne!(
+            reply.error_code().as_str(),
+            "UnsupportedOperationException",
+            "case {case:?}: a mount holding this service's store serves the operation, got \
+             body {}",
+            reply.body
+        );
+    }
 }

@@ -273,7 +273,7 @@ impl PublishedLoadBalancerNames {
     }
 }
 
-/// Every value ONE load balancer PUBLISHES for a client to reach it by, in the form a name is
+/// Every NAME ONE load balancer publishes for a client to resolve it by, in the form a name is
 /// compared in ([`normalized`]) and without the empty values of a load balancer that has none:
 ///
 /// * the NAME Elastic Load Balancing's own form gives it

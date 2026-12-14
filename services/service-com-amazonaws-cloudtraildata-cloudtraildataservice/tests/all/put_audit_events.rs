@@ -278,20 +278,7 @@ impl Harness {
         external_id: Option<&str>,
         events: &[Ev],
     ) -> Reply {
-        let mut uri = format!("/PutAuditEvents?channelArn={channel}");
-        if let Some(external_id) = external_id {
-            uri.push_str("&externalId=");
-            uri.push_str(external_id);
-        }
-        let body = serde_json::json!({
-            "auditEvents": events.iter().map(Ev::to_json).collect::<Vec<_>>(),
-        });
-        self.dispatch(
-            access_key_id,
-            &uri,
-            serde_json::to_vec(&body).expect("serialize the request body"),
-        )
-        .await
+        put_through(&self.router, access_key_id, channel, external_id, events).await
     }
 
     /// The same call with the request's QUERY STRING written verbatim.
@@ -327,22 +314,62 @@ impl Harness {
         .await
     }
 
-    /// Send one request to the mounted service and read its answer: the ONE place these
-    /// suites build a request, so a case that writes its own body cannot differ from one
-    /// that renders a batch in anything but the body.
+    /// Send one request to the service this harness mounts, through the one request
+    /// builder these suites share ([`dispatch_at`]), so a case that writes its own body
+    /// cannot differ from one that renders a batch in anything but the body.
     async fn dispatch(&self, access_key_id: &str, uri: &str, body: Vec<u8>) -> Reply {
-        let request = http::Request::builder()
-            .method("POST")
-            .uri(uri)
-            .header("authorization", sigv4_auth(access_key_id))
-            .header("content-type", "application/json")
-            .body(bytes::Bytes::from(body))
-            .expect("a well-formed request");
-        let response = self.router.dispatch(request).await;
-        let status = response.status().as_u16();
-        let body = serde_json::from_slice(response.body()).unwrap_or(serde_json::Value::Null);
-        Reply { status, body }
+        dispatch_at(&self.router, access_key_id, uri, body).await
     }
+}
+
+/// One `PutAuditEvents` call against `router`, spelled the way an SDK spells it — the ONE
+/// place these suites render this operation's request line and batch, so a suite that
+/// mounts this service on an engine of its own ([`dispatch_at`]) sends the same request
+/// the harness sends.
+pub(crate) async fn put_through(
+    router: &MultiServiceRouter,
+    access_key_id: &str,
+    channel: &str,
+    external_id: Option<&str>,
+    events: &[Ev],
+) -> Reply {
+    let mut uri = format!("/PutAuditEvents?channelArn={channel}");
+    if let Some(external_id) = external_id {
+        uri.push_str("&externalId=");
+        uri.push_str(external_id);
+    }
+    let body = serde_json::json!({
+        "auditEvents": events.iter().map(Ev::to_json).collect::<Vec<_>>(),
+    });
+    dispatch_at(
+        router,
+        access_key_id,
+        &uri,
+        serde_json::to_vec(&body).expect("serialize the request body"),
+    )
+    .await
+}
+
+/// Send one request to a mounted service and read its answer: the ONE place these suites
+/// build a request, whichever router serves it — the shared one [`Harness`] mounts, or a
+/// router a case mounts this service on an engine of its own.
+pub(crate) async fn dispatch_at(
+    router: &MultiServiceRouter,
+    access_key_id: &str,
+    uri: &str,
+    body: Vec<u8>,
+) -> Reply {
+    let request = http::Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("authorization", sigv4_auth(access_key_id))
+        .header("content-type", "application/json")
+        .body(bytes::Bytes::from(body))
+        .expect("a well-formed request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let body = serde_json::from_slice(response.body()).unwrap_or(serde_json::Value::Null);
+    Reply { status, body }
 }
 
 /// The ingest is STATEFUL: each accepted event is appended to the channel's log under a
