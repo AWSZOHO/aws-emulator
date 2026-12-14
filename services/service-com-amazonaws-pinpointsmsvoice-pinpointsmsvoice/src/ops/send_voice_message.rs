@@ -327,11 +327,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // them: the ones the configuration set this send NAMED holds, in the region the
             // request was signed for. A send naming no set, or one this region holds no set
             // under, has no subscription to report on and so publishes nothing.
+            //
+            // WHICH set a name names in a region is `types::resource_resolution`'s one
+            // question, so this send asks it there rather than reaching into the partition
+            // itself: a send and the operations that address a set by name then cannot
+            // disagree about what a name resolves to. This operation's model declares no
+            // `NotFoundException`, and an unresolvable name is not a refusal here — the send
+            // simply has nothing to report on — so the one payload that module words for
+            // that step is discarded and only the Option is kept.
             let events = crate::state::voice_events::call_events(&message);
             let destinations: Vec<crate::state::EventDestinationRecord> = input
                 .configuration_set_name
                 .as_deref()
-                .and_then(|name| store.region(&region).configuration_sets.get(name))
+                .and_then(|name| {
+                    super::types::resource_resolution::configuration_set(&store, &region, name)
+                        .ok()
+                })
                 .map(|set| set.event_destinations.values().cloned().collect())
                 .unwrap_or_default();
 
