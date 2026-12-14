@@ -46,6 +46,9 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::bucket_lifecycle::Answer;
+// This test binary's one percent-encoder, over the `percent_encoding` crate: an awsQuery form
+// component this module sends travels through it rather than through a loop written here.
+use super::identity_authorization::form_encode;
 
 /// The Region every request in this suite is signed for, and the endpoint it is addressed to.
 const REGION: &str = "us-east-1";
@@ -88,7 +91,11 @@ const DELETE_OBJECT: &str = "s3:DeleteObject";
 /// An emulator holding S3 beside the two services a decision about a session's call reads
 /// from: IAM (the role and its identity policies) and STS (the session a role is assumed
 /// into).
-struct Emulator {
+///
+/// `pub(crate)`, like the readings below it: the suite that pins the READINESS of a
+/// just-created replication role ([`super::replication_role_usability_probe`]) drives the same
+/// three services over one engine, so there is one harness here rather than a copy per suite.
+pub(crate) struct Emulator {
     router: MultiServiceRouter,
 }
 
@@ -105,7 +112,7 @@ struct Session {
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // The suite signs nothing: the `Authorization` header carries only the credential
@@ -129,7 +136,13 @@ impl Emulator {
 
     /// One S3 request signed with `access_key_id` in its SigV4 credential scope — which is
     /// where this emulator reads which principal a request speaks for.
-    async fn s3(&self, access_key_id: &str, method: &str, uri: &str, body: &[u8]) -> Answer {
+    pub(crate) async fn s3(
+        &self,
+        access_key_id: &str,
+        method: &str,
+        uri: &str,
+        body: &[u8],
+    ) -> Answer {
         self.s3_with_headers(access_key_id, method, uri, &[], body)
             .await
     }
@@ -172,7 +185,7 @@ impl Emulator {
     }
 
     /// One awsQuery call to IAM or STS, as the account's own credential.
-    async fn query(
+    pub(crate) async fn query(
         &self,
         signing_name: &str,
         version: &str,
@@ -283,7 +296,10 @@ impl Emulator {
     }
 
     /// `PUT /<bucket>` as the account — the bucket every object in this suite lives in.
-    async fn create_bucket(&self, bucket: &str) {
+    ///
+    /// `pub(crate)`, like the harness it belongs to: the readiness suite
+    /// ([`super::replication_role_usability_probe`]) needs the same two set-up calls.
+    pub(crate) async fn create_bucket(&self, bucket: &str) {
         let created = self.s3(ACCOUNT_KEY, "PUT", &format!("/{bucket}"), b"").await;
         assert_eq!(
             created.status,
@@ -335,7 +351,7 @@ impl Emulator {
 
     /// `PUT /<bucket>?versioning` as the account — what makes the writes into a bucket mint
     /// version ids, so a copy source can name one.
-    async fn enable_versioning(&self, bucket: &str) {
+    pub(crate) async fn enable_versioning(&self, bucket: &str) {
         let configured = self
             .s3(
                 ACCOUNT_KEY,
@@ -355,27 +371,7 @@ impl Emulator {
     }
 }
 
-/// Percent-encode one `application/x-www-form-urlencoded` component, leaving only RFC 3986's
-/// unreserved characters literal — so a policy document's braces and quotes survive the round
-/// trip.
-///
-/// A copy: an integration-test module cannot be imported across crates, so every suite that
-/// drives an awsQuery service holds its own.
-fn form_encode(value: &str) -> String {
-    let mut encoded = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            encoded.push(char::from(byte));
-        } else {
-            encoded.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    encoded
-}
-
-/// Percent-encode one `application/x-www-form-urlencoded` component, leaving only RFC 3986's
-/// unreserved characters literal — so a policy document's braces and quotes survive the round
-/// trip.
+/// The text of the single `<name>` element of an XML body.
 ///
 /// `pub(crate)`: the suite that drives a SESSION-scoped assume
 /// ([`super::session_scoped_object_authorization`]) reads the same answers, so the readings
@@ -389,7 +385,9 @@ pub(crate) fn xml_element(body: &str, name: &str) -> Option<String> {
 }
 
 /// An answer's body as text, for error documents.
-fn body_text(answer: &Answer) -> String {
+///
+/// `pub(crate)`, like the harness above it and for the same reason.
+pub(crate) fn body_text(answer: &Answer) -> String {
     String::from_utf8_lossy(&answer.body).to_string()
 }
 
