@@ -29,7 +29,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_kinesis_kinesis_20131202::state::{
-    channel_arn, could_not_find_shard_message, dry_run_succeeded_message, shard_id,
+    channel_arn, dry_run_succeeded_message, shard_id, shard_not_found_message,
     stream_not_found_message, CONSUMER_ACTIVE, DEFAULT_DATA_FRESHNESS_SECONDS,
     RESERVED_TAG_KEYS_MESSAGE,
 };
@@ -685,7 +685,7 @@ async fn a_dry_run_subscription_is_answered_as_a_dry_run_whatever_shard_it_names
         "SubscribeToShard",
         &body,
         NOT_FOUND,
-        &could_not_find_shard_message(&shard_id(99), stream),
+        &shard_not_found_message(&shard_id(99), stream),
     )
     .await;
 }

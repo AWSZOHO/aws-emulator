@@ -492,10 +492,7 @@ async fn a_subscription_naming_a_resource_that_is_not_there_is_refused() {
                 "ShardId": ABSENT_SHARD,
                 "StartingPosition": { "Type": "TRIM_HORIZON" },
             }),
-            format!(
-                "Could not find shard {ABSENT_SHARD} in stream {stream} under account \
-                 {account}."
-            ),
+            format!("Shard {ABSENT_SHARD} in stream {stream} under account {account} does not exist"),
         ),
         (
             "a shard of another stream",
@@ -505,8 +502,7 @@ async fn a_subscription_naming_a_resource_that_is_not_there_is_refused() {
                 "StartingPosition": { "Type": "TRIM_HORIZON" },
             }),
             format!(
-                "Could not find shard {other_shard} in stream {stream} under account \
-                 {account}."
+                "Shard {other_shard} in stream {stream} under account {account} does not exist"
             ),
         ),
     ];
@@ -1140,8 +1136,9 @@ async fn described_consumer(
 /// A `ConsumerARN` is its stream's ARN extended, so the `ShardId` of a subscription is
 /// resolved inside THAT stream and no other: a shard id another stream's map carries is, to
 /// the consumer's stream, a shard its map does not carry, and is refused with the modelled
-/// `ResourceNotFoundException` (HTTP 400) stating `Could not find shard <shardId> in stream
-/// <streamName> under account <accountId>.` for the stream the `ConsumerARN` resolves to —
+/// `ResourceNotFoundException` (HTTP 400) stating `Shard <shardId> in stream <streamName>
+/// under account <accountId> does not exist` — no trailing period — for the stream the
+/// `ConsumerARN` resolves to,
 /// whichever position the request named, and leaving the consumer, its ability to subscribe
 /// and both streams' records exactly as they were.
 ///
@@ -1231,11 +1228,11 @@ async fn a_shard_of_another_stream_is_refused_and_changes_nothing() {
             "case {case:?}: expected ResourceNotFoundException, got {code} with {message:?}"
         );
         // Written out here rather than borrowed from the crate, so the wording itself is what
-        // this case pins: the SEARCH of the resolved stream's shard map that came up empty,
-        // naming the stream the ConsumerARN resolves to and never the stream whose map carries
-        // the shard.
-        let sentence =
-            format!("Could not find shard {shard} in stream {own} under account {account}.");
+        // this case pins: the condition worded at the SHARD, naming the stream the
+        // ConsumerARN resolves to and never the stream whose map carries the shard.
+        let sentence = format!(
+            "Shard {shard} in stream {own} under account {account} does not exist"
+        );
         assert_eq!(
             message, sentence,
             "case {case:?}: expected the refusal to state {sentence:?}, got {message:?}"

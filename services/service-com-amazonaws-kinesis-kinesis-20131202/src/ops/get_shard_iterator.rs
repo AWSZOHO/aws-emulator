@@ -217,9 +217,8 @@ fn not_found(message: String) -> GetShardIteratorError {
 }
 
 /// How this operation states that the stream it resolved holds no shard under the `ShardId`
-/// the request named: the sentence this service words the SEARCH of a resolved stream's shard
-/// map with, shared with the push reader that searches the same map
-/// ([`crate::state::could_not_find_shard_message`]), and re-exported here because this
+/// the request named: this operation's own recorded sentence for that search
+/// ([`crate::state::could_not_find_shard_message`]), re-exported here because this
 /// operation's own refusals are read through its module.
 pub use crate::state::could_not_find_shard_message;
 
