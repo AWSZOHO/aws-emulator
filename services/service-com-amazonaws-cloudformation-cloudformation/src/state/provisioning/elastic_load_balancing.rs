@@ -1516,4 +1516,119 @@ mod tests {
             "case \"the published attribute\": expected the reported entries, got {attributes:?}"
         );
     }
+
+    /// The load balancer every row below is answered for.
+    const ANSWERED_ARN: &str =
+        "arn:aws:elasticloadbalancing:us-west-2:000000000000:loadbalancer/app/web/50dc6c495c0c9188";
+
+    /// One answer of `CreateLoadBalancer`, as the owning service writes it: the ARN it minted,
+    /// the address it publishes for the load balancer and the hosted zone it reports.
+    fn answered_load_balancer(dns_name: &str) -> String {
+        format!(
+            "<CreateLoadBalancerResponse><CreateLoadBalancerResult><LoadBalancers><member>\
+             <LoadBalancerArn>{ANSWERED_ARN}</LoadBalancerArn>\
+             <DNSName>{dns_name}</DNSName>\
+             <CanonicalHostedZoneId>Z1H1FL5HABSF5</CanonicalHostedZoneId>\
+             <LoadBalancerName>web</LoadBalancerName>\
+             </member></LoadBalancers></CreateLoadBalancerResult></CreateLoadBalancerResponse>"
+        )
+    }
+
+    /// RULE: the address a stack publishes for a load balancer — the `DNSName` attribute an
+    /// `Fn::GetAtt`, and with it a stack `Outputs` entry, resolves to — is the value Elastic
+    /// Load Balancing itself reported for that load balancer, carried verbatim, whatever form
+    /// that value takes. CloudFormation decides no part of it: the host a client reaches a
+    /// load balancer at belongs to the service that serves it, so the host this emulator is
+    /// reached on travels into the stack's output unchanged, a value carrying a port keeps it
+    /// and a value carrying none gains none. The host CloudFormation's naming rules compose
+    /// for the type is only the stand-in a reference resolves against until the create has
+    /// answered, so an answer reporting no address publishes NO address rather than that
+    /// stand-in.
+    ///
+    /// The rows span what the rule generalises over — the FORM of the reported value: the
+    /// `host:port` of a socket on the IPv4 loopback interface, the same on the IPv6 one, the
+    /// loopback interface spelled as a name, and a value that is a bare host name with no port
+    /// at all — plus the answer that reports none. Each row's published value is judged by the
+    /// workspace's own reading of an address a client dials
+    /// ([`::service_common::data_plane_addressing::authority_names_a_bound_socket`]), which is
+    /// what makes the published value reachable, and no row asserts a literal the attribute
+    /// map itself carries.
+    #[test]
+    fn the_published_address_is_the_one_the_owning_service_reported() {
+        use ::service_common::data_plane_addressing::{
+            authority_names_a_bound_socket, AWS_ENDPOINT_DNS_SUFFIXES,
+        };
+
+        // (case, the address the service reported, whether a client dials it as it stands)
+        let rows: &[(&str, &str, bool)] = &[
+            (
+                "the socket a load balancer is served on",
+                "127.0.0.1:43445",
+                true,
+            ),
+            ("the same socket over IPv6", "[::1]:51022", true),
+            (
+                "the loopback interface spelled as a name",
+                "localhost:36549",
+                true,
+            ),
+            (
+                "a bare host name with no port",
+                "web-1234567890.us-west-2.elb.localhost",
+                false,
+            ),
+        ];
+        for (case, reported, dialable) in rows {
+            let answered = answered_load_balancer(reported);
+            let attributes = load_balancer_attributes(&answered, ANSWERED_ARN);
+            let published = attributes
+                .get("DNSName")
+                .unwrap_or_else(|| panic!("case {case:?}: no DNSName in {attributes:?}"));
+            assert_eq!(
+                published, reported,
+                "case {case:?}: expected the address the service reported, got {published:?}"
+            );
+            // Which is an address a client reaches exactly where the reported one was: the
+            // attribute neither strips the port a socket answers on nor invents one.
+            assert_eq!(
+                authority_names_a_bound_socket(published),
+                *dialable,
+                "case {case:?}: expected an address a client dials as it stands {dialable}, got \
+                 {published:?}"
+            );
+            // And never a host AWS publishes its own endpoints at, which is what the stand-in
+            // the naming rules compose carries and what resolves nowhere near this process.
+            let lowered = published.to_ascii_lowercase();
+            for suffix in AWS_ENDPOINT_DNS_SUFFIXES {
+                assert!(
+                    !lowered.ends_with(suffix),
+                    "case {case:?}: expected no host of AWS's own, got one under {suffix:?}: \
+                     {published:?}"
+                );
+            }
+            // The hosted zone is read off the same answer, under the spelling the resource
+            // type publishes it as (`CanonicalHostedZoneID`) rather than the member's.
+            assert_eq!(
+                attributes.get("CanonicalHostedZoneID").map(String::as_str),
+                Some("Z1H1FL5HABSF5"),
+                "case {case:?}: expected the hosted zone the service reported, got {attributes:?}"
+            );
+        }
+
+        // An answer reporting no address publishes none: a stack carries what the service said
+        // about the load balancer, never a host composed from the declaration.
+        let unreported = load_balancer_attributes(
+            "<CreateLoadBalancerResponse><CreateLoadBalancerResult><LoadBalancers><member>\
+             <LoadBalancerArn>arn:aws:elasticloadbalancing:us-west-2:000000000000:loadbalancer/\
+             app/web/50dc6c495c0c9188</LoadBalancerArn></member></LoadBalancers>\
+             </CreateLoadBalancerResult></CreateLoadBalancerResponse>",
+            ANSWERED_ARN,
+        );
+        assert_eq!(
+            unreported.get("DNSName").map(String::as_str),
+            Some(""),
+            "case \"an answer reporting no address\": expected no published address, got \
+             {unreported:?}"
+        );
+    }
 }
