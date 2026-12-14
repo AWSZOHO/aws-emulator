@@ -406,13 +406,15 @@ async fn create_meeting_persists_a_meeting_derived_from_its_minted_id() {
                 meeting.get(member)
             );
         }
-        // `TenantIds` is bounded below by its own list shape, so the projection carries the
-        // ids supplied, or no member at all when the create named none (see
-        // `meeting_projection.rs`).
-        let expected_tenant_ids = request.get("TenantIds").cloned();
+        // `TenantIds` is materialized on every projection, so it carries the ids supplied,
+        // or the empty array when the create named none (see `meeting_projection.rs`).
+        let expected_tenant_ids = request
+            .get("TenantIds")
+            .cloned()
+            .unwrap_or_else(|| json!([]));
         assert_eq!(
             meeting.get("TenantIds").cloned(),
-            expected_tenant_ids,
+            Some(expected_tenant_ids.clone()),
             "case {case:?}: expected TenantIds {expected_tenant_ids:?}, got {:?}",
             meeting.get("TenantIds")
         );

@@ -1129,18 +1129,6 @@ pub fn request_region(parts: &::http::request::Parts) -> String {
 /// The Region an unsigned request is attributed to; the emulator's default.
 const DEFAULT_REGION: &str = "us-east-1";
 
-/// The tenant ids a stored meeting carries, given what the create asked for.
-///
-/// `Meeting$TenantIds` targets `TenantIdList`, which is modelled `@length(min: 1, max: 5)`.
-/// That bound lives on the LIST SHAPE, so it governs every occurrence of the list — the one
-/// inside the `Meeting` structure this service puts on the wire included — and a
-/// zero-element array is not a legal value of the member. A meeting created without tenant
-/// ids therefore carries the member NOT AT ALL (`None`, which the response leaves out of the
-/// body); one created with ids carries exactly those, in the order they were supplied.
-pub fn tenant_ids(requested: Option<Vec<String>>) -> Option<Vec<String>> {
-    requested.filter(|ids| !ids.is_empty())
-}
-
 /// One id in the `GuidString` form this service's ids take:
 /// `^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$`, with RFC 4122's version-4
 /// and variant bits stamped in, so the value is also a well-formed random UUID — which is

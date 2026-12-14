@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The ADDRESSES a meeting's `MediaPlacement` announces, composed here and nowhere else so
-//! that every operation projecting a `Meeting` announces one set.
+//! The one `Meeting` PROJECTION every operation answers a meeting through
+//! ([`StoredMeeting::announced_meeting`]), and the ADDRESSES its `MediaPlacement`
+//! announces, composed here and nowhere else so that every operation projecting a `Meeting`
+//! announces one set.
 //!
 //! `MediaPlacement` is "A set of endpoints used by clients to connect to the media service
 //! group for an Amazon Chime SDK meeting"
@@ -78,7 +80,8 @@ const EVENT_INGESTION_PATH: &str = "/v1/client-events";
 
 impl StoredMeeting {
     /// The `Meeting` this record is REPORTED as to the request in `ctx`: the stored record,
-    /// with its `MediaPlacement` composed on the address this emulator answers on.
+    /// with its `MediaPlacement` composed on the address this emulator answers on and its
+    /// `TenantIds` MATERIALIZED ([`announced_tenant_ids`]).
     ///
     /// Every operation that answers a `Meeting` — both creates and every read — projects it
     /// through here, which is what makes one meeting report one, mutually consistent set of
@@ -93,8 +96,25 @@ impl StoredMeeting {
             &announced_authority(ctx),
             meeting.meeting_id.as_deref().unwrap_or_default(),
         ));
+        meeting.tenant_ids = Some(announced_tenant_ids(meeting.tenant_ids));
         meeting
     }
+}
+
+/// The `TenantIds` a projected meeting reports, given the ids it was created with: the ids
+/// themselves, in the order they were supplied, and an EMPTY list for a meeting created with
+/// none.
+///
+/// `Meeting$TenantIds` is a COLLECTION member of the projected resource, and this service
+/// materializes it on every `Meeting` it puts on the wire: "no tenant ids" is reported as the
+/// zero-element array rather than by leaving the member out, so a client that reads the
+/// member without a null guard, iterates it, or compares a created meeting against the same
+/// meeting read back, sees one shape for every meeting. The list shape's `@length(min: 1)`
+/// bounds what a REQUEST may carry — a create naming a zero-element list is refused — not
+/// what the resource reports once it holds no ids.
+#[must_use]
+pub fn announced_tenant_ids(stored: Option<Vec<String>>) -> Vec<String> {
+    stored.unwrap_or_default()
 }
 
 /// The media endpoints reported for the meeting `meeting_id`, each on `authority` — a
