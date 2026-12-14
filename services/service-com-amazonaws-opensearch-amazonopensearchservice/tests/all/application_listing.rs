@@ -20,9 +20,8 @@
 //! * `maxResults` bounds the page and `nextToken` names the application the next page
 //!   starts at, so the pages of any page size concatenate to exactly the whole listing,
 //!   in one order, with no application reported twice and no token on the last page;
-//! * `statuses` selects the applications in the statuses it names, and the clock moving
-//!   an application moves which filter selects it — the listing materialises what the
-//!   clock owes an application just as a single read does;
+//! * `statuses` selects the applications in the statuses it names, resolved against the
+//!   same stored record a single read answers from;
 //! * a change to an application moves what the listing reports for it, because both the
 //!   listing and the read answer from the one stored record;
 //! * a page size outside the published range, a status outside the published set and a
@@ -304,9 +303,9 @@ async fn any_page_size_walks_the_whole_listing_once() {
     }
 }
 
-/// RULE: `statuses` selects the applications in the statuses it names, and the clock
-/// moving an application moves which filter selects it — the listing materialises what
-/// the clock owes an application just as a single read does.
+/// RULE: `statuses` selects the applications in the statuses it names, and the status an
+/// application reports is the one the stored record carries — the listing resolves the
+/// filter against the same record a single read answers from.
 #[tokio::test]
 async fn a_statuses_filter_selects_the_applications_in_those_statuses() {
     let emulator = Emulator::new();
@@ -315,19 +314,19 @@ async fn a_statuses_filter_selects_the_applications_in_those_statuses() {
         created.push(application(&emulator, &format!("filtered-ui-{index}")).await);
     }
 
-    // The instant the creates returned, every application is in the status a create
-    // leaves it in, and no filter naming another status selects any of them. Each row is
-    // a different query: one status, several together, and none at all.
+    // A created application is up when the create answers, so the filter that selects the
+    // settled status selects all of them and no filter naming another status selects any.
+    // Each row is a different query: one status, several together, and none at all.
     let all = created.clone();
     for (case, query, expected) in [
         (
             "the status a create leaves an application in",
-            format!("statuses={APPLICATION_STATUS_CREATING}"),
+            format!("statuses={APPLICATION_STATUS_ACTIVE}"),
             all.clone(),
         ),
         (
-            "the status provisioning has not reached yet",
-            format!("statuses={APPLICATION_STATUS_ACTIVE}"),
+            "creating, which nothing here is",
+            format!("statuses={APPLICATION_STATUS_CREATING}"),
             vec![],
         ),
         ("updating, which nothing here is", "statuses=UPDATING".to_string(), vec![]),
@@ -361,18 +360,31 @@ async fn a_statuses_filter_selects_the_applications_in_those_statuses() {
         );
     }
 
-    // Nothing asked for a move: the clock owes every application the status provisioning
-    // leaves it in, and this listing is a call that materialises it.
-    tokio::time::sleep(SETTLE_WAIT).await;
+    // A listing reports the set; it does not move it on — and no clock-owed move is
+    // outstanding on a created application, which the stored records are asked for
+    // directly, because no operation reports what a record is OWED.
+    for id in &all {
+        let store = emulator.store();
+        let guard = store.lock();
+        let application = guard
+            .applications
+            .get(id)
+            .unwrap_or_else(|| panic!("case the listed set: the store holds {id}"));
+        assert!(
+            application.owed.is_none(),
+            "case the listed set: expected no status move owed on {id}, got {:?}",
+            application.owed
+        );
+    }
 
     for (case, query, expected) in [
         (
-            "active once provisioning fell due",
+            "active on a second listing",
             format!("statuses={APPLICATION_STATUS_ACTIVE}"),
             all.clone(),
         ),
         (
-            "creating once provisioning fell due",
+            "creating on a second listing",
             format!("statuses={APPLICATION_STATUS_CREATING}"),
             vec![],
         ),
@@ -399,8 +411,7 @@ async fn a_statuses_filter_selects_the_applications_in_those_statuses() {
         assert_eq!(
             row["status"],
             json!(APPLICATION_STATUS_ACTIVE),
-            "case the settled listing: an application whose provisioning fell due is up, got \
-             {row:?}"
+            "case the settled listing: an application the account holds is up, got {row:?}"
         );
         let read = get_application(&emulator, &id).await;
         assert_eq!(

@@ -1574,7 +1574,12 @@ pub struct Application {
 
 impl Application {
     /// Materialise the status move the clock owes this application, if `now` is past
-    /// its due instant: one that was being provisioned becomes one that is up.
+    /// its due instant.
+    ///
+    /// A created application is up when the create answers
+    /// ([`crate::ops::create_application`]), so no create owes one; what an application
+    /// does rest under is the REMOVAL a delete made due ([`Self::begin_deletion`]), which
+    /// the store carries out around this call.
     ///
     /// This is the only write a reporting operation makes, and it writes only what was
     /// already owed at the same instant had nobody called.
@@ -1689,9 +1694,10 @@ impl Application {
 
     /// The instant this application becomes usable, or `None` when it already is.
     ///
-    /// An application that is not up yet is one being provisioned, and such a record
-    /// carries the status move the clock owes it ([`Self::owed`]), whose due instant is
-    /// when it becomes active.
+    /// A created application is up when the create answers, so this is `None` for every
+    /// application the account holds under a status nothing has moved; one resting under a
+    /// status move the clock still owes becomes usable when that move falls due
+    /// ([`Self::owed`]).
     pub fn active_at(&self) -> Option<SystemTime> {
         if self.status == APPLICATION_STATUS_ACTIVE {
             return None;

@@ -19,9 +19,9 @@
 //!   the name (both published bounds included);
 //! * the id a create mints is unique per application, and so is the endpoint derived
 //!   from it;
-//! * the application is minted in a transient status and the clock owes it the status
-//!   provisioning leaves it in: `CREATING` the instant the call returns and `ACTIVE`
-//!   once the span has passed, without any call having asked for the move;
+//! * the application is up when the create answers: every read that follows the create —
+//!   `GetApplication`, the listing's summary and the endpoint the application publishes —
+//!   reports `ACTIVE`, and keeps reporting it;
 //! * a name this account already holds an application under is refused with the
 //!   modelled `ConflictException` and nothing is created;
 //! * `clientToken` makes a create idempotent: the same token twice answers with the
@@ -41,15 +41,14 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::ops::types::APPLICATION_STATUS_VALUES;
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
-    APPLICATION_DOES_NOT_EXIST, APPLICATION_QUOTA, APPLICATION_STATUS_ACTIVE,
-    APPLICATION_STATUS_CREATING, TAG_QUOTA, TAG_QUOTA_EXCEEDED,
+    APPLICATION_DOES_NOT_EXIST, APPLICATION_QUOTA, APPLICATION_STATUS_ACTIVE, TAG_QUOTA,
+    TAG_QUOTA_EXCEEDED,
 };
 
 use super::application_deletion::delete_application;
 use super::application_updates::read_list;
 use super::domain_lifecycle::{
     error_code, poll_until, string_member, Answer, Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS,
-    SETTLE_WAIT,
 };
 use super::resource_tags::{add_tags, list_tags, reported_tags};
 
@@ -389,14 +388,15 @@ async fn a_created_application_round_trips_through_get() {
             "case {case}: the read reports the URL the application is reached on, got {:?}",
             read.body
         );
-        // The status is one of the two the clock can have produced by now: the
-        // provisioning span is short, so this row pins only that the status is a
-        // lifecycle value of a just-created application — the strict
-        // `CREATING` -> `ACTIVE` move is proved on its own below.
+        // The status a read reports for a just-created application: the create answers
+        // with no status at all, and the application is up by the time any read of it is
+        // taken — the rule
+        // [`a_created_application_is_up_for_every_read_that_follows_the_create`] asserts in
+        // full.
         let status = string_member(&read.body, "status", case);
-        assert!(
-            status == APPLICATION_STATUS_CREATING || status == APPLICATION_STATUS_ACTIVE,
-            "case {case}: a new application is being provisioned or already up, got {status:?}"
+        assert_eq!(
+            status, APPLICATION_STATUS_ACTIVE,
+            "case {case}: a new application is up, got {status:?}"
         );
 
         // A read changes nothing a later caller sees: the second read answers exactly
@@ -441,13 +441,16 @@ async fn a_created_application_round_trips_through_get() {
     }
 }
 
+/// RULE: an OpenSearch UI application is up when the create answers — the create reports
+/// no lifecycle status at all, so the FIRST read taken after it reports the settled
+/// `ACTIVE`, and so does every later one.
 #[tokio::test]
-async fn an_application_settles_from_creating_to_active_on_the_clock() {
+async fn a_created_application_is_up_for_every_read_that_follows_the_create() {
     let emulator = Emulator::new();
     let mut ids = Vec::new();
 
-    // What differs between the rows is only what each application was created with:
-    // the settling is owed to each of them alike.
+    // What differs between the rows is only what each application was created with: what
+    // the reads report about where it is in its lifecycle is the same for all of them.
     for row in creates() {
         let created = create_application(&emulator, row.request).await;
         assert_eq!(
@@ -455,38 +458,60 @@ async fn an_application_settles_from_creating_to_active_on_the_clock() {
             "case {}: expected 200 from CreateApplication, got {} with {:?}",
             row.case, created.status, created.body
         );
+        // `CreateApplicationResponse` declares no `status` member
+        // (`smithy_query(query="operation",operation="CreateApplication")`), so the create
+        // reports the application rather than a lifecycle it is still in.
+        assert_eq!(
+            created.body["status"],
+            Value::Null,
+            "case {}: the create reports no status member, got {:?}",
+            row.case,
+            created.body
+        );
         let id = string_member(&created.body, "id", row.case);
 
-        // The transient status is observable: the read that follows the create happens
-        // well inside the provisioning span, so what it reports is the status the
-        // application was minted in — a handler that minted one already up fails here.
+        // The read taken straight after the create — no wait, no second look — reports the
+        // settled status: a handler that left the application in a transient status fails
+        // here.
         let minted = get_application(&emulator, &id).await;
         assert_eq!(
             minted.body["status"],
-            json!(APPLICATION_STATUS_CREATING),
-            "case {}: a just-created application is being provisioned, got {:?}",
+            json!(APPLICATION_STATUS_ACTIVE),
+            "case {}: a just-created application is up, got {:?}",
+            row.case,
+            minted.body
+        );
+        assert!(
+            APPLICATION_STATUS_VALUES.contains(&minted.body["status"].as_str().unwrap_or_default()),
+            "case {}: the status is one the model declares, got {:?}",
             row.case,
             minted.body
         );
         ids.push((row.case, id));
     }
 
-    // Nothing below asks for the move: the span each application was minted with falls
-    // due on its own, and the next read materialises it.
-    tokio::time::sleep(SETTLE_WAIT).await;
-
+    // And nothing moves it afterwards: the stored record carries no status move for the
+    // clock to land, so a second read reports the status the create left in place. The
+    // record is read exactly as a handler reads it, because no operation reports what a
+    // record is OWED.
     for (case, id) in &ids {
         let read = get_application(&emulator, id).await;
         assert_eq!(
             read.body["status"],
             json!(APPLICATION_STATUS_ACTIVE),
-            "case {case}: the status the clock owed is in place once the span passed, got {:?}",
+            "case {case}: a second read reports the application up, got {:?}",
             read.body
         );
+        let store = emulator.store();
+        let guard = store.lock();
+        let application = guard
+            .applications
+            .get(id)
+            .unwrap_or_else(|| panic!("case {case}: the store holds the application {id}"));
         assert!(
-            APPLICATION_STATUS_VALUES.contains(&read.body["status"].as_str().unwrap_or_default()),
-            "case {case}: the status is one the model declares, got {:?}",
-            read.body
+            application.owed.is_none(),
+            "case {case}: expected no status move owed on a created application, got {:?}",
+            application.owed
         );
     }
 }

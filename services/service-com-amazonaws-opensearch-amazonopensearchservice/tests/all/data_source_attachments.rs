@@ -25,7 +25,7 @@
 //! * a page size that is not one, and a token this service never issued, are refused
 //!   with the modelled `ValidationException`;
 //! * an attachment the clock owes a move settles without any call asking for it: PENDING
-//!   while either the application or the data source is still being provisioned, then
+//!   while the data source is still being provisioned, then
 //!   ATTACHED — or FAILED, where the data source is gone before it could complete;
 //! * an attach is asynchronous, so an ARN that resolves to no data source of this
 //!   account is accepted and recorded as PENDING and the clock settles it as FAILED,
@@ -49,6 +49,7 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
     ATTACHMENT_STATUS_FAILED, ATTACHMENT_STATUS_PENDING,
 };
 
+use super::application_deletion::delete_application;
 use super::application_updates::get_application;
 use super::domain_lifecycle::{
     error_code, poll_until, provisioning_in_flight, settled_domain, string_member, Answer,
@@ -600,8 +601,9 @@ async fn the_listing_reports_the_set_in_the_order_the_attaches_were_made() {
 async fn an_attachment_settles_on_the_clock_without_a_call_asking_for_it() {
     let emulator = Emulator::new();
 
-    // Both the application and the data source are being provisioned, so neither is
-    // active yet and the attachment cannot complete at once.
+    // The data source is being provisioned, so the attachment cannot complete at once:
+    // the application is up when its create answers, and what the attachment waits for is
+    // the data source behind it.
     let id = application(&emulator, "pending-ui").await;
     let provisioning = domain(&emulator, "pending-src").await;
     let answer = attach(&emulator, &id, json!({ "dataSourceArn": provisioning })).await;
@@ -622,9 +624,15 @@ async fn an_attachment_settles_on_the_clock_without_a_call_asking_for_it() {
         "case the pending attachment: the listing reports attachments in every state"
     );
 
-    // Nothing asks for the move: the span the clock owed it passes, and the next read
-    // reports the attachment it left.
-    tokio::time::sleep(SETTLE_WAIT).await;
+    // Nothing asks for the move: the attachment lands once the span the clock owed it has
+    // passed, which is the CONDITION this looks again for rather than a stretch of time.
+    poll_until("the settled attachment", || async {
+        whole_set(&emulator, &id, "the settled attachment")
+            .await
+            .iter()
+            .all(|entry| entry.status == ATTACHMENT_STATUS_ATTACHED)
+    })
+    .await;
     let settled = whole_set(&emulator, &id, "the settled attachment").await;
     assert_eq!(
         settled,
@@ -642,9 +650,10 @@ async fn an_attachment_settles_on_the_clock_without_a_call_asking_for_it() {
         read.body
     );
 
-    // An attach made once both are active completes immediately instead.
+    // An attach made once the data source is active completes immediately instead — the
+    // CONDITION is the domain reporting itself settled, which is what is waited for.
     let active = domain(&emulator, "active-src").await;
-    tokio::time::sleep(SETTLE_WAIT).await;
+    settled_domain(&emulator, "active-src").await;
     let answer = attach(&emulator, &id, json!({ "dataSourceArn": active })).await;
     assert_eq!(
         reported(&answer.body, "an attach while both are active").status,
@@ -949,19 +958,25 @@ async fn a_detached_data_source_leaves_the_set() {
         answer.body
     );
 
-    // "The application must be in the ACTIVE state": one still being provisioned is
-    // refused the detach.
-    let provisioning_application = application(&emulator, "detach-creating-ui").await;
-    let answer = detach(&emulator, &provisioning_application, &second).await;
+    // "The application must be in the ACTIVE state": an application is up when its create
+    // answers, so the application that is NOT in that state is one whose deletion has been
+    // accepted — it rests in its deleting status until the removal lands.
+    let deleting_application = application(&emulator, "detach-deleting-ui").await;
+    assert_eq!(
+        delete_application(&emulator, &deleting_application).await.status,
+        200,
+        "case a detach from a deleting application: the delete is served"
+    );
+    let answer = detach(&emulator, &deleting_application, &second).await;
     assert_eq!(
         answer.status, 409,
-        "case a detach from a provisioning application: expected 409, got {} with {:?}",
+        "case a detach from a deleting application: expected 409, got {} with {:?}",
         answer.status, answer.body
     );
     assert_eq!(
         error_code(&answer),
         "ConflictException",
-        "case a detach from a provisioning application: the application is not active yet, got \
+        "case a detach from a deleting application: the application is not active, got \
          {:?}",
         answer.body
     );

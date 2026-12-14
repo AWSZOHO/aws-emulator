@@ -7,10 +7,11 @@
 //! application. An id this account holds no application under is the modelled
 //! not-found refusal ([`crate::state::application_not_found`]).
 //!
-//! Reporting only, with one exception the clock owes: an application minted in a
-//! transient status is moved to the status provisioning left it in once that span has
-//! passed ([`crate::state::PROVISIONING`]) — a move that was due at this instant even
-//! if nobody had called.
+//! Reporting only, with one exception the clock owes: an application whose removal the
+//! delete that accepted it made due is gone by the time this read answers — a move that
+//! was due at this instant even if nobody had called. A created application is already
+//! up ([`crate::ops::create_application`]), so there is no provisioning left to
+//! materialise here.
 //!
 //! The whole stored record is reported, so `appConfigs` — a list the model lets hold
 //! zero entries — is answered as the empty list for an application holding no

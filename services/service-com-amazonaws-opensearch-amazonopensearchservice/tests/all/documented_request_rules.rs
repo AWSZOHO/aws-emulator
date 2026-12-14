@@ -809,20 +809,18 @@ async fn a_migration_into_an_application_being_deleted_is_refused() {
     );
 
     // Rows differ along WHY the id names no application the account holds to migrate into:
-    // never minted, of the shape the model admits but unused, one whose deletion has been
-    // asked for, and one still being provisioned — an application that is not ACTIVE is not
-    // yet one a job can be started into.
+    // never minted, of the shape the model admits but unused, and one whose deletion has
+    // been asked for — an application that is not ACTIVE is not one a job can be started
+    // into.
     let deleted = active_application(&emulator, "migration-deleted").await;
     assert_served(
         &delete_application(&emulator, &deleted).await,
         "DeleteApplication(the row being deleted)",
     );
-    let provisioning = application(&emulator, "migration-provisioning").await;
     let rows: Vec<(&str, String)> = vec![
         ("an id no create ever minted", "nosuchapplication".to_string()),
         ("the shortest id the model admits", "abc".to_string()),
         ("an application being deleted", deleted.clone()),
-        ("an application still being provisioned", provisioning.clone()),
     ];
 
     for (case, application_id) in &rows {

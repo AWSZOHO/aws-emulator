@@ -32,9 +32,7 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
 use super::data_source_attachments::{
     active_application, application, attach, describe_attachment, list_attachments,
 };
-use super::domain_lifecycle::{
-    poll_until, settled_domain, string_member, Emulator, PREFIX, REGION, SETTLE_WAIT,
-};
+use super::domain_lifecycle::{poll_until, settled_domain, string_member, Emulator, PREFIX, REGION};
 
 /// An IAM role a direct query data source's union member names, inside
 /// `DirectQueryDataSourceRoleArn`'s pattern
@@ -253,21 +251,17 @@ async fn an_attachment_completes_for_every_data_source_kind_this_account_holds()
 async fn an_attachment_of_a_data_source_that_is_not_active_yet_is_owed_its_completion() {
     let emulator = Emulator::new();
     let id = application(&emulator, "dspending").await;
-    let account = ::engine::emulator_account_id();
 
     // Each row names a data source this account holds that the attachment cannot complete
-    // against at the instant it is asked for, because one of the two is still coming up: a
-    // domain still being provisioned, and the account's own Data Catalog — which is always
-    // active — named while the APPLICATION is the one still coming up. Both attaches are
-    // made before anything is waited for, so each row really is decided while neither side
-    // is active.
+    // against at the instant it is asked for, because the data source is still coming up:
+    // the application is up as soon as its create answers, so what an attachment waits for
+    // is the resource behind it. Both attaches are made before anything is waited for, so
+    // each row really is decided while the data source is not active.
     let provisioning = domain(&emulator, "ds-kinds-pending").await;
+    let zoned = domain(&emulator, "ds-kinds-pending-two").await;
     let rows = [
         ("a domain still being provisioned", provisioning),
-        (
-            "the account's Data Catalog while the application is provisioning",
-            glue_data_catalog_arn(REGION, account),
-        ),
+        ("a second domain still being provisioned", zoned),
     ];
     for (case, data_source_arn) in &rows {
         assert_eq!(
@@ -277,7 +271,14 @@ async fn an_attachment_of_a_data_source_that_is_not_active_yet_is_owed_its_compl
         );
     }
 
-    tokio::time::sleep(SETTLE_WAIT).await;
+    // Nothing asks for the move: each attachment lands once the span the clock owed it has
+    // passed, which is the CONDITION this looks again for rather than a stretch of time.
+    for (case, data_source_arn) in &rows {
+        poll_until(case, || async {
+            listed_status(&emulator, &id, data_source_arn, case).await == ATTACHMENT_STATUS_ATTACHED
+        })
+        .await;
+    }
     for (case, data_source_arn) in &rows {
         assert_eq!(
             listed_status(&emulator, &id, data_source_arn, case).await,

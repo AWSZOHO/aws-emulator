@@ -72,12 +72,12 @@ pub(crate) async fn start_migration(emulator: &Emulator, body: Value) -> Answer 
 }
 
 /// An application of this account that is ACTIVE — the condition a start is taken on: a
-/// migration is started INTO an application's workspace, so one still being provisioned is
-/// not yet an application to migrate into.
+/// migration is started INTO an application's workspace, so one that is not in that state is
+/// not an application to migrate into.
 ///
-/// Polls the STATUS the clock owes the application rather than sleeping for the provisioning
-/// span, so a case that needs an application to migrate into cannot depend on how fast the
-/// host runs. Shared with the sibling suites that start a migration.
+/// Polls the STATUS the application reports rather than sleeping for any span, so a case that
+/// needs an application to migrate into cannot depend on how fast the host runs. Shared with
+/// the sibling suites that start a migration.
 pub(crate) async fn active_application(emulator: &Emulator, name: &str) -> String {
     let id = application(emulator, name).await;
     let case = format!("the application {name:?} becoming active");

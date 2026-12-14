@@ -20,9 +20,9 @@
 //!   id, name, ARN and creation instant of the application never move;
 //! * successive updates accumulate on the ONE stored record, and the instant it was
 //!   last changed moves forward with each of them;
-//! * an update changes the application's settings and NOT its lifecycle: the status
-//!   move the clock owed a just-created application is still owed after it, and still
-//!   falls due on its own;
+//! * an update changes the application's settings and NOT its lifecycle: the application
+//!   the create left up is still up after it, and a read taken a span later reports the
+//!   same status;
 //! * a list of configuration settings past the bound the member publishes is refused
 //!   with the modelled `ValidationException` and changes nothing;
 //! * an id that names no application of this account is refused with the modelled
@@ -30,7 +30,7 @@
 
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
-    APPLICATION_DOES_NOT_EXIST, APPLICATION_STATUS_ACTIVE, APPLICATION_STATUS_CREATING,
+    APPLICATION_DOES_NOT_EXIST, APPLICATION_STATUS_ACTIVE,
 };
 
 use super::domain_lifecycle::{
@@ -403,10 +403,10 @@ async fn an_update_applies_the_members_it_carries() {
         );
 
         // An update changes the application's settings, not where it is in its
-        // lifecycle: the status is still the one of a just-created application.
+        // lifecycle: the status is still the one the create left in place.
         let status = string_member(&read.body, "status", case);
-        assert!(
-            status == APPLICATION_STATUS_CREATING || status == APPLICATION_STATUS_ACTIVE,
+        assert_eq!(
+            status, APPLICATION_STATUS_ACTIVE,
             "case {case}: the update left the application's lifecycle alone, got {status:?}"
         );
     }
@@ -504,7 +504,7 @@ async fn successive_updates_accumulate_on_the_one_stored_record() {
 }
 
 #[tokio::test]
-async fn an_update_leaves_the_status_the_clock_owes_in_place() {
+async fn an_update_leaves_the_application_s_lifecycle_status_alone() {
     let emulator = Emulator::new();
 
     // One row per kind of change, so what is asserted is that NO update touches the
@@ -531,38 +531,47 @@ async fn an_update_leaves_the_status_the_clock_owes_in_place() {
             create_application(&emulator, json!({ "name": format!("settling-{index}") })).await;
         let id = string_member(&created.body, "id", case);
 
-        // The update happens well inside the provisioning span, so what the read that
-        // follows it reports is the status the create minted the application in: an
-        // update that moved the status, or dropped the move the clock owed, fails here.
+        // What an update changes is the configuration the record carries, never where the
+        // application is in its lifecycle: the application the create left up is still up
+        // after it.
         let updated = update_application(&emulator, &id, update).await;
         assert_eq!(
             updated.status, 200,
-            "case {case}: an update of an application being provisioned is served, got {} \
+            "case {case}: an update of an application is served, got {} \
              with {:?}",
             updated.status, updated.body
         );
         let read = get_application(&emulator, &id).await;
         assert_eq!(
             read.body["status"],
-            json!(APPLICATION_STATUS_CREATING),
-            "case {case}: the update left the application being provisioned, got {:?}",
+            json!(APPLICATION_STATUS_ACTIVE),
+            "case {case}: the update left the application up, got {:?}",
             read.body
         );
         ids.push((case, id));
     }
 
-    // Nothing below asks for the move: the span each application was minted with falls
-    // due on its own, and the next read materialises it — the update neither brought it
-    // forward nor cancelled it.
-    tokio::time::sleep(SETTLE_WAIT).await;
-
+    // And no update put a move of its own on the clock: the stored record carries none, so
+    // a second read reports the same status. The record is read exactly as a handler reads
+    // it, because no operation reports what a record is OWED.
     for (case, id) in &ids {
         let read = get_application(&emulator, id).await;
         assert_eq!(
             read.body["status"],
             json!(APPLICATION_STATUS_ACTIVE),
-            "case {case}: the status the clock owed is in place once the span passed, got {:?}",
+            "case {case}: a second read reports the application up, got {:?}",
             read.body
+        );
+        let store = emulator.store();
+        let guard = store.lock();
+        let application = guard
+            .applications
+            .get(id)
+            .unwrap_or_else(|| panic!("case {case}: the store holds the application {id}"));
+        assert!(
+            application.owed.is_none(),
+            "case {case}: expected the update to leave no status move owed, got {:?}",
+            application.owed
         );
     }
 }

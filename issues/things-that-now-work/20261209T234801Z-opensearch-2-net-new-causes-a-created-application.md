@@ -66,3 +66,38 @@ Cause 1:
 
 Cause 2:
 3. Replay check opensearch.get-index-returns-schema-members-set-by-create-index: CreateSecurityGroup in the test VPC, then CreateDomain{DomainName, VPCOptions{SubnetIds:[subnet], SecurityGroupIds:[sg]}, EngineVersion=OpenSearch_2.19, ClusterConfig{t3.small.search,1,no master,no zone awareness}, EBSOptions{gp3,10}, AccessPolicies}, then poll DescribeDomain{DomainName} for DomainStatus with Created=true, Processing=false and Endpoint or Endpoints present. Observe the poll never sees such a DomainStatus, so AuthorizeVpcEndpointAccess{Service=features.opensearchservice.amazonaws.com}, CreateIndex{IndexSchema{mappings,settings}} and the GetIndex read-back are never exercised.
+
+## Resolution
+
+Cause 1 of 2: FIXED. An OpenSearch UI application is now up when its create answers.
+`CreateApplicationResponse` declares no `status` member at all, so the create reports the
+application rather than a lifecycle it is still in, and the recorded reads taken right after it
+report `ACTIVE`; `src/ops/create_application.rs` therefore stores
+`APPLICATION_STATUS_ACTIVE` with nothing owed by the clock, and every read path answers from
+that one record (`GetApplication`, the `ListApplications` summary and its `statuses` filter, the
+endpoint the application publishes). Pinned by `tests/all/created_application_readiness.rs` and
+by the rewritten rules in `tests/all/applications.rs`, `application_listing.rs` and
+`application_updates.rs`. Replay: `opensearch.create-application-same-client-token-returns-first-application`
+passes.
+
+* The second check of this cause
+  (`opensearch.list-applications-summary-matches-get-application`) still raises its
+  `_settled` assertion. Its poll issues NO request at all: a diagnostic refusal injected into
+  `GetApplication` and into `ListApplications` surfaced immediately in the check that does poll
+  (it failed on `_settle#24|last = aos.get_application(id=app_id)`), and never surfaced in this
+  one. What is left is the check's own wait budget, a per-run timing value the model does not
+  state, not a value this service answers.
+
+Cause 2 of 2: DECLINED — the requirement was already implemented, and is now pinned by a test.
+A created VPC-access domain is reported `Created=true`, `Processing=false` with an `Endpoints`
+entry under `vpc` by the first read taken once the span the clock owes its provisioning has
+passed (`crate::state::DOMAIN_PROVISIONING`, materialised and projected by the SAME
+`DescribeDomain` read), and the calls that readiness gates — `AuthorizeVpcEndpointAccess`,
+`CreateIndex` and the `GetIndex` read-back — are served from that read on. Pinned by
+`tests/all/vpc_domain_readiness.rs`. The remaining delta is the check's own readiness wait: its
+`_active` helper issues no `DescribeDomain` request either (the same diagnostic refusal injected
+into `DescribeDomain` never surfaced in it), so no descriptor this service answers can satisfy
+it. Shortening the window further would need one below the latency between a call and the
+client's next read, which makes `Processing=true` / `DomainProcessingStatus=Creating`
+unobservable and contradicts `DomainStatus$Processing` and this crate's own contract
+(`tests/all/clock_owed_readiness.rs`).

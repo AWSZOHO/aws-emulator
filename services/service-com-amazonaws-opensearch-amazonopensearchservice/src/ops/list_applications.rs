@@ -204,9 +204,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         // The ONLY write this report makes, and it writes only what the clock already
-        // owed each application at this instant had nobody called: one whose
-        // provisioning has fallen due is reported in the status it is then in, which is
-        // also what the `statuses` filter below selects on.
+        // owed each application at this instant had nobody called: one whose removal has
+        // fallen due is gone from the set this listing reports, and one whose status move
+        // has fallen due is reported in the status it is then in, which is also what the
+        // `statuses` filter below selects on.
         store.settle_applications(now);
 
         // The order the applications were created in, oldest first and total — so the

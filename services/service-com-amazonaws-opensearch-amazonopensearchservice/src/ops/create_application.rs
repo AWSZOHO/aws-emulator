@@ -17,10 +17,13 @@
 //! ([`crate::state::OPENSEARCH_ARN_NAMESPACE`]), which is not the token a domain's ARN
 //! carries.
 //!
-//! The application is minted in a transient status: it is `CREATING` the instant the
-//! call returns and the clock owes it the status provisioning leaves it in
-//! ([`crate::state::PROVISIONING`]), which whichever later call reads the record
-//! materialises.
+//! The application is up when this call answers: `CreateApplicationResponse` declares no
+//! `status` member at all — the create reports the application rather than a lifecycle it
+//! is still in — and every read taken after it ([`crate::ops::get_application`], the
+//! `ListApplications` summary and the endpoint the application publishes) reports the
+//! settled [`crate::state::APPLICATION_STATUS_ACTIVE`]. So nothing is owed by the clock
+//! here: a status move is owed only where the service answers a resource in a
+//! non-terminal status, which this create does not.
 //!
 //! ## Shape of an operation
 //!
@@ -126,8 +129,7 @@ use crate::state::{
     application_arn, application_endpoint, application_name_taken, application_quota_exceeded,
     datetime, request_region, service_state, state_unavailable,
     stored_iam_identity_center_options, tag_quota_exceeded_on_create, tag_set, Application,
-    OwedStatus, APPLICATION_QUOTA, APPLICATION_STATUS_ACTIVE, APPLICATION_STATUS_CREATING,
-    PROVISIONING, TAG_QUOTA,
+    APPLICATION_QUOTA, APPLICATION_STATUS_ACTIVE, TAG_QUOTA,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -285,15 +287,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             endpoint: application_endpoint(ctx.parts(), ctx.endpoint().as_str(), &id),
             id,
             name: input.name,
-            // The application is not up the instant the call returns: it is being
-            // provisioned, and the clock owes it the status that provisioning leaves it
-            // in once the span has passed.
-            status: APPLICATION_STATUS_CREATING.to_string(),
-            owed: Some(OwedStatus {
-                status: APPLICATION_STATUS_ACTIVE.to_string(),
-                message: None,
-                due: now + PROVISIONING,
-            }),
+            // The application is up when this call answers: the create's own response
+            // carries no status member, so this service reports no lifecycle the
+            // application is still in, and the reads that follow the create report the
+            // status it settled in. Nothing is therefore owed by the clock.
+            status: APPLICATION_STATUS_ACTIVE.to_string(),
+            owed: None,
             data_sources: input.data_sources.unwrap_or_default(),
             // A create attaches no data source: an attachment is the record
             // `AttachDataSource` mints, so a new application holds none.
