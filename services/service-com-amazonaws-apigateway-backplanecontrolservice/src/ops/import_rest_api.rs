@@ -543,10 +543,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // under it names the Region the API was created in.
             region: crate::state::request_region(ctx.parts()),
             binary_media_types: definition.binary_media_types.clone().unwrap_or_default(),
-            // The members an imported definition carries nothing for: this operation
-            // models no input member for them, and a document declares none, so the
-            // created API starts on the same values `CreateRestApi` gives an API whose
-            // request set none.
+            // The settings the document declares nothing for: this operation models no input
+            // member for any of them, so the created API starts on the same values
+            // `CreateRestApi` gives an API whose request set none — and the API-LEVEL
+            // extensions the document DOES declare are applied over them below
+            // ([`super::put_rest_api::apply_api_level_extensions`]).
             minimum_compression_size: None,
             api_key_source: Some(crate::state::DEFAULT_API_KEY_SOURCE.to_string()),
             endpoint_configuration: Some(parameters.endpoint_configuration()),
@@ -579,6 +580,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             models: BTreeMap::new(),
             sequence,
         };
+
+        // The API's own settings as the DOCUMENT declares them: an imported definition is the
+        // source of truth for the API provisioned from it, so the API-level
+        // `x-amazon-apigateway-*` extensions it carries — the API key source, the compression
+        // threshold, the endpoint configuration and the resource policy — are the created
+        // API's. Applied before the resource tree, so the record is complete whichever member
+        // a later read asks for; the policy is normalized against the api's own id and Region,
+        // which the record already carries.
+        super::put_rest_api::apply_api_level_extensions(
+            &*self.engine,
+            &mut entry,
+            &definition.api_level,
+        );
 
         // The definition's resource tree, the records its extensions declare, and the
         // methods on each path, under the ids and ranks reserved for them. One of each was

@@ -249,6 +249,41 @@ pub const AUTHTYPE_SIGV4: &str = "awsSigv4";
 /// carries its binary media types either way.
 pub const BINARY_MEDIA_TYPES_EXTENSION: &str = "x-amazon-apigateway-binary-media-types";
 
+/// The document key API Gateway's OpenAPI extensions use for an API's `apiKeySource` — "the
+/// source of the API key for metering requests according to a usage plan".
+pub const API_KEY_SOURCE_EXTENSION: &str = "x-amazon-apigateway-api-key-source";
+
+/// The values [`API_KEY_SOURCE_EXTENSION`] takes, which are the member's own:
+/// `smithy_query(query="shape",shape="ApiKeySourceType")` declares the enum as `HEADER` and
+/// `AUTHORIZER`, and nothing else is an `apiKeySource` an API could be stored with.
+const API_KEY_SOURCE_VALUES: &[&str] = &["HEADER", "AUTHORIZER"];
+
+/// The document key for an API's `minimumCompressionSize` — "a nullable integer that is used
+/// to enable or disable compression of the payload".
+pub const MINIMUM_COMPRESSION_SIZE_EXTENSION: &str =
+    "x-amazon-apigateway-minimum-compression-size";
+
+/// The document key for an API's RESOURCE POLICY, whose value is the policy DOCUMENT itself —
+/// what `RestApi$policy` reports as "a stringified JSON policy document that applies to this
+/// RestApi".
+pub const POLICY_EXTENSION: &str = "x-amazon-apigateway-policy";
+
+/// The document key for the API's endpoint configuration, an object carrying the members of
+/// the API that describe the endpoint it is reached at.
+pub const ENDPOINT_CONFIGURATION_EXTENSION: &str = "x-amazon-apigateway-endpoint-configuration";
+
+/// The member of [`ENDPOINT_CONFIGURATION_EXTENSION`] that carries
+/// `RestApi$disableExecuteApiEndpoint` — "specifies whether clients can invoke your API by
+/// using the default execute-api endpoint".
+const DISABLE_EXECUTE_API_ENDPOINT: &str = "disableExecuteApiEndpoint";
+
+/// The member of [`ENDPOINT_CONFIGURATION_EXTENSION`] that carries
+/// `EndpointConfiguration$vpcEndpointIds` — "a list of VpcEndpointIds of an API (RestApi)
+/// against which to create Route53 ALIASes". The endpoint TYPES are not read from the
+/// document: `ImportRestApi` takes them as the `endpointConfigurationTypes` entry of its own
+/// `parameters` map, which is where that member documents them.
+const VPC_ENDPOINT_IDS: &str = "vpcEndpointIds";
+
 /// The document key API Gateway's OpenAPI extensions use for an API's gateway responses,
 /// a mapping keyed by `responseType` whose entries carry the customization
 /// `PutGatewayResponse` stores.
@@ -340,6 +375,9 @@ const VALIDATE_REQUEST_PARAMETERS: &str = "validateRequestParameters";
 /// The text a boolean member of a definition is declared `true` by. A definition's scalars are
 /// read as the text they were written in ([`Node`]), so a flag is read off that text.
 const DECLARED_TRUE: &str = "true";
+
+/// The text the same member is declared `false` by; see [`DECLARED_TRUE`].
+const DECLARED_FALSE: &str = "false";
 
 /// Swagger 2.0's key for the schemas a document NAMES, which are the `Model` records an import
 /// creates for it.
@@ -549,6 +587,9 @@ pub struct ImportedDefinition {
     pub base_path: Option<String>,
     /// [`BINARY_MEDIA_TYPES_EXTENSION`], absent when the document declares none.
     pub binary_media_types: Option<Vec<String>>,
+    /// The API-LEVEL settings the document's own `x-amazon-apigateway-*` extensions declare,
+    /// each absent when the document declares nothing for it.
+    pub api_level: ApiLevelExtensions,
     /// The gateway responses [`GATEWAY_RESPONSES_EXTENSION`] declares, keyed by
     /// `responseType` exactly as `RestApiEntry::gateway_responses` is, with every pseudo
     /// parameter already resolved; empty when the document declares none.
@@ -568,6 +609,180 @@ pub struct ImportedDefinition {
     /// What the import could not carry over — reported in the response's `warnings`, and
     /// what `failOnWarnings` rolls the update back for.
     pub warnings: Vec<String>,
+}
+
+/// The API-LEVEL settings an imported OpenAPI document declares through API Gateway's own
+/// `x-amazon-apigateway-*` extensions: members of the `RestApi` ITSELF rather than of one of
+/// its paths.
+///
+/// The imported document is the source of truth for an API provisioned from one, so each
+/// member the document declares is applied to the API the import writes
+/// ([`apply_api_level_extensions`]) and each it leaves out leaves the stored value alone —
+/// the same rule the document's `info` object and its binary media types are read under. A
+/// value outside what the member accepts is REPORTED as a warning of the import rather than
+/// stored, exactly as a security scheme of a type no authorizer covers is.
+#[derive(Debug, Clone, Default)]
+pub struct ApiLevelExtensions {
+    /// [`API_KEY_SOURCE_EXTENSION`].
+    pub api_key_source: Option<String>,
+    /// [`MINIMUM_COMPRESSION_SIZE_EXTENSION`].
+    pub minimum_compression_size: Option<i32>,
+    /// [`POLICY_EXTENSION`], as the policy document's own text.
+    pub policy: Option<String>,
+    /// [`DISABLE_EXECUTE_API_ENDPOINT`] of [`ENDPOINT_CONFIGURATION_EXTENSION`].
+    pub disable_execute_api_endpoint: Option<bool>,
+    /// [`VPC_ENDPOINT_IDS`] of [`ENDPOINT_CONFIGURATION_EXTENSION`].
+    pub vpc_endpoint_ids: Option<Vec<String>>,
+}
+
+impl ApiLevelExtensions {
+    /// What `document`'s own API-level extensions declare, with every pseudo parameter the
+    /// import resolves already resolved in the policy document.
+    ///
+    /// `warnings` collects what the document declared and the import could not carry over: a
+    /// value outside the member's catalog or published range.
+    fn of(document: &Node, scope: &ImportScope, warnings: &mut Vec<String>) -> Self {
+        let mut read = Self::default();
+
+        if let Some(declared) = document
+            .member(API_KEY_SOURCE_EXTENSION)
+            .and_then(Node::text)
+        {
+            match API_KEY_SOURCE_VALUES
+                .iter()
+                .find(|candidate| **candidate == declared)
+            {
+                Some(source) => read.api_key_source = Some((*source).to_string()),
+                None => warn(
+                    warnings,
+                    unsupported_extension_value(API_KEY_SOURCE_EXTENSION, declared),
+                ),
+            }
+        }
+
+        if let Some(declared) = document
+            .member(MINIMUM_COMPRESSION_SIZE_EXTENSION)
+            .and_then(Node::text)
+        {
+            // A definition's scalars are read as the text they were written in
+            // ([`Node`]), so the size is read off that text and then held to the window
+            // the member publishes — the very one `CreateRestApi` holds the member it
+            // takes to.
+            match declared
+                .parse::<i32>()
+                .ok()
+                .and_then(|size| super::create_rest_api::accepted_compression_size(size).ok())
+            {
+                Some(size) => read.minimum_compression_size = Some(size),
+                None => warn(
+                    warnings,
+                    unsupported_extension_value(MINIMUM_COMPRESSION_SIZE_EXTENSION, declared),
+                ),
+            }
+        }
+
+        if let Some(declared) = document.member(POLICY_EXTENSION) {
+            // The extension carries the policy DOCUMENT, so what the API stores is that
+            // document's own text: an object as the JSON it was written in — the document's
+            // own key order included ([`Node::json`]) — and a document written as a string
+            // member as that string. Pseudo parameters are resolved as everywhere else a
+            // definition names this account's resources, so a statement naming an ARN of the
+            // account the API is imported into names this one.
+            let text = match declared.text() {
+                Some(text) => text.to_string(),
+                None => declared.json().to_string(),
+            };
+            read.policy = Some(scope.resolved(&text));
+        }
+
+        if let Some(configuration) = document.member(ENDPOINT_CONFIGURATION_EXTENSION) {
+            if let Some(declared) = configuration.string_member(DISABLE_EXECUTE_API_ENDPOINT) {
+                // Either spelling of a boolean, in either dialect ([`declared_flag`]); a value
+                // that spells neither is reported rather than read as the opposite of what the
+                // document says.
+                match declared_flag(configuration, DISABLE_EXECUTE_API_ENDPOINT) {
+                    Some(flag) => read.disable_execute_api_endpoint = Some(flag),
+                    None => warn(
+                        warnings,
+                        unsupported_extension_value(DISABLE_EXECUTE_API_ENDPOINT, &declared),
+                    ),
+                }
+            }
+            if let Some(values) = configuration.member(VPC_ENDPOINT_IDS).and_then(Node::items) {
+                let mut ids: Vec<String> = Vec::with_capacity(values.len());
+                for value in values {
+                    // An entry that is not a value at all names no VPC endpoint, so it is
+                    // reported rather than dropped out of the list silently.
+                    match value.text() {
+                        Some(id) => ids.push(id.to_string()),
+                        None => warn(warnings, unsupported_extension_entry(VPC_ENDPOINT_IDS)),
+                    }
+                }
+                read.vpc_endpoint_ids = Some(ids);
+            }
+        }
+
+        read
+    }
+}
+
+/// Apply the API-level extensions `declared` to the API an import writes.
+///
+/// A member the document declares is the API's; one it leaves out leaves `entry` exactly as
+/// it stood, so a definition that says nothing about a setting changes nothing about it. The
+/// resource policy is normalized and its principals are bound by the SAME rule
+/// `CreateRestApi` applies to the member it takes, so a document stored through either
+/// operation reads back and decides alike.
+///
+/// Shared by `ImportRestApi` and `PutRestApi`: both take the same `body` member, so the
+/// settings one applies for a document are the settings the other applies for it.
+pub fn apply_api_level_extensions<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    entry: &mut RestApiEntry,
+    declared: &ApiLevelExtensions,
+) {
+    if let Some(source) = &declared.api_key_source {
+        entry.api_key_source = Some(source.clone());
+    }
+    if let Some(size) = declared.minimum_compression_size {
+        entry.minimum_compression_size = Some(size);
+    }
+    if let Some(disabled) = declared.disable_execute_api_endpoint {
+        entry.disable_execute_api_endpoint = disabled;
+    }
+    if let Some(ids) = &declared.vpc_endpoint_ids {
+        let mut configuration = entry.endpoint_configuration.clone().unwrap_or_default();
+        configuration.vpc_endpoint_ids = Some(ids.clone());
+        entry.endpoint_configuration = Some(crate::state::defaulted_endpoint_configuration(Some(
+            configuration,
+        )));
+    }
+    if let Some(document) = &declared.policy {
+        // API Gateway NORMALIZES the resource policy it stores — a `Resource` written in the
+        // `execute-api:/{stage}/{verb}/{path}` shorthand names a method of THIS api — and
+        // BINDS the identities its principals name to the entities the account holds at them,
+        // which is what a later read and every invoke decision are taken against. The same
+        // rule `CreateRestApi` applies to the member it takes, so a document stored through
+        // either operation reads back and decides alike.
+        let stored = crate::state::expanded_policy_resources(document, &entry.region, &entry.id);
+        entry.policy_principal_ids =
+            crate::state::bound_policy_principals(engine, Some(stored.as_str()));
+        entry.policy = Some(stored);
+    }
+}
+
+/// The warning for an API-level extension whose value is outside what the member it carries
+/// accepts: the key, the value the document declared, and that it was not carried over —
+/// worded as the reader's other "declared, not imported" warnings are.
+fn unsupported_extension_value(key: &str, value: &str) -> String {
+    format!("Unsupported value '{value}' for '{key}'. Ignoring.")
+}
+
+/// The warning for an entry of an API-level extension's LIST that is no value at all — a mapping
+/// or a sequence where the member takes a string — worded as [`unsupported_extension_value`] is,
+/// without quoting a value back because the entry spells none.
+fn unsupported_extension_entry(key: &str) -> String {
+    format!("Unsupported entry for '{key}'. Ignoring.")
 }
 
 /// One node of a parsed API definition: the shapes a JSON or YAML document carries, with
@@ -1250,7 +1465,13 @@ fn read_definition(document: &Node, scope: &ImportScope) -> Result<ImportedDefin
         models: Vec::new(),
         authorizers: Vec::new(),
         warnings: Vec::new(),
+        api_level: ApiLevelExtensions::default(),
     };
+
+    // The API-LEVEL extensions, which describe the API ITSELF rather than one of its paths:
+    // read before anything else the document declares, so a value outside what one of them
+    // accepts is reported in the same warning set every other reading reports into.
+    definition.api_level = ApiLevelExtensions::of(document, scope, &mut definition.warnings);
 
     // The gateway responses the document customizes, which describe the API ITSELF
     // rather than one of its paths.
@@ -1459,6 +1680,23 @@ fn imported_request_validators(document: &Node) -> Vec<ImportedRequestValidator>
 fn declares_flag(node: &Node, key: &str) -> bool {
     node.string_member(key)
         .is_some_and(|declared| declared.eq_ignore_ascii_case(DECLARED_TRUE))
+}
+
+/// The boolean member `key` of `node` as it was DECLARED: `Some(true)` or `Some(false)` for
+/// either spelling of a boolean, and `None` both for a member the node does not carry and for a
+/// value that spells neither.
+///
+/// Read case-insensitively for the reason [`declares_flag`] reads one that way. The two are the
+/// same reading: `declares_flag` is for a member whose own default is `false`, so a value that
+/// is not `true` leaves that default standing, and this one is for a member whose STORED value
+/// a document may have to say nothing about — where a value spelling neither boolean is reported
+/// rather than read as one of them.
+fn declared_flag(node: &Node, key: &str) -> Option<bool> {
+    let declared = node.string_member(key)?;
+    [(DECLARED_TRUE, true), (DECLARED_FALSE, false)]
+        .into_iter()
+        .find(|(spelling, _)| declared.eq_ignore_ascii_case(spelling))
+        .map(|(_, flag)| flag)
 }
 
 /// The `Model` records the schemas a definition NAMES become, in document order.
@@ -3286,6 +3524,21 @@ pub fn bound_definition(definition: &ImportedDefinition) -> Result<(), String> {
             bound_chars(BINARY_MEDIA_TYPES_EXTENSION, value, MAX_STRING_CHARS)?;
         }
     }
+    // The API-level extensions write the same members `CreateRestApi` takes, so each
+    // caller-sized one is bounded exactly as that create bounds it.
+    if let Some(policy) = &definition.api_level.policy {
+        bound_chars(POLICY_EXTENSION, policy, crate::state::MAX_POLICY_CHARS)?;
+    }
+    if let Some(ids) = &definition.api_level.vpc_endpoint_ids {
+        bound_entries(
+            "endpointConfiguration.vpcEndpointIds",
+            ids.len(),
+            MAX_COLLECTION_ENTRIES,
+        )?;
+        for value in ids {
+            bound_chars("endpointConfiguration.vpcEndpointIds", value, MAX_STRING_CHARS)?;
+        }
+    }
     bound_entries(
         "the paths of the API definition",
         definition.paths.len(),
@@ -3807,6 +4060,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(types) = &definition.binary_media_types {
             api.binary_media_types = types.clone();
         }
+        // ...and so do API Gateway's own API-LEVEL extensions, which carry the settings of the
+        // `RestApi` itself: the API key source, the compression threshold, the endpoint
+        // configuration and the resource policy. Applied in BOTH modes for the same reason
+        // `info` is, and a setting the document leaves out leaves the stored one alone.
+        apply_api_level_extensions(&*self.engine, api, &definition.api_level);
 
         let stored = store
             .rest_apis

@@ -24,7 +24,14 @@ tokio = { workspace = true, features = ["io-util", "net", "rt", "rt-multi-thread
 bytes = { workspace = true }
 http = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+# `preserve_order`: a JSON document this service holds for a caller is reported back as the
+# document it was given — an api's RESOURCE POLICY, which `RestApi$policy` reports as "a
+# stringified JSON policy document", and a `Model`'s schema — so a reader of the member sees
+# its own members in the order they were written rather than re-sorted. The policy is
+# re-serialized where the service NORMALIZES it (`state::expanded_policy_resources`) and where
+# an imported definition's `x-amazon-apigateway-policy` extension is read out of the document,
+# and both have to come back out in the document's own order.
+serde_json = { workspace = true, features = ["preserve_order"] }
 tracing = { workspace = true }
 # Parses the OpenAPI/Swagger definition `PutRestApi` imports. Read through its event
 # stream (not `YamlLoader`) so an alias cannot expand the document, which is what lets the

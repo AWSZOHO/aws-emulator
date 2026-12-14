@@ -274,30 +274,21 @@ impl PublishedLoadBalancerNames {
 }
 
 /// Every NAME ONE load balancer publishes for a client to resolve it by, in the form a name is
-/// compared in ([`normalized`]) and without the empty values of a load balancer that has none:
+/// compared in ([`normalized`]) and empty for a load balancer that has none: the NAME Elastic
+/// Load Balancing's own form gives it ([`super::LoadBalancerRecord::published_host`]).
 ///
-/// * the NAME Elastic Load Balancing's own form gives it
-///   ([`super::LoadBalancerRecord::published_host`]);
-/// * the value its control plane handed the client as its `DNSName`
-///   ([`super::LoadBalancerRecord::dns_name`]) — that same name on the PORT this emulator
-///   serves the load balancer at ([`super::load_balancer_endpoint`]) — where that is a
-///   different value.
-///
-/// BOTH are values a client was handed and then RESOLVES, so both stand for the same load
-/// balancer's nodes: `DNSName` is "the public DNS name of the load balancer", and a client that
-/// resolves the only value the API gave it — as it was given it, port and all — would otherwise
-/// be answered nothing about the load balancer it asked about. Each zonal name of the load
-/// balancer sits under each of them, exactly as it sits under its own name. A load balancer
-/// this emulator serves at no port of its own publishes the one name twice, which is one entry.
+/// The `DNSName` the control plane hands a client is that name on the PORT this emulator serves
+/// the load balancer at ([`super::load_balancer_endpoint`]), because a published value is
+/// dialled as it stands — and that value is an ADDRESS rather than a name: a resolver is asked
+/// for a host name, and a name with a port written into it is no host name at all, so no
+/// resolver of this emulator answers it. Each zonal name of the load balancer sits under its
+/// NAME, exactly as it sits under its own name.
 fn published_names(record: &super::LoadBalancerRecord) -> Vec<String> {
-    let mut names: Vec<String> = Vec::with_capacity(2);
-    for published in [&record.published_host, &record.dns_name] {
-        let named = normalized(published);
-        if !named.is_empty() && !names.contains(&named) {
-            names.push(named);
-        }
+    let named = normalized(&record.published_host);
+    match named.is_empty() {
+        true => Vec::new(),
+        false => vec![named],
     }
-    names
 }
 
 /// Whether `value` is a host NAME rather than an ADDRESS a client dials: a value carrying no port

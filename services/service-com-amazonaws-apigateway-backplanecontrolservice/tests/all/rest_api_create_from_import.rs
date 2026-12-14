@@ -130,7 +130,10 @@ pub(crate) async fn import(
 }
 
 /// `ImportRestApi`, asserting the modelled 201 and returning the created `RestApi` body.
-async fn import_created(gateway: &Gateway, case: &str, body: &str) -> Value {
+///
+/// `pub(crate)` because every suite that imports a document and reads the created API out of
+/// the answer asserts the modelled status the same way.
+pub(crate) async fn import_created(gateway: &Gateway, case: &str, body: &str) -> Value {
     let answer = import(gateway, body, false, &[]).await;
     assert_eq!(
         answer.status, 201,
