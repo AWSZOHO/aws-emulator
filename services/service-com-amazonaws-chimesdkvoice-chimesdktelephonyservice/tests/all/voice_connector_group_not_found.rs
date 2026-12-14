@@ -9,8 +9,8 @@
 //! one's model declares with `@httpError 404`) and the `Code` (`NotFound`, a value of the
 //! model's `ErrorCode` enum), so the `Message` is the only part of the answer that tells a
 //! client WHICH call failed: the read names the id by the input member's prose words
-//! ("voice connector group id") and quotes it, the update appends it bare, and the delete
-//! labels it `ID` in upper case and quotes it.
+//! ("voice connector group id") and quotes it, the update labels it `Id` in mixed case and
+//! quotes it, and the delete labels it `ID` in upper case and quotes it.
 //!
 //! The table spans the id forms the modelled `VoiceConnectorGroupId` admits (`NonEmptyString`,
 //! pattern `\S`, `smithy_query(query="operation", operation="GetVoiceConnectorGroup")`): the
@@ -48,10 +48,15 @@ fn expected_read_message(voice_connector_group_id: &str) -> String {
     )
 }
 
-/// The sentence the group UPDATE states for the same miss: its own wording, which carries the
-/// id bare.
-fn expected_update_message(voice_connector_group_id: &str) -> String {
-    format!("Could not find VoiceConnectorGroup for {voice_connector_group_id}")
+/// The fixed half of the sentence the group UPDATE states for a miss, up to the opening quote.
+/// The only variable part that follows is the id the request's URI label carried, closed by a
+/// single quote.
+const UPDATE_MESSAGE_PREFIX: &str = "Could not find VoiceConnectorGroup for Id '";
+
+/// The sentence the group UPDATE states for the same miss: its own wording, with the id
+/// labelled in mixed case, with no colon, and quoted.
+pub fn expected_update_message(voice_connector_group_id: &str) -> String {
+    format!("{UPDATE_MESSAGE_PREFIX}{voice_connector_group_id}'")
 }
 
 /// The sentence the group DELETE states for the same miss: its own wording, with the id
@@ -305,6 +310,97 @@ async fn a_stored_group_is_served_rather_than_refused() {
         assert_eq!(
             message, expected,
             "case {case:?}: expected {call_case} to state {expected:?}, got {message:?}"
+        );
+    }
+}
+
+/// The UPDATE's sentence is a TEMPLATE: the fixed text `Could not find VoiceConnectorGroup for
+/// Id '`, then the id the request's URI label carried, then the closing quote — nothing else.
+/// Checked structurally rather than against a second copy of the string, over every id form
+/// above and over an id this emulator minted and a delete then removed, so an id appended bare
+/// (the wording this operation used to state), labelled with a colon or left unquoted fails.
+#[tokio::test]
+async fn the_group_update_labels_and_quotes_the_requested_id() {
+    let router = emulator();
+    let bodies = update_bodies();
+
+    // The hand-written forms, plus one the emulator minted for a group a delete removed: the
+    // sentence is the same for an id nothing ever held and for one that is gone.
+    let created = call(
+        &router,
+        "POST",
+        "/voice-connector-groups",
+        Some(json!({ "Name": "group-update-template-subject", "VoiceConnectorItems": [] })),
+    )
+    .await;
+    assert_eq!(
+        created.status,
+        201,
+        "case {:?}: expected the create to answer HTTP 201, got {} with body {:?}",
+        "the minted group",
+        created.status,
+        String::from_utf8_lossy(&created.body)
+    );
+    let minted = created.json("the minted group")["VoiceConnectorGroup"]["VoiceConnectorGroupId"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!(
+                "case {:?}: expected a minted VoiceConnectorGroupId, got {}",
+                "the minted group",
+                created.json("the minted group")
+            )
+        })
+        .to_string();
+    let deleted = call(
+        &router,
+        "DELETE",
+        &format!("/voice-connector-groups/{minted}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        deleted.status,
+        204,
+        "case {:?}: expected HTTP 204 from the delete, got {} with body {:?}",
+        "the minted group",
+        deleted.status,
+        String::from_utf8_lossy(&deleted.body)
+    );
+
+    let mut rows: Vec<(String, String)> = ABSENT_IDS
+        .iter()
+        .map(|(id_case, id)| ((*id_case).to_string(), (*id).to_string()))
+        .collect();
+    rows.push(("an id this emulator minted, then deleted".to_string(), minted));
+
+    for (index, (id_case, id)) in rows.iter().enumerate() {
+        let case = format!("the group update with {id_case}");
+        let reply = call(
+            &router,
+            "PUT",
+            &format!("/voice-connector-groups/{id}"),
+            Some(bodies[index % bodies.len()].clone()),
+        )
+        .await;
+        assert_eq!(
+            reply.status,
+            404,
+            "case {case:?}: expected HTTP 404, got {} with body {:?}",
+            reply.status,
+            String::from_utf8_lossy(&reply.body)
+        );
+        let message = message_of(&reply, &case);
+        let Some(rest) = message.strip_prefix(UPDATE_MESSAGE_PREFIX) else {
+            panic!(
+                "case {case:?}: expected a sentence starting {UPDATE_MESSAGE_PREFIX:?}, got \
+                 {message:?}"
+            );
+        };
+        assert_eq!(
+            rest,
+            format!("{id}'"),
+            "case {case:?}: expected the requested id {id:?} closed by a single quote and \
+             nothing after it, got {rest:?}"
         );
     }
 }
