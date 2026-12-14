@@ -125,8 +125,9 @@ pub fn segment_definition_arn(
 /// hold, as the service words that refusal: the resource kind as the API spells it and
 /// "is not found", whose only variable part is the name the request's
 /// `{SegmentDefinitionName}` label carried. The domain is the one the request addressed,
-/// so it is not restated. Shared by every operation addressing one definition, so the
-/// same absent name reads the same whichever of them was called.
+/// so it is not restated. Shared by the operations that address one definition directly;
+/// the snapshot surface words the same absence its own way
+/// ([`super::snapshot_segment_definition_not_found`]).
 pub fn segment_definition_not_found(segment_definition_name: &str) -> String {
     format!("SegmentDefinition {segment_definition_name} is not found")
 }

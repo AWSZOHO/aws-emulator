@@ -178,7 +178,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .get(&input.segment_definition_name)
                 .cloned()
                 .ok_or_else(|| {
-                    not_found(crate::state::segment_definition_not_found(
+                    not_found(crate::state::snapshot_segment_definition_not_found(
                         &input.segment_definition_name,
                     ))
                 })?;
@@ -198,28 +198,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // role this account's IAM holds nothing under is provisioned out of band as far as
         // this emulator can tell, and establishes nothing
         // ([`::service_common::iam_role::held_role_is_unassumable`]).
-        if let Some(role_arn) = input.role_arn.as_deref() {
-            if ::service_common::iam_role::held_role_is_unassumable(
-                ctx,
-                &region,
-                role_arn,
-                crate::state::SERVICE_PRINCIPAL,
-            )
-            .await
-            {
-                return Err(bad_request(crate::state::role_assume_failed()));
-            }
+        //
+        // The role is also what the export is made UNDER, so a request that names none asks
+        // for an export nothing could perform: the member is optional in the model and
+        // required of a request made through the API, and it is the FIRST of the two such
+        // members the create resolves, so a request leaving both out is told about this one.
+        let role_arn = input.role_arn.clone().ok_or_else(|| {
+            bad_request(crate::state::snapshot_member_required(
+                crate::state::SNAPSHOT_ROLE_ARN_MEMBER,
+            ))
+        })?;
+        if ::service_common::iam_role::held_role_is_unassumable(
+            ctx,
+            &region,
+            &role_arn,
+            crate::state::SERVICE_PRINCIPAL,
+        )
+        .await
+        {
+            return Err(bad_request(crate::state::role_assume_failed()));
         }
 
         // "The destination to which the segment will be exported. This field must be provided
         // if the request is not submitted from the Connect Customer Admin Website"
         // (`CreateSegmentSnapshotRequest$DestinationUri`): every request this emulator serves
         // arrives over the API, so a snapshot names where its file is to go or there is
-        // nowhere for the export to land.
+        // nowhere for the export to land — the second member the create requires, reported
+        // with the same sentence naming it.
         let destination_uri = input.destination_uri.clone().ok_or_else(|| {
-            bad_request(crate::state::snapshot_destination_required(
-                &input.domain_name,
-                &input.segment_definition_name,
+            bad_request(crate::state::snapshot_member_required(
+                crate::state::SNAPSHOT_DESTINATION_URI_MEMBER,
             ))
         })?;
         if ::service_common::s3_uri::bucket_and_prefix(&destination_uri).is_none() {
@@ -281,7 +289,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 data_format: input.data_format,
                 destination_uri: Some(destination_uri),
                 encryption_key: input.encryption_key,
-                role_arn: input.role_arn,
+                role_arn: Some(role_arn),
                 created_at: now,
                 // The stored status is `IN_PROGRESS` for as long as the clock owes the
                 // completion; the run holds what the export came to and when that falls due

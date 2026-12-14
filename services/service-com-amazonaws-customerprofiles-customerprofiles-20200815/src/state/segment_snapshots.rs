@@ -214,18 +214,24 @@ pub fn role_assume_failed() -> String {
     "Failed to assume the provided role".to_string()
 }
 
-/// The `BadRequestException` message a create that names no destination is refused with:
-/// `DestinationUri` "must be provided if the request is not submitted from the Connect
-/// Customer Admin Website", and this surface words a missing member the way its sibling
-/// create does ([`super::segment_criteria_required`]) — the fixed sentence naming the member,
-/// qualified by the two identifiers the operation is addressed by, so a caller issuing many
-/// creates can tell WHICH of them was refused.
-pub fn snapshot_destination_required(domain_name: &str, segment_definition_name: &str) -> String {
-    format!(
-        "Must specify DestinationUri. Domain: {domain_name}, \
-         SegmentDefinitionName: {segment_definition_name}"
-    )
+/// The `BadRequestException` message a create that leaves out a member the export cannot be
+/// commissioned without is refused with. `RoleArn` and `DestinationUri` are optional in the
+/// model but required of a request made through the API — `DestinationUri` "must be provided
+/// if the request is not submitted from the Connect Customer Admin Website" and the export is
+/// performed under the role `RoleArn` names — and the service words each absence with one
+/// fixed sentence whose ONLY variable part is the name of the member that is missing: nothing
+/// of the request's values and nothing of the store is restated.
+pub fn snapshot_member_required(member: &str) -> String {
+    format!("{member} is required parameter")
 }
+
+/// The `RoleArn` member, the first of the two the create requires and so the one an absence is
+/// reported for when both are left out.
+pub const SNAPSHOT_ROLE_ARN_MEMBER: &str = "RoleArn";
+
+/// The `DestinationUri` member, required of every create this emulator serves: each arrives
+/// over the API, so a snapshot names where its file is to go.
+pub const SNAPSHOT_DESTINATION_URI_MEMBER: &str = "DestinationUri";
 
 /// The `BadRequestException` message a create whose `DestinationUri` names no Amazon S3
 /// location at all is refused with: the fixed sentence naming the member, with the value the
@@ -235,12 +241,20 @@ pub fn snapshot_destination_invalid(destination_uri: &str) -> String {
 }
 
 /// The `ResourceNotFoundException` message for a snapshot the segment definition does not
-/// hold, as the service words that refusal: the resource kind as the API spells it and "is not
-/// found", whose only variable part is the id the request's `{SnapshotId}` label carried —
-/// the shape every other absent resource of this service is reported with
-/// ([`super::segment_definition_not_found`]).
+/// hold, as the service words that refusal: the resource named in prose, with the id the
+/// request's `{SnapshotId}` label carried as its only variable part.
 pub fn segment_snapshot_not_found(snapshot_id: &str) -> String {
-    format!("SegmentSnapshot {snapshot_id} is not found")
+    format!("Segment snapshot {snapshot_id} not found")
+}
+
+/// The `ResourceNotFoundException` message the SNAPSHOT surface reports an absent segment
+/// definition with: the resource named in prose, with the name the request's
+/// `{SegmentDefinitionName}` label carried as its only variable part. The operations that
+/// address a definition directly word that absence their own way
+/// ([`super::segment_definition_not_found`]), so the snapshot operations keep this sentence of
+/// their own rather than borrowing one of theirs.
+pub fn snapshot_segment_definition_not_found(segment_definition_name: &str) -> String {
+    format!("Segment definition with name {segment_definition_name} not found")
 }
 
 /// The `StatusMessage` a snapshot whose export the destination refused reports: fixed text
@@ -743,22 +757,34 @@ mod tests {
             "Failed to assume the provided role",
             "the role refusal is one fixed sentence"
         );
-        for (domain, name) in [("sales", "vip"), ("other-domain", "churn_risk")] {
-            let actual = snapshot_destination_required(domain, name);
-            let expected = format!(
-                "Must specify DestinationUri. Domain: {domain}, SegmentDefinitionName: {name}"
-            );
+        // The two members a create made over the API cannot be served without, and a third
+        // name, so what is pinned is the TEMPLATE and not one member's sentence.
+        for member in [
+            SNAPSHOT_ROLE_ARN_MEMBER,
+            SNAPSHOT_DESTINATION_URI_MEMBER,
+            "DataFormat",
+        ] {
+            let actual = snapshot_member_required(member);
+            let expected = format!("{member} is required parameter");
             assert_eq!(
                 actual, expected,
-                "case {domain:?}/{name:?}: expected {expected:?}, got {actual:?}"
+                "case {member:?}: expected {expected:?}, got {actual:?}"
             );
         }
         for snapshot_id in ["abc", "0e1b2c3d4e5f60718293a4b5c6d7e8f9"] {
             let actual = segment_snapshot_not_found(snapshot_id);
-            let expected = format!("SegmentSnapshot {snapshot_id} is not found");
+            let expected = format!("Segment snapshot {snapshot_id} not found");
             assert_eq!(
                 actual, expected,
                 "case {snapshot_id:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+        for name in ["vip", "churn_risk"] {
+            let actual = snapshot_segment_definition_not_found(name);
+            let expected = format!("Segment definition with name {name} not found");
+            assert_eq!(
+                actual, expected,
+                "case {name:?}: expected {expected:?}, got {actual:?}"
             );
         }
         for destination in ["s3://exports/out", "s3://other/place/"] {

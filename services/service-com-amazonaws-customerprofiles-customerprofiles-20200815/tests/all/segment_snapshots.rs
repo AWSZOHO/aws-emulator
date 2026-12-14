@@ -4,13 +4,15 @@
 //! (`GetSegmentSnapshot`).
 //!
 //! The rule under test: a snapshot is the EXPORT of one segment definition's members to the
-//! destination the create named, so the create resolves the domain, the definition and the
-//! destination before it commissions anything — an absent domain or definition is
-//! `ResourceNotFoundException` (404), and a request that names no Amazon S3 location to
-//! export to is `BadRequestException` (400). A commissioned snapshot is a resource OF its
-//! definition, identified by the `SnapshotId` the create minted, which the reader answers
-//! with the members the create persisted and the status the clock owes the export; a
-//! snapshot id the definition does not hold is 404.
+//! destination the create named, so the create resolves the domain, the definition, the role
+//! the export is made under and the destination before it commissions anything — an absent
+//! domain or definition is `ResourceNotFoundException` (404), a request leaving out a member
+//! the export cannot be made without (`RoleArn`, then `DestinationUri`) is
+//! `BadRequestException` (400) naming that member, and so is one whose destination names no
+//! Amazon S3 location. A commissioned snapshot is a resource OF its definition, identified by
+//! the `SnapshotId` the create minted, which the reader answers with the members the create
+//! persisted and the status the clock owes the export; a snapshot id the definition does not
+//! hold is 404.
 //!
 //! The export itself is a write into the account's own object store and the role check a
 //! read of this account's IAM, so neither is decided in this assembly: with no Amazon S3
@@ -40,23 +42,22 @@ const SEGMENT: &str = "vip";
 /// nothing answers the write here.
 const DESTINATION: &str = "s3://segment-exports/out";
 
-/// One row of the round-trip table: the case, the `DataFormat`, the `DestinationUri`, and the
-/// `EncryptionKey` and `RoleArn` the create names when it names them at all.
-type SnapshotRow<'a> = (
-    &'a str,
-    &'a str,
-    &'a str,
-    Option<&'a str>,
-    Option<&'a str>,
-);
+/// A role a create names. This assembly mounts no IAM, so nothing answers the trust-policy
+/// question and the role establishes nothing either way.
+const ROLE: &str = "arn:aws:iam::000000000000:role/segment-export";
+
+/// One row of the round-trip table: the case, the `DataFormat`, the `DestinationUri`, the
+/// `RoleArn`, and the `EncryptionKey` the create names when it names one at all.
+type SnapshotRow<'a> = (&'a str, &'a str, &'a str, &'a str, Option<&'a str>);
 
 /// One row of the refusal table: the case, the domain and segment the create addresses, the
-/// `DestinationUri` it carries, and the status, error code and message it must be refused
-/// with.
+/// `DestinationUri` and `RoleArn` it carries, and the status, error code and message it must
+/// be refused with.
 type RefusalRow<'a> = (
     &'a str,
     &'a str,
     &'a str,
+    Option<&'a str>,
     Option<&'a str>,
     u16,
     &'a str,
@@ -127,9 +128,10 @@ async fn define_segment(emulator: &Emulator, name: &str) {
 /// persisted.
 ///
 /// The rows differ along what the rule generalises over: the `DataFormat` asked for, the
-/// shape of the destination (a prefix, the bucket root, a nested prefix), and whether the
-/// request names an encryption key and a role at all — a role this emulator's IAM holds
-/// nothing under establishes nothing, so such a create is served.
+/// shape of the destination (a prefix, the bucket root, a nested prefix), the form of the
+/// role (plain, held under a path) and whether the request names an encryption key at all —
+/// a role this emulator's IAM holds nothing under establishes nothing, so such a create is
+/// served.
 ///
 /// Every row asks for a format this emulator can write, so in this assembly the export is
 /// owed and unanswered and the snapshot stays `IN_PROGRESS` however long the case takes; the
@@ -140,38 +142,39 @@ async fn a_commissioned_snapshot_is_read_back_with_what_the_create_persisted() {
     given_segment(&emulator, SEGMENT).await;
 
     let rows: [SnapshotRow<'_>; 4] = [
-        ("comma separated rows under a prefix", DATA_FORMAT_CSV, DESTINATION, None, None),
+        ("comma separated rows under a prefix", DATA_FORMAT_CSV, DESTINATION, ROLE, None),
         (
-            "json lines under a nested prefix, with a key and a role",
+            "json lines under a nested prefix, with a key",
             DATA_FORMAT_JSONL,
             "s3://segment-exports/out/2026/q1",
+            ROLE,
             Some("arn:aws:kms:us-east-1:000000000000:key/22222222-3333-4444-5555-666677778888"),
-            Some("arn:aws:iam::000000000000:role/segment-export"),
         ),
         (
             "json lines at the bucket root",
             DATA_FORMAT_JSONL,
             "s3://segment-exports",
-            None,
+            ROLE,
             None,
         ),
         (
             "a role held under a path",
             DATA_FORMAT_CSV,
             DESTINATION,
+            "arn:aws:iam::000000000000:role/service-role/segment-export",
             None,
-            Some("arn:aws:iam::000000000000:role/service-role/segment-export"),
         ),
     ];
 
     let mut minted: Vec<String> = Vec::new();
-    for (case, data_format, destination, encryption_key, role_arn) in rows {
-        let mut body = json!({ "DataFormat": data_format, "DestinationUri": destination });
+    for (case, data_format, destination, role_arn, encryption_key) in rows {
+        let mut body = json!({
+            "DataFormat": data_format,
+            "DestinationUri": destination,
+            "RoleArn": role_arn,
+        });
         if let Some(key) = encryption_key {
             body["EncryptionKey"] = json!(key);
-        }
-        if let Some(role) = role_arn {
-            body["RoleArn"] = json!(role);
         }
         let (status, created) = create(&emulator, DOMAIN, SEGMENT, body.clone()).await;
         assert_eq!(
@@ -226,7 +229,7 @@ async fn a_commissioned_snapshot_is_read_back_with_what_the_create_persisted() {
         );
         assert_eq!(
             read.get("RoleArn").and_then(Value::as_str),
-            role_arn,
+            Some(role_arn),
             "case {case:?}: expected the role the create carried, got {read:?}"
         );
     }
@@ -234,22 +237,25 @@ async fn a_commissioned_snapshot_is_read_back_with_what_the_create_persisted() {
 
 /// RULE: the create resolves every resource and value it is handed before it commissions
 /// anything — an absent domain or segment definition is `ResourceNotFoundException` (404),
-/// and a request with no Amazon S3 location to export to is `BadRequestException` (400).
+/// a request leaving out a member the export cannot be made without is `BadRequestException`
+/// (400) naming that member, and so is one whose destination names no Amazon S3 location.
 ///
-/// The rows differ along what the rule generalises over: which resource is missing, and which
-/// way the destination fails to name a place (absent, another scheme, a name S3 holds no
-/// bucket under, empty of a bucket).
+/// The rows differ along what the rule generalises over: which resource is missing, which
+/// required member is left out (and which one is reported when both are), and which way the
+/// destination fails to name a place (another scheme, a name S3 holds no bucket under, empty
+/// of a bucket, no location at all).
 #[tokio::test]
 async fn a_create_that_cannot_be_carried_out_is_refused_and_stores_nothing() {
     let emulator = Emulator::new();
     given_segment(&emulator, SEGMENT).await;
 
-    let rows: [RefusalRow<'_>; 7] = [
+    let rows: [RefusalRow<'_>; 10] = [
         (
             "a domain this emulator does not hold",
             "absent-domain",
             SEGMENT,
             Some(DESTINATION),
+            Some(ROLE),
             404,
             "ResourceNotFoundException",
             "Domain absent-domain is not found".to_string(),
@@ -259,26 +265,49 @@ async fn a_create_that_cannot_be_carried_out_is_refused_and_stores_nothing() {
             DOMAIN,
             "absent-segment",
             Some(DESTINATION),
+            Some(ROLE),
             404,
             "ResourceNotFoundException",
-            "SegmentDefinition absent-segment is not found".to_string(),
+            "Segment definition with name absent-segment not found".to_string(),
+        ),
+        (
+            "no role at all",
+            DOMAIN,
+            SEGMENT,
+            Some(DESTINATION),
+            None,
+            400,
+            "BadRequestException",
+            "RoleArn is required parameter".to_string(),
         ),
         (
             "no destination at all",
             DOMAIN,
             SEGMENT,
             None,
+            Some(ROLE),
             400,
             "BadRequestException",
-            format!(
-                "Must specify DestinationUri. Domain: {DOMAIN}, SegmentDefinitionName: {SEGMENT}"
-            ),
+            "DestinationUri is required parameter".to_string(),
+        ),
+        (
+            // Both are required, and the role is the one the create resolves first, so that
+            // is the member the refusal names.
+            "neither the role nor the destination",
+            DOMAIN,
+            SEGMENT,
+            None,
+            None,
+            400,
+            "BadRequestException",
+            "RoleArn is required parameter".to_string(),
         ),
         (
             "a destination written with another scheme",
             DOMAIN,
             SEGMENT,
             Some("https://segment-exports/out"),
+            Some(ROLE),
             400,
             "BadRequestException",
             "DestinationUri https://segment-exports/out is not a valid Amazon S3 location"
@@ -289,6 +318,7 @@ async fn a_create_that_cannot_be_carried_out_is_refused_and_stores_nothing() {
             DOMAIN,
             SEGMENT,
             Some("s3://Segment_Exports/out"),
+            Some(ROLE),
             400,
             "BadRequestException",
             "DestinationUri s3://Segment_Exports/out is not a valid Amazon S3 location"
@@ -299,6 +329,7 @@ async fn a_create_that_cannot_be_carried_out_is_refused_and_stores_nothing() {
             DOMAIN,
             SEGMENT,
             Some("s3:///out"),
+            Some(ROLE),
             400,
             "BadRequestException",
             "DestinationUri s3:///out is not a valid Amazon S3 location".to_string(),
@@ -308,16 +339,32 @@ async fn a_create_that_cannot_be_carried_out_is_refused_and_stores_nothing() {
             DOMAIN,
             SEGMENT,
             Some("out"),
+            Some(ROLE),
             400,
             "BadRequestException",
             "DestinationUri out is not a valid Amazon S3 location".to_string(),
         ),
+        (
+            // The resources are resolved before the members are, so an absent definition is
+            // reported even when the request also leaves a required member out.
+            "a definition the domain does not hold and no role either",
+            DOMAIN,
+            "absent-segment",
+            None,
+            None,
+            404,
+            "ResourceNotFoundException",
+            "Segment definition with name absent-segment not found".to_string(),
+        ),
     ];
 
-    for (case, domain, segment, destination, status_expected, code, message) in rows {
+    for (case, domain, segment, destination, role_arn, status_expected, code, message) in rows {
         let mut body = json!({ "DataFormat": DATA_FORMAT_CSV });
         if let Some(destination) = destination {
             body["DestinationUri"] = json!(destination);
+        }
+        if let Some(role_arn) = role_arn {
+            body["RoleArn"] = json!(role_arn);
         }
         let (status, refused) = create(&emulator, domain, segment, body).await;
         assert_eq!(
@@ -353,7 +400,11 @@ async fn a_snapshot_is_read_only_under_the_segment_it_was_taken_of() {
         &emulator,
         DOMAIN,
         SEGMENT,
-        json!({ "DataFormat": DATA_FORMAT_CSV, "DestinationUri": DESTINATION }),
+        json!({
+            "DataFormat": DATA_FORMAT_CSV,
+            "DestinationUri": DESTINATION,
+            "RoleArn": ROLE,
+        }),
     )
     .await;
     assert_eq!(
@@ -367,7 +418,7 @@ async fn a_snapshot_is_read_only_under_the_segment_it_was_taken_of() {
         .to_string();
 
     let absent_id = "ffffffffffffffffffffffffffffffff";
-    let rows: [(&str, &str, &str, &str, String); 4] = [
+    let rows: [(&str, &str, &str, &str, String); 5] = [
         (
             "the snapshot under its own segment",
             DOMAIN,
@@ -380,14 +431,21 @@ async fn a_snapshot_is_read_only_under_the_segment_it_was_taken_of() {
             DOMAIN,
             "churn-risk",
             &snapshot_id,
-            format!("SegmentSnapshot {snapshot_id} is not found"),
+            format!("Segment snapshot {snapshot_id} not found"),
         ),
         (
             "an id no create minted",
             DOMAIN,
             SEGMENT,
             absent_id,
-            format!("SegmentSnapshot {absent_id} is not found"),
+            format!("Segment snapshot {absent_id} not found"),
+        ),
+        (
+            "a segment definition the domain does not hold",
+            DOMAIN,
+            "absent-segment",
+            &snapshot_id,
+            "Segment definition with name absent-segment not found".to_string(),
         ),
         (
             "a domain this emulator does not hold",

@@ -194,11 +194,12 @@ pub mod segment_snapshots;
 pub use segment_snapshots::{
     export_content_type, export_failed, export_format_unsupported, export_key, export_segment,
     exported_file, new_snapshot_id, role_assume_failed, segment_snapshot_not_found,
-    snapshot_destination_invalid, snapshot_destination_required, FileNotWritten,
-    ReportedSegmentSnapshot, SegmentExport, SnapshotExportRun, SnapshotOutcome,
-    StoredSegmentSnapshot, DATA_FORMAT_CSV, DATA_FORMAT_JSONL, DATA_FORMAT_ORC,
-    MAX_EXPORTED_PROFILES, MAX_SEGMENT_SNAPSHOTS_PER_DOMAIN, SEGMENT_SNAPSHOT_COMPLETED,
-    SEGMENT_SNAPSHOT_FAILED, SEGMENT_SNAPSHOT_IN_PROGRESS, SNAPSHOT_EXPORT_SPAN,
+    snapshot_destination_invalid, snapshot_member_required,
+    snapshot_segment_definition_not_found, FileNotWritten, ReportedSegmentSnapshot, SegmentExport,
+    SnapshotExportRun, SnapshotOutcome, StoredSegmentSnapshot, DATA_FORMAT_CSV, DATA_FORMAT_JSONL,
+    DATA_FORMAT_ORC, MAX_EXPORTED_PROFILES, MAX_SEGMENT_SNAPSHOTS_PER_DOMAIN,
+    SEGMENT_SNAPSHOT_COMPLETED, SEGMENT_SNAPSHOT_FAILED, SEGMENT_SNAPSHOT_IN_PROGRESS,
+    SNAPSHOT_DESTINATION_URI_MEMBER, SNAPSHOT_EXPORT_SPAN, SNAPSHOT_ROLE_ARN_MEMBER,
 };
 
 /// The domain layouts a domain holds: the layout each one persisted, the version its

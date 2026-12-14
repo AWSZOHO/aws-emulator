@@ -174,9 +174,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .segment_definitions
             .contains_key(&input.segment_definition_name)
         {
-            return Err(not_found(crate::state::segment_definition_not_found(
-                &input.segment_definition_name,
-            )));
+            return Err(not_found(
+                crate::state::snapshot_segment_definition_not_found(&input.segment_definition_name),
+            ));
         }
         // A snapshot is a resource OF the segment definition it was taken of, so one taken
         // of ANOTHER definition is not reachable under this one: the request addresses a
