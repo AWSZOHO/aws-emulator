@@ -174,13 +174,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
+/// How `UntagResource` states a `ResourceARN` that is not the ARN of a CloudWatch resource.
+///
+/// Fixed text with NO variable part, naming the member in the spelling this operation's
+/// refusal names it by. It is NOT the sentence `TagResource` states for the same condition
+/// (`crate::ops::tag_resource::ARN_IS_INVALID`): each operation words it for itself, so one
+/// shared sentence would reproduce only one of them.
+pub const RESOURCE_ARN_IS_INVALID: &str = "resourceARN is invalid.";
+
 /// The resource `arn` names, refused as a bad parameter value when it is not the ARN of a
-/// resource this service tags. The rule lives in `crate::state`, so this operation,
-/// `TagResource` and `ListTagsForResource` resolve an ARN by one rule.
+/// resource this service tags. The resolution lives in `crate::state`, so this operation,
+/// `TagResource` and `ListTagsForResource` read an ARN by one rule; the SENTENCE is this
+/// operation's own ([`RESOURCE_ARN_IS_INVALID`]).
 fn taggable_resource(arn: &str) -> Result<crate::state::TaggableResource<'_>, UntagResourceError> {
-    crate::state::taggable_resource(arn).map_err(|message| {
+    crate::state::parse_taggable_arn(arn).ok_or_else(|| {
         UntagResourceErrorModeled::InvalidParameterValueException(InvalidParameterValueException {
-            message: Some(message),
+            message: Some(RESOURCE_ARN_IS_INVALID.to_string()),
         })
         .into()
     })

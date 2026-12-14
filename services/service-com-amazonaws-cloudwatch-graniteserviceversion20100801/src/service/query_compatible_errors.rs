@@ -97,6 +97,24 @@ pub const VALIDATION: ErrorClass = ErrorClass {
     also_named: &["ValidationError"],
 };
 
+/// The AUTHORIZATION class as a body names it in full: a caller refused the resource its
+/// request named.
+///
+/// The class the authorization layer in front of the service answers, which this service's
+/// model declares no shape for either — so the id names that layer's package, like the
+/// request-validation class above. Its legacy code is the one a query-era client branches an
+/// authorization failure on, and the shape name is what a refusal worded under it states
+/// (`crate::scaffolded::Scaffolded::access_denied_exception`). The bare `AccessDenied` the
+/// other refusals of this service state is NOT one of this class's names
+/// ([`NOT_A_SERVICE_CLASS`]): no recording shows a qualified id for those, and a name this
+/// service states no id for is left exactly as the layer that wrote it spelled it.
+pub const ACCESS_DENIED_EXCEPTION: ErrorClass = ErrorClass {
+    shape_name: "AccessDeniedException",
+    shape_id: "com.amazon.coral.service#AccessDeniedException",
+    query_code: "AccessDenied",
+    also_named: &[],
+};
+
 /// The modelled PARAMETER-VALUE fault: "The value of an input parameter is bad or
 /// out-of-range".
 ///
@@ -117,8 +135,8 @@ pub const PARAMETER_VALUE: ErrorClass = ErrorClass {
 /// Its legacy code is the `awsQueryError` code the model binds to
 /// `MissingRequiredParameterException`, which is what a client that branches on the
 /// query-era vocabulary matches on. CloudWatch answers this class for a parameter it was not
-/// given a VALUE for, which includes one supplied EMPTY — see
-/// [`super::empty_required_value_refusal`].
+/// given a VALUE for, which includes one supplied EMPTY where that is all the member's model
+/// says about it — see [`super::empty_required_value_refusal`].
 pub const MISSING_PARAMETER: ErrorClass = ErrorClass {
     shape_name: "MissingRequiredParameterException",
     shape_id: "com.amazon.coral.service#MissingRequiredParameterException",
@@ -130,7 +148,12 @@ pub const MISSING_PARAMETER: ErrorClass = ErrorClass {
 /// read a legacy code off — the ones the refusal seams in [`super`] and
 /// `crate::scaffolded` word. A modelled error keeps its own `awsQueryError` code, which the
 /// framework reports from the error value itself.
-const ERROR_CLASSES: &[&ErrorClass] = &[&VALIDATION, &PARAMETER_VALUE, &MISSING_PARAMETER];
+const ERROR_CLASSES: &[&ErrorClass] = &[
+    &VALIDATION,
+    &ACCESS_DENIED_EXCEPTION,
+    &PARAMETER_VALUE,
+    &MISSING_PARAMETER,
+];
 
 /// The package this service's own modelled faults are named in.
 ///

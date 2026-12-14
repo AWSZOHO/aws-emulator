@@ -211,10 +211,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // dataset this caller has no grant on, which the authorization layer refuses before
         // the dataset is touched (the same resolution `GetDataset` makes).
         let region = crate::state::request_region(ctx.parts());
-        if !crate::state::names_default_dataset(&input.dataset_identifier, &region) {
-            return Err(crate::scaffolded::Scaffolded::access_denied(
-                crate::state::unauthorized_message(Self::NAME, &input.dataset_identifier),
-            ));
+        if let Some(refusal) = crate::state::dataset_scope::unreachable_dataset(
+            &input.dataset_identifier,
+            &region,
+            Self::NAME,
+        ) {
+            return Err(refusal);
         }
 
         // "It must be in the same Amazon Web Services Region as the dataset." and the ARN's

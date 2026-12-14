@@ -169,14 +169,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // credential scope rather than from a stored record.
         let region = crate::state::request_region(ctx.parts());
         // An identifier that is not this account's and Region's default dataset names a
-        // dataset in a scope this caller has no grant on — another account's, or another
-        // Region's — and a caller that may not see a resource is never told whether it is
-        // there: the authorization layer refuses such a call before the lookup, so the answer
-        // is `AccessDenied` rather than a not-found.
-        if !crate::state::names_default_dataset(&input.dataset_identifier, &region) {
-            return Err(crate::scaffolded::Scaffolded::access_denied(
-                crate::state::unauthorized_message(Self::NAME, &input.dataset_identifier),
-            ));
+        // dataset in a scope this caller has no grant on — another partition's, another
+        // Region's or another account's — and a caller that may not see a resource is never
+        // told whether it is there: the authorization layer refuses such a call before the
+        // lookup, in the class and the sentence the scope it named earns
+        // (`crate::state::dataset_scope`, the one resolution the three dataset operations
+        // share).
+        if let Some(refusal) = crate::state::dataset_scope::unreachable_dataset(
+            &input.dataset_identifier,
+            &region,
+            Self::NAME,
+        ) {
+            return Err(refusal);
         }
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {

@@ -641,13 +641,13 @@ fn parameter_fault(refusal: &Refusal) -> Option<Refused> {
     violations
         .iter()
         .find_map(collection_cap_refusal)
-        .or_else(|| violations.iter().find_map(empty_required_value_refusal))
+        .or_else(|| empty_required_value_refusal(violations))
         .or_else(|| violations.iter().find_map(list_element_enum_refusal))
         .or_else(|| scalar_enum_refusal(violations))
 }
 
 /// The refusal of a value submitted EMPTY where the model admits no empty one, or `None` when
-/// `violation` is not one.
+/// nothing in `violations` is one.
 ///
 /// A parameter carrying no characters is a parameter the request supplied no VALUE for, and
 /// that is the fault CloudWatch answers: the missing-parameter class ([`MISSING_PARAMETER`],
@@ -660,20 +660,51 @@ fn parameter_fault(refusal: &Refusal) -> Option<Refused> {
 /// value broke by being empty — so it holds for every member of every operation whose model
 /// declares such a minimum, at any depth: the dimension name and value a metric is published
 /// with are the recorded case.
+///
+/// EXCEPT where the same member also declares a FORM the value does not satisfy
+/// ([`breaks_the_members_form`]): a member the model gives a `@pattern` states what its values
+/// LOOK LIKE, so a request that carried one of them is a request whose value this service read
+/// and found unacceptable rather than one it supplied no value for, and it is answered by the
+/// request-validation class enumerating every requirement the value broke
+/// ([`unanchored_pattern_refusal`], which the chain asks after this one). The dataset
+/// identifier is the recorded case, and the two faults are told apart by the member's own
+/// model rather than by which operation carried it.
 fn empty_required_value_refusal(
-    violation: &aws_smithy_schema_server::Violation,
+    violations: &[aws_smithy_schema_server::Violation],
 ) -> Option<Refused> {
-    let aws_smithy_schema_server::ViolationKind::MinLength(_) = violation.kind else {
-        return None;
-    };
-    if !violation.value.as_deref().is_some_and(str::is_empty) {
-        return None;
-    }
-    Some(Refused {
-        code: MISSING_PARAMETER.shape_name.to_string(),
-        message: crate::state::parameter_required_message(&crate::state::query_parameter_path(
-            &violation.path,
-        )),
+    violations.iter().find_map(|violation| {
+        let aws_smithy_schema_server::ViolationKind::MinLength(_) = violation.kind else {
+            return None;
+        };
+        if !violation.value.as_deref().is_some_and(str::is_empty) {
+            return None;
+        }
+        if breaks_the_members_form(violations, &violation.path) {
+            return None;
+        }
+        Some(Refused {
+            code: MISSING_PARAMETER.shape_name.to_string(),
+            message: crate::state::parameter_required_message(&crate::state::query_parameter_path(
+                &violation.path,
+            )),
+        })
+    })
+}
+
+/// Whether `violations` reports the value at `path` outside the `@pattern` its member declares
+/// — the member states a FORM, and the value the request carried is not of it.
+///
+/// Asked of the member PATH, so a member reported for two requirements at once is read as one
+/// member whatever else the same request broke elsewhere.
+fn breaks_the_members_form(
+    violations: &[aws_smithy_schema_server::Violation],
+    path: &str,
+) -> bool {
+    violations.iter().any(|violation| {
+        matches!(
+            violation.kind,
+            aws_smithy_schema_server::ViolationKind::Pattern(_)
+        ) && violation.path == path
     })
 }
 
@@ -1209,7 +1240,7 @@ fn parameter_fault_for(violations: &[aws_smithy_schema_server::Violation]) -> Op
     violations
         .iter()
         .find_map(collection_cap_refusal)
-        .or_else(|| violations.iter().find_map(empty_required_value_refusal))
+        .or_else(|| empty_required_value_refusal(violations))
         .or_else(|| violations.iter().find_map(omitted_required_member_refusal))
         .or_else(|| violations.iter().find_map(non_positive_period_refusal))
         .or_else(|| violations.iter().find_map(enum_value_refusal))

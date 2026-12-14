@@ -226,11 +226,21 @@ fn invalid_parameter_value(message: String) -> TagResourceError {
     .into()
 }
 
+/// How `TagResource` states a `ResourceARN` that is not the ARN of a CloudWatch resource.
+///
+/// Fixed text with NO variable part: the refusal names neither the member nor the value, and
+/// this operation's wording is its own — `UntagResource` states the same condition in a
+/// sentence of its own (`crate::ops::untag_resource::RESOURCE_ARN_IS_INVALID`), so the two
+/// cannot be served from one shared sentence.
+pub const ARN_IS_INVALID: &str = "ARN is invalid.";
+
 /// The resource `arn` names, refused as a bad parameter value when it is not the ARN of a
-/// resource this service tags. The rule lives in `crate::state`, so this operation,
-/// `ListTagsForResource` and `UntagResource` resolve an ARN by one rule.
+/// resource this service tags. The resolution lives in `crate::state`, so this operation,
+/// `ListTagsForResource` and `UntagResource` read an ARN by one rule; the SENTENCE is this
+/// operation's own ([`ARN_IS_INVALID`]).
 fn taggable_resource(arn: &str) -> Result<crate::state::TaggableResource<'_>, TagResourceError> {
-    crate::state::taggable_resource(arn).map_err(invalid_parameter_value)
+    crate::state::parse_taggable_arn(arn)
+        .ok_or_else(|| invalid_parameter_value(ARN_IS_INVALID.to_string()))
 }
 
 /// Refuse a request naming more tags than one resource may carry: "You can associate as many

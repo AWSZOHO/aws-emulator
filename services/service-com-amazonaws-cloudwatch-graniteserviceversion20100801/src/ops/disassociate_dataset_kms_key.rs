@@ -171,10 +171,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // operation over this dataset makes (`GetDataset`, `AssociateDatasetKmsKey`). A caller
         // that may not see a resource is never told whether it is there.
         let region = crate::state::request_region(ctx.parts());
-        if !crate::state::names_default_dataset(&input.dataset_identifier, &region) {
-            return Err(crate::scaffolded::Scaffolded::access_denied(
-                crate::state::unauthorized_message(Self::NAME, &input.dataset_identifier),
-            ));
+        if let Some(refusal) = crate::state::dataset_scope::unreachable_dataset(
+            &input.dataset_identifier,
+            &region,
+            Self::NAME,
+        ) {
+            return Err(refusal);
         }
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {

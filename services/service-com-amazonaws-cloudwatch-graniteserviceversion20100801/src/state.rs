@@ -164,6 +164,10 @@ pub mod metric_stream_export;
 /// all: the preconditions AWS KMS's own account of that key decides.
 pub mod dataset_kms_key;
 
+/// Which dataset an identifier names, and how a dataset operation refuses one this endpoint
+/// does not serve.
+pub mod dataset_scope;
+
 /// The one in-process KMS client this service asks another service's facts about a key through.
 pub(crate) mod kms_in_process;
 
@@ -2730,9 +2734,7 @@ pub fn field_element_floor_message(field: &str, floor: usize) -> String {
 /// built from is what makes it a name at all, and then the length it may not exceed.
 fn dashboard_field_error(field: &str, value: &str) -> Option<String> {
     let mut violations = String::new();
-    let admitted = value
-        .chars()
-        .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'));
+    let admitted = holds_dashboard_name_characters(value);
     if !admitted {
         violations.push_str(&format!(
             "The value for field {field} contains invalid characters. It can only contain \
@@ -2746,6 +2748,25 @@ fn dashboard_field_error(field: &str, value: &str) -> Option<String> {
         ));
     }
     (!violations.is_empty()).then_some(violations)
+}
+
+/// Whether `value` is built only from the characters a dashboard's name may carry: "valid
+/// characters are A-Z, a-z, 0-9, \"-\", and \"_\"." (`PutDashboardInput$DashboardName`).
+fn holds_dashboard_name_characters(value: &str) -> bool {
+    value
+        .chars()
+        .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+}
+
+/// Whether `value` is a name a DASHBOARD can carry: the length bound and the character set the
+/// member publishes ("The maximum length is 255, and valid characters are A-Z, a-z, 0-9, \"-\",
+/// and \"_\".", `PutDashboardInput$DashboardName`), asked as the one question "could a dashboard
+/// be named this" — which is what resolving the dashboard an ARN names needs
+/// ([`parse_taggable_arn`]), where [`dashboard_name_error`] states the same rule violation by
+/// violation for the member that carried the value.
+pub fn is_dashboard_name(value: &str) -> bool {
+    (MIN_DASHBOARD_NAME_LEN..=MAX_DASHBOARD_NAME_LEN).contains(&value.chars().count())
+        && holds_dashboard_name_characters(value)
 }
 
 /// How many dashboards one `ListDashboards` page holds: "ListDashboards returns up to 1000
@@ -3049,6 +3070,15 @@ pub fn is_metric_stream_name(name: &str) -> bool {
     name.chars()
         .all(|character| character.is_ascii_alphanumeric() || character == '-' || character == '_')
 }
+
+/// How long a metric stream's NAME may be: the modelled maximum of `MetricStreamName`, the
+/// shape every member carrying one targets (`@length 1..255`,
+/// `smithy_query(query="shape",shape="MetricStreamName")`).
+///
+/// The boundary validator applies it to a member that carries a stream's name, so
+/// [`is_metric_stream_name`] does not re-check it; it is stated here for the one place that
+/// reads a name out of an ARN, where no member carried it ([`parse_taggable_arn`]).
+pub const MAX_METRIC_STREAM_NAME_LEN: usize = 255;
 
 /// [`INVALID_METRIC_STREAM_NAME`] when `name` is no metric-stream name, else `None`.
 ///
@@ -3437,6 +3467,30 @@ impl TaggableKind {
             Self::InsightRule => "InsightRule",
         }
     }
+
+    /// Whether `name` is a name a resource of this kind can CARRY — the rule the writer of
+    /// that kind applies to the member it is created under, asked of a name read out of an
+    /// ARN instead.
+    ///
+    /// Each kind's own rule, stated where this service already states it rather than restated
+    /// here: an alarm's name is bounded by [`MAX_ALARM_NAME_LEN`] (`AlarmName`, `@length
+    /// 1..255`), a dashboard's by its length and character set ([`is_dashboard_name`]), a
+    /// metric stream's by [`MAX_METRIC_STREAM_NAME_LEN`] (`MetricStreamName`, `@length
+    /// 1..255`) and the characters a stream's name admits ([`is_metric_stream_name`]), and a
+    /// Contributor Insights rule's by the grammar every operation that writes one judges a
+    /// rule name against ([`insight_rule_name_refusal`]). A name of no characters is a name no
+    /// resource of any kind carries, which every one of those rules already says.
+    pub fn names_a_resource(self, name: &str) -> bool {
+        match self {
+            Self::Alarm => (1..=MAX_ALARM_NAME_LEN).contains(&name.chars().count()),
+            Self::Dashboard => is_dashboard_name(name),
+            Self::MetricStream => {
+                (1..=MAX_METRIC_STREAM_NAME_LEN).contains(&name.chars().count())
+                    && is_metric_stream_name(name)
+            }
+            Self::InsightRule => insight_rule_name_refusal(name).is_none(),
+        }
+    }
 }
 
 /// The taggable resource one ARN names: its kind, the name the store holding that kind
@@ -3479,13 +3533,18 @@ const ARN_NAMESPACE: &str = "cloudwatch";
 /// The resource is resolved from its KIND, its NAME and — for the kinds this store keys by
 /// Region — the ARN's own Region field; the partition and account fields are not part of that
 /// key.
+///
+/// The NAME is read against the rule the kind it belongs to names a resource by
+/// ([`TaggableKind::names_a_resource`]): a value no resource of that kind could be called is
+/// the name of none, however long the ARN carrying it is, so such an ARN addresses no resource
+/// rather than addressing one that happens to be absent.
 pub fn parse_taggable_arn(arn: &str) -> Option<TaggableResource<'_>> {
     let parsed = ::service_common::arn::parse_of(arn, ARN_NAMESPACE)?;
     let resource = parsed.resource;
     TAGGABLE_ARN_PREFIXES.iter().find_map(|(prefix, kind)| {
         resource
             .strip_prefix(prefix)
-            .filter(|name| !name.is_empty())
+            .filter(|name| kind.names_a_resource(name))
             .map(|name| TaggableResource {
                 kind: *kind,
                 name,
@@ -3494,15 +3553,20 @@ pub fn parse_taggable_arn(arn: &str) -> Option<TaggableResource<'_>> {
     })
 }
 
-/// The CloudWatch resource `arn` names, or the sentence saying why it names none. Every
-/// operation that takes a `ResourceARN` resolves it through this one rule and renders the
-/// sentence through whichever parameter fault its own model declares.
+/// The CloudWatch resource `arn` names, or the sentence saying why it names none.
 ///
 /// The sentence states the REQUIREMENT the member carries — that its value be an ARN of a
 /// resource of this service — and quotes the value the request supplied, which is its only
 /// variable part. It enumerates no resource KIND: which kinds are taggable is the member's
 /// own documentation (`TagResourceInput$ResourceARN`), and a refusal that lists them states
 /// more than the requirement a caller has to satisfy.
+///
+/// The RESOLUTION is [`parse_taggable_arn`]'s and is shared by every operation that takes a
+/// `ResourceARN`; this SENTENCE is the one `ListTagsForResource` states. The two tagging
+/// WRITES each answer such an ARN in fixed text of their own
+/// (`crate::ops::tag_resource::ARN_IS_INVALID`,
+/// `crate::ops::untag_resource::RESOURCE_ARN_IS_INVALID`), which is what their recorded
+/// refusals carry.
 pub fn taggable_resource(arn: &str) -> Result<TaggableResource<'_>, String> {
     parse_taggable_arn(arn)
         .ok_or_else(|| format!("ResourceARN must be valid and belong to a CloudWatch resource: {arn}"))

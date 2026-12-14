@@ -165,76 +165,70 @@ async fn an_identifier_outside_the_callers_own_dataset_is_refused_as_unauthorize
     let (router, _engine) = build_router_with_engine();
 
     // Every row satisfies the modelled `DatasetIdentifier` pattern, so the boundary validator
-    // passes it through: each names a dataset in a scope this caller has no grant on (another
+    // passes it through: each names a dataset in a scope this endpoint does not serve (another
     // Region, another account, another partition, or no Region at all). A caller that may not
     // see a resource is never told whether it is there, so the authorization layer in front of
-    // the service answers `AccessDenied` — a code no shape of the model declares — rather than
-    // the not-found the operation models for a dataset of its own scope.
+    // the service answers an authorization failure — a code no shape of the model declares —
+    // rather than the not-found the operation models for a dataset of its own scope.
     //
-    // The last column is WHAT the refusal says, which follows from where the resource lives: a
-    // resource of the caller's own account is refused on the policy that granted nothing, naming
-    // the action and the resource, while one in ANOTHER ACCOUNT is refused on the accounts
+    // WHAT the refusal says, and under which of the two authorization codes, follows from what
+    // about the identifier puts the dataset out of reach: a scope FIELD of the ARN that is not
+    // this endpoint's is named in full, with the token the request carried and the one this
+    // endpoint serves, while a resource in ANOTHER ACCOUNT is refused on the accounts
     // themselves and names no action at all.
-    let rows = [
+    let request_region = "us-east-1";
+    let rows: [(&str, &str, &str, String); 4] = [
         (
             "another Region",
             "arn:aws:cloudwatch:eu-west-1:000000000000:dataset/default",
-            false,
+            "AccessDeniedException",
+            format!("Resource ARN region eu-west-1 does not match the current region {request_region}"),
         ),
         (
             "another account",
             "arn:aws:cloudwatch:us-east-1:123456789012:dataset/default",
-            true,
+            "AccessDenied",
+            format!(
+                "Caller account {ACCOUNT} is not authorized to access resource in account \
+                 {FOREIGN_ACCOUNT}"
+            ),
         ),
         (
             "another partition",
             "arn:aws-cn:cloudwatch:us-east-1:000000000000:dataset/default",
-            false,
+            "AccessDeniedException",
+            "Resource ARN partition aws-cn does not match the current partition aws".to_string(),
         ),
         (
+            // The ARN carries the field with no token in it, which is the token the refusal
+            // quotes: a dataset is a resource of one Region, so an ARN naming none names no
+            // dataset of this endpoint's.
             "no Region",
             "arn:aws:cloudwatch::000000000000:dataset/default",
-            false,
+            "AccessDeniedException",
+            format!("Resource ARN region  does not match the current region {request_region}"),
         ),
     ];
 
-    for (case, identifier, cross_account) in rows {
+    for (case, identifier, code, expected) in rows {
         let (status, body) = call_in_region(
             &router,
-            "us-east-1",
+            request_region,
             "GetDataset",
             &json!({"DatasetIdentifier": identifier}),
         )
         .await;
 
         assert_eq!(
-            status, 403,
-            "case {case:?}: expected HTTP 403, got {status} with body {body}"
-        );
-        assert_eq!(
-            error_code(&body),
-            "AccessDenied",
-            "case {case:?}: expected AccessDenied, got {body}"
+            (status, error_code(&body).as_str()),
+            (403, code),
+            "case {case:?}: expected HTTP 403 {code}, got {status} with body {body}"
         );
         let message = error_message(&body);
-        if cross_account {
-            assert_eq!(
-                message,
-                format!(
-                    "Caller account {ACCOUNT} is not authorized to access resource in account \
-                     {FOREIGN_ACCOUNT}"
-                ),
-                "case {case:?}: the refusal must name the caller's account and the account the \
-                 resource lives in, got {message:?}"
-            );
-        } else {
-            assert!(
-                message.contains("is not authorized to perform: cloudwatch:GetDataset on resource: ")
-                    && message.contains(identifier),
-                "case {case:?}: the refusal must name the action and the resource it refused, got \
-                 {message:?}"
-            );
-        }
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
     }
 }
 
@@ -389,7 +383,7 @@ async fn an_association_outside_the_callers_own_scope_is_refused_and_writes_noth
             dataset_arn("eu-west-1"),
             key_arn("us-east-1", "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"),
             403,
-            "AccessDenied",
+            "AccessDeniedException",
         ),
         (
             "a dataset of another account",
@@ -405,7 +399,7 @@ async fn an_association_outside_the_callers_own_scope_is_refused_and_writes_noth
             "arn:aws-cn:cloudwatch:us-east-1:000000000000:dataset/default".to_string(),
             key_arn("us-east-1", "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"),
             403,
-            "AccessDenied",
+            "AccessDeniedException",
         ),
         (
             "a key of another Region",
@@ -529,16 +523,17 @@ async fn disassociating_removes_only_the_key_of_the_dataset_the_request_names() 
 async fn disassociating_a_dataset_with_no_associated_key_is_refused_and_removes_nothing() {
     // (case, the Region the request is signed for, the identifier it names, whether every
     // Region's dataset was associated with a key first, whether the call is made twice,
-    // whether the identifier is one this caller has a grant on).
+    // whether the identifier is one this endpoint serves, and — where it is not — the sentence
+    // the refusal states).
     //
     // Rows differ along WHY the call removes nothing: the Region never had a key, the Region's
     // own key was already removed by the call before — both of which are an in-scope dataset
     // with no association, refused as the missing KEY — or the identifier names a dataset in a
-    // scope this caller has no grant on (another Region, another account, another partition,
+    // scope this endpoint does not serve (another Region, another account, another partition,
     // or no Region), which is refused BEFORE the association is looked at, exactly as every
     // other operation over this dataset refuses it. Every identifier satisfies the modelled
     // `DatasetIdentifier` pattern, so the handler is what decides.
-    let rows: [(&str, &str, String, bool, bool, bool); 8] = [
+    let rows: [(&str, &str, String, bool, bool, bool, String); 8] = [
         (
             "never associated, named plainly",
             "us-east-1",
@@ -546,6 +541,7 @@ async fn disassociating_a_dataset_with_no_associated_key_is_refused_and_removes_
             false,
             false,
             true,
+            String::new(),
         ),
         (
             "never associated, named by ARN",
@@ -554,6 +550,7 @@ async fn disassociating_a_dataset_with_no_associated_key_is_refused_and_removes_
             false,
             false,
             true,
+            String::new(),
         ),
         (
             "already disassociated, named plainly",
@@ -562,6 +559,7 @@ async fn disassociating_a_dataset_with_no_associated_key_is_refused_and_removes_
             true,
             true,
             true,
+            String::new(),
         ),
         (
             "already disassociated, named by ARN",
@@ -570,6 +568,7 @@ async fn disassociating_a_dataset_with_no_associated_key_is_refused_and_removes_
             true,
             true,
             true,
+            String::new(),
         ),
         (
             "another Region's dataset",
@@ -578,6 +577,8 @@ async fn disassociating_a_dataset_with_no_associated_key_is_refused_and_removes_
             true,
             false,
             false,
+            "Resource ARN region eu-west-1 does not match the current region us-east-1"
+                .to_string(),
         ),
         (
             "another account's dataset",
@@ -586,6 +587,10 @@ async fn disassociating_a_dataset_with_no_associated_key_is_refused_and_removes_
             true,
             false,
             false,
+            format!(
+                "Caller account {ACCOUNT} is not authorized to access resource in account \
+                 {FOREIGN_ACCOUNT}"
+            ),
         ),
         (
             "another partition's dataset",
@@ -594,6 +599,7 @@ async fn disassociating_a_dataset_with_no_associated_key_is_refused_and_removes_
             true,
             false,
             false,
+            "Resource ARN partition aws-cn does not match the current partition aws".to_string(),
         ),
         (
             "a dataset ARN with no Region",
@@ -602,10 +608,11 @@ async fn disassociating_a_dataset_with_no_associated_key_is_refused_and_removes_
             true,
             false,
             false,
+            "Resource ARN region  does not match the current region us-east-1".to_string(),
         ),
     ];
 
-    for (case, region, identifier, associate_first, call_twice, in_scope) in rows {
+    for (case, region, identifier, associate_first, call_twice, in_scope, refusal) in rows {
         let (router, engine) = build_router_with_engine();
         let before = if associate_first {
             seed_keys(&router, &engine).await
@@ -657,37 +664,28 @@ async fn disassociating_a_dataset_with_no_associated_key_is_refused_and_removes_
                 "case {case:?}: expected the refusal to name {identifier:?}, got {body}"
             );
         } else {
-            // The identifier names a dataset this caller has no grant on, so it is refused
+            // The identifier names a dataset this endpoint does not serve, so it is refused
             // before the association is looked at — and the refusal says nothing about
-            // whether a key is there.
+            // whether a key is there. Which of the two authorization codes it carries follows
+            // from what put the dataset out of reach: a scope FIELD of the ARN that is not
+            // this endpoint's is named in full, where another ACCOUNT is refused on the
+            // accounts themselves rather than on a policy of either of them, so that refusal
+            // names no action.
+            let code = if identifier.contains(FOREIGN_ACCOUNT) {
+                "AccessDenied"
+            } else {
+                "AccessDeniedException"
+            };
             assert_eq!(
                 (status, error_code(&body).as_str()),
-                (403, "AccessDenied"),
-                "case {case:?}: expected HTTP 403 AccessDenied, got {status} with body {body}"
+                (403, code),
+                "case {case:?}: expected HTTP 403 {code}, got {status} with body {body}"
             );
             let message = error_message(&body);
-            if identifier.contains(FOREIGN_ACCOUNT) {
-                // A resource in ANOTHER ACCOUNT is refused on the accounts themselves rather
-                // than on a policy of either of them, so that refusal names no action.
-                assert_eq!(
-                    message,
-                    format!(
-                        "Caller account {ACCOUNT} is not authorized to access resource in \
-                         account {FOREIGN_ACCOUNT}"
-                    ),
-                    "case {case:?}: the refusal must name the caller's account and the account \
-                     the resource lives in, got {message:?}"
-                );
-            } else {
-                assert!(
-                    message.contains(
-                        "is not authorized to perform: cloudwatch:DisassociateDatasetKmsKey on \
-                         resource: "
-                    ) && message.contains(&identifier),
-                    "case {case:?}: the refusal must name the action and the resource it refused, \
-                     got {message:?}"
-                );
-            }
+            assert_eq!(
+                message, refusal,
+                "case {case:?}: expected {refusal:?}, got {message:?}"
+            );
         }
 
         // A refusal removes nothing: every association the store held before the refused call

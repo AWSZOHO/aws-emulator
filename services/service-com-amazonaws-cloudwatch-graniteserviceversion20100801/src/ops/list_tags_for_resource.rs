@@ -174,8 +174,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 /// The resource `arn` names, refused as a bad parameter value when it is not the ARN of a
-/// resource this service tags. The rule lives in `crate::state`, so this operation,
-/// `TagResource` and `UntagResource` resolve an ARN by one rule.
+/// resource this service tags. The resolution lives in `crate::state`, so this operation,
+/// `TagResource` and `UntagResource` read an ARN by one rule.
+///
+/// The SENTENCE is this operation's: it states the requirement the member carries and quotes
+/// the value (`crate::state::taggable_resource`), where each tagging WRITE answers such an ARN
+/// in fixed text of its own — no refusal of THIS read is recorded, so there is no other
+/// wording to reproduce for it.
 fn taggable_resource(
     arn: &str,
 ) -> Result<crate::state::TaggableResource<'_>, ListTagsForResourceError> {

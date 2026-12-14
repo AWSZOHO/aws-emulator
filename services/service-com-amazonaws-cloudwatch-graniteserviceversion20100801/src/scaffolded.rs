@@ -59,6 +59,12 @@
 //! front of the service and so is declared by no shape of this model either. It is
 //! [`Scaffolded::AccessDenied`], built with [`Scaffolded::access_denied`].
 //!
+//! Where that refusal is recorded naming the class IN FULL — the resource ARN whose partition
+//! or Region is not the one this endpoint serves — the code is `AccessDeniedException`, which
+//! this service's envelope completes to the qualified shape id and reports the legacy code
+//! `AccessDenied` beside: [`Scaffolded::AccessDeniedException`], built with
+//! [`Scaffolded::access_denied_exception`].
+//!
 //! A request the caller MAY make but that names a resource this service is not allowed to use —
 //! a KMS key whose own policy grants this service nothing — is answered with the same code in
 //! the REQUEST's class (HTTP 400), because what was denied is the service's use of that resource
@@ -219,6 +225,18 @@ pub enum Scaffolded<E> {
     /// not exist", which is why it is its own variant beside the refusals below. The payload
     /// is the same single `message`.
     AccessDenied(ValidationException),
+    /// The caller is not authorized to reach the resource its ARN names, in the class AWS
+    /// states that refusal under IN FULL: HTTP 403 with the wire error code
+    /// `AccessDeniedException`.
+    ///
+    /// The same authorization failure as [`Scaffolded::AccessDenied`], under the name a client
+    /// resolves to a modelled exception class: the service's own envelope completes the code to
+    /// the qualified shape id and reports the legacy query code `AccessDenied` beside it
+    /// (`crate::service::query_compatible_errors`). A refusal of a resource ARN whose
+    /// PARTITION or REGION is not the one this endpoint serves is recorded under this name, so
+    /// the two codes are kept apart here rather than in each handler. The payload is the same
+    /// single `message`.
+    AccessDeniedException(ValidationException),
     /// The request named a resource this service may not USE: the same wire error code
     /// `AccessDenied`, with the status the request's own class carries (HTTP 400).
     ///
@@ -295,6 +313,16 @@ impl<E> Scaffolded<E> {
         Self::AccessDenied(ValidationException::new(message))
     }
 
+    /// Refuse the request as unauthorized in the class named IN FULL: HTTP 403
+    /// `AccessDeniedException`.
+    ///
+    /// For an authorization failure a client is recorded resolving to a modelled exception
+    /// class — see the [`Self::AccessDeniedException`] variant. The message states what about
+    /// the resource the request named puts it out of this caller's reach.
+    pub fn access_denied_exception(message: impl Into<String>) -> Self {
+        Self::AccessDeniedException(ValidationException::new(message))
+    }
+
     /// Refuse the request for a resource this service may not use: HTTP 400 `AccessDenied`.
     ///
     /// See the [`Self::DeniedRequest`] variant for why the status differs from the
@@ -310,7 +338,7 @@ impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
         match self {
             Self::NotImplemented(e) => write!(f, "{e}"),
             Self::Modeled(e) => write!(f, "{e}"),
-            Self::AccessDenied(e) => write!(f, "{e}"),
+            Self::AccessDenied(e) | Self::AccessDeniedException(e) => write!(f, "{e}"),
             Self::DeniedRequest(e) => write!(f, "{e}"),
             Self::ValidationError(e) => write!(f, "{e}"),
             Self::ValidationException(e) => write!(f, "{e}"),
@@ -325,7 +353,7 @@ impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
         match self {
             Self::NotImplemented(e) => e.source(),
             Self::Modeled(e) => e.source(),
-            Self::AccessDenied(e) => e.source(),
+            Self::AccessDenied(e) | Self::AccessDeniedException(e) => e.source(),
             Self::DeniedRequest(e) => e.source(),
             Self::ValidationError(e) => e.source(),
             Self::ValidationException(e) => e.source(),
@@ -343,6 +371,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::NotImplemented(e) => e,
             Self::Modeled(e) => e.as_serializable(),
             Self::AccessDenied(e)
+            | Self::AccessDeniedException(e)
             | Self::DeniedRequest(e)
             | Self::ValidationError(e)
             | Self::ValidationException(e) => e,
@@ -357,6 +386,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             // this schema, so every refusal renders its one `message` member through the
             // same synthetic shape and they differ only in the code.
             Self::AccessDenied(_)
+            | Self::AccessDeniedException(_)
             | Self::DeniedRequest(_)
             | Self::ValidationError(_)
             | Self::ValidationException(_) => &VALIDATION_EXCEPTION_SCHEMA,
@@ -374,6 +404,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             // One code for both: what differs between them is the status, not the class a
             // client branches on.
             Self::AccessDenied(_) | Self::DeniedRequest(_) => "AccessDenied",
+            Self::AccessDeniedException(_) => "AccessDeniedException",
             Self::ValidationError(_) => "ValidationError",
             Self::ValidationException(_) => "ValidationException",
         }
@@ -389,7 +420,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.http_status(),
             // "The client is not authorized to perform the requested operation" is a 403
             // wherever this service's siblings model it.
-            Self::AccessDenied(_) => 403,
+            Self::AccessDenied(_) | Self::AccessDeniedException(_) => 403,
             // The refusal of a resource the request named, which is a fault of the request.
             Self::DeniedRequest(_) => 400,
             Self::ValidationError(_) | Self::ValidationException(_) => 400,
@@ -407,6 +438,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             // `<Code>` falls through to `shape_name` above — which is already the code the
             // service answers.
             Self::AccessDenied(_)
+            | Self::AccessDeniedException(_)
             | Self::DeniedRequest(_)
             | Self::ValidationError(_)
             | Self::ValidationException(_) => None,
