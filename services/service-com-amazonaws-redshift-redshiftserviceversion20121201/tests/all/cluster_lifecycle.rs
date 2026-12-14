@@ -2543,9 +2543,12 @@ async fn a_rename_re_keys_the_cluster_and_keeps_its_namespace() {
     let original_address = serving
         .text("Address")
         .expect("case create: an available cluster reports an endpoint address");
-    let original_port = serving
-        .text("Port")
-        .expect("case create: an available cluster reports an endpoint port");
+    assert_eq!(
+        serving.text("Port").as_deref(),
+        Some(state::DEFAULT_PORT.to_string().as_str()),
+        "case create: an available cluster publishes the port it is configured on, got {:?}",
+        serving.text("Port")
+    );
 
     let taken = emulator.create_minimal("already-there").await;
     assert_eq!(taken.status, 200, "case create collision target: {}", taken.body);
@@ -2600,18 +2603,15 @@ async fn a_rename_re_keys_the_cluster_and_keeps_its_namespace() {
     );
     // A rename leaves the cluster's data plane exactly where it is — the
     // namespace a session is served under is the cluster's identity, not its
-    // name — so the PAIR it publishes does not move: that pair is the socket
-    // this emulator serves the cluster's database on. The `Port` this call named
-    // is a change to the cluster's CONFIGURATION, which is what a snapshot of
-    // the cluster records, asserted below.
+    // name — so the HOST it publishes does not move: that host is the one this
+    // emulator serves the cluster's database on. The `Port` this call named is a
+    // change to the cluster's CONFIGURATION, which the endpoint reports from now
+    // on and which a snapshot of the cluster records, asserted below.
     assert_eq!(
         (now.text("Address"), now.text("Port")),
-        (
-            Some(original_address.clone()),
-            Some(original_port.clone())
-        ),
-        "case rename: expected the cluster still served at {original_address}:{original_port}, \
-         got {:?}:{:?}",
+        (Some(original_address.clone()), Some("5555".to_string())),
+        "case rename: expected the cluster still served at {original_address}, on the port the \
+         rename configured, got {:?}:{:?}",
         now.text("Address"),
         now.text("Port")
     );

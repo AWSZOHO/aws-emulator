@@ -2969,37 +2969,31 @@ impl StoredCluster {
     ///
     /// WHAT IS PUBLISHED. `Endpoint$Address` is "the DNS address of the cluster"
     /// and `Endpoint$Port` is "the port that the database engine is listening
-    /// on" — the pair a client DIALS to open a session on the database. So both
-    /// halves are the ones this cluster's data plane really answers at: the host
-    /// the core bound its listener on and the port the core assigned it. Neither
-    /// is a value this emulator can mint, because the core owns the socket, the
-    /// bind interface and the port range: a pair carrying the port the cluster
-    /// was CONFIGURED on would be an address no client could connect to, which
-    /// is what this member exists for. The configuration is still what the
-    /// cluster reports wherever the port is a PROPERTY of the cluster rather
-    /// than somewhere to connect — the port a snapshot of it records
-    /// (`Snapshot$Port`) and the port a managed VPC endpoint of it answers on
-    /// (`EndpointAccess$Port`) — and it is also recorded as an address this
-    /// plane answers at for an IN-PROCESS client of this emulator
-    /// ([`ClusterEndpointPlane::publish_on`]), so such a client reaches the
-    /// cluster at its configured port too.
-    ///
-    /// WHAT ANSWERS THERE. The pair published is the listener's own, so a client
-    /// of this emulator that reads it out of the control plane reaches this
-    /// cluster's database at exactly it, from this process or another.
+    /// on" — the pair a client DIALS to open a session on the database. The
+    /// ADDRESS is the host this cluster's data plane really answers at: the host
+    /// the core bound its listener on, which this emulator cannot mint because
+    /// the core owns the socket and the bind interface. The PORT is the one the
+    /// cluster is CONFIGURED on (`CreateCluster$Port`, "Default: 5439",
+    /// [`DEFAULT_PORT`]) — the port a cluster answers on is a property of the
+    /// CLUSTER and not of the process serving it, which is why the same value is
+    /// what a snapshot of it records (`Snapshot$Port`) and what a managed VPC
+    /// endpoint of it answers on (`EndpointAccess$Port`). So the pair published is
+    /// recorded as an address this plane answers at for a client of this emulator
+    /// ([`ClusterEndpointPlane::publish_on`]), beside the port the core assigned,
+    /// which keeps answering either way.
     pub fn publish_endpoint(&mut self) {
         let Some(plane) = self.endpoint_plane.as_ref() else {
             return;
         };
         let served = plane.endpoint();
-        // The cluster's configured port, which an in-process client may dial it
-        // at as well. A record whose write named none carries the documented
-        // default.
+        // The cluster's configured port, which is what the endpoint reports and
+        // what a client of this emulator dials it at. A record whose write named
+        // none carries the documented default.
         let configured = self.endpoint.port.unwrap_or(DEFAULT_PORT);
         plane.publish_on(u16::try_from(configured).ok());
         self.cluster.endpoint = Some(Endpoint {
             address: Some(served.address.clone()),
-            port: Some(served.port),
+            port: Some(configured),
             // The VPC interface endpoint the cluster is reached through is the
             // cluster's own ([`cluster_endpoint`]) and not the listener's.
             vpc_endpoints: self.endpoint.vpc_endpoints.clone(),

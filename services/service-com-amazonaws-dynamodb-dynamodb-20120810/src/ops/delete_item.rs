@@ -374,12 +374,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         crate::state::check_substitution_total(input.expression_attribute_values.as_ref())
             .map_err(lift)?;
-        crate::state::check_expected_condition_values(input.expected.as_ref()).map_err(lift)?;
+        crate::state::check_expected_condition_values(
+            input.expected.as_ref(),
+            Some(crate::state::ExpectedCarrier::Delete),
+        )
+        .map_err(lift)?;
         // Every fact of the REQUEST the condition carries is settled before the table is
-        // looked up ([`crate::state::check_write_condition`]).
+        // looked up ([`crate::state::check_write_condition`]). This operation carries the
+        // addressed key alone beside its condition, which is what decides how a clause about
+        // one `Expected` entry is stated ([`crate::state::ExpectedCarrier`]).
         crate::state::check_write_condition(
             input.condition_expression.as_deref(),
             input.expected.as_ref(),
+            Some(crate::state::ExpectedCarrier::Delete),
             input.conditional_operator.as_deref(),
             substitutions,
         )
@@ -434,6 +441,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let satisfied = crate::state::write_condition_satisfied(
             input.condition_expression.as_deref(),
             input.expected.as_ref(),
+            Some(crate::state::ExpectedCarrier::Delete),
             input.conditional_operator.as_deref(),
             substitutions,
             stored.as_ref(),

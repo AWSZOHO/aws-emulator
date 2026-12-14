@@ -14,13 +14,15 @@
 //!    (`EndpointAccess$Port`).**
 //! 2. **What the cluster publishes in `Cluster$Endpoint` is the pair a client
 //!    DIALS: the host this emulator serves the cluster's data plane at and the
-//!    port that data plane is really bound on.** `Endpoint$Address` is "the DNS
+//!    port the cluster is CONFIGURED on.** `Endpoint$Address` is "the DNS
 //!    address of the cluster" and `Endpoint$Port` "the port that the database
-//!    engine is listening on", so the pair has to be an address a client can
-//!    open a session at; the core owns the interface and the port range its
-//!    listeners are bound in, so neither half is a value this emulator mints.
-//!    The cluster's CONFIGURED port keeps answering beside it for a client of
-//!    this emulator, which is what rule 1's value addresses.
+//!    engine is listening on", so the address half has to be a host a client can
+//!    reach — the core owns the interface its listeners are bound on, so that
+//!    half is not a value this emulator mints — while the port half is the
+//!    cluster's own configuration, the value rule 1 owns, published as the port
+//!    the cluster answers on and recorded as an address this plane answers at for
+//!    a client of this emulator. The socket the core assigned keeps answering
+//!    beside it.
 //!
 //! Sources for the values: `smithy_query(query="doc",
 //! shape="CreateClusterMessage", member="Port")` — "Default: 5439", "For clusters
@@ -94,11 +96,11 @@ async fn configured_port(case: &str, emulator: &Emulator, identifier: &str) -> u
 /// an identifier of its own.
 static SNAPSHOTS_TAKEN: AtomicUsize = AtomicUsize::new(0);
 
-/// Assert that the endpoint `described` publishes is the host and port this
-/// emulator SERVES the cluster `identifier`'s data plane at — the pair a client
-/// dials — and that the cluster's `configured` port answers beside it for a
-/// client of this emulator.
-async fn assert_published_pair_is_the_served_socket(
+/// Assert that the endpoint `described` publishes is the host this emulator SERVES
+/// the cluster `identifier`'s data plane at and the port the cluster is `configured`
+/// on — the pair a client dials — and that both that pair and the socket the core
+/// assigned answer for a client of this emulator.
+async fn assert_published_pair_is_the_configured_endpoint(
     case: &str,
     emulator: &Emulator,
     identifier: &str,
@@ -114,9 +116,9 @@ async fn assert_published_pair_is_the_served_socket(
     let port = reported_port(case, described);
     let (served_address, served_port) = served_endpoint(emulator, identifier);
     assert_eq!(
-        port, served_port,
-        "case {case}: expected the cluster to publish the port its data plane is served on \
-         ({served_port}), got {port}"
+        port, configured,
+        "case {case}: expected the cluster to publish the port it is configured on \
+         ({configured}), got {port}"
     );
     assert_eq!(
         address, served_address,
@@ -133,15 +135,14 @@ async fn assert_published_pair_is_the_served_socket(
         published_plane(emulator, LOOPBACK, port).is_some(),
         "case {case}: expected {LOOPBACK}:{port} to be an address that answers"
     );
-    // … and so does the port the cluster is CONFIGURED on, for a client of this
-    // emulator that dials the cluster's own configuration.
+    // … and so does the socket the CORE assigned the cluster's listener, which a
+    // client outside this process opens.
     assert!(
-        published_plane(emulator, LOOPBACK, configured).is_some(),
-        "case {case}: expected the configured {LOOPBACK}:{configured} to be an address that \
-         answers"
+        published_plane(emulator, LOOPBACK, served_port).is_some(),
+        "case {case}: expected the served {LOOPBACK}:{served_port} to be an address that answers"
     );
-    // And the socket the core bound for the cluster accepts a connection, which
-    // is what makes the published pair dialable at all.
+    // And that socket accepts a connection, which is what makes the plane behind
+    // the published pair reachable at all.
     let connected = TcpStream::connect(("127.0.0.1", served_port)).await; // this emulator's own loopback
     assert!(
         connected.is_ok(),
@@ -242,7 +243,7 @@ async fn a_cluster_records_its_configured_port_and_publishes_it() {
             row.expected
         );
 
-        let port = assert_published_pair_is_the_served_socket(
+        let port = assert_published_pair_is_the_configured_endpoint(
             case,
             &emulator,
             row.identifier,
@@ -391,9 +392,9 @@ async fn a_port_outside_the_published_range_is_refused() {
 }
 
 /// RULE: a `ModifyCluster` that names a `Port` moves the port the cluster is
-/// CONFIGURED on, while the socket its engine is served on — the pair the
-/// cluster publishes — does not move: the cluster's open sessions stay exactly
-/// where they are.
+/// CONFIGURED on and therefore the port it PUBLISHES, while the socket its engine
+/// is served on does not move: the cluster's open sessions stay exactly where they
+/// are.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_modify_moves_the_configured_port_and_leaves_the_served_socket_alone() {
     let emulator = Emulator::new();
@@ -405,7 +406,7 @@ async fn a_modify_moves_the_configured_port_and_leaves_the_served_socket_alone()
         u16::try_from(state::DEFAULT_PORT).expect("the documented default fits"),
         "case before the modify: expected the documented default, got {before}"
     );
-    assert_published_pair_is_the_served_socket(
+    assert_published_pair_is_the_configured_endpoint(
         "before the modify",
         &emulator,
         "port-modified",
@@ -450,7 +451,7 @@ async fn a_modify_moves_the_configured_port_and_leaves_the_served_socket_alone()
                 &[("ClusterIdentifier", "port-modified")],
             )
             .await;
-        let after = assert_published_pair_is_the_served_socket(
+        let after = assert_published_pair_is_the_configured_endpoint(
             case,
             &emulator,
             "port-modified",
@@ -460,8 +461,8 @@ async fn a_modify_moves_the_configured_port_and_leaves_the_served_socket_alone()
         .await;
         let (_, still_served) = served_endpoint(&emulator, "port-modified");
         assert_eq!(
-            after, still_served,
-            "case {case}: expected the published port to stay the served one, got {after}"
+            after, port,
+            "case {case}: expected the published port to move with the configuration, got {after}"
         );
         assert_eq!(
             still_served, served,
@@ -473,7 +474,8 @@ async fn a_modify_moves_the_configured_port_and_leaves_the_served_socket_alone()
 
 /// RULE: a restore takes the port the request names, and the SOURCE's port when
 /// it names none — "Default: The same port as the original cluster" — and the
-/// restored cluster publishes the socket its own data plane is served on.
+/// restored cluster publishes that port beside the host its own data plane is
+/// served on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restore_takes_the_requests_port_or_the_sources() {
     let emulator = Emulator::new();
@@ -557,25 +559,24 @@ async fn a_restore_takes_the_requests_port_or_the_sources() {
             "case {case}: expected the restored cluster to be configured on port {expected}, got \
              {configured}"
         );
-        assert_published_pair_is_the_served_socket(case, &emulator, identifier, &read, expected)
+        assert_published_pair_is_the_configured_endpoint(case, &emulator, identifier, &read, expected)
             .await;
     }
 
-    // Every cluster publishes the socket its own data plane is served on, so the
-    // three clusters publish three different ports — and each one is that
-    // cluster's served port, whatever port it is configured on.
+    // Every cluster publishes the port it is CONFIGURED on, so the three clusters
+    // publish the three ports their own writes named — the source's, the one the
+    // restore inherited from it, and the one the other restore named.
     let all = emulator.call("DescribeClusters", &[]).await;
     let mut published = crate::cluster_lifecycle::all_text(&all.body, "Port");
     published.sort();
-    let mut expected_published: Vec<String> =
-        ["port-source", "port-restored-default", "port-restored-named"]
-            .into_iter()
-            .map(|identifier| served_endpoint(&emulator, identifier).1.to_string())
-            .collect();
+    let mut expected_published: Vec<String> = ["8192", "8192", "5433"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
     expected_published.sort();
     assert_eq!(
         published, expected_published,
-        "case every cluster: expected each cluster to publish the socket it is served on, got \
+        "case every cluster: expected each cluster to publish the port it is configured on, got \
          {published:?}"
     );
     let source_port =

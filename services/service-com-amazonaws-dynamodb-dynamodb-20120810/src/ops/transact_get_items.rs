@@ -376,18 +376,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // retrieve from the table. [...] If no attribute names are specified, then
                 // all attributes of the specified item are returned" (`Get`): what this
                 // element asked for of the item its key RETRIEVED, which is its `Item` member —
-                // carried wherever the read came to a PAIR, holding the map the projection came
-                // to, and left out wherever it came to none ("If a requested item could not be
+                // carried wherever the key retrieved one, holding the map the projection came to
+                // (the map with nothing in it for a projection that named no location of it), and
+                // left out for a key that retrieved none ("If a requested item could not be
                 // retrieved, the corresponding ItemResponse object is Null, or if the requested
                 // item has no projected attributes, the corresponding ItemResponse object is an
-                // empty Map", `TransactGetItems$Responses`) — both clauses being the one wire
-                // shape, the slot with no member in it — so this reader's member follows the
-                // PAIRS its read came to ([`crate::state::ItemResponseRule::ProjectedPairs`]).
-                item: crate::state::item_response_item(
-                    item,
-                    projected.as_deref(),
-                    crate::state::ItemResponseRule::ProjectedPairs,
-                ),
+                // empty Map", `TransactGetItems$Responses`), which is the rule
+                // [`crate::state::item_response_item`] states for every slot of this envelope.
+                item: crate::state::item_response_item(item, projected.as_deref()),
             });
         }
 

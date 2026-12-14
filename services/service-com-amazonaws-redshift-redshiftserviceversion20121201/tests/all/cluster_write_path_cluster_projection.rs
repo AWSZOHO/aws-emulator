@@ -6,19 +6,20 @@
 //!
 //! Two rules, over every operation that answers with a `Cluster`:
 //!
-//! 1. **`Cluster$Endpoint` is the socket this emulator SERVES the cluster's
-//!    database on — the host and port the core bound its listener on — in the
+//! 1. **`Cluster$Endpoint` reports the host this emulator SERVES the cluster's
+//!    database on and the port the cluster is CONFIGURED on — in the
 //!    answer of every write path, exactly as in the answer of a read.**
 //!    `Endpoint$Port` is "The port that the database engine is listening on"
-//!    (`smithy_query(query="shape", shape="Endpoint")`), so the pair is what a
-//!    client DIALS, and the core owns the interface and the port range it binds
-//!    its listeners in. The port the cluster is CONFIGURED on
+//!    (`smithy_query(query="shape", shape="Endpoint")`) and the port a cluster
+//!    accepts connections on is its own configuration
 //!    (`CreateCluster$Port`: "The port number on which the cluster accepts
 //!    incoming connections. … Default: 5439",
-//!    `smithy_query(query="doc", shape="CreateClusterMessage", member="Port")`)
-//!    is a property of its own configuration, and it answers beside the
-//!    published pair for a client of this emulator;
-//!    [`crate::cluster_configured_port`] owns that value's whole rule.
+//!    `smithy_query(query="doc", shape="CreateClusterMessage", member="Port")`),
+//!    so a write that moves that configuration moves what every later answer
+//!    publishes; the core owns the interface and the port range it binds its
+//!    listeners in, so the ADDRESS half is the listener's own and the socket it
+//!    assigned answers beside the published pair.
+//!    [`crate::cluster_configured_port`] owns the configured value's whole rule.
 //! 2. **A pause and a resume report the state that work has of its OWN —
 //!    `pausing` while the suspension is being applied and `resuming` while the
 //!    compute is being brought back — rather than the generic state any other
@@ -150,13 +151,13 @@ fn assert_publishes(case: &str, answer: &Answer, expected: u16) {
     let port = published_port(case, answer);
     assert_eq!(
         port, expected,
-        "case {case}: expected the cluster's served endpoint port {expected}, got {port}"
+        "case {case}: expected the cluster's configured endpoint port {expected}, got {port}"
     );
 }
 
-/// RULE 1: every write path that answers with a `Cluster` publishes the socket
-/// the cluster's database is served on, whichever write answered and whatever
-/// port the cluster is configured on.
+/// RULE 1: every write path that answers with a `Cluster` publishes the port the
+/// cluster is CONFIGURED on, whichever write answered — and a write that moves
+/// that configuration moves what every later answer publishes with it.
 #[tokio::test]
 async fn every_write_path_publishes_the_clusters_configured_port() {
     let emulator = Emulator::new();
@@ -165,23 +166,23 @@ async fn every_write_path_publishes_the_clusters_configured_port() {
         let case = row.case;
         let identifier = row.identifier;
         available_cluster(&emulator, identifier, row.port).await;
-        // Where the core bound this cluster's listener, which is the pair every
-        // answer below has to publish.
-        let (_, served) = crate::cluster_engine_endpoint::served_endpoint(&emulator, identifier);
-        // And the port the cluster is CONFIGURED on answers beside it, for a
-        // client of this emulator that dials the cluster's own configuration.
+        // The port every answer below has to publish: the cluster's own
+        // configuration.
+        let configured = row.configured;
+        // The pair the control plane publishes answers for a client of this
+        // emulator, beside the socket the core assigned the listener.
         assert!(
-            crate::cluster_engine_endpoint::published_plane(&emulator, "127.0.0.1", row.configured)
+            crate::cluster_engine_endpoint::published_plane(&emulator, "127.0.0.1", configured)
                 .is_some(),
-            "case {case}: expected the configured 127.0.0.1:{} to be an address that answers",
-            row.configured
+            "case {case}: expected the configured 127.0.0.1:{configured} to be an address that \
+             answers"
         );
 
         // A read is the baseline: the write paths below have to agree with it.
         let read = emulator
             .call("DescribeClusters", &[("ClusterIdentifier", identifier)])
             .await;
-        assert_publishes(&format!("{case}: the read"), &read, served);
+        assert_publishes(&format!("{case}: the read"), &read, configured);
 
         // A ROLE change.
         let roles = emulator
@@ -193,7 +194,7 @@ async fn every_write_path_publishes_the_clusters_configured_port() {
                 ],
             )
             .await;
-        assert_publishes(&format!("{case}: a role change"), &roles, served);
+        assert_publishes(&format!("{case}: a role change"), &roles, configured);
         await_status(&emulator, case, identifier, state::STATUS_AVAILABLE).await;
 
         // A CONFIGURATION change.
@@ -209,7 +210,7 @@ async fn every_write_path_publishes_the_clusters_configured_port() {
         assert_publishes(
             &format!("{case}: a configuration change"),
             &modified,
-            served,
+            configured,
         );
         await_status(&emulator, case, identifier, state::STATUS_AVAILABLE).await;
 
@@ -217,25 +218,25 @@ async fn every_write_path_publishes_the_clusters_configured_port() {
         let rebooted = emulator
             .call("RebootCluster", &[("ClusterIdentifier", identifier)])
             .await;
-        assert_publishes(&format!("{case}: a restart"), &rebooted, served);
+        assert_publishes(&format!("{case}: a restart"), &rebooted, configured);
         await_status(&emulator, case, identifier, state::STATUS_AVAILABLE).await;
 
         // A PAUSE and the RESUME after it.
         let paused = emulator
             .call("PauseCluster", &[("ClusterIdentifier", identifier)])
             .await;
-        assert_publishes(&format!("{case}: a pause"), &paused, served);
+        assert_publishes(&format!("{case}: a pause"), &paused, configured);
         await_status(&emulator, case, identifier, state::STATUS_PAUSED).await;
         let resumed = emulator
             .call("ResumeCluster", &[("ClusterIdentifier", identifier)])
             .await;
-        assert_publishes(&format!("{case}: a resume"), &resumed, served);
+        assert_publishes(&format!("{case}: a resume"), &resumed, configured);
         await_status(&emulator, case, identifier, state::STATUS_AVAILABLE).await;
 
         // A MODIFY that MOVES the configured port: the cluster goes on being
-        // served on the socket it was served on, so every answer from then on
-        // publishes that same pair — the engine's sessions do not move because a
-        // configuration member did.
+        // served on the socket it was served on — the engine's sessions do not
+        // move because a configuration member did — while every answer from then
+        // on publishes the port it was moved onto.
         let moved = emulator
             .call(
                 "ModifyCluster",
@@ -245,13 +246,13 @@ async fn every_write_path_publishes_the_clusters_configured_port() {
         assert_publishes(
             &format!("{case}: a modify that moves the port"),
             &moved,
-            served,
+            8191,
         );
         await_status(&emulator, case, identifier, state::STATUS_AVAILABLE).await;
         let after = emulator
             .call("DescribeClusters", &[("ClusterIdentifier", identifier)])
             .await;
-        assert_publishes(&format!("{case}: the read after the move"), &after, served);
+        assert_publishes(&format!("{case}: the read after the move"), &after, 8191);
         // The port the modify moved the cluster onto answers for a client of
         // this emulator from now on.
         assert!(
@@ -269,7 +270,7 @@ async fn every_write_path_publishes_the_clusters_configured_port() {
                 ],
             )
             .await;
-        assert_publishes(&format!("{case}: the delete"), &deleted, served);
+        assert_publishes(&format!("{case}: the delete"), &deleted, 8191);
         assert_eq!(
             deleted.text("ClusterStatus").as_deref(),
             Some(state::STATUS_DELETING),

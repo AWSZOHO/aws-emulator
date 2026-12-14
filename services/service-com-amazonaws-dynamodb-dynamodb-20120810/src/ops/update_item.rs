@@ -423,7 +423,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // The legacy `Expected` map carries values the same way, so it is bounded here
         // beside the others rather than only where the condition is read.
-        crate::state::check_expected_condition_values(input.expected.as_ref()).map_err(lift)?;
+        crate::state::check_expected_condition_values(
+            input.expected.as_ref(),
+            Some(crate::state::ExpectedCarrier::PutOrUpdate),
+        )
+        .map_err(lift)?;
         // Every token the request DEFINES must be one an expression uses: an unused
         // entry of either substitution table makes the whole request invalid.
         substitutions
@@ -442,6 +446,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::check_write_condition(
             input.condition_expression.as_deref(),
             input.expected.as_ref(),
+            Some(crate::state::ExpectedCarrier::PutOrUpdate),
             input.conditional_operator.as_deref(),
             substitutions,
         )
@@ -536,6 +541,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let satisfied = crate::state::write_condition_satisfied(
             input.condition_expression.as_deref(),
             input.expected.as_ref(),
+            Some(crate::state::ExpectedCarrier::PutOrUpdate),
             input.conditional_operator.as_deref(),
             substitutions,
             before.as_ref(),

@@ -643,21 +643,23 @@ pub fn usage_limit_amount_not_positive(amount: i64) -> String {
 /// behind, which is what a workgroup created with no subnet has.
 ///
 /// `Endpoint$address` is "the DNS address of the VPC endpoint" and `Endpoint$port` "the port
-/// that Amazon Redshift Serverless listens on" — the pair a client DIALS. Both are therefore
-/// the ones this emulator SERVES that workgroup's SQL wire at
-/// ([`workgroup_data_plane`]): the host and the port the core bound its listener on, which is
-/// the one address a client reaching this machine can use, and never a host name derived from
-/// the workgroup's own name or a port nothing is bound on. The workgroup's own `port` ("the
-/// custom port to use when connecting to a workgroup", default 5439) is a property of its
-/// configuration, reported as `Workgroup$port` and recorded as a second address the plane
-/// answers at for a client of this emulator.
+/// that Amazon Redshift Serverless listens on" — the pair a client DIALS. The ADDRESS is the host
+/// this emulator SERVES that workgroup's SQL wire at ([`workgroup_data_plane`]), the host the core
+/// bound its listener on, which is the one host a client reaching this machine can use, and never
+/// a host name derived from the workgroup's own name. The PORT is the workgroup's own
+/// `port` — "the custom port to use when connecting to a workgroup", default
+/// [`DEFAULT_PORT`] — because the port a workgroup answers on is a property of the WORKGROUP and
+/// not of the process serving it: the same value `Workgroup$port` reports, and the address that
+/// pair names is recorded as one the plane answers at for a client of this emulator
+/// ([`::service_common::dialable_data_planes`]), beside the port the core assigned.
 pub fn workgroup_endpoint(
     served: &workgroup_data_plane::ServedEndpoint,
+    port: i32,
     managed: Option<VpcEndpoint>,
 ) -> Endpoint {
     Endpoint {
         address: Some(served.address.clone()),
-        port: Some(served.port),
+        port: Some(port),
         vpc_endpoints: Some(reported_vpc_endpoints(managed)),
     }
 }

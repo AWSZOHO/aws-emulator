@@ -101,6 +101,9 @@ impl<'a> ReadFilter<'a> {
                 // value rules, before anything is read against them.
                 crate::state::check_legacy_condition_values(
                     legacy_member,
+                    // A READ's filter carries no write to decide its form: it follows the
+                    // member alone ([`crate::state::ExpectedCarrier`]).
+                    None,
                     conditions.iter().flat_map(|(name, condition)| {
                         crate::state::legacy_operands(condition)
                             .iter()

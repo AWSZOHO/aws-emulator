@@ -5,15 +5,16 @@
 //! nothing but the protocol's own bytes over it.
 //!
 //! The rule under test: **a serving cluster's database answers a PostgreSQL
-//! session over a real socket at the pair it publishes in `Cluster$Endpoint` —
+//! session over a real socket this emulator serves that cluster's data plane on —
 //! with the cluster's admin credential and with a `GetClusterCredentials` mint —
-//! because that pair is the socket this emulator serves the cluster's data plane
-//! on; a cluster that is not serving publishes no endpoint at all, and the
+//! while the endpoint it publishes names the host of that socket and the port the
+//! cluster is CONFIGURED on, an address that answers for a client of this
+//! emulator; a cluster that is not serving publishes no endpoint at all, and the
 //! socket of a deleted cluster stops answering.** `Endpoint$Address` is "The DNS
 //! address of the Cluster" and `Endpoint$Port` "The port that the database
 //! engine is listening on" (`smithy_query(query="shape", shape="Endpoint")`) —
 //! the pair a client DIALS — and the core owns the interface and the port range
-//! the listeners it binds live in, so the published pair is the listener's own.
+//! the listeners it binds live in, so the published HOST is the listener's own.
 //! The port the cluster is CONFIGURED on (`CreateCluster$Port`, "Default: 5439")
 //! is a property of its configuration, whose whole rule
 //! [`crate::cluster_configured_port`] owns.
@@ -115,21 +116,20 @@ async fn the_cluster_database_accepts_a_tcp_session_on_the_host_the_control_plan
         let (address, port) = endpoint_of(case, &described);
 
         // Where the core bound this cluster's listener: the socket a client
-        // outside this process opens, which is what the control plane published.
+        // outside this process opens, whose HOST the control plane published.
         let (served_address, served_port) = served_endpoint(&emulator, row.identifier);
         assert_eq!(
             (address.as_str(), port),
-            (served_address.as_str(), served_port),
-            "case {case}: expected the cluster to publish the socket it is served on \
-             ({served_address}:{served_port}), got {address}:{port}"
-        );
-        // The port the cluster is CONFIGURED on answers beside it, for a client of
-        // this emulator that dials the cluster's own configuration.
-        assert!(
-            crate::cluster_engine_endpoint::published_plane(&emulator, &address, row.port)
-                .is_some(),
-            "case {case}: expected the configured {address}:{} to be an address that answers",
+            (served_address.as_str(), row.port),
+            "case {case}: expected the cluster to publish the host it is served on \
+             ({served_address}) and the port it is configured on ({}), got {address}:{port}",
             row.port
+        );
+        // The pair the control plane published answers for a client of this emulator.
+        assert!(
+            crate::cluster_engine_endpoint::published_plane(&emulator, &address, port)
+                .is_some(),
+            "case {case}: expected the published {address}:{port} to be an address that answers"
         );
 
         // A bare TCP connect completes — the step every one of these clients
@@ -359,9 +359,12 @@ async fn no_endpoint_is_published_that_is_not_served() {
     let (served_address, served_port) = served_endpoint(&emulator, "dialable-lifecycle");
     assert_eq!(
         (address.as_str(), port),
-        (served_address.as_str(), served_port),
-        "case available: expected the published pair to be the socket it is served on \
-         ({served_address}:{served_port}), got {address}:{port}"
+        (
+            served_address.as_str(),
+            u16::try_from(state::DEFAULT_PORT).expect("the documented default fits")
+        ),
+        "case available: expected the published pair to be the host it is served on \
+         ({served_address}) and the port it is configured on, got {address}:{port}"
     );
     let probe = TcpStream::connect(("127.0.0.1", served_port)).await;
     assert!(

@@ -393,11 +393,11 @@ async fn every_output_of_a_completed_redshift_stack_carries_the_value_redshift_r
         let served_port = opt_element(endpoint, "Port").unwrap_or_else(|| {
             panic!("case {case:?}: no Port on the cluster's endpoint in {reported}")
         });
-        // The pair a cluster publishes is the socket its database engine is really
-        // listening on — the host and port the core bound for it — so what the stack
-        // publishes is read off the cluster rather than off the template. The `Port` a
-        // template declares is the cluster's own CONFIGURATION, whose rule the Redshift
-        // crate's `tests/all/cluster_configured_port.rs` owns.
+        // The pair a cluster publishes is the host its database engine is served at and
+        // the port the cluster is CONFIGURED on, so what the stack publishes is read off
+        // the cluster rather than off the template; the `Port` a template declares is that
+        // same configuration, whose rule the Redshift crate's
+        // `tests/all/cluster_configured_port.rs` owns.
         assert_eq!(
             outputs["EndpointPort"], served_port,
             "case {case:?}: expected the published port to be the one the cluster reports, \

@@ -338,6 +338,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the managed VPC endpoint above, not supplied.
             endpoint: Some(crate::state::workgroup_endpoint(
                 endpoint_plane.endpoint(),
+                port,
                 managed_endpoint,
             )),
             creation_date: Some(crate::state::now_timestamp()),

@@ -313,14 +313,15 @@ async fn the_namespace_and_workgroup_lifecycle_is_served_from_state() {
         "CreateWorkgroup: port defaults to 5439, got {:?}",
         created_workgroup["port"]
     );
-    // The endpoint names the host and port this emulator SERVES the workgroup on, which is
-    // the pair a client dials; the workgroup's own `port` is its configuration, asserted
-    // just above.
+    // The endpoint names the HOST this emulator serves the workgroup on and the PORT the
+    // workgroup is configured on — the pair a client dials, whose port is the same value
+    // `Workgroup$port` reports, asserted just above.
     let created_address = endpoint_address_served_here("CreateWorkgroup", &created_workgroup);
     let created_port = at(&created_workgroup, "endpoint.port").clone();
-    assert!(
-        created_port.as_i64().is_some_and(|port| port > 0),
-        "CreateWorkgroup: endpoint.port is the port this emulator serves the workgroup on, got \
+    assert_eq!(
+        created_port,
+        json!(5439),
+        "CreateWorkgroup: endpoint.port is the port the workgroup is configured on, got \
          {created_port:?}"
     );
 
@@ -393,8 +394,8 @@ async fn the_namespace_and_workgroup_lifecycle_is_served_from_state() {
     );
     assert_eq!(
         at(&body["workgroup"], "endpoint.port"),
-        &created_port,
-        "GetWorkgroup after update: the endpoint stays on the socket serving the workgroup, got \
+        &json!(8191),
+        "GetWorkgroup after update: the endpoint moves onto the port the update configured, got \
          {:?}",
         at(&body["workgroup"], "endpoint.port")
     );

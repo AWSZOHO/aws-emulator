@@ -14,7 +14,9 @@
 //! What varies between surfaces is the ENVELOPE around that sentence: a single-item write
 //! states it as one counted member violation (`1 validation error detected: `), while the
 //! batched write, the transactional write and the transactional statement surface state it bare,
-//! as a top-level validation of the call. The PartiQL batch answers 200 instead and reports it
+//! as a top-level validation of the call — as does a delete's legacy condition map, whose clauses
+//! that operation states on their own ([`crate::legacy_expected_shape_envelope`] owns that rule).
+//! The PartiQL batch answers 200 instead and reports it
 //! per statement, as `Code: ValidationError` with that same `Message`, leaving its sibling slots
 //! served. The SINGLE-STATEMENT surface is the one that states a different sentence: the quota
 //! lead-in on its own, with no detail clause behind it.
@@ -22,7 +24,7 @@
 //! Three rules, each driven over a TABLE of inputs rather than one request:
 //!
 //! RULE 1 — every surface states the sentence the quota takes ON that surface, in the envelope
-//! that surface uses. The rows span the nine surfaces a value reaches the quota through, the
+//! that surface uses. The rows span the ten surfaces a value reaches the quota through, the
 //! datatype that nests it (`L`, `M`, and the two alternating so both nesting members are walked),
 //! and how far past the quota it goes (one level, and nine).
 //!
@@ -142,13 +144,22 @@ fn surfaces() -> Vec<Surface> {
             expected: || format!("{ONE_VIOLATION}{NESTING_EXCEEDED}"),
         },
         Surface {
-            case: "the operand a legacy Expected entry compares against",
+            case: "the operand a legacy Expected entry of a put compares against",
+            operation: "PutItem",
+            request: |deep| {
+                json!({"TableName": TABLE, "Item": {"pk": {"S": "deep"}},
+                       "Expected": {"doc": {"Value": deep}}})
+            },
+            expected: || format!("{ONE_VIOLATION}{NESTING_EXCEEDED}"),
+        },
+        Surface {
+            case: "the operand a legacy Expected entry of a delete compares against",
             operation: "DeleteItem",
             request: |deep| {
                 json!({"TableName": TABLE, "Key": {"pk": {"S": "seed"}},
                        "Expected": {"doc": {"Value": deep}}})
             },
-            expected: || format!("{ONE_VIOLATION}{NESTING_EXCEEDED}"),
+            expected: || NESTING_EXCEEDED.to_string(),
         },
         Surface {
             case: "the item of a batched write's PutRequest",

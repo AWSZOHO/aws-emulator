@@ -969,8 +969,8 @@ async fn request_shape_is_settled_before_the_table_is_looked_up() {
     // Each row: the case, the operation, the request members beside `TableName`, and the
     // whole message the refusal states. The rows span the operation, the member the
     // defect sits in and the defect itself. (Whether a legacy clause carries the
-    // `<N> validation error(s) detected: ` envelope is the existing rule for the member
-    // it arrived in, which this suite reads back rather than changes.)
+    // `<N> validation error(s) detected: ` envelope is the existing rule for the write that
+    // carried the condition, which this suite reads back rather than changes.)
     let rows: Vec<(&str, &str, Value, &str)> = vec![
         (
             "an Expected comparison with no value to compare",
@@ -994,8 +994,8 @@ async fn request_shape_is_settled_before_the_table_is_looked_up() {
             json!({"Key": {"pk": {"S": "k"}, "sk": {"S": "s"}},
                    "Expected": {"a": {"ComparisonOperator": "BETWEEN",
                                       "AttributeValueList": [{"N": "1"}]}}}),
-            "1 validation error detected: One or more parameter values were invalid: Invalid \
-             number of argument(s) for the BETWEEN ComparisonOperator",
+            "One or more parameter values were invalid: Invalid number of argument(s) for the \
+             BETWEEN ComparisonOperator",
         ),
         (
             "an Expected comparison the service does not serve",

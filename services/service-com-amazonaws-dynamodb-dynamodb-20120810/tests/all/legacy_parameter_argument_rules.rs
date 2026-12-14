@@ -397,8 +397,8 @@ async fn an_illegal_legacy_argument_is_a_client_error_with_the_sentence_for_its_
                 "Expected": {"a": {"Exists": true}},
             }),
             // The clause is about the EXPECTATION the entry states — `Value` beside `Exists`
-            // — and every clause about this write's condition map carries the validation
-            // envelope, which follows the member the condition was stated through.
+            // — and this write hands over the payload its condition guards, so the clause
+            // carries the validation envelope.
             format!(
                 "{ENVELOPE}One or more parameter values were invalid: Value must be provided \
                  when Exists is true for Attribute: a"
@@ -412,12 +412,13 @@ async fn an_illegal_legacy_argument_is_a_client_error_with_the_sentence_for_its_
                 "Key": {"pk": {"S": "k1"}, "sk": {"S": "s1"}},
                 "Expected": {"a": {"Exists": true, "ComparisonOperator": "NOT_NULL"}},
             }),
-            // This one is about the COMPARISON the entry named beside its existence test, so
-            // it carries the validation envelope — on the delete exactly as on the put.
-            format!(
-                "{ENVELOPE}One or more parameter values were invalid: Exists and \
-                 ComparisonOperator cannot be used together for Attribute: a"
-            ),
+            // This one is about the COMPARISON the entry named beside its existence test, and
+            // the delete carries the addressed key alone, so it states the clause on its own
+            // where the put above states the same family inside the envelope
+            // ([`crate::legacy_expected_shape_envelope`] owns that rule).
+            "One or more parameter values were invalid: Exists and ComparisonOperator cannot \
+             be used together for Attribute: a"
+                .to_string(),
         ),
     ];
 

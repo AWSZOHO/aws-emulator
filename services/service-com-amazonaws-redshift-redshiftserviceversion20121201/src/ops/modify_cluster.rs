@@ -805,8 +805,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ModifyCluster<Eng
             // reads it back by.
             stored.cluster.cluster_identifier = Some(new_identifier);
         }
-        // A cluster that publishes an endpoint keeps reporting the one it is
-        // served on; one still coming up still publishes none.
+        // A cluster that publishes an endpoint re-publishes it with the port this
+        // call moved it onto; one still coming up still publishes none.
         stored.refresh_endpoint();
 
         // Re-derive every member the service computes from the configuration

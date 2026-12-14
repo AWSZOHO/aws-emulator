@@ -4,9 +4,9 @@
 //! and the Redshift sessions a client opens on it.
 //!
 //! The rule under test: **the endpoint a workgroup publishes names the host this emulator
-//! itself serves that workgroup's SQL wire on and the port the workgroup listens on, that
-//! pair is an address which answers, and a session opened on it is admitted as the
-//! administrator of the namespace the workgroup is the compute of, on the database that
+//! itself serves that workgroup's SQL wire on and the port the workgroup is CONFIGURED to
+//! listen on, that pair is an address which answers, and a session opened on it is admitted as
+//! the administrator of the namespace the workgroup is the compute of, on the database that
 //! namespace was created with, and runs statements on a real engine.** A client that creates
 //! a namespace and a workgroup, reads `endpoint.address` / `endpoint.port` and connects with
 //! a PostgreSQL driver reaches this emulator; everything else is refused with the protocol's
@@ -274,8 +274,8 @@ fn rows() -> Vec<Row> {
 }
 
 /// RULE: the endpoint a workgroup publishes names the host this emulator serves that
-/// workgroup's SQL wire on and the port the workgroup listens on — every reader of the
-/// workgroup reports the same pair — and a session opened on that pair as the namespace's
+/// workgroup's SQL wire on and the port the workgroup is configured to listen on — every reader
+/// of the workgroup reports the same pair — and a session opened on that pair as the namespace's
 /// administrator runs statements on the workgroup's own engine.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_workgroup_publishes_the_endpoint_this_emulator_serves_it_on() {
@@ -291,9 +291,9 @@ async fn a_workgroup_publishes_the_endpoint_this_emulator_serves_it_on() {
         )
         .await;
 
-        // 1. What the endpoint PUBLISHES: the host and port of the listener the create
-        //    opened — never a public AWS DNS name this emulator does not answer at, and
-        //    never a port nothing is bound on — because the pair is what a client dials.
+        // 1. What the endpoint PUBLISHES: the host of the listener the create opened — never a
+        //    public AWS DNS name this emulator does not answer at — and the port the workgroup
+        //    is configured on, because the pair is what a client dials.
         let address = at(&workgroup, "endpoint.address")
             .as_str()
             .unwrap_or_default()
@@ -313,12 +313,13 @@ async fn a_workgroup_publishes_the_endpoint_this_emulator_serves_it_on() {
             "case {case}: the endpoint must name a host this emulator answers on, got {address}"
         );
         assert_eq!(
-            port, served_port,
-            "case {case}: expected the port this emulator serves the workgroup on \
-             ({served_port}), got {port}"
+            i64::from(port),
+            row.published_port,
+            "case {case}: expected the port the workgroup is configured on ({}), got {port}",
+            row.published_port
         );
-        // The port the workgroup is CONFIGURED on is its own member, and it answers beside
-        // the published pair for a client of this emulator.
+        // The workgroup reports that same port as its own member, and the core's socket keeps
+        // answering beside the published pair for a client that dials the listener itself.
         assert_eq!(
             workgroup["port"],
             json!(row.published_port),
@@ -767,9 +768,9 @@ async fn each_workgroup_serves_its_own_endpoint_and_a_delete_closes_it() {
     );
 }
 
-/// RULE: a change to the port a workgroup listens on moves what ANSWERS for it — the
-/// workgroup is reached at the configured pair it reports now and at nothing it used to
-/// report — while the endpoint it publishes stays the socket this emulator serves it on.
+/// RULE: a change to the port a workgroup listens on moves what ANSWERS for it and what the
+/// endpoint PUBLISHES — the workgroup is reached at the configured pair it reports now and at
+/// nothing it used to report — while the host this emulator serves it on stays as it was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_port_change_moves_the_published_endpoint_and_what_answers_on_it() {
     // The rows span the documented ranges a port may move between: `Workgroup$port` —
@@ -792,8 +793,13 @@ async fn a_port_change_moves_the_published_endpoint_and_what_answers_on_it() {
             .as_str()
             .unwrap_or_default()
             .to_string();
-        let published = at(&workgroup, "endpoint.port").clone();
         let before = u16::try_from(created_port).expect("a documented port fits");
+        assert_eq!(
+            at(&workgroup, "endpoint.port"),
+            &json!(created_port),
+            "case {case}: the created workgroup publishes the port it was configured on, got {:?}",
+            at(&workgroup, "endpoint.port")
+        );
         assert!(
             published_plane(&emulator, &address, before).is_some(),
             "case {case}: the created workgroup must answer at {address}:{before}"
@@ -814,8 +820,8 @@ async fn a_port_change_moves_the_published_endpoint_and_what_answers_on_it() {
         );
         assert_eq!(
             at(&updated["workgroup"], "endpoint.port"),
-            &published,
-            "case {case}: the socket serving the workgroup is unchanged, got {:?}",
+            &json!(updated_port),
+            "case {case}: the endpoint moves onto the port the update configured, got {:?}",
             at(&updated["workgroup"], "endpoint.port")
         );
         assert_eq!(
@@ -832,8 +838,8 @@ async fn a_port_change_moves_the_published_endpoint_and_what_answers_on_it() {
         let settled = wait_until_available(&emulator, case, "wire-moved-wg").await;
         assert_eq!(
             at(&settled, "endpoint.port"),
-            &published,
-            "case {case}: GetWorkgroup must report the socket it is served on, got {:?}",
+            &json!(updated_port),
+            "case {case}: GetWorkgroup must report the port it is configured on, got {:?}",
             at(&settled, "endpoint.port")
         );
         let mut session = postgres_login(

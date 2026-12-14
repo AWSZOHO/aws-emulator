@@ -7,15 +7,16 @@
 //! RULE A — an `ItemResponse` carries one OPTIONAL `Item` member and nothing else
 //! (`smithy_query(query="shape", shape="ItemResponse")`: no `@required`, no `@default`, so the
 //! member present holding an empty map and the member absent are two different wire values), and
-//! WHICH slots carry it is the answering operation's own rule. A PartiQL read transaction carries
-//! it for every key its statement MATCHED — holding the attributes the `SELECT` projected, and the
-//! map with nothing in it where it projected none — and leaves it out only where the statement
-//! matched no row, so the member is what tells a matched row from a missing one however narrow the
-//! projection. A `TransactGetItems` get decides the same member on the PAIRS its read came to
-//! instead ("If a requested item could not be retrieved, the corresponding ItemResponse object is
+//! WHICH slots carry it is ONE rule for both readers of that envelope. A PartiQL read transaction
+//! carries it for every key its statement MATCHED — holding the attributes the `SELECT` projected,
+//! and the map with nothing in it where it projected none — and leaves it out only where the
+//! statement matched no row, so the member is what tells a matched row from a missing one however
+//! narrow the projection. A `TransactGetItems` get decides the same member on that same fact ("If a
+//! requested item could not be retrieved, the corresponding ItemResponse object is
 //! Null, or if the requested item has no projected attributes, the corresponding ItemResponse
-//! object is an empty Map", `TransactGetItems$Responses`: both clauses are the object with no
-//! member in it), so one read set answers two different bodies through the two readers.
+//! object is an empty Map", `TransactGetItems$Responses`: the first clause is the object with no
+//! member in it, the second the member holding nothing), so one read set answers one body through
+//! both readers.
 //!
 //! RULE B — a value nesting past the documented attribute-depth quota ("DynamoDB supports nested
 //! attributes up to 32 levels deep" — "Service, Account, and Table Quotas") is refused with a 400
@@ -92,7 +93,8 @@ struct Row {
     projection: &'static str,
     /// What the PartiQL read transaction answers per slot.
     selected: [Option<Value>; 3],
-    /// What `TransactGetItems` answers per slot for the same three reads.
+    /// What `TransactGetItems` answers per slot for the same three reads — the same members, both
+    /// readers deciding them on the same fact.
     got: [Option<Value>; 3],
 }
 
@@ -106,19 +108,19 @@ fn rows() -> Vec<Row> {
             case: "one attribute, which only the carrying row holds",
             projection: PROJECTED,
             selected: [Some(pair.clone()), Some(json!({})), None],
-            got: [Some(pair.clone()), None, None],
+            got: [Some(pair.clone()), Some(json!({})), None],
         },
         Row {
             case: "that attribute beside one no row holds",
             projection: "attr, nowhere",
             selected: [Some(pair.clone()), Some(json!({})), None],
-            got: [Some(pair), None, None],
+            got: [Some(pair), Some(json!({})), None],
         },
         Row {
             case: "only attributes no row holds",
             projection: "nowhere",
             selected: [Some(json!({})), Some(json!({})), None],
-            got: [None, None, None],
+            got: [Some(json!({})), Some(json!({})), None],
         },
         Row {
             case: "the whole row",
@@ -196,7 +198,7 @@ fn members(case: &str, reader: &str, responses: &Value) -> Vec<Option<Value>> {
 }
 
 #[tokio::test]
-async fn each_transactional_reader_carries_the_member_its_own_rule_calls_for() {
+async fn each_transactional_reader_carries_the_member_the_rule_calls_for() {
     let router = seeded().await;
 
     for row in rows() {

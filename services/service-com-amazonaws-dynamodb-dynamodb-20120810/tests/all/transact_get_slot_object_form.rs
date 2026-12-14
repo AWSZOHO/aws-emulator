@@ -4,13 +4,11 @@
 //! wire.
 //!
 //! RULE under test: the optional `Item` member of an `ItemResponse` holds the map that slot's
-//! read projected to, and WHEN there is no member at all is the answering operation's own rule:
-//! a transactional GET carries the member wherever its read came to a PAIR, so a get whose
-//! projection named no location of the item it FOUND is the object with no member there, exactly
-//! as a key that retrieved no item is — while a PartiQL read transaction carries it wherever its
-//! statement MATCHED a row, so that same read answers the member holding the empty map and only
-//! an unmatched key answers the object with nothing in it. One transaction answers every slot
-//! shape at once.
+//! read projected to, and both readers of that envelope decide WHEN there is no member at all on
+//! the same fact: the member is carried wherever the slot's key RETRIEVED an item, so a get whose
+//! projection named no location of the item it FOUND carries it holding nothing, and only a key
+//! that retrieved no item is the object with no member. One transaction answers every slot shape
+//! at once.
 //!
 //! The suites beside this one pin each shape per reader
 //! (`transactional_item_response_presence`, `item_response_projected_pairs`,
@@ -88,11 +86,9 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
     let router = seeded().await;
 
     let pairs = json!({"Item": {"note": {"S": "hello"}}});
-    // The slot a GET reports for a read that came to no pair: no member at all — an item that was
-    // retrieved and projected to no pair, and a key that holds no item, alike.
-    let unprojected_get = json!({});
-    // The slot a STATEMENT reports for the same read: it matched the row, so the member is there,
-    // holding the map its projection came to — which is the map with nothing in it.
+    // The slot BOTH readers report for an item they RETRIEVED and projected no location of: the
+    // member, holding the map with nothing in it.
+    let unprojected_get = json!({"Item": {}});
     let unprojected_statement = json!({"Item": {}});
     // The slot BOTH readers report for a key that holds no item: nothing was retrieved, so neither
     // carries the member.

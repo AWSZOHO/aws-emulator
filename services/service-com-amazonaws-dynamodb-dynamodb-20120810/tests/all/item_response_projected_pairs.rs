@@ -7,15 +7,14 @@
 //! projected attributes of the requested item" in its one optional `Item` member, and a PartiQL
 //! read transaction carries that member wherever its statement MATCHED a row. That is a
 //! fact of the `ItemResponse` SHAPE (`smithy_query(query="shape", shape="ItemResponse")` — one
-//! OPTIONAL `Item` member and nothing else) read under THIS reader's slot rule:
+//! OPTIONAL `Item` member and nothing else) read under this envelope's slot rule:
 //! `ExecuteTransaction` reports its `SELECT`s in the same list `TransactGetItems` reports its
 //! `Get`s in, so a statement that selected pairs reports the map it projected to, a statement
 //! whose projection named nothing of the row it matched reports that member holding the empty
-//! map, and only a statement that matched no item at all is the slot with nothing in it. (A
-//! `TransactGetItems` get answers the same envelope on its own rule, the PAIRS deciding the
-//! member there, so an item it found and projected nothing of is the empty slot.)
+//! map, and only a statement that matched no item at all is the slot with nothing in it.
+//! (`TransactGetItems` answers that same envelope on that same slot rule.)
 //!
-//! The transactional GET surface of its rule — every reason a get comes to no pair, and
+//! The transactional GET surface of the same rule — every reason a get projects no pair, and
 //! the position of such a get among its neighbours — is `transactional_item_response_presence`;
 //! this suite is the PartiQL half, whose rows differ along what the statement came to (an
 //! attribute the item does not hold, several at once, a key that holds no item),

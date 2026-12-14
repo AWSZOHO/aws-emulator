@@ -18,15 +18,14 @@
 //! asserted is the rule and not one request.
 //!
 //! RULE 2 — the `Item` member of the `ItemResponse` a transactional read reports per slot is
-//! the MAP that slot's read projected to, and WHICH slots carry it is the answering operation's
-//! own rule: a transactional get carries it wherever its read came to a PAIR and leaves it out
-//! wherever it came to none — a key that retrieved no item and a projection that named no
-//! location of the item it found alike — while the PartiQL read transaction carries it wherever
-//! its statement MATCHED a row, the empty map included, and leaves it out only for a key that
-//! matched nothing. The rows span the slot outcome, the form of a projection that comes to
-//! nothing, the position of such a slot, and both readers that answer in that envelope
+//! the MAP that slot's read projected to, and it is there wherever that read's key RETRIEVED an
+//! item — a projection that named no location of the item it found carrying the map with nothing
+//! in it — and absent only where the key retrieved none: one rule for both readers that answer in
+//! that envelope.
+//! The rows span the slot outcome, the form of a projection that comes to nothing, the
+//! position of such a slot, and both readers that answer in that envelope
 //! (`TransactGetItems` and the PartiQL read transaction), each read beside the single-item
-//! `GetItem`, whose own `Item` member is the map every slot's contents are held to.
+//! `GetItem`, whose own `Item` member every slot's is held to.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -249,13 +248,10 @@ struct Slot {
 
 impl Slot {
     /// The `Item` member `TransactGetItems` reports for this slot: the map the get projected to
-    /// wherever that read came to a PAIR, and no member at all wherever it came to none — a key
-    /// that retrieved no item and a projection that named no location of the item it found alike,
-    /// whose slot is the `ItemResponse` with nothing in it.
+    /// wherever its key RETRIEVED an item — the map with nothing in it included — and no member at
+    /// all wherever the key retrieved none, which is the single-item reader's own member.
     fn in_envelope(&self) -> Option<Value> {
-        self.reported
-            .clone()
-            .filter(|map| map.as_object().is_some_and(|pairs| !pairs.is_empty()))
+        self.reported.clone()
     }
 
     /// The `Item` member the PartiQL read transaction reports for this slot: the member wherever
@@ -330,8 +326,8 @@ async fn a_transactional_slot_reports_the_item_member_its_read_decides() {
 
     for slot in slots() {
         let key = json!({"pk": {"S": slot.partition}});
-        // The single-item reader of the same key and the same projection: the contrast its
-        // own envelope draws, where the empty map is the member's value.
+        // The single-item reader of the same key and the same projection: the reference whose
+        // own member every slot's is held to.
         let single = ok(
             &router,
             "GetItem",

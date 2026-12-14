@@ -1748,6 +1748,9 @@ fn resolve_element(
     let satisfied = crate::state::write_condition_satisfied(
         action.condition_expression(),
         None,
+        // An element of a transactional write states its condition through
+        // `ConditionExpression` and carries no legacy `Expected` map at all.
+        None,
         None,
         substitutions,
         before.as_ref(),

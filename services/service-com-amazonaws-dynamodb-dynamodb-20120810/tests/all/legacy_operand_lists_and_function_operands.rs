@@ -33,7 +33,9 @@
 //! walks), the comparison (`IN`, `BETWEEN`, `EQ`), the operand types (`S`, `N`, `B`, `SS`)
 //! and the list's length — and every row states the whole message it must earn, since
 //! whether a refusal carries the `<N> validation error(s) detected: ` envelope follows the
-//! member it is about.
+//! write that carried the condition: the writes that hand over the payload their condition
+//! guards state the clause inside it, and the delete and a read's filter state it on their own
+//! ([`crate::legacy_expected_shape_envelope`] owns that rule).
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -45,8 +47,9 @@ use crate::table_items::create_active_table;
 /// a key condition on.
 const TABLE: &str = "LegacyOperandLists";
 
-/// The envelope a refusal about the member a WRITE states its condition through carries, and
-/// a refusal about a member a READ narrows its result with does not.
+/// The envelope a refusal about the condition of a write that carries a PAYLOAD beside it
+/// carries, and a refusal about a delete's condition or about a member a READ narrows its
+/// result with does not.
 const ENVELOPE: &str = "1 validation error detected: ";
 
 /// The message a conditional write's refusal carries, which is what a control row asserts
@@ -176,7 +179,7 @@ async fn a_legacy_attribute_value_list_holds_one_attribute_value_type() {
                 operation: "DeleteItem",
                 request: json!({"Key": key(),
                                 "Expected": {"n": entry("BETWEEN", json!([{"N": "1"}, {"S": "9"}]))}}),
-                expected: enveloped.clone(),
+                expected: clause.clone(),
             },
             Row {
                 case: "an update's Expected IN whose THIRD member differs",
@@ -283,7 +286,7 @@ async fn a_legacy_between_range_runs_from_its_lower_bound_up() {
                                     "BETWEEN",
                                     json!([{"N": "5"}, {"N": "1"}]),
                                 )}}),
-                expected: enveloped.clone(),
+                expected: clause.clone(),
             },
             Row {
                 case: "an update's Expected ranging from a later string to an earlier one",
@@ -417,7 +420,7 @@ async fn a_legacy_comparison_takes_only_the_operand_types_it_compares() {
                 operation: "DeleteItem",
                 request: json!({"Key": key(),
                                 "Expected": {"n": entry("LT", json!([{"BOOL": true}]))}}),
-                expected: format!("{ENVELOPE}{}", sentence("LT", "BOOL")),
+                expected: sentence("LT", "BOOL"),
             },
             Row {
                 case: "an update's Expected subsequence test against a number set",
@@ -515,12 +518,12 @@ async fn an_expected_entry_s_value_list_names_the_comparison_it_is_the_operands_
     let router = seeded().await;
     // AWS names the attribute whose entry carried the list; the rest of the sentence is
     // fixed. The rows vary the operation, the attribute and what else the entry states.
-    // The clause is stated inside the `<N> validation error(s) detected: ` envelope on every
-    // write that carries the map: the envelope follows the MEMBER the condition was stated
-    // through, not the operation that carried it.
+    // The clause is stated inside the `<N> validation error(s) detected: ` envelope by the
+    // writes that carry the payload their condition guards, and on its own by the delete and
+    // by a read's filter ([`crate::legacy_expected_shape_envelope`] owns that rule).
     let sentence = |attribute: &str| {
         format!(
-            "{ENVELOPE}{INVALID}: AttributeValueList can only be used with a ComparisonOperator \
+            "{INVALID}: AttributeValueList can only be used with a ComparisonOperator \
              for Attribute: {attribute}"
         )
     };
@@ -533,7 +536,7 @@ async fn an_expected_entry_s_value_list_names_the_comparison_it_is_the_operands_
                 operation: "PutItem",
                 request: json!({"Item": key(),
                                 "Expected": {"s": {"AttributeValueList": [{"S": "beta"}]}}}),
-                expected: sentence("s"),
+                expected: format!("{ENVELOPE}{}", sentence("s")),
             },
             Row {
                 case: "a delete stating two values and no comparison",
@@ -549,7 +552,7 @@ async fn an_expected_entry_s_value_list_names_the_comparison_it_is_the_operands_
                 request: json!({"Key": key(), "AttributeUpdates": legacy_update(),
                                 "Expected": {"peer": {"Exists": false,
                                                       "AttributeValueList": [{"S": "beta"}]}}}),
-                expected: sentence("peer"),
+                expected: format!("{ENVELOPE}{}", sentence("peer")),
             },
         ],
     )
