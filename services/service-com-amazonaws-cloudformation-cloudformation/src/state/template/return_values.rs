@@ -2668,6 +2668,17 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
         // the pool this one is on would keep the roles it put there.
         COGNITO_IDENTITY_POOL_ROLE_ATTACHMENT => &["IdentityPoolId"],
         ACMPCA_PERMISSION => &["CertificateAuthorityArn", "Principal"],
+        // The two Amazon EC2 transit gateway ROUTING BINDINGS, each identified by the route
+        // table and the attachment it binds: the pair `AssociateTransitGatewayRouteTable` and
+        // `EnableTransitGatewayRouteTablePropagation` make the binding with and their undoing
+        // calls take it away by. Neither binding is a resource Amazon EC2 mints an identifier
+        // for — every call on one, and every report of one, names the two together — and
+        // neither type declares a name of its own
+        // ([`crate::state::provisioning::ec2_transit_gateway_routing`]).
+        crate::state::provisioning::ec2_transit_gateway_routing::EC2_TRANSIT_GATEWAY_ROUTE_TABLE_ASSOCIATION
+        | crate::state::provisioning::ec2_transit_gateway_routing::EC2_TRANSIT_GATEWAY_ROUTE_TABLE_PROPAGATION => {
+            crate::state::provisioning::ec2_transit_gateway_routing::BINDING_IDENTITY
+        }
         GLUE_TABLE_OPTIMIZER => &["CatalogId", "DatabaseName", "TableName", "Type"],
         // The two INLINE policy types, each identified by the ONE resource whose policy it is:
         // an `AWS::SQS::QueueInlinePolicy` by the `Queue` it belongs to, which is that queue's

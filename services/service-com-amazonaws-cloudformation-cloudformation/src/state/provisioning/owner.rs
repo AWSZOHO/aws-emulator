@@ -134,6 +134,12 @@ impl Owner {
             Self::Ec2TransitGateway(kind) => {
                 ec2_transit_gateway::create(ctx, region, kind, resource, propagated).await
             }
+            // Neither ROUTING BINDING is a resource Amazon EC2's `CreateTags` addresses —
+            // neither type publishes a `Tags` property at all — so no tag is propagated to
+            // one ([`ec2_transit_gateway_routing::create`]).
+            Self::Ec2TransitGatewayRouting(kind) => {
+                ec2_transit_gateway_routing::create(ctx, region, kind, resource).await
+            }
             // Four of the plumbing types are taggable — the DHCP options set, the network ACL,
             // the customer gateway and the prefix list each publish a `Tags` property and each
             // resource is one Amazon EC2's `CreateTags` addresses — while neither association
@@ -503,6 +509,14 @@ impl Owner {
             Self::Ec2TransitGateway(kind) => {
                 ec2_transit_gateway::readiness(ctx, region, kind, physical_resource_id).await
             }
+            // Neither routing binding is in force as its own call answers — an association
+            // comes back `associating` and a propagation `enabling` — so that arm waits for
+            // Amazon EC2 to report the pair bound
+            // ([`ec2_transit_gateway_routing::readiness`]).
+            Self::Ec2TransitGatewayRouting(kind) => {
+                ec2_transit_gateway_routing::readiness(ctx, region, kind, physical_resource_id)
+                    .await
+            }
             // Every plumbing resource but the PREFIX LIST exists from the moment its own call
             // answers; a new prefix list comes up `create-in-progress`, holding none of its
             // entries, which that arm waits out ([`ec2_network_plumbing::readiness`]).
@@ -802,6 +816,9 @@ impl Owner {
             // beside it — and the create answered every one of them, so there is nothing left to
             // read once one is up.
             Self::Ec2TransitGateway(_) => Ok(BTreeMap::new()),
+            // Neither routing binding publishes an attribute at all: Amazon EC2 mints no
+            // identifier for one, so there is nothing to read once it is in force.
+            Self::Ec2TransitGatewayRouting(_) => Ok(BTreeMap::new()),
             // Each plumbing type publishes its own identifier and, for a prefix list, the ARN,
             // owner and version its create answered, so there is nothing left to read once one
             // is up.
@@ -1005,6 +1022,14 @@ impl Owner {
             // ([`ec2_transit_gateway::removal`]).
             Self::Ec2TransitGateway(kind) => {
                 ec2_transit_gateway::removal(ctx, region, kind, physical_resource_id).await
+            }
+            // An unbind leaves the binding being taken down rather than gone, and the route
+            // table it named refuses its own delete while it is still there, so that arm holds
+            // the deletion open until Amazon EC2 no longer reports the pair
+            // ([`ec2_transit_gateway_routing::removal`]).
+            Self::Ec2TransitGatewayRouting(kind) => {
+                ec2_transit_gateway_routing::removal(ctx, region, kind, physical_resource_id)
+                    .await
             }
             // Every plumbing delete takes the resource away as it answers, and the two
             // associations are removed by putting the default back, except the prefix list's,
@@ -1302,6 +1327,12 @@ impl Owner {
             // takes nothing at all, its subnets being added and removed rather than stated — so
             // a changed declaration is reported as not applied
             // ([`ec2_transit_gateway::update`]).
+            // Both properties of a routing binding are the binding it IS, so a changed
+            // declaration asks for a different one and nothing is applied in place
+            // ([`ec2_transit_gateway_routing::update`]).
+            Self::Ec2TransitGatewayRouting(_) => {
+                ec2_transit_gateway_routing::update(resource, declared)
+            }
             Self::Ec2TransitGateway(kind) => {
                 ec2_transit_gateway::update(kind, resource, declared)
             }
@@ -1616,6 +1647,10 @@ impl Owner {
             // The tags of a transit gateway and of a route table that already exist are
             // reconciled through those same two calls; an ATTACHMENT's travel with its own
             // create, so nothing is asked about them ([`ec2_transit_gateway::retag`]).
+            // Neither routing binding is a taggable resource — neither type publishes a
+            // `Tags` property and neither binding is one `CreateTags` addresses — so nothing
+            // is asked about them.
+            Self::Ec2TransitGatewayRouting(_) => Ok(()),
             Self::Ec2TransitGateway(kind) => {
                 ec2_transit_gateway::retag(ctx, region, kind, resource, declared, propagated)
                     .await
@@ -1917,6 +1952,11 @@ impl Owner {
             Self::Ec2TransitGateway(kind) => {
                 ec2_transit_gateway::delete(ctx, region, kind, resource).await
             }
+            // A routing binding is unbound by the call that undoes the one that made it,
+            // addressed by the pair it binds ([`ec2_transit_gateway_routing::delete`]).
+            Self::Ec2TransitGatewayRouting(kind) => {
+                ec2_transit_gateway_routing::delete(ctx, region, kind, resource).await
+            }
             Self::Ec2NetworkPlumbing(kind) => {
                 ec2_network_plumbing::delete(ctx, region, kind, resource).await
             }
@@ -2183,6 +2223,7 @@ impl Owner {
             | Self::Ec2SpotFleet
             | Self::Ec2Ipam(_)
             | Self::Ec2TransitGateway(_)
+            | Self::Ec2TransitGatewayRouting(_)
             | Self::Ec2NetworkPlumbing(_) => return Ok(ActualConfiguration::Unchecked),
             // Nor of a FLOW LOG: every property of the type is a member of the create that
             // made it, so there is no arm that reports a configuration to compare.
@@ -2380,7 +2421,9 @@ impl Owner {
             // And so do Amazon EC2's three IPAM providers.
             Self::Ec2Ipam(_) => message.to_string(),
             // And so do the ones that provision its transit gateway estate.
-            Self::Ec2TransitGateway(_) => message.to_string(),
+            Self::Ec2TransitGateway(_) | Self::Ec2TransitGatewayRouting(_) => {
+                message.to_string()
+            }
             // And so do the ones that provision its network plumbing.
             Self::Ec2NetworkPlumbing(_) => message.to_string(),
             // Amazon Cognito Identity's and Amazon Cognito user pools' do the same.
@@ -2677,6 +2720,11 @@ pub(in crate::state) enum Owner {
     /// to one (declared as either of the two types that spell it). Which of them it is travels
     /// with the owner, as it does for the types above.
     Ec2TransitGateway(ec2_transit_gateway::Kind),
+    /// One of the two Amazon EC2 transit gateway ROUTING BINDINGS
+    /// [`ec2_transit_gateway_routing`] makes in Amazon EC2: the association that binds an
+    /// attachment to a route table, and the propagation that pushes that attachment's routes
+    /// into one. Which of them it is travels with the owner, as it does for the types above.
+    Ec2TransitGatewayRouting(ec2_transit_gateway_routing::Kind),
     /// One of the Amazon EC2 network-PLUMBING types [`ec2_network_plumbing`] creates in Amazon
     /// EC2: the DHCP options set and the association that puts one on a VPC, the network ACL, an
     /// entry of one and the association that puts one on a subnet, the customer gateway and the
@@ -2883,6 +2931,9 @@ pub(in crate::state) fn owner_for(resource_type: &str) -> Option<Owner> {
     }
     if let Some(kind) = ec2_transit_gateway::kind_of(resource_type) {
         return Some(Owner::Ec2TransitGateway(kind));
+    }
+    if let Some(kind) = ec2_transit_gateway_routing::kind_of(resource_type) {
+        return Some(Owner::Ec2TransitGatewayRouting(kind));
     }
     if let Some(kind) = ec2_network_plumbing::kind_of(resource_type) {
         return Some(Owner::Ec2NetworkPlumbing(kind));

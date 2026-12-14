@@ -348,6 +348,13 @@ pub(in crate::state) mod ec2_ipam;
 /// own NAMES and the names of the attributes each publishes live here, beside the arms that
 /// provision them (the return-value rules name all four, whose identity their creates answer).
 pub(in crate::state) mod ec2_transit_gateway;
+/// The two Amazon EC2 transit gateway ROUTING BINDINGS a stack declares — the association
+/// that binds an attachment to a route table and the propagation that pushes its routes into
+/// one: made in Amazon EC2 itself ([`ec2_transit_gateway_routing`]). Visible to the rest of
+/// this service's state because the types' own NAMES and the pair that identifies one live
+/// here, beside the arms that provision them (the identity rules name both types' composite
+/// primary identifier).
+pub(in crate::state) mod ec2_transit_gateway_routing;
 /// The Amazon EC2 network PLUMBING types a stack declares — the DHCP options set and the
 /// association that puts one on a VPC, the network ACL, an entry of it and the association that
 /// puts one on a subnet, the customer gateway and the customer-managed prefix list: created in
