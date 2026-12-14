@@ -79,7 +79,10 @@ use super::types::*;
 
 use std::time::SystemTime;
 
-use crate::state::{JobFamily, JobFilterParts, DEFAULT_JOB_PAGE_SIZE, MAX_JOB_PAGE_SIZE};
+use crate::state::{
+    JobFamily, JobFilterParts, DEFAULT_JOB_PAGE_SIZE, MAX_JOB_PAGE_SIZE,
+    MULTI_CRITERION_FILTER_MESSAGE,
+};
 
 /// The family this operation enumerates.
 const FAMILY: JobFamily = JobFamily::TargetedSentimentDetection;
@@ -173,16 +176,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             submit_time_before: requested.submit_time_before.as_ref(),
             submit_time_after: requested.submit_time_after.as_ref(),
         };
-        // "You can only set one filter at a time", so more than one is refused with
-        // the `InvalidFilterException` this operation declares.
+        // "You can only set one filter at a time": a filter that sets more than one
+        // criterion is a malformed REQUEST, not a filter whose values this operation
+        // cannot filter on, so it earns the `InvalidRequestException` this operation
+        // declares and `InvalidFilterException` stays for invalid filter values.
         if filter.count_set() > 1 {
             return Err(
-                ListTargetedSentimentDetectionJobsErrorModeled::InvalidFilterException(
-                    InvalidFilterException {
-                        message: Some(
-                            "Only one filter can be set at a time. Specify a different filter."
-                                .to_string(),
-                        ),
+                ListTargetedSentimentDetectionJobsErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(MULTI_CRITERION_FILTER_MESSAGE.to_string()),
+                        reason: None,
+                        detail: None,
                     },
                 )
                 .into(),

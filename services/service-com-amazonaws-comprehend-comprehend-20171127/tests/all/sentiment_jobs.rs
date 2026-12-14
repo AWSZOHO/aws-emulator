@@ -826,8 +826,8 @@ async fn list_honours_each_filter_and_refuses_more_than_one() {
     );
     assert_eq!(
         error_code(&body),
-        "InvalidFilterException",
-        "case \"two filter members\": expected InvalidFilterException, got {body}"
+        "InvalidRequestException",
+        "case \"two filter members\": expected InvalidRequestException, got {body}"
     );
 }
 

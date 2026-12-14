@@ -514,8 +514,8 @@ async fn more_than_one_filter_member_is_refused() {
         );
         assert_eq!(
             error_code(&response),
-            "InvalidFilterException",
-            "case {case:?}: expected InvalidFilterException, got {response}"
+            "InvalidRequestException",
+            "case {case:?}: expected InvalidRequestException, got {response}"
         );
     }
 }

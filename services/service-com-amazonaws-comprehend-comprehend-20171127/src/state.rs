@@ -2866,6 +2866,18 @@ pub const DEFAULT_JOB_PAGE_SIZE: usize = 100;
 /// records into one response even if a value reaches a handler outside that range.
 pub const MAX_JOB_PAGE_SIZE: usize = 500;
 
+/// The message a `List*DetectionJobs` request whose `Filter` sets more than one
+/// criterion is refused with.
+///
+/// Every family's `Filter` member carries the same cardinality rule — "You can filter
+/// jobs on their name, status, or the date and time that they were submitted. You can
+/// only set one filter at a time." — and Amazon Comprehend refuses an
+/// over-specified filter in ONE fixed sentence that states the rule: no member name,
+/// value or count from the request is interpolated into it, so the refusal reads the
+/// same whichever members were combined and whichever family was asked.
+pub const MULTI_CRITERION_FILTER_MESSAGE: &str =
+    "Filters, if specified, must specify exactly 1 filter.";
+
 /// One `List*DetectionJobs` request's filter, lifted out of the family's own
 /// modelled filter shape.
 ///
@@ -2889,7 +2901,10 @@ impl JobFilterParts<'_> {
     ///
     /// Every `List*DetectionJobs` operation documents "You can only set one filter
     /// at a time", so a handler refuses more than one with the
-    /// `InvalidFilterException` its model declares.
+    /// `InvalidRequestException` its model declares, carrying
+    /// [`MULTI_CRITERION_FILTER_MESSAGE`]: over-specifying the filter is a fault in
+    /// the SHAPE of the request, while `InvalidFilterException` states that the
+    /// filter's VALUES are ones the operation cannot filter on.
     pub fn count_set(&self) -> usize {
         usize::from(self.job_name.is_some())
             + usize::from(self.job_status.is_some())

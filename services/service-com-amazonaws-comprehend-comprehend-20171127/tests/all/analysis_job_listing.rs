@@ -28,7 +28,8 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use service_com_amazonaws_comprehend_comprehend_20171127::ops::types::JOB_STATUS_VALUES;
 
-use crate::comprehend_client::{error_code, Comprehend, ACCOUNT_ID, REGION};
+use crate::comprehend_client::{error_code, error_message, Comprehend, ACCOUNT_ID, REGION};
+use crate::multi_criterion_filter_refusal::MULTI_CRITERION_FILTER_MESSAGE;
 
 /// One analysis-job family, as the model names its operations and shapes.
 struct Family {
@@ -757,8 +758,15 @@ async fn more_than_one_filter_member_is_refused() {
                 );
                 assert_eq!(
                     error_code(&body),
-                    "InvalidFilterException",
-                    "case {}/{member}+{other}: expected InvalidFilterException, got {body}",
+                    "InvalidRequestException",
+                    "case {}/{member}+{other}: expected InvalidRequestException, got {body}",
+                    family.list
+                );
+                assert_eq!(
+                    error_message(&body),
+                    MULTI_CRITERION_FILTER_MESSAGE,
+                    "case {}/{member}+{other}: expected {MULTI_CRITERION_FILTER_MESSAGE:?}, \
+                     got {body}",
                     family.list
                 );
             }
@@ -778,8 +786,15 @@ async fn more_than_one_filter_member_is_refused() {
         );
         assert_eq!(
             error_code(&body),
-            "InvalidFilterException",
-            "case {}/every filter member: expected InvalidFilterException, got {body}",
+            "InvalidRequestException",
+            "case {}/every filter member: expected InvalidRequestException, got {body}",
+            family.list
+        );
+        assert_eq!(
+            error_message(&body),
+            MULTI_CRITERION_FILTER_MESSAGE,
+            "case {}/every filter member: expected {MULTI_CRITERION_FILTER_MESSAGE:?}, \
+             got {body}",
             family.list
         );
     }

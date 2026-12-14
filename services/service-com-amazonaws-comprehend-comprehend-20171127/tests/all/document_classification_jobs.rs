@@ -816,8 +816,8 @@ async fn a_page_reports_the_classification_jobs_the_store_holds() {
     );
     assert_eq!(
         error_code(&response),
-        "InvalidFilterException",
-        "expected InvalidFilterException, got {response}"
+        "InvalidRequestException",
+        "expected InvalidRequestException, got {response}"
     );
 
     // A page bounded by `MaxResults` resumes where it left off, and the cursor it
