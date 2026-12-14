@@ -50,10 +50,11 @@ use super::published_domain_address::addresses_the_domains_plane;
 /// The off-peak window start a domain that named none comes up with: the service assigns
 /// every new domain "a custom 10-hour, low-traffic window during which OpenSearch Service
 /// can perform mandatory configuration changes", and the start time it assigns is the
-/// SERVICE's — not the zero `WindowStartTime`'s members are modelled to default to. Which
-/// hour the real service picks is unpublished, so this is the hour the recorded answers of
-/// this API report for such a domain, and every reader of the domain reports that one.
-const SERVICE_OFF_PEAK_START: (i64, i64) = (6, 0);
+/// SERVICE's — not the zero `WindowStartTime`'s members are modelled to default to. "If you
+/// don't specify a window start time, it defaults to 10:00 P.M. local time"
+/// (`smithy_query(query="doc", shape="OffPeakWindow")`), reported as an hour of the UTC day,
+/// and every reader of the domain reports that one.
+const SERVICE_OFF_PEAK_START: (i64, i64) = (5, 0);
 
 /// `PropertyValueType`'s two values, as `ModifyingProperties$ValueType` reports them
 /// (`smithy_query(query="shape",shape="com.amazonaws.opensearch#PropertyValueType")`).

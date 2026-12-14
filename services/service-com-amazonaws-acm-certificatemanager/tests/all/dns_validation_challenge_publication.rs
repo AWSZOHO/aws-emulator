@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHEN a `ListCertificateDomainValidations` challenge publishes the CNAME a DNS-validated
-//! name is proved by, end to end over the wire (`POST /`,
-//! `X-Amz-Target: CertificateManager.<Op>`, awsJson1_1).
+//! WHERE a `ListCertificateDomainValidations` challenge and the certificate's own detail
+//! each report the CNAME a DNS-validated name is proved by, end to end over the wire
+//! (`POST /`, `X-Amz-Target: CertificateManager.<Op>`, awsJson1_1).
 //!
-//! RULE under test: the `DNS` arm of a validation configuration carries the CNAME ACM
-//! created for the name — `DnsValidationChallenge$ResourceRecord` is "the CNAME record that
-//! ACM creates for DNS validation", a record ACM mints WITH the challenge, so it is there
-//! from the first read after the call that minted the validation — and the record it carries
-//! is the same
-//! `ResourceRecord{Name, Type: CNAME, Value}` the certificate's own detail reports for that
-//! name on `DomainValidationOptions[*].ResourceRecord`, while the validation goes on
-//! standing at `PENDING_VALIDATION`. So a client that reads this list straight after
-//! requesting the certificate has the record it has to publish.
+//! RULE under test: the `DNS` arm of a validation configuration NAMES the method the name is
+//! proved by and carries no record of its own —
+//! `DnsValidationChallenge$ResourceRecord` is "the CNAME record that
+//! ACM creates for DNS validation", a record ACM CREATES for the name rather than a
+//! parameter of the configuration the certificate was requested with, so the
+//! `ResourceRecord{Name, Type: CNAME, Value}` is published on the certificate's own detail,
+//! on `DomainValidationOptions[*].ResourceRecord`, from the first read after the call that
+//! minted the validation and while the validation goes on
+//! standing at `PENDING_VALIDATION`. So a client that reads the certificate straight after
+//! requesting it has the record it has to publish.
 //!
 //! The rows span what the rule generalises over: the form of each covered name (apex,
 //! subdomain, deep label, wildcard), how many names one certificate covers, how the method
@@ -93,17 +94,16 @@ async fn paged_summaries(router: &MultiServiceRouter, arn: &str, max_items: usiz
     }
 }
 
-/// Assert the DNS arm carries the created CNAME: the record the certificate's detail
-/// reports for the same name, fully populated, pointing at a target in the zone this
-/// service answers challenges from.
-fn assert_arm_carries_record(case: &str, challenge: &Value, described: &Value, domain: &str) {
-    let record = &challenge["ResourceRecord"];
-    assert_eq!(
-        record,
-        &described["ResourceRecord"],
-        "case {case}: the challenge must publish the very record the detail reports for \
-         the name, got {challenge}"
+/// Assert the DNS arm NAMES the challenge and carries no record, and that the created
+/// CNAME is the one the certificate's detail publishes for the same name: fully populated,
+/// pointing at a target in the zone this service answers challenges from.
+fn assert_detail_publishes_record(case: &str, challenge: &Value, described: &Value, domain: &str) {
+    assert!(
+        challenge.is_object() && challenge["ResourceRecord"].is_null(),
+        "case {case}: the challenge names the method ACM proves the name by and carries no \
+         record of its own, got {challenge}"
     );
+    let record = &described["ResourceRecord"];
     assert_resource_record(case, record, &json!(domain));
     let name = record["Name"].as_str().unwrap_or_default();
     let value = record["Value"].as_str().unwrap_or_default();
@@ -181,9 +181,10 @@ fn publication_cases() -> Vec<PublicationCase<'static>> {
     ]
 }
 
-/// RULE: a DNS-validated name's summary carries the CNAME ACM created for it — the
-/// certificate detail's own record — from the FIRST read after the call that minted the
-/// validation, on every page, with the validation still standing at `PENDING_VALIDATION`.
+/// RULE: a DNS-validated name's summary NAMES the DNS challenge on every page, with the
+/// validation still standing at `PENDING_VALIDATION`, while the CNAME ACM created for it is
+/// published on the certificate's own detail from the FIRST read after the call that minted
+/// the validation.
 #[tokio::test]
 async fn a_dns_challenge_publishes_the_cname_acm_created_with_it() {
     for (case, body, names) in publication_cases() {
@@ -207,7 +208,7 @@ async fn a_dns_challenge_publishes_the_cname_acm_created_with_it() {
                 .get(*name)
                 .unwrap_or_else(|| panic!("case {row}: {name} is not a described validation"));
             let challenge = dns_challenge(&row, &published, name);
-            assert_arm_carries_record(&row, &challenge, entry, name);
+            assert_detail_publishes_record(&row, &challenge, entry, name);
             assert_eq!(
                 dns_challenge(&format!("{row}/paged"), &paged, name),
                 challenge,
@@ -277,7 +278,7 @@ async fn a_migration_onto_dns_publishes_the_challenge_it_minted() {
         let entry = described
             .get(name)
             .unwrap_or_else(|| panic!("case {row}: {name} is not a described validation"));
-        assert_arm_carries_record(&row, &dns_challenge(&row, &published, name), entry, name);
+        assert_detail_publishes_record(&row, &dns_challenge(&row, &published, name), entry, name);
     }
 }
 

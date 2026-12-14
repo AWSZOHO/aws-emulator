@@ -458,8 +458,10 @@ fn replication_update_body(region: &str, account: &str) -> Value {
 async fn the_replicator_surface_frames_the_parameter_it_could_not_act_on() {
     let emulator = Emulator::new();
     let unreadable_version = parameter_fault_only(CURRENT_VERSION_MEMBER);
-    // The absence of the replicator the ARN names, stated behind that same framing.
-    let absent = format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {RESOURCE_NOT_FOUND}");
+    // The absence of the replicator the ARN names, which is that sentence end to end: the
+    // framing above is about a parameter the surface could not act on, not about a
+    // resource that is not there.
+    let absent = RESOURCE_NOT_FOUND.to_string();
 
     // Every way a well-formed replicator ARN can name no replicator of the endpoint
     // asked, as `(case, ARN, the endpoint's Region, the account the ARN names)`.

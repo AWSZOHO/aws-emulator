@@ -248,6 +248,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Which key the groups are named by. The modelled enum is refused before this
         // handler runs, so the only other case is a request that names no key at all,
         // which is grouped by the account an aggregation source is named by.
+        let grouping_requested = input
+            .group_by_key
+            .as_deref()
+            .is_some_and(|key| !key.is_empty());
         let group_by_key = input
             .group_by_key
             .as_deref()
@@ -333,17 +337,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The groups this store contributes: its own source, named by the group key,
-        // while the aggregator takes that source in, the filters admit it, and there are
-        // conformance packs in it to summarise. A group is what a pack is counted UNDER,
-        // so a source holding no pack is no group of this summary — "the count of
-        // compliant and noncompliant conformance packs" over nothing is not a row of
-        // zeroes, it is one of the ways this operation's documented empty result page
-        // comes about. Collected as a list so the page walk below is the one every group
+        // while the aggregator takes that source in and the filters admit it. A source
+        // holding NO conformance pack is still a row: "the count of compliant and
+        // noncompliant conformance packs" over that source is nothing of each, and both
+        // counts are plain integers with a value for that — a source the aggregator does
+        // not take in, or the filters exclude, is what this operation's documented empty
+        // result page is. Collected as a list so the page walk below is the one every group
         // takes, however many a group key resolves to — this store's one account in one
         // Region is why at most one group reaches it.
-        let contributes = !excluded_by_filters
-            && aggregator.aggregates_source(account_id, &region)
-            && !store.conformance_packs.is_empty();
+        let contributes =
+            !excluded_by_filters && aggregator.aggregates_source(account_id, &region);
         let mut groups: Vec<&str> = Vec::new();
         if contributes {
             groups.push(group_name);
@@ -363,7 +366,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 break;
             }
             page.push(AggregateConformancePackComplianceSummary {
-                group_name: Some(name.to_string()),
+                // "Groups the result based on Amazon Web Services account ID or Amazon Web
+                // Services Region" (`AggregateConformancePackComplianceSummary$GroupName`):
+                // the member names the group a row stands for, so it is reported for a
+                // request that asked the result to be GROUPED and left unset for one that
+                // asked for the summary of the aggregated scope as a whole. The key is
+                // still what orders and resumes the page, grouped or not.
+                group_name: grouping_requested.then(|| name.to_string()),
                 compliance_summary: Some(AggregateConformancePackComplianceCount {
                     compliant_conformance_pack_count: compliant,
                     non_compliant_conformance_pack_count: non_compliant,

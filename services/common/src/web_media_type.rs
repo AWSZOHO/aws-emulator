@@ -19,11 +19,6 @@
 //! SERVING files answers from: an extension it does not list is served as
 //! [`GENERIC_MEDIA_TYPE`], which says only "these are bytes" rather than claiming a type
 //! the file is not.
-//!
-//! A caller that has to know whether an extension names a media type AT ALL — rather than
-//! what to serve bytes as — asks [`media_type_named_by_path`], which answers `None` for a
-//! path with no extension and for one whose extension neither the catalogue above nor the
-//! prose formats a document plane authors in carry.
 
 /// What a file whose extension names no media type is served as: the generic binary
 /// type, which claims nothing about the content.
@@ -54,46 +49,6 @@ pub fn media_type_of_path(path: &str) -> &'static str {
 pub fn media_type_of_extension(extension: &str) -> &'static str {
     published_media_type_of_extension(extension).unwrap_or(GENERIC_MEDIA_TYPE)
 }
-
-/// The media type the extension of `path` names, or `None` when it names none.
-///
-/// The question a caller asks when the ABSENCE of a media type is an answer of its own —
-/// a plane that reports what a stored file IS, and falls back to something of its own for
-/// a file whose name says nothing — where [`media_type_of_path`] answers what to SERVE
-/// bytes as and so always answers something.
-///
-/// The extension is read as [`media_type_of_path`] reads one: the text after the last `.`
-/// of the path's own last segment, case-insensitively. A name that is all extension
-/// (`.gitignore`) carries none. The catalogue above answers first, so one extension cannot
-/// mean two things across this tree; beyond it only the prose formats an emulated document
-/// plane authors in are named ([`AUTHORED_MEDIA_TYPES`]), and an extension neither table
-/// carries names no media type at all.
-#[must_use]
-pub fn media_type_named_by_path(path: &str) -> Option<String> {
-    let file_name = path.rsplit('/').next()?;
-    let (stem, extension) = file_name.rsplit_once('.')?;
-    if stem.is_empty() {
-        return None;
-    }
-    let extension = extension.to_ascii_lowercase();
-    if let Some(published) = published_media_type_of_extension(&extension) {
-        return Some(published.to_string());
-    }
-    AUTHORED_MEDIA_TYPES
-        .iter()
-        .find(|(suffix, _)| *suffix == extension)
-        .map(|(_, media_type)| (*media_type).to_string())
-}
-
-/// The extensions an emulated DOCUMENT plane's content is authored under, with the media
-/// type the IANA registry publishes for each.
-///
-/// Separate from the catalogue above because that one answers what to SERVE a built web
-/// app's bytes as, and a site deploys no markdown; a plane that reports what a stored file
-/// IS reads both ([`media_type_named_by_path`]). An extension either table carries means the
-/// same thing in both.
-const AUTHORED_MEDIA_TYPES: [(&str, &str); 2] =
-    [("md", "text/markdown"), ("markdown", "text/markdown")];
 
 /// The media type the catalogue of a built web app's extensions carries for `extension`
 /// (already lowercased, without its `.`), or `None` when it carries none.
@@ -161,27 +116,15 @@ mod tests {
     }
 
     #[test]
-    fn a_path_that_names_no_media_type_answers_none() {
-        // The rows span what the Option-returning reading generalises over: an extension
-        // the serving catalogue carries, a prose format only the authored table carries,
-        // an upper-case extension, a dotted name, a name that is all extension, a name
-        // with no extension at all, and an extension neither table carries.
-        let cases: &[(&str, Option<&str>)] = &[
-            ("index.html", Some("text/html")),
-            ("notes/guide.md", Some("text/markdown")),
-            ("DATA.JSON", Some("application/json")),
-            ("app.min.js", Some("text/javascript")),
-            ("docs/.gitignore", None),
-            ("docs/README", None),
-            ("", None),
-            ("payload.not-an-extension", None),
-        ];
-        for (path, expected) in cases {
-            let answered = media_type_named_by_path(path);
+    fn an_unlisted_extension_is_served_as_bytes() {
+        // The rows span what the catalogue's fallback generalises over: an extension no
+        // registry entry here carries, and the prose format a document plane authors in,
+        // which this catalogue deliberately does not serve.
+        for extension in ["not-an-extension", "md", "markdown"] {
+            let answered = media_type_of_extension(extension);
             assert_eq!(
-                answered.as_deref(),
-                *expected,
-                "case {path:?}: expected {expected:?}, got {answered:?}"
+                answered, GENERIC_MEDIA_TYPE,
+                "case {extension:?}: expected {GENERIC_MEDIA_TYPE:?}, got {answered:?}"
             );
         }
     }

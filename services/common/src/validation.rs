@@ -869,7 +869,7 @@ pub fn refusing_input_violations_with_shaped_echoes_over<T>(
     shapes: DeclaringShapes,
 ) -> Vec<(Violation, SubmittedEcho)>
 where
-    T: DeserializableStruct + SerializableStruct,
+    T: DeserializableStruct + SerializableStruct + 'static,
 {
     let refusing = violations_of_input::<T>(
         protocol,
@@ -1172,7 +1172,7 @@ pub(crate) fn violations_in<O: Operation>(
 /// Everything else is identical: the same deserializer, the same `constraints::validate`, the
 /// same echo modes and the same bounds, so a hand-authored operation cannot find a different
 /// set of violations, or state them differently, from a generated one of the same service.
-fn violations_of_input<T: DeserializableStruct + SerializableStruct>(
+fn violations_of_input<T: DeserializableStruct + SerializableStruct + 'static>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
     schema: &Schema,
@@ -1202,7 +1202,43 @@ fn violations_of_input<T: DeserializableStruct + SerializableStruct>(
 /// protocol rather than of the codec — a body the transport could not hand over as bytes —
 /// has no violation form either and keeps this walk's own treatment, an empty list, since
 /// nothing about one is a statement about a value the caller sent.
-fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
+fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct + 'static>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    schema: &Schema,
+    echoes: Echoes,
+) -> Result<Refusing, SerdeError> {
+    refusing_or_unreadable_read(read_input::<T>, protocol, req, schema, echoes)
+}
+
+/// The READ of one request's body, as the walks of this crate hand it over: a function
+/// pointer per input TYPE, so every body behind it is compiled once for every operation of
+/// every service instead of once per type ([`read_input`] is the only thing per type).
+pub(crate) type ReadInput =
+    fn(
+        &mut dyn aws_smithy_schema::serde::ShapeDeserializer,
+    ) -> Result<Box<dyn SerializableStruct>, SerdeError>;
+
+/// Read one request's body as the input type `T`, handed back as the DYNAMIC read everything
+/// behind it needs ([`refusing_of_built_input`] reads it through `SerializableStruct`).
+///
+/// The ONLY thing about the input TYPE in this walk, which is why it is the only thing
+/// compiled per type: the body of [`refusing_or_unreadable_read`] below — the reader it
+/// prepares, the constraint walk, the echo modes, and the drop of the input it built — is one
+/// body for every operation of every service, reached through the function pointer this
+/// signature is. That keeps this crate's share of a binary linking every service of this
+/// workspace a constant of the crate rather than a count of its operations.
+pub(crate) fn read_input<T: DeserializableStruct + SerializableStruct + 'static>(
+    deserializer: &mut dyn aws_smithy_schema::serde::ShapeDeserializer,
+) -> Result<Box<dyn SerializableStruct>, SerdeError> {
+    <T as DeserializableStruct>::deserialize(deserializer)
+        .map(|built| Box::new(built) as Box<dyn SerializableStruct>)
+}
+
+/// [`refusing_or_unreadable`] with the read handed over as `read`, so nothing in this body is
+/// about the input type ([`read_input`] says why).
+fn refusing_or_unreadable_read(
+    read: ReadInput,
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
     schema: &Schema,
@@ -1212,15 +1248,15 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
         Ok(deserializer) => deserializer,
         Err(stated) => return stated,
     };
-    let read = <T as DeserializableStruct>::deserialize(&mut *deserializer);
+    let read = read(&mut *deserializer);
     drop(deserializer);
-    // Only the READ is about `T`. What follows reads the built input through
+    // Only the READ is about the input type. What follows reads the built input through
     // `SerializableStruct`, which is a dynamic read, so it is stated once below rather than
     // once per input type: the walk is one body however many operations reach it, which is
     // what keeps this crate's share of a binary linking every service of this workspace a
     // constant of the crate rather than a count of its callers.
     match read {
-        Ok(built) => Ok(refusing_of_built_input(&built, schema, echoes)),
+        Ok(built) => Ok(refusing_of_built_input(&*built, schema, echoes)),
         Err(unread) => refusing_of_unread(unread),
     }
 }

@@ -28,11 +28,11 @@
 //! RULE 3 — a reference that resolves to NO resource is one condition across this
 //! service: HTTP 404 `NotFoundException` whose message is the service's single
 //! fixed sentence, with the member that carried the reference
-//! reported in `invalidParameter`. The REPLICATOR surface states it behind the
-//! `Invalid parameter <member>: ` framing it puts in front of every refusal about a
-//! parameter it could not act on — the same framing its state and version refusals
-//! carry, which `guarded_update_sequences.rs` and `create_and_update_input_gates.rs`
-//! pin — and every other family answers the sentence bare.
+//! reported in `invalidParameter`. Every family answers that sentence bare, the
+//! REPLICATOR surface included: the `Invalid parameter <member>: ` framing that
+//! surface puts in front of a parameter it could not ACT on carries its state and
+//! version refusals, which `guarded_update_sequences.rs` and
+//! `create_and_update_input_gates.rs` pin, and not the absence of a resource.
 //!
 //! The rows of each test differ along what its rule generalises over: for rule 1,
 //! every row of the published table (the input space is the table itself), the
@@ -589,7 +589,7 @@ async fn a_replicator_reference_that_resolves_to_nothing_is_the_one_fixed_senten
                 &format!("{reference_case}/{operation}"),
                 "replicatorArn",
                 reference,
-                &format!("Invalid parameter replicatorArn: {RESOURCE_NOT_FOUND}"),
+                RESOURCE_NOT_FOUND,
             );
         }
     }

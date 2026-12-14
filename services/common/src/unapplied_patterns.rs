@@ -1051,7 +1051,33 @@ pub fn violations_outside_the_applied_class<Op: Operation>(
     applied: AppliedClass,
     nested: NestedBodyShapes,
 ) -> Vec<(Violation, SubmittedEcho)> {
-    let mut positions = positions_in(Op::INPUT_SCHEMA, Collected::EveryDeclaredExpression);
+    violations_outside_the_applied_class_read(
+        crate::validation::read_input::<Op::Input>,
+        Op::INPUT_SCHEMA,
+        protocol,
+        req,
+        applied,
+        nested,
+    )
+}
+
+/// [`violations_outside_the_applied_class`] with the operation's INPUT SCHEMA and the read of
+/// its input handed over, so nothing in this body is about the operation's own type.
+///
+/// Split for the reason `crate::validation`'s own walk is split: the positions, the aggregate
+/// budget, the class predicate and the collecting walk are the same body for every operation
+/// of every service, and only the READ is per input type — which keeps this crate's share of a
+/// binary linking every service of this workspace a constant of the crate rather than a count
+/// of its operations.
+fn violations_outside_the_applied_class_read(
+    read: crate::validation::ReadInput,
+    schema: &'static Schema,
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    applied: AppliedClass,
+    nested: NestedBodyShapes,
+) -> Vec<(Violation, SubmittedEcho)> {
+    let mut positions = positions_in(schema, Collected::EveryDeclaredExpression);
     for (at, shape) in nested {
         positions.extend(positions_under(
             Some(at),
@@ -1063,14 +1089,14 @@ pub fn violations_outside_the_applied_class<Op: Operation>(
     if positions.is_empty() {
         return Vec::new();
     }
-    let Ok(mut deserializer) = protocol.deserialize_input(req, Op::INPUT_SCHEMA) else {
+    let Ok(mut deserializer) = protocol.deserialize_input(req, schema) else {
         return Vec::new();
     };
-    let Ok(input) = <Op::Input as DeserializableStruct>::deserialize(&mut *deserializer) else {
+    let Ok(input) = read(&mut *deserializer) else {
         return Vec::new();
     };
     drop(deserializer);
-    outside_the_applied_class(&input, Op::INPUT_SCHEMA, &positions, applied)
+    outside_the_applied_class(&*input, schema, &positions, applied)
 }
 
 /// Every value of `input` the class `applied` names for its member's declared expression

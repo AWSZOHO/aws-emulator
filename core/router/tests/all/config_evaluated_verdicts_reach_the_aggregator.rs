@@ -1046,10 +1046,12 @@ async fn a_deployed_packs_rule_is_counted_once_by_the_aggregate_conformance_pack
             1,
             "case {case:?}: expected exactly one group for this account, got {groups:?}"
         );
-        assert_eq!(
-            groups[0]["GroupName"].as_str(),
-            Some(account().as_str()),
-            "case {case:?}: expected the group to name the source account, got {}",
+        // The request asked for no grouping, so the row names no group: `GroupName` "groups
+        // the result based on Amazon Web Services account ID or Amazon Web Services Region"
+        // and is reported only for a request that asked the result to be grouped.
+        assert!(
+            groups[0]["GroupName"].is_null(),
+            "case {case:?}: a request that asked for no grouping must name no group, got {}",
             groups[0]
         );
         let counted = (

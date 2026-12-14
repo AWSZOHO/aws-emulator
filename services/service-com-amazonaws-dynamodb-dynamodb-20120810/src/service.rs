@@ -3334,14 +3334,13 @@ const OUTRANKING_ENUM_MEMBERS: &[&str] = &["conditionalOperator"];
 /// while the recorded refusal of such a value states the clause for the first bound alone —
 /// the one a caller fixes the value by.
 ///
-/// The ONE exception is a value held to the form a NAME takes, every rule of which a
-/// refusal states ([`states_a_name_form_rule`]): the form is the whole shape the value
-/// has to have, and a refusal that stated one of its rules would send the caller back for the
-/// other. It holds wherever a member carries such a value — the member that NAMES the table a
-/// request addresses, whose clauses are substituted for the walk's by
-/// [`stating_the_table_name_form`], the member that names a secondary INDEX, and any other
-/// member whose own declared `@length` and `@pattern` ARE that form, where the walk itself
-/// reports both.
+/// The ONE exception is a value held to the form a NAME takes by a check of the SERVICE's
+/// own, every rule of which a refusal states ([`states_a_name_form_rule`]): the form is the
+/// whole shape the value has to have, and a refusal that stated one of its rules would send
+/// the caller back for the other. It holds for the member that NAMES the table a request
+/// addresses, whose clauses are substituted for the walk's by
+/// [`stating_the_table_name_form`], and for the resume token of the table listing, which
+/// carries such a name too ([`NAME_FORM_MEMBERS`]).
 fn first_per_member(violations: &[Violation]) -> Vec<Violation> {
     let mut kept: Vec<Violation> = Vec::with_capacity(violations.len());
     for violation in violations {
@@ -3389,15 +3388,20 @@ fn states_a_name_form_rule(violation: &Violation) -> bool {
 /// batched and transactional surfaces too), the resume token of the table LISTING, which
 /// is the name of the table that listing continues after
 /// (`smithy_query(query="operation", operation="ListTables")` targets the same `TableName`
-/// shape with it), and the member that names a secondary INDEX, whose shape declares the same
-/// form (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#IndexName")` gives the
-/// same 3..255 and the same expression as `TableName`) — a name is a name wherever a request
-/// states one, so a refusal of one states every rule of the form the value broke.
-const NAME_FORM_MEMBERS: &[&str] = &[
-    crate::state::TABLE_NAME_MEMBER_PATH,
-    "exclusiveStartTableName",
-    "indexName",
-];
+/// shape with it) — a name is a name wherever a request states one, so a refusal of one
+/// states every rule of the form the value broke.
+///
+/// The member that names a secondary INDEX is NOT one of them, although the shape it targets
+/// declares the same two bounds (`smithy_query(query="shape",
+/// shape="com.amazonaws.dynamodb#IndexName")` gives the same 3..255 and the same expression as
+/// `TableName`): those bounds are the MODEL's own, reported by the validating walk, and a
+/// value breaking both of them is refused by the first of them alone, like every other member
+/// whose declared bounds the walk checks. The table-naming member is the exception because the
+/// public model does not declare that form at all — the service checks it itself
+/// (`crate::state::submitted_table_name_rules`), and that check is recorded stating every rule
+/// the submitted name broke.
+const NAME_FORM_MEMBERS: &[&str] =
+    &[crate::state::TABLE_NAME_MEMBER_PATH, "exclusiveStartTableName"];
 
 /// The member of [`SERVICE_REQUIRED_MEMBERS`] this refusal found absent, named as the
 /// model spells it on the wire, or `None` when the refusal is about anything else.

@@ -9,9 +9,9 @@
 //! about the resource and nothing of the request, whatever family the ARN names; the input
 //! member that carried the reference is reported in `invalidParameter`, which is the member
 //! the model declares for naming it. One condition, one sentence, with the attribution where
-//! the model puts it — and, on the REPLICATOR surface, behind the
-//! `Invalid parameter <member>: ` framing that surface puts in front of every refusal about
-//! a parameter it could not act on.
+//! the model puts it — on EVERY family, the REPLICATOR surface included: the
+//! `Invalid parameter <member>: ` framing that surface puts in front of a parameter it could
+//! not ACT on frames its bad-request refusals, not the absence of a resource.
 //!
 //! The rows span what the rule generalises over: the resource family the ARN names
 //! (cluster, replicator), the operation that resolves it (both cluster readers, both
@@ -95,7 +95,7 @@ fn rows() -> Vec<Row> {
             body: None,
             member: REPLICATOR_ARN_MEMBER,
             reference: replicator.clone(),
-            message: format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {RESOURCE_NOT_FOUND}"),
+            message: RESOURCE_NOT_FOUND.to_string(),
         });
         rows.push(Row {
             case: format!("DeleteReplicator on a replicator ARN of {region}"),
@@ -104,7 +104,7 @@ fn rows() -> Vec<Row> {
             body: None,
             member: REPLICATOR_ARN_MEMBER,
             reference: replicator.clone(),
-            message: format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {RESOURCE_NOT_FOUND}"),
+            message: RESOURCE_NOT_FOUND.to_string(),
         });
         // `UpdateReplicationInfo` is NOT a row: it addresses the replicator together
         // with the version quoted over it, so an ARN it resolves nothing under leaves
@@ -149,7 +149,7 @@ fn assert_not_found(reply: &Reply, case: &str, member: &str, reference: &str, ex
 }
 
 /// RULE: one sentence for one condition, across the families and the operations that
-/// resolve a reference — behind the replicator surface's own framing on its paths.
+/// resolve a reference — the replicator surface's paths included.
 #[tokio::test]
 async fn every_family_words_an_unresolvable_reference_alike() {
     let emulator = Emulator::new();
@@ -237,6 +237,6 @@ async fn a_released_replicator_is_worded_like_one_never_minted() {
         "DescribeReplicator on a replicator this endpoint released",
         REPLICATOR_ARN_MEMBER,
         &held,
-        &format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {RESOURCE_NOT_FOUND}"),
+        RESOURCE_NOT_FOUND,
     );
 }

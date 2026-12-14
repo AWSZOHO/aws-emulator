@@ -141,11 +141,13 @@ const GP3_BASELINE_THROUGHPUT_MIB: i32 = 125;
 /// modelled default of zero, which is what an absent member decodes as, while a domain
 /// that named no window comes up with the window the service picked for it.
 ///
-/// WHICH hour the real service picks is unpublished, so this is RECORDED behaviour and not
-/// a documented value: the hour the recorded answers of this API report for a domain created
-/// without a window. What the caller can rely on is that the domain carries a window it did
-/// not ask for and that every read reports the same one.
-const DEFAULT_OFF_PEAK_WINDOW_HOUR: i64 = 6;
+/// WHICH hour that is follows the documented rule: "If you don't specify a window start
+/// time, it defaults to 10:00 P.M. local time" (`smithy_query(query="doc",
+/// shape="OffPeakWindow")`). `WindowStartTime$Hours` is reported as an hour of the UTC
+/// day, so that local 22:00 is this hour of the UTC day in the Region this endpoint
+/// serves. What the caller can rely on is that the domain carries a window it did not ask
+/// for and that every read reports the same one.
+const DEFAULT_OFF_PEAK_WINDOW_HOUR: i64 = 5;
 
 /// The hour of the UTC day the daily automated snapshot is taken at when the create
 /// names none: `SnapshotOptions$AutomatedSnapshotStartHour` documents "Default is

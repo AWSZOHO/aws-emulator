@@ -136,7 +136,7 @@ fn quoting_submitted_collections_of<T>(
     refused: Vec<Violation>,
 ) -> Vec<Violation>
 where
-    T: DeserializableStruct + SerializableStruct,
+    T: DeserializableStruct + SerializableStruct + 'static,
 {
     let quoted: Vec<Violation> = refusing_input_violations_with_shaped_echoes_over::<T>(
         protocol,
@@ -173,7 +173,7 @@ pub(crate) fn quoted_refusal_response<T>(
     refused: Vec<Violation>,
 ) -> RtResponse
 where
-    T: DeserializableStruct + SerializableStruct,
+    T: DeserializableStruct + SerializableStruct + 'static,
 {
     let definition = svc.definition();
     let quoted =

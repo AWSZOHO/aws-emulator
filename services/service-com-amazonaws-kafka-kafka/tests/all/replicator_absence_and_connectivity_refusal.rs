@@ -207,7 +207,7 @@ async fn an_absent_replicator_is_reported_in_the_services_one_sentence() {
                 &format!("{reference_case}/{operation}"),
                 REPLICATOR_ARN_MEMBER,
                 reference,
-                &format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {NOT_FOUND_SENTENCE}"),
+                NOT_FOUND_SENTENCE,
             );
         }
     }

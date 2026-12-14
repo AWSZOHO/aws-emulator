@@ -1,23 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The media type an asset file's served `metadata` reports, as an INVARIANT over the
-//! files of one asset: the value tells the NAMES they are stored under apart, and the
-//! stored FORM answers only where a name publishes nothing.
+//! files of one asset: the value describes the stored FORM of the content, and the NAME a
+//! file is stored under says nothing about it.
 //!
 //! THE RULE (stated as the invariant it implies): the `mimeType` member this service
-//! maintains for a stored asset file describes that individual file — it is the media type
-//! the IANA registry publishes for the suffix of the file's own path, and the generic type
-//! of the FORM the content was stored in where that suffix publishes none — so one and the
-//! same content stored under names a media-type registry tells apart is reported as the
-//! values that registry publishes, and two files are reported alike exactly when those
-//! answers agree. Only a media type the caller wrote into the file's own metadata document
-//! is reported instead of the maintained one.
+//! maintains for a stored asset file is the generic type of the FORM the content was stored
+//! in — text is the markdown this plane's assets are authored in, opaque bytes are a binary
+//! stream — so one and the same content stored under names a media-type registry tells
+//! apart is reported alike, and two files are reported alike exactly when their stored forms
+//! agree. Only a media type the caller wrote into the file's own metadata document is
+//! reported instead of the maintained one.
 //!
-//! The catalog below is written out here rather than read off the service: each row names
-//! a path suffix together with the media type the IANA media-type registry publishes for
-//! it, and the rows span suffixes the asset
+//! The catalog below is written out here rather than read off the service: each row names a
+//! path suffix together with the media type the IANA media-type registry publishes for it,
+//! and the rows span suffixes the asset
 //! plane's other suites store no file under (`.pdf`, `.svg`, `.css`, `.zip`, `.gif`) beside
-//! `.md` and `.json`, so the invariant is pinned past the cases that led to it.
+//! `.md` and `.json`, so a service that read the suffix instead would be caught: the
+//! registry publishes several different types for them and the reported value must still not
+//! move.
 //!
 //! Every row drives the operations through the same router the emulator serves, so the
 //! routes, status codes, protocol envelope and state are all exercised.
@@ -176,7 +177,7 @@ async fn listed_media_type(
 
 /// One row: the suffix a file is stored under, and the media type the registry publishes
 /// for that suffix (`None` where it publishes none) — the value a path-suffix reader would
-/// report for a file stored under that name, and the value the service must not report.
+/// report for a file stored under that name, and the value the service must NOT report.
 struct ExtensionRow {
     /// The extension, without its dot; the empty string for a path that has none.
     extension: &'static str,
@@ -239,9 +240,9 @@ fn row_path_in(prefix: &str, row: &ExtensionRow) -> String {
     }
 }
 
-/// The media type a file whose content is held in the given form must be reported as where
-/// its NAME publishes none: the generic type of THAT form — text is the markdown this
-/// plane's assets are authored in, opaque bytes are a binary stream.
+/// The media type a file whose content is held in the given form must be reported as: the
+/// generic type of THAT form — text is the markdown this plane's assets are authored in,
+/// opaque bytes are a binary stream.
 fn maintained_media_type(text_body: bool) -> &'static str {
     if text_body {
         "text/markdown"
@@ -251,20 +252,17 @@ fn maintained_media_type(text_body: bool) -> &'static str {
 }
 
 /// The media type a file stored at a row's name in the given form must be reported as: the
-/// type the registry publishes for that name's suffix, and the generic type of the stored
-/// form where it publishes none.
-fn expected_media_type(row: &ExtensionRow, text_body: bool) -> String {
-    row.named_by_the_suffix
-        .unwrap_or_else(|| maintained_media_type(text_body))
-        .to_string()
+/// generic type of the stored form, whatever the name's suffix publishes.
+fn expected_media_type(_row: &ExtensionRow, text_body: bool) -> String {
+    maintained_media_type(text_body).to_string()
 }
 
-/// INVARIANT: for one and the same content, every file of an asset is reported as the media
-/// type its own NAME publishes — falling back to the FORM it was stored in where the name
-/// publishes none — so two files are reported alike exactly when those answers agree, and
-/// the create, the read and the listing all report that one value.
+/// INVARIANT: for one and the same content, every file of an asset is reported as the generic
+/// media type of the FORM that content was stored in, whatever NAME it is stored under — so
+/// two files are reported alike exactly when their stored forms agree, and the create, the
+/// read and the listing all report that one value.
 #[tokio::test]
-async fn one_content_under_many_names_is_reported_as_what_each_name_publishes() {
+async fn one_content_under_many_names_is_reported_as_the_form_it_was_stored_in() {
     let router = new_router();
     let space = create_space(&router, "mime-type-reporting-surface").await;
     let asset = create_bundle_asset(&router, &space, "reporting surface").await;
@@ -309,8 +307,9 @@ async fn one_content_under_many_names_is_reported_as_what_each_name_publishes() 
             assert_eq!(
                 served,
                 json!(maintained),
-                "case {case:?}: CreateAssetFile reported {served:?}, expected the type the \
-                 name publishes, or the stored form's ({maintained:?})"
+                "case {case:?}: CreateAssetFile reported {served:?}, expected the stored form's \
+                 type ({maintained:?}), whatever the name's suffix publishes ({:?})",
+                row.named_by_the_suffix
             );
 
             // The read and the listing report what the create served.
@@ -335,9 +334,8 @@ async fn one_content_under_many_names_is_reported_as_what_each_name_publishes() 
         }
     }
 
-    // THE INVARIANT ITSELF: two of these files agree exactly when the answers their own
-    // names give agree — the published type of each name, or the stored form's where a name
-    // publishes none.
+    // THE INVARIANT ITSELF: two of these files agree exactly when the FORMS their content
+    // was stored in agree — the name a file is stored under says nothing about its type.
     for (left_form, left_text, _) in &forms {
         for (right_form, right_text, _) in &forms {
             for left in EXTENSION_ROWS {

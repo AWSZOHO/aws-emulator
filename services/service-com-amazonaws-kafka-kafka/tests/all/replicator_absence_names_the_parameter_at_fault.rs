@@ -81,10 +81,11 @@ fn parameter_fault(member: &str) -> String {
     format!("Invalid parameter {member}.")
 }
 
-/// That framing over the missing-resource sentence, which is what the replicator readers
-/// state for an ARN they resolve nothing under.
+/// That missing-resource sentence, which is what the replicator readers state, end to end,
+/// for an ARN they resolve nothing under: the absence of a resource is not a parameter the
+/// surface could not act on, so that framing does not reach it.
 fn absent_on_the_replicator_surface() -> String {
-    format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {ABSENT_SENTENCE}")
+    ABSENT_SENTENCE.to_string()
 }
 
 /// Assert `reply` is the refusal the rule calls for: `status` and `code`, `expected` as the

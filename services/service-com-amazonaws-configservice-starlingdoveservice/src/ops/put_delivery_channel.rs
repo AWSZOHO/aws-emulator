@@ -256,22 +256,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(bucket) = requested.s3_bucket_name.as_deref() {
             let region = crate::state::request_region(ctx);
 
-            // The bucket has to EXIST before anything about it can be permitted, and it is
-            // Amazon S3's resource, so S3 itself is asked
-            // ([`crate::state::delivery_bucket_is_absent`]). A bucket S3 answers it does
-            // not hold is the `NoSuchBucketException` this operation models, raised here —
-            // BEFORE the store is written — so a channel this account already holds
-            // survives a put Config refuses.
-            if crate::state::delivery_bucket_is_absent(ctx.callback(), &region, bucket).await {
-                return Err(PutDeliveryChannelErrorModeled::NoSuchBucketException(
-                    NoSuchBucketException {
-                        message: Some(crate::state::no_such_bucket_message(bucket)),
-                    },
-                )
-                .into());
-            }
-
             let prefix = requested.s3_key_prefix.as_deref();
+            // Config makes the delivery under the recorder's role, so the ASSUME of that
+            // role comes first — before anything of the bucket is read — and a role IAM will
+            // not let Config assume withholds the whole delivery, whatever the bucket turns
+            // out to be ([`crate::state::delivery_authorization`] decides that assume ahead
+            // of every S3 call, which is the order the service makes them in and the order a
+            // refusal reports them in).
             let authorization = crate::state::delivery_authorization(
                 ctx.callback(),
                 &region,
@@ -303,6 +294,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // policy at all — on which no refusal of this call can be grounded.
                 crate::state::DeliveryAuthorization::Permitted
                 | crate::state::DeliveryAuthorization::Unanswered => {}
+            }
+
+            // The bucket has to EXIST before a delivery can be made into it, and it is
+            // Amazon S3's resource, so S3 itself is asked
+            // ([`crate::state::delivery_bucket_is_absent`]). A bucket S3 answers it does
+            // not hold is the `NoSuchBucketException` this operation models, raised here —
+            // BEFORE the store is written — so a channel this account already holds
+            // survives a put Config refuses.
+            if crate::state::delivery_bucket_is_absent(ctx.callback(), &region, bucket).await {
+                return Err(PutDeliveryChannelErrorModeled::NoSuchBucketException(
+                    NoSuchBucketException {
+                        message: Some(crate::state::no_such_bucket_message(bucket)),
+                    },
+                )
+                .into());
             }
         }
 

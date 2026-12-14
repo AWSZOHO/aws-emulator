@@ -150,11 +150,12 @@ fn summary_request() -> Value {
     json!({ "ConfigurationAggregatorName": AGGREGATOR })
 }
 
-/// One reported group: the name it carries and the two pack counts its compliance
-/// summary reports.
+/// One reported group: the name it carries — `None` for a request that asked for no
+/// grouping, where the row stands for the aggregated scope as a whole — and the two pack
+/// counts its compliance summary reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Group {
-    name: String,
+    name: Option<String>,
     compliant: i64,
     non_compliant: i64,
 }
@@ -170,10 +171,7 @@ fn reported(case: &str, body: &Value) -> Vec<Group> {
         })
         .iter()
         .map(|entry| {
-            let name = entry["GroupName"]
-                .as_str()
-                .unwrap_or_else(|| panic!("case {case:?}: expected a GroupName, got {entry}"))
-                .to_string();
+            let name = entry["GroupName"].as_str().map(str::to_string);
             let summary = &entry["ComplianceSummary"];
             assert!(
                 summary.is_object(),
@@ -195,8 +193,9 @@ fn reported(case: &str, body: &Value) -> Vec<Group> {
         .collect()
 }
 
-/// The one group a response is expected to carry, named `name`.
-fn only_group(case: &str, body: &Value, name: &str) -> Group {
+/// The one group a response is expected to carry, named `name` (`None` where the request
+/// asked for no grouping, so the row names no group).
+fn only_group(case: &str, body: &Value, name: Option<&str>) -> Group {
     let groups = reported(case, body);
     assert_eq!(
         groups.len(),
@@ -205,7 +204,8 @@ fn only_group(case: &str, body: &Value, name: &str) -> Group {
     );
     let group = groups.into_iter().next().expect("the group was counted");
     assert_eq!(
-        group.name, name,
+        group.name.as_deref(),
+        name,
         "case {case:?}: expected the group {name:?}, got {group:?}"
     );
     group
@@ -342,7 +342,7 @@ async fn counts_the_compliant_and_noncompliant_packs_of_the_aggregated_account()
                 &summary_request(),
             )
             .await;
-        let group = only_group(case, &body, &account());
+        let group = only_group(case, &body, None);
         assert_eq!(
             (group.compliant, group.non_compliant),
             (compliant, non_compliant),
@@ -384,45 +384,38 @@ async fn names_each_group_by_the_key_the_request_groups_by() {
         case: &'static str,
         region: &'static str,
         group_by_key: Option<&'static str>,
-        /// The group name expected, or `None` for this emulator's own account id.
-        group_name: Option<&'static str>,
         echoed: &'static str,
     }
 
     let cases = [
         Case {
-            case: "no key names the source account",
+            case: "no key names no group at all",
             region: HOME_REGION,
             group_by_key: None,
-            group_name: None,
             echoed: ACCOUNT_ID,
         },
         Case {
             case: "grouped by account",
             region: HOME_REGION,
             group_by_key: Some(ACCOUNT_ID),
-            group_name: None,
             echoed: ACCOUNT_ID,
         },
         Case {
             case: "grouped by Region",
             region: HOME_REGION,
             group_by_key: Some(AWS_REGION),
-            group_name: Some(HOME_REGION),
             echoed: AWS_REGION,
         },
         Case {
             case: "grouped by Region, signed for another Region",
             region: OTHER_REGION,
             group_by_key: Some(AWS_REGION),
-            group_name: Some(OTHER_REGION),
             echoed: AWS_REGION,
         },
         Case {
             case: "grouped by account, signed for another Region",
             region: OTHER_REGION,
             group_by_key: Some(ACCOUNT_ID),
-            group_name: None,
             echoed: ACCOUNT_ID,
         },
     ];
@@ -431,7 +424,6 @@ async fn names_each_group_by_the_key_the_request_groups_by() {
         case,
         region,
         group_by_key,
-        group_name,
         echoed,
     } in cases
     {
@@ -452,8 +444,15 @@ async fn names_each_group_by_the_key_the_request_groups_by() {
             .ok("GetAggregateConformancePackComplianceSummary", &request)
             .await;
 
-        let expected = group_name.map_or_else(account, str::to_string);
-        let group = only_group(case, &body, &expected);
+        // The group a row names follows the key the request grouped by: the source
+        // account for `ACCOUNT_ID`, the source Region for `AWS_REGION`, and no group at
+        // all for a request that asked for none.
+        let group_name = match group_by_key {
+            None => None,
+            Some(ACCOUNT_ID) => Some(account()),
+            Some(_) => Some(region.to_string()),
+        };
+        let group = only_group(case, &body, group_name.as_deref());
         assert_eq!(
             (group.compliant, group.non_compliant),
             (0, 1),
@@ -569,7 +568,7 @@ async fn reports_only_the_sources_the_aggregator_and_the_filters_admit() {
         let groups = reported(case, &body);
 
         if expected {
-            let group = only_group(case, &body, &account);
+            let group = only_group(case, &body, None);
             assert_eq!(
                 (group.compliant, group.non_compliant),
                 (1, 0),
@@ -585,7 +584,7 @@ async fn reports_only_the_sources_the_aggregator_and_the_filters_admit() {
 }
 
 #[tokio::test]
-async fn reports_no_group_for_an_aggregated_account_with_no_conformance_packs() {
+async fn reports_a_row_of_zeroes_for_an_aggregated_account_with_no_conformance_packs() {
     let emulator = Emulator::in_region(HOME_REGION);
     put_whole_account_aggregator(&emulator).await;
 
@@ -595,13 +594,15 @@ async fn reports_no_group_for_an_aggregated_account_with_no_conformance_packs() 
             &summary_request(),
         )
         .await;
-    // A group is what a conformance pack is counted UNDER, so a source holding no pack is
-    // no group of this summary: the summaries list is the empty result page this operation
-    // documents rather than a row of zeroes.
-    let groups = reported("no packs to summarise", &body);
-    assert!(
-        groups.is_empty(),
-        "no packs to summarise: expected no group at all, got {groups:?}"
+    // "The count of compliant and noncompliant conformance packs" across an aggregated
+    // source holding none is nothing of each: both counts have a value for that, so the
+    // summary is a row of zeroes rather than the empty result page — which is what a source
+    // the aggregator does not take in earns.
+    let group = only_group("no packs to summarise", &body, None);
+    assert_eq!(
+        (group.compliant, group.non_compliant),
+        (0, 0),
+        "no packs to summarise: expected a row of zeroes, got {group:?}"
     );
     assert_eq!(
         body["GroupByKey"].as_str(),
@@ -637,7 +638,7 @@ async fn serves_every_published_limit_and_refuses_one_outside_the_range() {
             let body = emulator
                 .ok("GetAggregateConformancePackComplianceSummary", &request)
                 .await;
-            let group = only_group(case, &body, &account());
+            let group = only_group(case, &body, None);
             assert_eq!(
                 (group.compliant, group.non_compliant),
                 (1, 0),
@@ -734,7 +735,7 @@ async fn refuses_an_unknown_aggregator_an_unknown_group_key_and_a_token_it_did_n
             &summary_request(),
         )
         .await;
-    let group = only_group("after the refusals", &body, &account());
+    let group = only_group("after the refusals", &body, None);
     assert_eq!(
         (group.compliant, group.non_compliant),
         (1, 0),

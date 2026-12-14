@@ -338,7 +338,7 @@ fn references() -> Vec<Reference> {
                     body: None,
                     member: "replicatorArn",
                     reference: arn.clone(),
-                    message: format!("Invalid parameter replicatorArn: {RESOURCE_NOT_FOUND}"),
+                    message: RESOURCE_NOT_FOUND.to_string(),
                 });
                 rows.push(Reference {
                     case: format!("DeleteReplicator, {identifier_case}, {region}/{account}"),
@@ -347,7 +347,7 @@ fn references() -> Vec<Reference> {
                     body: None,
                     member: "replicatorArn",
                     reference: arn.clone(),
-                    message: format!("Invalid parameter replicatorArn: {RESOURCE_NOT_FOUND}"),
+                    message: RESOURCE_NOT_FOUND.to_string(),
                 });
                 // `UpdateReplicationInfo` is NOT a row of rule 2: it addresses the
                 // replicator together with the version quoted over it, so an ARN it
@@ -420,8 +420,8 @@ fn references() -> Vec<Reference> {
 }
 
 /// RULE 2: one sentence, one attribution member, for every family and every
-/// operation that resolves a reference to nothing — behind the replicator surface's
-/// own framing of the parameter at fault on that family's paths.
+/// operation that resolves a reference to nothing — the replicator surface's paths
+/// included.
 #[tokio::test]
 async fn every_family_reports_an_unresolvable_reference_in_the_one_fixed_sentence() {
     let emulator = Emulator::new();

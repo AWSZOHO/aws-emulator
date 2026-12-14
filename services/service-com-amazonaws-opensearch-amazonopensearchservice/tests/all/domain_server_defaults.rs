@@ -109,7 +109,7 @@ fn server_defaults() -> Vec<(&'static str, Value)> {
             "OffPeakWindowOptions",
             json!({
                 "Enabled": true,
-                "OffPeakWindow": { "WindowStartTime": { "Hours": 6, "Minutes": 0 } },
+                "OffPeakWindow": { "WindowStartTime": { "Hours": 5, "Minutes": 0 } },
             }),
         ),
         ("SnapshotOptions", json!({ "AutomatedSnapshotStartHour": 0 })),

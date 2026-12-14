@@ -428,7 +428,7 @@ async fn a_reschedule_moves_the_change_to_the_instant_the_request_names() {
                     // time, which is what the domain carries from the moment it is
                     // created ([`crate::domain_descriptor_projection`] states that
                     // hour).
-                    _ => (6, 0),
+                    _ => (5, 0),
                 };
                 // The handler reads its own clock, so the opening is computed from both
                 // readings around the call: a call that straddles the opening second

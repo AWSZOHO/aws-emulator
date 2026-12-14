@@ -314,17 +314,20 @@ fn finish_aggregating(emulator: &Emulator) {
 }
 
 /// The groups one aggregate summary response reports, as `(GroupName, the summary's
-/// counts in the order the members are named)`.
-fn groups(case: &str, body: &Value, list: &str, counts: [&str; 2]) -> Vec<(String, [i64; 2])> {
+/// counts in the order the members are named)` — the name being `None` for a row that names
+/// no group, which is what a request that asked for no grouping earns.
+fn groups(
+    case: &str,
+    body: &Value,
+    list: &str,
+    counts: [&str; 2],
+) -> Vec<(Option<String>, [i64; 2])> {
     body[list]
         .as_array()
         .unwrap_or_else(|| panic!("case {case:?}: expected a {list} list, got {body}"))
         .iter()
         .map(|entry| {
-            let name = entry["GroupName"]
-                .as_str()
-                .unwrap_or_else(|| panic!("case {case:?}: expected a GroupName, got {entry}"))
-                .to_string();
+            let name = entry["GroupName"].as_str().map(str::to_string);
             let summary = &entry["ComplianceSummary"];
             // A count the response leaves out is the modelled default of 0.
             let read = |member: &str| {
@@ -340,18 +343,19 @@ fn groups(case: &str, body: &Value, list: &str, counts: [&str; 2]) -> Vec<(Strin
 }
 
 #[tokio::test]
-async fn a_conformance_pack_summary_reports_no_group_for_an_account_that_holds_no_pack() {
+async fn a_conformance_pack_summary_reports_a_row_of_zeroes_for_an_account_that_holds_no_pack() {
     // Rows differ along what the aggregated account holds and along the request's own
-    // Filters: a group is what a conformance pack is counted UNDER, so a source holding no
-    // pack is no group of this summary — whether the filters admit that source or not.
+    // Filters: the counts are over the conformance packs of the sources the aggregator takes
+    // in and the filters admit, so a source holding no pack is a row of nothing of each,
+    // while a source the filters exclude is no row at all.
     struct Case {
         case: &'static str,
         /// Whether the account holds one Config rule — a resource the summary does not
-        /// count, so it makes no group either.
+        /// count, so it moves neither count.
         holds_a_rule: bool,
         /// The `Filters` the request carries, if any.
         filters: Option<Value>,
-        /// Whether a row is expected for this account's group.
+        /// Whether a row is expected for this account's source.
         reported: bool,
     }
 
@@ -361,19 +365,19 @@ async fn a_conformance_pack_summary_reports_no_group_for_an_account_that_holds_n
             case: "nothing in the account",
             holds_a_rule: false,
             filters: None,
-            reported: false,
+            reported: true,
         },
         Case {
             case: "a Config rule but no conformance pack",
             holds_a_rule: true,
             filters: None,
-            reported: false,
+            reported: true,
         },
         Case {
             case: "a filter naming this account",
             holds_a_rule: false,
             filters: Some(json!({ "AccountId": account_id })),
-            reported: false,
+            reported: true,
         },
         Case {
             case: "a filter naming another account",
@@ -419,7 +423,7 @@ async fn a_conformance_pack_summary_reports_no_group_for_an_account_that_holds_n
             .await;
         let reported = groups(case.case, &body, LIST, COUNTS);
         let expected = if case.reported {
-            vec![(account_id.to_string(), [0, 0])]
+            vec![(None, [0, 0])]
         } else {
             Vec::new()
         };

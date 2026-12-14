@@ -53,7 +53,7 @@ fn service_default_catalog() -> Value {
 }
 
 /// The off-peak window start such a domain is given, as `(Hours, Minutes)`.
-const SERVICE_WINDOW_START: (i64, i64) = (6, 0);
+const SERVICE_WINDOW_START: (i64, i64) = (5, 0);
 
 /// One domain to read: the name a failure reports the case by, the domain it mints, the
 /// `CreateDomain` body it sends, and what every reader of that domain has to report for the
