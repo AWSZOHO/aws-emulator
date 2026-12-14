@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AssociateWirelessGatewayWithThing
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `AssociateWirelessGatewayWithThing`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`AssociateWirelessGatewayWithThing::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Associating a wireless gateway with an AWS IoT thing: the gateway is resolved against this
+//! service's own records, the thing against the plane that OWNS thing records, and the pair is
+//! stored on the gateway so its reader reports it and `GetWirelessGateway` resolves the gateway
+//! by that thing name.
 //!
 //! ## Shape of an operation
 //!
@@ -146,18 +142,100 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `AssociateWirelessGatewayWithThing` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(AssociateWirelessGatewayWithThingErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            AssociateWirelessGatewayWithThingError::from(
+                AssociateWirelessGatewayWithThingErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("the iotwireless store is unavailable".to_string()),
+                    },
+                ),
+            )
+        })?;
+
+        // `Id` is this operation's `@httpLabel`, so it ADDRESSES the gateway being updated: an
+        // id the account holds no gateway under is the modelled 404, worded with the one fixed
+        // sentence every operation that addresses a gateway refuses a missing one with.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("AssociateWirelessGatewayWithThing"))
+        // The thing binding is also SINGLE-VALUED — one `ThingArn`/`ThingName` per gateway —
+        // and it is released by `DisassociateWirelessGatewayFromThing` rather than overwritten:
+        // a gateway that already carries a thing is refused the modelled 409 for ANOTHER thing,
+        // so a caller cannot take a gateway from the thing that holds it without saying so, and
+        // two things cannot both believe they hold it. Asking for the thing the gateway already
+        // carries is the state the caller asks for, so it is the same success again.
+        //
+        // Both are read under the guard and the guard then dropped, because the thing question
+        // below is AWAITED: nothing of this store is held while it is in flight.
+        {
+            let store = state.lock();
+            let gateway = store
+                .wireless_gateways
+                .get(&input.id)
+                .ok_or_else(gateway_not_found)?;
+            if gateway
+                .thing_arn
+                .as_deref()
+                .is_some_and(|held| held != input.thing_arn)
+            {
+                return Err(thing_already_associated());
+            }
+        }
+
+        // The thing is the OTHER end of the association, and it belongs to the AWS IoT
+        // control plane rather than to this service — so whether it exists is asked of that
+        // plane, and an association naming one it holds nothing under is refused rather than
+        // stored against a resource this account does not hold.
+        let region = crate::state::request_region(ctx.parts());
+        let thing_name = crate::state::resolve_thing_name(ctx, &region, &input.thing_arn)
+            .await
+            .map_err(|refusal| {
+                AssociateWirelessGatewayWithThingError::from(
+                    AssociateWirelessGatewayWithThingErrorModeled::ResourceNotFoundException(
+                        refusal,
+                    ),
+                )
+            })?;
+
+        // The association is written onto the gateway: the thing's ARN as the request named it
+        // and the name that ARN spells, which is what `GetWirelessGateway` reports as
+        // `ThingArn`/`ThingName` and what its `ThingName` identifier kind resolves the gateway
+        // by. The gateway is resolved again, because the store was not held across the
+        // question above: one deleted meanwhile is the same 404, and one BOUND meanwhile is the
+        // same conflict, so the binding stays single-valued however the calls interleave.
+        let mut store = state.lock();
+        let gateway = store
+            .wireless_gateways
+            .get_mut(&input.id)
+            .ok_or_else(gateway_not_found)?;
+        if gateway
+            .thing_arn
+            .as_deref()
+            .is_some_and(|held| held != input.thing_arn)
+        {
+            return Err(thing_already_associated());
+        }
+        gateway.thing_arn = Some(input.thing_arn.clone());
+        gateway.thing_name = Some(thing_name);
+
+        Ok(AssociateWirelessGatewayWithThingOutput {})
     }
+}
+
+/// The modelled 404 for an `Id` this account holds no wireless gateway under: the one fixed
+/// sentence every operation that addresses a gateway refuses a missing one with, so a gateway
+/// this account does not hold — one a delete has since removed among them — is refused
+/// identically wherever it is addressed.
+fn gateway_not_found() -> AssociateWirelessGatewayWithThingError {
+    AssociateWirelessGatewayWithThingErrorModeled::ResourceNotFoundException(
+        crate::state::wireless_gateway_not_found(),
+    )
+    .into()
+}
+
+/// The modelled 409 for a gateway that already carries ANOTHER thing, worded through the one
+/// place this service words a second thing on a single-valued binding.
+fn thing_already_associated() -> AssociateWirelessGatewayWithThingError {
+    AssociateWirelessGatewayWithThingErrorModeled::ConflictException(
+        crate::state::wireless_gateway_thing_already_associated(),
+    )
+    .into()
 }

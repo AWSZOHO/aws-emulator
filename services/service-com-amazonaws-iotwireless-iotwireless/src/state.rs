@@ -1143,8 +1143,10 @@ pub struct WirelessGateway {
     /// reader. `CreateWirelessGateway` marks `LoRaWAN` required, so every stored gateway
     /// has one.
     pub lorawan: LoRaWANGateway,
-    /// Set by `AssociateWirelessGatewayWithThing`, which is still scaffolded, so a
-    /// gateway created today carries none.
+    /// Set by `AssociateWirelessGatewayWithThing` and cleared by
+    /// `DisassociateWirelessGatewayFromThing`, so a gateway created today carries none.
+    /// `GetWirelessGateway` reports both members, and its `ThingName` identifier kind
+    /// resolves the gateway by the name.
     pub thing_name: Option<String>,
     pub thing_arn: Option<String>,
     /// Which of this gateway's event topics are enabled, written by
