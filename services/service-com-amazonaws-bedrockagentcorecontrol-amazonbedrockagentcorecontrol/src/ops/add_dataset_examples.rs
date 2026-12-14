@@ -2,11 +2,14 @@
 
 //! @op AddDatasetExamples
 //!
-//! Appends examples to a dataset's DRAFT working copy in [`crate::state`], under
+//! Writes examples into a dataset's DRAFT working copy in [`crate::state`], under
 //! the `ExampleId` each one is assigned as it enters, and answers those ids —
 //! the identity the submitted example carries itself whenever it carries one, so
 //! a client that keyed its examples by its own scenario ids holds the ids the
-//! service recorded. The examples live on the dataset's record, so the count
+//! service recorded. An example entering under an id the working copy already
+//! holds REPLACES that example's document and takes the latest write position,
+//! so a client that re-submits an example to correct it reads back what it
+//! wrote. The examples live on the dataset's record, so the count
 //! every later read of the dataset reports is the number the working copy really
 //! holds.
 //!

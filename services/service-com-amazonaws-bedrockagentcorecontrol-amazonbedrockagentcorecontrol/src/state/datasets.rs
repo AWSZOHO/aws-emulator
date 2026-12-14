@@ -52,7 +52,8 @@ use crate::ops::types::{
     CreateDatasetVersionOutput, DataSourceType, DatasetSummary, DatasetVersionSummary,
     DeleteDatasetExamplesOutput, DeleteDatasetOutput, ExampleCountByField,
     ExampleCountByFieldCondition, ExampleFieldCondition, GetDatasetOutput,
-    ResourceNotFoundException, UpdateDatasetOutput, ValidationException,
+    ResourceNotFoundException, UpdateDatasetExamplesOutput, UpdateDatasetOutput,
+    ValidationException,
 };
 
 use super::{sorted_map, timestamp, VALIDATION_REASON_FIELD_VALIDATION_FAILED};
@@ -119,6 +120,23 @@ pub fn dataset_example_not_found(example_id: &str) -> ResourceNotFoundException 
         message: Some(format!(
             "The specified example does not exist in {DATASET_VERSION_DRAFT}: {example_id}. \
              Please verify the exampleIds and try again."
+        )),
+    }
+}
+
+/// The modelled not-found error for a batch update naming `example_ids` the
+/// dataset's DRAFT working copy holds no example under ("The following example
+/// IDs were not found: <exampleId>, <exampleId>").
+///
+/// The text is fixed and its one variable part is the ids the request named that
+/// the working copy does not hold, in the order the request carried them: the
+/// batch is rejected WHOLE, so the caller is told every id it has to correct
+/// rather than one of them.
+pub fn dataset_examples_not_found(example_ids: &[String]) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(format!(
+            "The following example IDs were not found: {}",
+            example_ids.join(", ")
         )),
     }
 }
@@ -482,6 +500,46 @@ fn source_example_id(content: &Document) -> Option<String> {
         return None;
     };
     is_modelled_example_id(carried).then(|| carried.clone())
+}
+
+/// The `ExampleId` a submitted example NAMES as the example it is about: the
+/// `exampleId` field an in-place update carries — "each element is a JSON object
+/// containing a required `exampleId` field identifying the existing example,
+/// plus the replacement fields" (`smithy_query doc
+/// shape=UpdateDatasetExamplesRequest member=examples`) — when that value is a
+/// string `ExampleId` admits.
+///
+/// `None` for content that is not a JSON object, that carries no such field, or
+/// whose value no `ExampleId` can spell: such an element names no example of the
+/// dataset, which the caller is told rather than having one picked for it.
+pub fn submitted_example_id(content: &Document) -> Option<String> {
+    let Document::Object(members) = content else {
+        return None;
+    };
+    let Document::String(named) = members.get(LISTED_EXAMPLE_ID_FIELD)? else {
+        return None;
+    };
+    is_modelled_example_id(named).then(|| named.clone())
+}
+
+/// How many examples of `examples` would ENTER a working copy that already holds
+/// the ids in `held`: the ones that do not name an example it already holds.
+///
+/// An example whose id the working copy holds replaces that example rather than
+/// joining it, so it adds nothing to the number of examples stored — which is
+/// what the ceiling on a dataset's working copy is about. An id repeated inside
+/// one batch names the one example it names, so it is counted once.
+fn examples_entering_new(examples: &[Document], held: &HashSet<String>) -> usize {
+    let mut held = held.clone();
+    examples
+        .iter()
+        .filter(|content| match source_example_id(content) {
+            Some(carried) => held.insert(carried),
+            // An example carrying no identity of its own enters under a minted
+            // id, which no example of the working copy holds.
+            None => true,
+        })
+        .count()
 }
 
 /// The modelled validation error for an example that does not satisfy the
@@ -1288,11 +1346,16 @@ impl DatasetRecord {
         }
     }
 
-    /// Append `examples` to the DRAFT working copy, answering the `ExampleId`
-    /// minted for each one in the order they were added — or `None` when the
-    /// batch would take the working copy past [`MAX_DATASET_EXAMPLES`], where
-    /// the caller answers the operation's modelled quota error rather than
+    /// Write `examples` into the DRAFT working copy, answering the `ExampleId`
+    /// each one entered under in the order they were written — or `None` when
+    /// the batch would take the working copy past [`MAX_DATASET_EXAMPLES`],
+    /// where the caller answers the operation's modelled quota error rather than
     /// growing this process's memory. Nothing of a refused batch is written.
+    ///
+    /// An example entering under an id the working copy already holds REPLACES
+    /// that example and takes the latest write position
+    /// ([`Self::push_examples`]), so the draft reflects the last write of every
+    /// id it holds.
     ///
     /// "Adds examples to the dataset's DRAFT": the working copy grows and no
     /// published version is touched, so the draft now holds changes no version
@@ -1419,6 +1482,98 @@ impl DatasetRecord {
         }
     }
 
+    /// Every id of `example_ids` the DRAFT working copy holds no example under,
+    /// in the order the request named them, with no id reported twice.
+    ///
+    /// The whole batch is checked BEFORE anything is written, for the reason
+    /// [`Self::first_example_not_held`] states: a batch is one commit, so a
+    /// caller naming an id the draft does not hold is refused with the draft
+    /// exactly as it was.
+    pub fn examples_not_held(&self, example_ids: &[String]) -> Vec<String> {
+        let held: HashSet<&str> = self
+            .draft_examples
+            .iter()
+            .map(|example| example.example_id.as_str())
+            .collect();
+        let mut missing: Vec<String> = Vec::new();
+        for example_id in example_ids {
+            if !held.contains(example_id.as_str()) && !missing.contains(example_id) {
+                missing.push(example_id.clone());
+            }
+        }
+        missing
+    }
+
+    /// Replace the document of every example `examples` names — each pair the
+    /// `ExampleId` the submitted element identified and the content it carries —
+    /// answering the ids that were really written, with no id answered twice.
+    ///
+    /// "Updates multiple existing examples in-place on DRAFT": only the working
+    /// copy is touched, so every published version keeps the examples it
+    /// snapshotted and the draft now holds changes no version reflects. The
+    /// replacement is the write every other example mutation performs
+    /// ([`Self::write_example`]), so an updated example reads back as the
+    /// document just submitted and in the latest write position.
+    ///
+    /// An UPDATE rewrites examples that EXIST, so an id the working copy holds
+    /// no example under is written NOT AT ALL and is not answered: an in-place
+    /// update can never grow the copy past [`MAX_DATASET_EXAMPLES`], whatever a
+    /// caller passes. The operation refuses such a batch whole before reaching
+    /// here ([`Self::examples_not_held`]) — this is the ceiling holding at the
+    /// place `draft_examples` is private to protect.
+    ///
+    /// The mutation is ASYNCHRONOUS like every other example mutation, so the
+    /// dataset reports `UPDATING` — in which "an async example mutation … is in
+    /// progress" and "all writes are blocked" — until the clock owes it
+    /// `ACTIVE`.
+    pub fn update_examples(
+        &mut self,
+        examples: Vec<(String, Document)>,
+        now: SystemTime,
+    ) -> Vec<String> {
+        let mut updated: Vec<String> = Vec::with_capacity(examples.len());
+        for (example_id, content) in examples {
+            if !self
+                .draft_examples
+                .iter()
+                .any(|example| example.example_id == example_id)
+            {
+                continue;
+            }
+            if !updated.contains(&example_id) {
+                updated.push(example_id.clone());
+            }
+            self.write_example(example_id, content);
+        }
+        self.draft_modified = true;
+        self.updated_at = now;
+        self.transient_status = DATASET_STATUS_UPDATING.to_string();
+        self.settled_status = DATASET_STATUS_ACTIVE.to_string();
+        self.settles_at = now + DATASET_SETTLE_DELAY;
+        // The mutation succeeded, so nothing of an earlier failure is owed.
+        self.failure_reason = None;
+        updated
+    }
+
+    /// What an in-place update of this dataset's examples reports: the five
+    /// members `UpdateDatasetExamplesResponse` declares, every one of them off
+    /// the record just written, so the status it answers is the one a read of
+    /// the dataset reports and `updatedCount` is the number of examples the call
+    /// really rewrote.
+    pub fn update_examples_output(
+        &self,
+        updated_count: usize,
+        now: SystemTime,
+    ) -> UpdateDatasetExamplesOutput {
+        UpdateDatasetExamplesOutput {
+            dataset_arn: self.dataset_arn.clone(),
+            dataset_id: self.dataset_id.clone(),
+            status: self.status_at(now).to_string(),
+            updated_count: i64::try_from(updated_count).unwrap_or(i64::MAX),
+            updated_at: timestamp(self.updated_at),
+        }
+    }
+
     /// Put `examples` into the working copy under the id each one is addressed
     /// by, answering those ids in the order the examples were appended — or
     /// `None` when the batch would take the working copy past
@@ -1428,40 +1583,81 @@ impl DatasetRecord {
     /// supplied one ([`source_example_id`]), so a client that submits examples
     /// keyed by its own scenario ids addresses, lists, updates and deletes them
     /// afterwards under exactly those ids; only an example carrying no such
-    /// identity, or one whose identity another example of the working copy
-    /// already holds, is assigned the auto-generated UUID the model documents.
+    /// identity is assigned the auto-generated UUID the model documents.
     ///
-    /// The ONE place an example enters a dataset, which is why the ceiling lives
+    /// An example entering under an id the working copy ALREADY holds is that
+    /// example's new content: the stored document is REPLACED by the submitted
+    /// one, and the example takes the most recently written position, because
+    /// the working copy is a set of examples keyed by id and every read of it
+    /// reports those examples in the order they were last written. So a client
+    /// that re-submits an example to correct it reads back what it just wrote,
+    /// and a client taking the last element of a listing reads the most recently
+    /// written example. Nothing is addressed twice: the id a re-add names
+    /// addresses the one example it named before.
+    ///
+    /// The ONE place an example ENTERS a dataset, which is why the ceiling lives
     /// here (`draft_examples` is private for exactly that reason): so every
     /// example the dataset holds carries an id, no two of them carry the same
-    /// one, and no write path can grow the working copy without bound.
+    /// one, and no write path can grow the working copy without bound. The other
+    /// writer of the copy ([`Self::update_examples`]) only ever rewrites an
+    /// example it already holds, so it cannot grow it at all.
     fn push_examples(&mut self, examples: Vec<Document>, now: SystemTime) -> Option<Vec<String>> {
-        if self.draft_examples.len().saturating_add(examples.len()) > MAX_DATASET_EXAMPLES {
-            return None;
-        }
         let mut held: HashSet<String> = self
             .draft_examples
             .iter()
             .map(|example| example.example_id.clone())
             .collect();
+        // Only the examples entering under an id the working copy does not hold
+        // GROW it — a re-add replaces the example it names — and the ceiling is
+        // checked against that growth before anything is written, so nothing of
+        // a refused batch is stored.
+        if self
+            .draft_examples
+            .len()
+            .saturating_add(examples_entering_new(&examples, &held))
+            > MAX_DATASET_EXAMPLES
+        {
+            return None;
+        }
         let mut assigned = Vec::with_capacity(examples.len());
         for content in examples {
-            // Counted for every example that enters, whichever id it ends up
-            // under, so the paging sequence stays ascending and unique and no
-            // minted id is derived from a counter a sibling already used.
-            self.next_example_seq = self.next_example_seq.wrapping_add(1);
             let example_id = match source_example_id(&content) {
-                Some(carried) if held.insert(carried.clone()) => carried,
-                _ => self.mint_example_id(&mut held, now),
+                Some(carried) => carried,
+                None => self.mint_example_id(&mut held, now),
             };
+            held.insert(example_id.clone());
             assigned.push(example_id.clone());
-            self.draft_examples.push(DatasetExampleRecord {
-                example_id,
-                content,
-                seq: self.next_example_seq,
-            });
+            self.write_example(example_id, content);
         }
         Some(assigned)
+    }
+
+    /// Put `content` into the working copy under `example_id`, as the most
+    /// recently written example of this dataset.
+    ///
+    /// The ONE place the working copy is written, which is why both the id a
+    /// write enters under and the position it takes are stated here: an id the
+    /// copy already holds names the example to REPLACE — the stored document
+    /// becomes the submitted one — and the example takes the latest write
+    /// position, which is the position every read of the working copy reports it
+    /// in, so a client reads back the last write of every id the dataset holds.
+    fn write_example(&mut self, example_id: String, content: Document) {
+        // Counted for every example that enters, whichever id it ends up under,
+        // so the paging sequence stays ascending and unique and no minted id is
+        // derived from a counter a sibling already used.
+        self.next_example_seq = self.next_example_seq.wrapping_add(1);
+        if let Some(at) = self
+            .draft_examples
+            .iter()
+            .position(|example| example.example_id == example_id)
+        {
+            self.draft_examples.remove(at);
+        }
+        self.draft_examples.push(DatasetExampleRecord {
+            example_id,
+            content,
+            seq: self.next_example_seq,
+        });
     }
 
     /// An `ExampleId` no example of this dataset holds, for an example whose

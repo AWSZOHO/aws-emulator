@@ -324,24 +324,9 @@ fn required_field(schema_type: &str) -> &'static str {
     }
 }
 
-/// One example carrying the fields both AgentCore evaluation schemas and the third-party
-/// schema require, so the same batch satisfies every `DatasetSchemaType`.
-fn example(index: usize) -> Value {
-    json!({
-        "scenario_id": format!("scenario-{index}"),
-        "turns": [{"role": "user", "content": format!("turn {index}")}],
-        "input": format!("turn {index}"),
-        "expected": {"score": index},
-    })
-}
-
-/// A `source` carrying `count` inline examples, each satisfying every schema type. An
-/// example is a JSON object, which is what `DatasetExampleList`'s `document` member
-/// admits (`smithy_query shape=DatasetExampleList`).
-fn inline_source(count: usize) -> Value {
-    let examples: Vec<Value> = (0..count).map(example).collect();
-    json!({"inlineExamples": {"examples": examples}})
-}
+/// The example fixtures every dataset-example suite submits, which mint a fresh scenario
+/// per batch so a batch that GROWS a working copy names identities nothing in it holds.
+use crate::dataset_example_fixtures::{example, fresh_examples, inline_source};
 
 /// An `ExampleId`'s pattern, `^[a-zA-Z0-9_.:-]+$` with `length 0..256` (`smithy_query
 /// shape=ExampleIdList`), checked by hand because this crate carries no regex engine.
@@ -1033,12 +1018,10 @@ async fn a_batch_is_added_from_a_jsonl_file_in_object_storage() {
 
     // A file holding four examples, one per line, with a blank line between two of them.
     let key = "batches/four.jsonl";
+    let lines = fresh_examples(4);
     let file = format!(
         "{}\n{}\n\n{}\n{}\n",
-        example(10),
-        example(11),
-        example(12),
-        example(13)
+        lines[0], lines[1], lines[2], lines[3]
     );
     emulator.put_object(BUCKET, key, file.as_bytes()).await;
     let added = emulator

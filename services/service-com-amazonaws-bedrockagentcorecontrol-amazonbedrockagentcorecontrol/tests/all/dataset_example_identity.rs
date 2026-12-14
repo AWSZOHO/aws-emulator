@@ -7,7 +7,10 @@
 //! evaluation schemas key an example by — whenever that value is one `ExampleId` admits,
 //! and under a generated UUID only when it carries no such identity; the id an add
 //! answers, the `exampleId` a listing reports and the id a delete names are therefore one
-//! and the same value, whichever call put the example there.
+//! and the same value, whichever call put the example there. One id addresses ONE example,
+//! so an example entering under an identity the working copy already holds REPLACES that
+//! example — the stored document is the one just submitted — and the working copy reports
+//! its examples in the order they were last written, so the replacement is reported last.
 //!
 //! Every test drives the service the way the router does: an `http::Request` through
 //! [`MultiServiceRouter::dispatch`], so the wire protocol (`restJson1`), the boundary
@@ -586,11 +589,12 @@ async fn a_batch_keeps_its_identities_through_listing_and_deletion() {
     }
 }
 
-/// An `ExampleId` addresses ONE example of a dataset, so an example whose identity the
-/// working copy already holds is recorded under an id of its own: the dataset never holds
-/// two examples under one id.
+/// An `ExampleId` addresses ONE example of a dataset, so an example entering under an
+/// identity the working copy already holds REPLACES the example it names: the dataset never
+/// holds two examples under one id, the stored document is the one just submitted, and the
+/// replaced example takes the latest write position.
 #[tokio::test]
-async fn a_repeated_identity_does_not_collide_with_the_example_already_held() {
+async fn a_repeated_identity_replaces_the_example_already_held() {
     let emulator = Emulator::new();
     let case = "an identity the draft already holds";
 
@@ -599,21 +603,22 @@ async fn a_repeated_identity_does_not_collide_with_the_example_already_held() {
             case,
             "identity_repeated",
             Some(SIMULATED),
-            vec![scenario(json!("card-freeze"), "freeze my card")],
+            vec![
+                scenario(json!("card-freeze"), "freeze my card"),
+                scenario(json!("statement-copy"), "send me a statement"),
+            ],
         )
         .await;
     emulator.poll_until_settled(case, &dataset_id).await;
 
-    // Two examples in ONE batch: one carrying an identity the draft already holds, one
-    // repeating another example of the same batch.
+    // Two examples in ONE batch name an identity already recorded: one the draft holds,
+    // one another example of the same batch holds.
+    let replacement = scenario(json!("card-freeze"), "freeze it again");
+    let second_replacement = scenario(json!("card-freeze"), "and keep it frozen");
     let added = emulator
         .add_examples(
             &dataset_id,
-            vec![
-                scenario(json!("card-freeze"), "freeze it again"),
-                scenario(json!("statement-copy"), "send me a statement"),
-                scenario(json!("statement-copy"), "and another copy"),
-            ],
+            vec![replacement.clone(), second_replacement.clone()],
         )
         .await;
     assert_eq!(
@@ -621,31 +626,22 @@ async fn a_repeated_identity_does_not_collide_with_the_example_already_held() {
         "case {case:?}: expected HTTP 202 from AddDatasetExamples, got {} and body {}",
         added.status, added.body
     );
-    let ids = added.example_ids();
     assert_eq!(
-        ids.len(),
-        3,
-        "case {case:?}: expected one exampleId per added example, got {ids:?}"
+        added.example_ids(),
+        vec!["card-freeze".to_string(), "card-freeze".to_string()],
+        "case {case:?}: an example entering under an identity already recorded is answered \
+         under that identity, got {:?}",
+        added.example_ids()
     );
-    assert_eq!(
-        ids[1], "statement-copy",
-        "case {case:?}: an identity the dataset does not hold yet is the example's id, got \
-         {ids:?}"
-    );
-    for repeated in [&ids[0], &ids[2]] {
-        assert!(
-            is_modelled_example_id(repeated),
-            "case {case:?}: expected an ExampleId matching ^[a-zA-Z0-9_.:-]+$, got {repeated:?}"
-        );
-    }
 
-    // Every example the draft holds is addressable on its own: four examples, four ids.
+    // The draft holds ONE example per id: the untouched one, and the re-added one under
+    // the document it was last written with, in the LATEST position.
     let listed = emulator.list_examples(&dataset_id).await;
     let listed_ids = listed.listed_ids();
     assert_eq!(
-        listed_ids.len(),
-        4,
-        "case {case:?}: expected the four examples the draft holds, got {}",
+        listed_ids,
+        vec!["statement-copy".to_string(), "card-freeze".to_string()],
+        "case {case:?}: expected the untouched example first and the re-added one last, got {}",
         listed.body
     );
     let distinct: BTreeSet<&String> = listed_ids.iter().collect();
@@ -654,4 +650,156 @@ async fn a_repeated_identity_does_not_collide_with_the_example_already_held() {
         listed_ids.len(),
         "case {case:?}: no two examples of one dataset share an id, got {listed_ids:?}"
     );
+    assert_listed(
+        case,
+        &listed.examples()[1],
+        "card-freeze",
+        &second_replacement,
+    );
+
+    // And the dataset counts what it really holds.
+    let read = emulator.poll_until_settled(case, &dataset_id).await;
+    assert_eq!(
+        read.number("exampleCount"),
+        2,
+        "case {case:?}: a replacement does not grow the working copy, got {}",
+        read.body
+    );
+}
+
+/// One row of [`the_working_copy_reflects_the_last_write_of_every_identity`]: what the row is
+/// a case of, the dataset's name, the examples the create ingests, the batch a later add
+/// carries, and the ids a listing reports afterwards, in order.
+type LastWriteRow = (
+    &'static str,
+    &'static str,
+    Vec<Value>,
+    Vec<Value>,
+    Vec<&'static str>,
+);
+
+/// The working copy reflects the LAST write of every id it holds, and reports its examples
+/// in the order they were last written — whichever call wrote them.
+///
+/// The rows differ along what the rule generalises over: which call first recorded the
+/// example (the create's own source or an add), how many examples the re-add names at once,
+/// where in the working copy the replaced example sat, and whether the batch also carries
+/// examples entering for the first time.
+#[tokio::test]
+async fn the_working_copy_reflects_the_last_write_of_every_identity() {
+    let emulator = Emulator::new();
+
+    // (case, dataset name, the examples the CREATE ingests, the batch a later add carries,
+    //  the ids a listing reports afterwards, in order)
+    let rows: [LastWriteRow; 5] = [
+        (
+            "the only example the create ingested, re-added",
+            "lastwrite_only",
+            vec![scenario(json!("alpha"), "first")],
+            vec![scenario(json!("alpha"), "second")],
+            vec!["alpha"],
+        ),
+        (
+            "the FIRST of the create's examples, re-added",
+            "lastwrite_first",
+            vec![
+                scenario(json!("alpha"), "first"),
+                scenario(json!("beta"), "first"),
+            ],
+            vec![scenario(json!("alpha"), "second")],
+            vec!["beta", "alpha"],
+        ),
+        (
+            "the LAST of the create's examples, re-added: it is already last",
+            "lastwrite_last",
+            vec![
+                scenario(json!("alpha"), "first"),
+                scenario(json!("beta"), "first"),
+            ],
+            vec![scenario(json!("beta"), "second")],
+            vec!["alpha", "beta"],
+        ),
+        (
+            "two of three re-added, in the order the batch carries them",
+            "lastwrite_two",
+            vec![
+                scenario(json!("alpha"), "first"),
+                scenario(json!("beta"), "first"),
+                scenario(json!("gamma"), "first"),
+            ],
+            vec![
+                scenario(json!("gamma"), "second"),
+                scenario(json!("alpha"), "second"),
+            ],
+            vec!["beta", "gamma", "alpha"],
+        ),
+        (
+            "a batch mixing a replacement with an example entering for the first time",
+            "lastwrite_mixed",
+            vec![
+                scenario(json!("alpha"), "first"),
+                scenario(json!("beta"), "first"),
+            ],
+            vec![
+                scenario(json!("alpha"), "second"),
+                scenario(json!("delta"), "first"),
+            ],
+            vec!["beta", "alpha", "delta"],
+        ),
+    ];
+
+    // Every row's dataset is created first, so the span the clock owes each of them runs
+    // beside the others rather than one row at a time.
+    let mut datasets: Vec<(usize, String)> = Vec::new();
+    for (at, (case, name, at_create, _, _)) in rows.iter().enumerate() {
+        let dataset_id = emulator
+            .create(case, name, Some(SIMULATED), at_create.clone())
+            .await;
+        datasets.push((at, dataset_id));
+    }
+
+    for (at, dataset_id) in &datasets {
+        let (case, _, _, batch, expected_ids) = &rows[*at];
+        emulator.poll_until_settled(case, dataset_id).await;
+        let added = emulator.add_examples(dataset_id, batch.clone()).await;
+        assert_eq!(
+            added.status, 202,
+            "case {case:?}: expected HTTP 202 from AddDatasetExamples, got {} and body {}",
+            added.status, added.body
+        );
+
+        let listed = emulator.list_examples(dataset_id).await;
+        assert_eq!(
+            listed.status, 200,
+            "case {case:?}: expected HTTP 200 from ListDatasetExamples, got {} and body {}",
+            listed.status, listed.body
+        );
+        let expected: Vec<String> = expected_ids.iter().map(|id| (*id).to_string()).collect();
+        assert_eq!(
+            listed.listed_ids(),
+            expected,
+            "case {case:?}: expected the examples in the order they were last written, got {}",
+            listed.body
+        );
+        // Every id the batch wrote carries the document that batch submitted: the LAST one
+        // it carried for that id.
+        for submitted in batch {
+            let id = submitted
+                .get(SCENARIO_ID)
+                .and_then(Value::as_str)
+                .expect("the submitted example carries a scenario id");
+            let found = listed
+                .examples()
+                .into_iter()
+                .find(|example| example.get(LISTED_ID).and_then(Value::as_str) == Some(id))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: the listing reports the example {id:?} the add wrote, \
+                         got {}",
+                        listed.body
+                    )
+                });
+            assert_listed(case, &found, id, submitted);
+        }
+    }
 }

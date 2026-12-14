@@ -101,7 +101,7 @@ use aws_smithy_schema_server::constraints::{
     ViolationKind,
 };
 use aws_smithy_runtime_api::http::Response as RtResponse;
-use service_common::validation::{list_of_element, unanchored};
+use service_common::validation::{list_of_element, unanchored, SubmittedEcho};
 use smithy_server_runtime::Refused;
 
 mod float_values;
@@ -248,15 +248,18 @@ pub(super) fn echo_of(input_schema: &Schema) -> Echo {
 /// element constraint sets off; `None` (a refusal that reached no operation) falls back to
 /// the constraints that actually failed. `lists` carries every list of scalar elements the
 /// request held, keyed by the member path the walk reports that list at and already
-/// rendered (`service_common::validation::refusing_violations_with_lists`) — the value a
-/// clause states AT a list member, which no violation carries.
+/// rendered (`service_common::validation::refusing_violations_with_lists_and_echoes`) — the
+/// value a clause states AT a list member, which no violation carries. `echoes` carries how
+/// a clause can state each violation's own value, in the order `violations` are in — what a
+/// clause stating the LENGTH a `@length` check counted measures (rule 6).
 pub(super) fn refusal(
     violations: &[Violation],
     input_schema: Option<&Schema>,
     echo: Echo,
     lists: &HashMap<String, String>,
+    echoes: &[SubmittedEcho],
 ) -> Option<StatedRefusal> {
-    let stated = stated(violations, input_schema, echo, lists)?;
+    let stated = stated(violations, input_schema, echo, lists, echoes)?;
     Some(StatedRefusal {
         refused: Refused {
             code: VALIDATION_EXCEPTION.to_string(),
@@ -365,7 +368,7 @@ fn message(
     echo: Echo,
     lists: &HashMap<String, String>,
 ) -> Option<String> {
-    stated(violations, input_schema, echo, lists).map(|stated| stated.message)
+    stated(violations, input_schema, echo, lists, &[]).map(|stated| stated.message)
 }
 
 /// What one refusal states: the message, and the `fieldList` entries the serving backend's
@@ -384,6 +387,7 @@ fn stated(
     input_schema: Option<&Schema>,
     echo: Echo,
     lists: &HashMap<String, String>,
+    echoes: &[SubmittedEcho],
 ) -> Option<Stated> {
     if violations.is_empty() {
         return None;
@@ -410,7 +414,7 @@ fn stated(
     let mut stated: HashSet<(String, String)> = HashSet::new();
     let mut clauses: Vec<String> = Vec::new();
     let mut fields: Vec<StatedField> = Vec::new();
-    for violation in violations {
+    for (at, violation) in violations.iter().enumerate() {
         let element = list_of_element(&violation.path);
         // The path the WALK reported, which is what the sets and renderings collected per
         // member above are keyed by, and the path the MODEL traverses to that member
@@ -441,7 +445,15 @@ fn stated(
                 // A clause stated at a COLLECTION because one of its ELEMENTS failed is
                 // about the collection, whose own length nothing here counted: the length
                 // an element's value measures is not the one that clause is about.
-                element.map_or_else(|| policy_form::stated_length(violation), |_| None),
+                element.map_or_else(
+                    || {
+                        policy_form::stated_length(
+                            violation,
+                            echoes.get(at).unwrap_or(&SubmittedEcho::Unrendered),
+                        )
+                    },
+                    |_| None,
+                ),
             ),
         };
         if form == Form::Policy {
@@ -1019,7 +1031,7 @@ mod tests {
     #[test]
     fn no_violation_is_worded_at_all() {
         assert!(
-            refusal(&[], None, Echo::Submitted, &HashMap::new()).is_none(),
+            refusal(&[], None, Echo::Submitted, &HashMap::new(), &[]).is_none(),
             "expected no violations to state nothing"
         );
     }

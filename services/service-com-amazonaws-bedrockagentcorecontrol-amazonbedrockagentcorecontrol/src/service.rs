@@ -490,13 +490,14 @@ enum PreHandler {
 /// decision that precedes it ([`authorization`], [`entitlement`]).
 ///
 /// The collecting half of the validation answer is the tree's shared one,
-/// `service_common::validation::refusing_violations_with_lists`: one read of the request
-/// yields the framework's own violations (the protocol's deserializer for an absent
+/// `service_common::validation::refusing_violations_with_lists_and_echoes`: one read of the
+/// request yields the framework's own violations (the protocol's deserializer for an absent
 /// `@required` member, `constraints::validate` over the built input) with each value echo
-/// restored to the bytes the caller sent, plus the request's own lists — the value a clause
-/// states at a LIST member, which no violation carries. Nothing is re-checked here, and no
-/// second copy of that walk lives in this crate: both halves are bounded where those
-/// bounds are stated.
+/// restored to the bytes the caller sent, the request's own lists — the value a clause
+/// states at a LIST member, which no violation carries — and how a clause can state each
+/// violation's value, which is what a clause stating the LENGTH a `@length` check counted
+/// measures (rule 6). Nothing is re-checked here, and no second copy of that walk lives in
+/// this crate: every part is bounded where those bounds are stated.
 fn pre_handler<O: Operation, Eng: Send + Sync + 'static>(
     engine: &Eng,
     protocol: &dyn ServerHttpProtocol,
@@ -510,8 +511,8 @@ fn pre_handler<O: Operation, Eng: Send + Sync + 'static>(
     // this endpoint at all ([`authorization`]). Reading is not answering, so the ORDER a
     // caller sees is unchanged: the access decisions are still taken, and still answered,
     // ahead of every statement about the request's members.
-    let (violations, lists) =
-        service_common::validation::refusing_violations_with_lists::<O>(protocol, req);
+    let (violations, lists, echoes) =
+        service_common::validation::refusing_violations_with_lists_and_echoes::<O>(protocol, req);
     if let Some(denial) = authorization::refusal(engine, ctx, O::NAME, O::INPUT_SCHEMA, &violations)
     {
         return Some(PreHandler::Denied(denial));
@@ -526,6 +527,7 @@ fn pre_handler<O: Operation, Eng: Send + Sync + 'static>(
         Some(O::INPUT_SCHEMA),
         validation::echo_of(O::INPUT_SCHEMA),
         &lists,
+        &echoes,
     )?;
     Some(PreHandler::Invalid(violations, stated))
 }
@@ -750,6 +752,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             None,
             validation::Echo::Submitted,
             &HashMap::new(),
+            // No echo either: the request this seam answers reached no operation, so there
+            // is no read of it to have collected one from.
+            &[],
         )
         .map(|stated| stated.refused)
     }

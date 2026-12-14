@@ -109,13 +109,16 @@ pub(super) fn pointer(path: &str) -> String {
 ///
 /// Read by the tree's one reading of the validating walk's own renderings
 /// ([`service_common::validation_message::stated_length`]), so no two services state two
-/// different lengths for one value. The echo is [`SubmittedEcho::Unrendered`] because this
-/// service's seam restores the submitted value ONTO the violation
-/// (`service_common::validation::refusing_violations_with_lists`) rather than carrying a
-/// rendering beside it, which is the case that reading measures from the violation itself; a
-/// value it cannot measure states no length rather than a number nothing counted.
-pub(super) fn stated_length(violation: &Violation) -> Option<usize> {
-    service_common::validation_message::stated_length(violation, &SubmittedEcho::Unrendered)
+/// different lengths for one value. `echo` is how a clause can state the value that violation
+/// is about, as the one read of the request collected it
+/// (`service_common::validation::refusing_violations_with_lists_and_echoes`): the value the
+/// VIOLATION carries is bounded by what a clause may quote — a `@sensitive` member's is held
+/// to the framework's own echo ceiling, and past that it is an elision, which measures the
+/// rendering rather than the value — while `@length` counts the characters of the value the
+/// caller sent, whatever its size. A value nothing at hand measures states no length rather
+/// than a number nothing counted.
+pub(super) fn stated_length(violation: &Violation, echo: &SubmittedEcho) -> Option<usize> {
+    service_common::validation_message::stated_length(violation, echo)
 }
 
 /// The requirement this form states for one violation at `path`, or `None` for a class
@@ -182,6 +185,19 @@ fn shapes() -> Vec<(At, &'static Schema)> {
     shapes.push((At::Nested("description"), t::UPDATED_DESCRIPTION_SCHEMA));
     shapes
 }
+
+/// One row of [`tests::a_clause_states_the_pointer_and_the_counted_length`]: what the row is
+/// a case of, the dotted member path, the violation's class, the value the violation was left
+/// holding, the value the request carried, and the subject the clause states.
+#[cfg(test)]
+type LengthCase<'v> = (
+    &'static str,
+    &'static str,
+    ViolationKind,
+    Option<&'v str>,
+    Option<&'v str>,
+    String,
+);
 
 #[cfg(test)]
 mod tests {
@@ -301,52 +317,98 @@ mod tests {
     /// A clause names the member as the pointer into the request, states the LENGTH a
     /// `@length` check counted and nothing of the value for any other class, and never
     /// quotes the value itself.
+    ///
+    /// The length is the one the check counted on the value the REQUEST carried, whatever
+    /// its size and however much of it the violation itself was left holding: the rows below
+    /// span a value the violation carries whole, one the framework elided past its own echo
+    /// ceiling, a `@sensitive` member's (dropped as the violation was recorded and restored
+    /// only as far as a clause may quote), and a value whose characters outnumber neither
+    /// its bytes nor the other way round.
     #[test]
     fn a_clause_states_the_pointer_and_the_counted_length() {
-        // (case, the dotted path the walk reports, the violation, the subject stated)
-        let rows: [(&str, &str, ViolationKind, Option<&str>, &str); 5] = [
+        // (case, the dotted path the walk reports, the violation's class, the value the
+        // violation was left holding, the value the request carried, the subject stated)
+        let long = "d".repeat(4097);
+        let elided = service_common::validation::quoted_echo_up_to(&long, 256).into_owned();
+        // Two bytes per character, so a clause reading the elision's byte count would state
+        // twice the length the check counted.
+        let wide = "é".repeat(4097);
+        let rows: [LengthCase<'_>; 8] = [
             (
                 "a length maximum on a top-level member",
                 "policyId",
                 ViolationKind::MaxLength(59),
                 Some("Engine_abcdefghij_and_then_some_more_characters_here_padding"),
-                "Value with length 60 at '/policyId'",
+                Some("Engine_abcdefghij_and_then_some_more_characters_here_padding"),
+                "Value with length 60 at '/policyId'".to_string(),
             ),
             (
                 "a length minimum on a nested member",
                 "description.optionalValue",
                 ViolationKind::MinLength(1),
                 Some(""),
-                "Value with length 0 at '/description/optionalValue'",
+                Some(""),
+                "Value with length 0 at '/description/optionalValue'".to_string(),
+            ),
+            (
+                "a value the framework elided past its own echo ceiling",
+                "description.optionalValue",
+                ViolationKind::MaxLength(4096),
+                Some(elided.as_str()),
+                Some(long.as_str()),
+                "Value with length 4097 at '/description/optionalValue'".to_string(),
+            ),
+            (
+                "a `@sensitive` member, whose value the walk dropped altogether",
+                "description.optionalValue",
+                ViolationKind::MaxLength(4096),
+                None,
+                Some(long.as_str()),
+                "Value with length 4097 at '/description/optionalValue'".to_string(),
+            ),
+            (
+                "a value whose characters are not its bytes",
+                "description.optionalValue",
+                ViolationKind::MaxLength(4096),
+                Some(elided.as_str()),
+                Some(wide.as_str()),
+                "Value with length 4097 at '/description/optionalValue'".to_string(),
             ),
             (
                 "a range violation states no length",
                 "maxResults",
                 ViolationKind::MinValue("1".to_string()),
                 Some("0"),
-                "Value at '/maxResults'",
+                Some("0"),
+                "Value at '/maxResults'".to_string(),
             ),
             (
                 "a pattern violation states no length",
                 "name",
                 ViolationKind::Pattern("^[A-Za-z][A-Za-z0-9_]*$".to_string()),
                 Some("9engine"),
-                "Value at '/name'",
+                Some("9engine"),
+                "Value at '/name'".to_string(),
             ),
             (
                 "an absent member states no length",
                 "name",
                 ViolationKind::MissingRequiredMember,
                 None,
-                "Value at '/name'",
+                None,
+                "Value at '/name'".to_string(),
             ),
         ];
 
-        for (case, path, kind, value, subject) in rows {
-            let violation = violation(path, kind, value);
+        for (case, path, kind, stored, submitted, subject) in rows {
+            let violation = violation(path, kind, stored);
+            let echo = match submitted {
+                Some(submitted) => SubmittedEcho::Rendered(submitted.to_string()),
+                None => SubmittedEcho::Absent,
+            };
             let requirement =
                 requirement(path, &violation.kind).expect("this form words the class");
-            let actual = clause(path, &requirement, stated_length(&violation));
+            let actual = clause(path, &requirement, stated_length(&violation, &echo));
             let expected = format!("{subject} failed to satisfy constraint: {requirement}");
             assert_eq!(
                 actual, expected,

@@ -17,7 +17,9 @@
 //!   `/`-separated, at whatever depth, whether the value travelled in the query, in a path
 //!   label or in the body;
 //! * no value of the caller's is quoted; a `@length` violation states the LENGTH that check
-//!   counted in front of the member, and every other class states nothing of the value;
+//!   counted in front of the member — the characters the REQUEST's own value held, whatever
+//!   its size and whether or not the model marks the member `@sensitive` — and every other
+//!   class states nothing of the value;
 //! * a `@range` or `@length` violation states the WINDOW the model declares, naming BOTH
 //!   bounds, rather than the single bound the value fell outside;
 //! * the body carries `fieldList`, one entry per clause, naming the member under `path` with
@@ -65,6 +67,13 @@ const RESOURCE_ID_MAX: usize = 59;
 
 /// `PolicyEngineName`'s `@length` maximum, so a row can send one character past it.
 const NAME_MAX: usize = 48;
+
+/// `Description`'s `@length` maximum, so a row can send a value past it.
+const DESCRIPTION_MAX: usize = 4096;
+
+/// How far past `Description`'s maximum the longest row sends, so one row is far past the
+/// ceiling a clause quotes a value up to rather than a character over the model's.
+const FAR_PAST_DESCRIPTION_MAX: usize = 10_000;
 
 /// An identifier inside `ResourceId`'s `@length` and `@pattern`, for the resources a row
 /// addresses while breaking a constraint somewhere else.
@@ -287,6 +296,39 @@ async fn a_refused_policy_request_states_the_counted_pointer_clause_and_its_fiel
             body: Some(json!({"description": {"optionalValue": ""}})),
             pointer: "/description/optionalValue",
             length: Some(0),
+            requirement: DESCRIPTION_WINDOW,
+        },
+        Row {
+            case: "a description one character past its maximum, which no clause quotes",
+            method: "PATCH",
+            uri: format!("/policy-engines/{VALID_ID}"),
+            body: Some(json!({
+                "description": {"optionalValue": "d".repeat(DESCRIPTION_MAX + 1)}
+            })),
+            pointer: "/description/optionalValue",
+            length: Some(DESCRIPTION_MAX + 1),
+            requirement: DESCRIPTION_WINDOW,
+        },
+        Row {
+            case: "a description far past its maximum: the length is the value's, not a cap",
+            method: "PATCH",
+            uri: format!("/policy-engines/{VALID_ID}"),
+            body: Some(json!({
+                "description": {"optionalValue": "d".repeat(FAR_PAST_DESCRIPTION_MAX)}
+            })),
+            pointer: "/description/optionalValue",
+            length: Some(FAR_PAST_DESCRIPTION_MAX),
+            requirement: DESCRIPTION_WINDOW,
+        },
+        Row {
+            case: "an over-long description whose characters outnumber neither its bytes",
+            method: "PATCH",
+            uri: format!("/policy-engines/{VALID_ID}"),
+            body: Some(json!({
+                "description": {"optionalValue": "\u{e9}".repeat(DESCRIPTION_MAX + 1)}
+            })),
+            pointer: "/description/optionalValue",
+            length: Some(DESCRIPTION_MAX + 1),
             requirement: DESCRIPTION_WINDOW,
         },
         Row {

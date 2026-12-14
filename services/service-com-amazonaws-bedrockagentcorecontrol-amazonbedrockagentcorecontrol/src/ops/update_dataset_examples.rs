@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateDatasetExamples
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateDatasetExamples`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateDatasetExamples::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Rewrites examples of a dataset's DRAFT working copy in [`crate::state`], each
+//! under the `ExampleId` the submitted element NAMES, and answers how many it
+//! rewrote. An updated example reads back as the document the request carried,
+//! in the latest write position — the working copy reflects the last write of
+//! every id it holds — so a client that corrects an example and reads the
+//! dataset back sees what it wrote.
+//!
+//! The batch is one commit: every id is resolved against the working copy, and
+//! every example checked against the DATASET's schema type, BEFORE anything is
+//! written, so one id the draft does not hold refuses the whole call and leaves
+//! the working copy exactly as it was.
+//!
+//! The mutation is ASYNCHRONOUS: it reports `UPDATING`, in which "all writes are
+//! blocked", so a second write arriving before the clock settles the dataset
+//! meets the modelled conflict; the clock owes the dataset `ACTIVE`.
 //!
 //! ## Shape of an operation
 //!
@@ -172,18 +179,115 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateDatasetExamples` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateDatasetExamplesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateDatasetExamples"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateDatasetExamplesErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the dataset store is unavailable".to_string()),
+            })
+        })?;
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // A dataset whose deletion the clock has already made due is gone before
+        // this write looks for it, so a request naming it is the modelled 404
+        // rather than an update of examples on a record on its way out.
+        store.expire_deleted_datasets(now);
+
+        // A replayed request carrying the same `clientToken` answers with what
+        // that token first rewrote on THIS dataset, rather than writing the
+        // batch a second time: "If this token matches a previous request, the
+        // service ignores the request, but doesn't return an error."
+        if let Some(example_ids) = store.replayed_dataset_examples(
+            Self::NAME,
+            input.client_token.as_deref(),
+            &input.dataset_id,
+        ) {
+            // `replayed_dataset_examples` answers only for a dataset the store
+            // still holds, so this lookup cannot miss.
+            if let Some(record) = store.datasets.get(&input.dataset_id) {
+                return Ok(record.update_examples_output(example_ids.len(), now));
+            }
+        }
+
+        let record = store.datasets.get_mut(&input.dataset_id).ok_or_else(|| {
+            UpdateDatasetExamplesErrorModeled::ResourceNotFoundException(
+                crate::state::dataset_not_found(),
+            )
+        })?;
+
+        // A dataset whose own ingestion or last mutation is still in flight
+        // blocks every write — "all writes are blocked" while it is `CREATING`
+        // or `UPDATING`, and a dataset on its way out in `DELETING` serves reads
+        // only — so the request conflicts with the operation already running on
+        // it rather than racing it.
+        let status = record.status_at(now).to_string();
+        if crate::state::dataset_blocks_writes(&status) {
+            return Err(UpdateDatasetExamplesErrorModeled::ConflictException(
+                crate::state::dataset_status_conflict(&status),
+            )
+            .into());
+        }
+
+        // Which example each element is about: "each element is a JSON object
+        // containing a required `exampleId` field identifying the existing
+        // example, plus the replacement fields". An element naming none names no
+        // example of the dataset at all, which is a refusal of the request
+        // rather than an example minted under an id nobody asked for — worded
+        // the way every other example this service refuses for a field it does
+        // not carry is.
+        let mut named: Vec<(String, ::aws_smithy_types::Document)> =
+            Vec::with_capacity(input.examples.len());
+        for (index, content) in input.examples.into_iter().enumerate() {
+            let example_id = crate::state::submitted_example_id(&content).ok_or_else(|| {
+                UpdateDatasetExamplesErrorModeled::ValidationException(
+                    crate::state::example_schema_violation(index, EXAMPLE_ID_FIELD),
+                )
+            })?;
+            named.push((example_id, content));
+        }
+
+        // The ids are resolved against the working copy BEFORE anything is
+        // written: an in-place update rewrites examples that EXIST, so a batch
+        // naming one the draft does not hold is rejected whole and the caller is
+        // told every id it has to correct.
+        let requested: Vec<String> = named
+            .iter()
+            .map(|(example_id, _)| example_id.clone())
+            .collect();
+        let missing = record.examples_not_held(&requested);
+        if !missing.is_empty() {
+            return Err(UpdateDatasetExamplesErrorModeled::ResourceNotFoundException(
+                crate::state::dataset_examples_not_found(&missing),
+            )
+            .into());
+        }
+
+        // "All examples are validated against the dataset's schema type before
+        // any writes occur. If any example fails validation, the entire batch is
+        // rejected (all-or-nothing semantics)" — checked against the schema the
+        // DATASET carries, through the same rule every other write of examples
+        // applies, so the two cannot disagree about what an example must carry.
+        let submitted: Vec<::aws_smithy_types::Document> = named
+            .iter()
+            .map(|(_, content)| content.clone())
+            .collect();
+        crate::state::validate_examples(record.schema_type.as_deref(), &submitted)
+            .map_err(UpdateDatasetExamplesErrorModeled::ValidationException)?;
+
+        let updated = record.update_examples(named, now);
+        let output = record.update_examples_output(updated.len(), now);
+        store.remember_dataset_examples_client_token(
+            Self::NAME,
+            input.client_token,
+            &input.dataset_id,
+            &updated,
+        );
+
+        Ok(output)
     }
 }
+
+/// The member a submitted element names the example it is about by
+/// (`smithy_query doc shape=UpdateDatasetExamplesRequest member=examples`), which
+/// is the member a listing reports an example's own id under.
+const EXAMPLE_ID_FIELD: &str = "exampleId";

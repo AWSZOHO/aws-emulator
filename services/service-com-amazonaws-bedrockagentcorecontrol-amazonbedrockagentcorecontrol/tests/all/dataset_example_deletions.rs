@@ -340,23 +340,9 @@ impl Answer {
     }
 }
 
-/// One example carrying the fields both AgentCore evaluation schemas and the third-party
-/// schema require (`crate::state::required_example_fields`), so the same batch satisfies
-/// every `DatasetSchemaType`.
-fn example(index: usize) -> Value {
-    json!({
-        "scenario_id": format!("scenario-{index}"),
-        "turns": [{"role": "user", "content": format!("turn {index}")}],
-        "input": format!("turn {index}"),
-        "expected": {"score": index},
-    })
-}
-
-/// A `source` carrying `count` inline examples, each satisfying every schema type.
-fn inline_source(count: usize) -> Value {
-    let examples: Vec<Value> = (0..count).map(example).collect();
-    json!({"inlineExamples": {"examples": examples}})
-}
+/// The example fixtures every dataset-example suite submits, which mint a fresh scenario
+/// per batch so a batch that GROWS a working copy names identities nothing in it holds.
+use crate::dataset_example_fixtures::inline_source;
 
 /// Assert one `Timestamp` member's wire form: an epoch-seconds NUMBER naming a real
 /// instant. `updatedAt` targets the prelude `Timestamp` with no `@timestampFormat` of its

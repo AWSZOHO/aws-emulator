@@ -295,6 +295,30 @@ pub fn refusing_violations_with_lists<O: Operation>(
     (refusing.violations, refusing.lists)
 }
 
+/// [`refusing_violations_with_lists`], pairing each violation with how a clause can state
+/// the value it is about ([`SubmittedEcho`]) as well — from the ONE read of the request the
+/// violations come from.
+///
+/// What it is for: a service whose clause states a MEASUREMENT of the value rather than the
+/// value itself — the length a `@length` check counted — needs the value in full even where
+/// the clause quotes none of it, and the value a violation CARRIES is bounded by what a
+/// clause may quote (a `@sensitive` member's is held to the framework's own echo ceiling,
+/// past which it is an elision that measures nothing). The echo is that value as this walk
+/// read it, so the measurement is of the value the caller sent.
+///
+/// Everything else is [`refusing_violations_with_lists`]'s: the same collecting walk, the
+/// same violations under the same restoration, the same lists on the same condition — so
+/// reading the echoes changes no clause a service already words. The echoes come back in the
+/// order the violations do, one per violation.
+#[must_use]
+pub fn refusing_violations_with_lists_and_echoes<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> (Vec<Violation>, HashMap<String, String>, Vec<SubmittedEcho>) {
+    let refusing = walked!(O, protocol, req, Echoes::SubmittedWithListsEchoed);
+    (refusing.violations, refusing.lists, refusing.echoes)
+}
+
 /// [`refusing_violations_with_lists`], quoting one value up to the ceiling the SERVICE
 /// states ([`refusing_violations_quoting_up_to`]) instead of [`MAX_RESTORED_ECHO`].
 ///
@@ -930,6 +954,9 @@ pub(crate) enum Echoes {
     Withheld,
     /// Restore each echo, and collect the request's lists too ([`submitted_lists`]).
     SubmittedWithLists,
+    /// As [`Self::SubmittedWithLists`], pairing each violation with how a clause can state
+    /// its value as well ([`refusing_violations_with_lists_and_echoes`]).
+    SubmittedWithListsEchoed,
     /// As [`Self::SubmittedWithLists`], quoting one value up to the bound the SERVICE
     /// states ([`with_submitted_values_up_to`]) instead of [`MAX_RESTORED_ECHO`].
     SubmittedWithListsUpTo(usize),
@@ -1702,6 +1729,29 @@ fn refusing_of_built_input(
                     Refusing {
                         violations,
                         lists: HashMap::new(),
+                        echoes,
+                    }
+                }
+                Echoes::SubmittedWithListsEchoed => {
+                    // The lists are read on the same condition as
+                    // `SubmittedWithLists`, and the violations are restored exactly as
+                    // that mode restores them: only the ECHOES are collected on top, so
+                    // a service that reads them words every clause the same way it did
+                    // without them.
+                    let wanted = violations
+                        .iter()
+                        .any(|violation| list_of_element(&violation.path).is_some());
+                    let echoes = with_submitted_echoes(violations.clone(), input, schema)
+                        .into_iter()
+                        .map(|(_, echo)| echo)
+                        .collect();
+                    Refusing {
+                        violations: with_submitted_values(violations, input, schema),
+                        lists: if wanted {
+                            submitted_lists(input, schema)
+                        } else {
+                            HashMap::new()
+                        },
                         echoes,
                     }
                 }
