@@ -204,10 +204,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         record.override_configuration = input.override_configuration;
         record.data_automation_library_configuration = input.data_automation_library_configuration;
         record.project_description = input.project_description;
-        let (kms_key_id, kms_encryption_context) = match input.encryption_configuration {
-            Some(config) => (Some(config.kms_key_id), config.kms_encryption_context),
-            None => (None, None),
-        };
+        let (kms_key_id, kms_encryption_context) =
+            crate::state::encryption_members(input.encryption_configuration);
         record.kms_key_id = kms_key_id;
         record.kms_encryption_context = kms_encryption_context;
 

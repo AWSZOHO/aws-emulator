@@ -27,8 +27,8 @@ use crate::ops::types::{
     BlueprintOptimizationSample, BlueprintSummary, CustomOutputConfiguration,
     DataAutomationLibrary, DataAutomationLibraryConfiguration, DataAutomationLibraryItem,
     DataAutomationLibrarySummary, DataAutomationProject, DataAutomationProjectSummary,
-    EntityTypeInfo, OverrideConfiguration, StandardOutputConfiguration, Tag,
-    ValidationException, ValidationExceptionField,
+    EncryptionConfiguration, EntityTypeInfo, OverrideConfiguration, StandardOutputConfiguration,
+    Tag, ValidationException, ValidationExceptionField,
 };
 
 /// How a project's STORED configuration becomes the EFFECTIVE configuration a read
@@ -311,6 +311,34 @@ const SERVICE_OWNED_ACCOUNT: &str = "aws";
 /// blueprints the `BlueprintArn` pattern admits.
 fn names_account_owned_resource(arn: &str) -> bool {
     ::service_common::arn::parse(arn).is_some_and(|parsed| parsed.account != SERVICE_OWNED_ACCOUNT)
+}
+
+/// The two members a record stores an `EncryptionConfiguration` as, from the one a
+/// request carries — and the one answer this service gives for a request that carries
+/// NONE.
+///
+/// `EncryptionConfiguration` is modelled with `kmsKeyId` `@required` and
+/// `kmsEncryptionContext` optional, and every request shape that carries it carries it
+/// as an OPTIONAL member (`smithy_query(shape="EncryptionConfiguration")` and
+/// `smithy_query(operation="CreateBlueprint,UpdateBlueprint,\
+/// CreateDataAutomationProject,UpdateDataAutomationProject,\
+/// CreateDataAutomationLibrary,InvokeBlueprintOptimizationAsync")`). Each of those
+/// requests fully specifies the resource (or submission) it writes — the creates mint
+/// one, and the updates are `@idempotent` PUTs over the resource — so the request
+/// states the encryption the resource is to HAVE: the binding takes exactly what the
+/// request's `encryptionConfiguration` carries, and a request that carries none leaves
+/// the resource with no KMS binding at all. Repeating one request therefore leaves the
+/// same resource behind, whichever operation writes it.
+pub fn encryption_members(
+    configuration: Option<EncryptionConfiguration>,
+) -> (Option<String>, Option<HashMap<String, String>>) {
+    match configuration {
+        Some(configuration) => (
+            Some(configuration.kms_key_id),
+            configuration.kms_encryption_context,
+        ),
+        None => (None, None),
+    }
 }
 
 /// A stored blueprint-optimization job: the submission

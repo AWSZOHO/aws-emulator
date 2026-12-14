@@ -165,19 +165,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // `schema` is @required, so it always replaces the stored one; every other
-        // member replaces only what the request names. `creationTime` never moves.
+        // `schema` is @required, so it always replaces the stored one. This is an
+        // `@idempotent` PUT over the blueprint, so the request carries the state the
+        // blueprint is to HAVE: its KMS binding takes exactly what this request's
+        // `encryptionConfiguration` carries, and a request that carries none leaves the
+        // blueprint unencrypted — the one rule
+        // [`crate::state::encryption_members`] states for every write of this service.
+        // `creationTime` never moves.
         // The write lands AT A STAGE — the one the request names, or the stage the
         // blueprint already stands at — and leaves every other stage holding the
-        // content it has.
+        // content it has. `blueprintStage` is not part of the blueprint's content but
+        // the stage to put it AT, and a blueprint always stands at some stage, so a
+        // request that names none writes where it already stands.
         let stage = input
             .blueprint_stage
             .unwrap_or_else(|| record.blueprint_stage.clone());
         record.write_stage(&stage, input.schema, crate::state::now());
-        if let Some(config) = input.encryption_configuration {
-            record.kms_key_id = Some(config.kms_key_id);
-            record.kms_encryption_context = config.kms_encryption_context;
-        }
+        let (kms_key_id, kms_encryption_context) =
+            crate::state::encryption_members(input.encryption_configuration);
+        record.kms_key_id = kms_key_id;
+        record.kms_encryption_context = kms_encryption_context;
 
         Ok(UpdateBlueprintOutput {
             blueprint: record.to_blueprint(),

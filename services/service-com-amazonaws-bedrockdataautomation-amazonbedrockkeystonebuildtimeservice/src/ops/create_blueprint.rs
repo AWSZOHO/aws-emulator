@@ -199,10 +199,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let (kms_key_id, kms_encryption_context) = match input.encryption_configuration {
-            Some(config) => (Some(config.kms_key_id), config.kms_encryption_context),
-            None => (None, None),
-        };
+        let (kms_key_id, kms_encryption_context) =
+            crate::state::encryption_members(input.encryption_configuration);
         let created_at = crate::state::now();
         let sequence = store.take_arn_sequence();
         let record = crate::state::BlueprintRecord {

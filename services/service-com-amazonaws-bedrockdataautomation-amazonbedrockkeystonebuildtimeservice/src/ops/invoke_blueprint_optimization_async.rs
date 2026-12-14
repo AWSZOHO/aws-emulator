@@ -333,10 +333,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Both transitions this job owes are fixed at the instant it is accepted, from
         // ONE clock read, so the two due instants cannot come from two different ones.
         let in_progress_at = submitted_at + crate::state::OPTIMIZATION_STAGE_SPAN;
-        let (kms_key_id, kms_encryption_context) = match input.encryption_configuration {
-            Some(config) => (Some(config.kms_key_id), config.kms_encryption_context),
-            None => (None, None),
-        };
+        let (kms_key_id, kms_encryption_context) =
+            crate::state::encryption_members(input.encryption_configuration);
         let record = crate::state::BlueprintOptimizationJobRecord {
             invocation_arn: invocation_arn.clone(),
             blueprint_arn: input.blueprint.blueprint_arn,
