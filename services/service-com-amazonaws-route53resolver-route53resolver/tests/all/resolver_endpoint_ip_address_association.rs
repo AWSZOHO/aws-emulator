@@ -104,6 +104,28 @@ async fn reported_count(router: &MultiServiceRouter, endpoint_id: &str) -> i64 {
         .unwrap_or_default()
 }
 
+/// Wait for `endpoint_id` to report `expected` as its `IpAddressCount` by
+/// LOOKING AGAIN until it does.
+///
+/// The detach of an address the endpoint has given up is work the clock settles,
+/// so the count drops when that falls due; the CONDITION is what is waited for,
+/// never a span of the clock, so a loaded or a faster host changes nothing about
+/// the outcome.
+async fn wait_for_count(router: &MultiServiceRouter, endpoint_id: &str, expected: i64, case: &str) {
+    let deadline = Instant::now() + ATTACH_DEADLINE;
+    loop {
+        let reported = reported_count(router, endpoint_id).await;
+        if reported == expected {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected IpAddressCount {expected}, got {reported}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 /// One row of the associate table: the subnet the request names the address in,
 /// the address of that subnet it asks for (by the host counted into the
 /// subnet's own block, `None` to leave the choice to Resolver), and the IPv6
@@ -373,10 +395,11 @@ struct DisassociateCase {
     removes_ip: String,
 }
 
-/// A disassociated address is gone from state: the response's
-/// `IpAddressCount`, `GetResolverEndpoint` and
-/// `ListResolverEndpointIpAddresses` all stop counting it, and every other
-/// address is left alone.
+/// A disassociated address leaves the endpoint once the detach the clock owes
+/// falls due: the response and the next read still count the address while its
+/// network interface is being detached, and afterwards
+/// `GetResolverEndpoint` and `ListResolverEndpointIpAddresses` both stop
+/// reporting it, with every other address left alone.
 ///
 /// The table spans the ways `IpAddressUpdate` names one address: by `IpId`, by
 /// the IPv4 address, by the IPv6 address, by address and subnet together, and
@@ -465,11 +488,16 @@ async fn a_disassociated_ip_address_is_removed_from_state() {
             json!({ "ResolverEndpointId": id, "IpAddress": request }),
         )
         .await;
-        let expected_count = i64::try_from(before.len() - 1).expect("a small count");
+        // A removal is ASYNCHRONOUS: the endpoint goes on counting the address
+        // it is giving up — `IpAddressCount` is "the number of IP addresses that
+        // the Resolver endpoint can use for DNS queries" — until the detach of
+        // the network interface that holds it falls due.
+        let held_count = i64::try_from(before.len()).expect("a small count");
+        let expected_count = held_count - 1;
         assert_eq!(
             endpoint(&removed).get("IpAddressCount").and_then(Value::as_i64),
-            Some(expected_count),
-            "case {case:?}: the response must stop counting the removed address, got {removed}"
+            Some(held_count),
+            "case {case:?}: the response must still count the address being detached, got {removed}"
         );
         assert_eq!(
             string_member(endpoint(&removed), "Status"),
@@ -478,17 +506,46 @@ async fn a_disassociated_ip_address_is_removed_from_state() {
         );
         assert_eq!(
             reported_count(&router, &id).await,
-            expected_count,
+            held_count,
             "case {case:?}: GetResolverEndpoint must report the same count as the write"
         );
-
-        let after = stored_addresses(&router, &id).await;
-        assert!(
-            !after
-                .iter()
-                .any(|address| string_member(address, "IpId") == doomed_ip_id),
-            "case {case:?}: the removed address must be gone from state, got {after:?}"
+        let detaching = stored_addresses(&router, &id).await;
+        let doomed_now = detaching
+            .iter()
+            .find(|address| string_member(address, "IpId") == doomed_ip_id)
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: the address being detached is still held, got {detaching:?}")
+            });
+        assert_eq!(
+            string_member(doomed_now, "Status"),
+            "DELETING",
+            "case {case:?}: the address being detached reports the step it stands in, got {doomed_now}"
         );
+
+        // The detach the clock owes is waited for by LOOKING AGAIN until it has
+        // landed, never for a span of the clock, so a loaded or a faster host
+        // changes nothing about the outcome.
+        let deadline = Instant::now() + ATTACH_DEADLINE;
+        let after = loop {
+            let listed = stored_addresses(&router, &id).await;
+            if !listed
+                .iter()
+                .any(|address| string_member(address, "IpId") == doomed_ip_id)
+            {
+                break listed;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "case {case:?}: the detached address must leave the endpoint, got {listed:?}"
+            );
+            tokio::time::sleep(POLL_INTERVAL).await;
+        };
+        assert_eq!(
+            reported_count(&router, &id).await,
+            expected_count,
+            "case {case:?}: once the detach has settled the count must drop"
+        );
+
         let kept: Vec<String> = after
             .iter()
             .map(|address| string_member(address, "IpId"))
@@ -559,7 +616,9 @@ async fn the_address_set_stays_within_its_modelled_bounds() {
     );
 
     // One above the minimum: the removal is served, and the next one is refused
-    // — so the bound is on the resulting set and not on the operation.
+    // — so the bound is on the resulting set and not on the operation. The
+    // endpoint KEEPS the minimum from the moment the removal is served, so the
+    // next removal is refused while the detach it started is still in flight.
     let id = seed_endpoint(&router, "bounds-edge", MIN_ENDPOINT_IP_ADDRESSES + 1).await;
     ok(
         &router,
@@ -570,11 +629,6 @@ async fn the_address_set_stays_within_its_modelled_bounds() {
         }),
     )
     .await;
-    assert_eq!(
-        reported_count(&router, &id).await,
-        i64::try_from(MIN_ENDPOINT_IP_ADDRESSES).expect("a small count"),
-        "the served removal must leave the endpoint at the minimum"
-    );
     expect_error(
         &router,
         "DisassociateResolverEndpointIpAddress",
@@ -584,6 +638,13 @@ async fn the_address_set_stays_within_its_modelled_bounds() {
         }),
         "one removal past the minimum",
         "InvalidRequestException",
+    )
+    .await;
+    wait_for_count(
+        &router,
+        &id,
+        i64::try_from(MIN_ENDPOINT_IP_ADDRESSES).expect("a small count"),
+        "the served removal must leave the endpoint at the minimum",
     )
     .await;
 
@@ -610,7 +671,9 @@ async fn the_address_set_stays_within_its_modelled_bounds() {
         "a refused addition must leave every stored address alone"
     );
 
-    // Freeing a slot makes room again, so the cap is on the stored set.
+    // Freeing a slot makes room again, so the cap is on the set the endpoint
+    // KEEPS: the addition is served the moment the removal is, and once the
+    // detach it started settles the endpoint is back at the maximum.
     ok(
         &router,
         "DisassociateResolverEndpointIpAddress",
@@ -629,11 +692,13 @@ async fn the_address_set_stays_within_its_modelled_bounds() {
         }),
     )
     .await;
-    assert_eq!(
-        reported_count(&router, &largest).await,
+    wait_for_count(
+        &router,
+        &largest,
         i64::try_from(MAX_ENDPOINT_IP_ADDRESSES).expect("a small count"),
-        "the endpoint must be back at the maximum"
-    );
+        "the endpoint must be back at the maximum",
+    )
+    .await;
 }
 
 /// Every refused request on this path answers the modelled error for its fault

@@ -175,10 +175,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // account's Amazon EC2 inventory rather than outliving the endpoint.
         crate::state::release_endpoint_addresses(&*self.engine, &record.ip_addresses);
 
-        let mut endpoint = record.to_endpoint(::std::time::Instant::now());
-        // "Information about the DeleteResolverEndpoint request, including the status
-        // of the request": the endpoint is on its way out, so it reports `DELETING`.
-        endpoint.status = Some(crate::state::ENDPOINT_STATUS_DELETING.to_string());
+        let mut endpoint = record.to_endpoint_in_status(
+            ::std::time::Instant::now(),
+            // "Information about the DeleteResolverEndpoint request, including
+            // the status of the request": the endpoint is on its way out, so it
+            // reports `DELETING` — and, through the one projection, the sentence
+            // that step states.
+            crate::state::ENDPOINT_STATUS_DELETING,
+        );
         endpoint.modification_time = Some(crate::state::now_rfc3339());
 
         Ok(DeleteResolverEndpointOutput {

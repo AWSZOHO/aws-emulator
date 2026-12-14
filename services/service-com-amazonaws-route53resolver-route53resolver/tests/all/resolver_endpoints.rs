@@ -12,14 +12,15 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_route53resolver_route53resolver::state::{
-    mint_page_token, DEFAULT_PAGE_SIZE, MAX_FILTERS, MAX_FILTER_VALUES, MAX_SECURITY_GROUP_IDS,
-    MAX_STORED_ENDPOINTS, PROVISIONING_DELAY,
+    mint_page_token, DEFAULT_ENDPOINT_TYPE, DEFAULT_PAGE_SIZE, MAX_FILTERS, MAX_FILTER_VALUES,
+    MAX_SECURITY_GROUP_IDS, MAX_STORED_ENDPOINTS, PROVISIONING_DELAY,
+    RSLVR_CODE_ENDPOINT_TYPE_MIGRATION,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::harness::{
     address_inside_block, call, emulator, error_type, expect_error, ok, parse_time, string_member,
-    without_status, Emulator, ACCOUNT, REGION,
+    without_lifecycle, Emulator, ACCOUNT, REGION,
 };
 
 /// The page size a list operation applies when the request names no
@@ -247,10 +248,18 @@ async fn a_created_endpoint_is_read_back_from_state() {
             requested.get("SecurityGroupIds"),
             "case {case:?}: SecurityGroupIds must be the ones requested, got {created}"
         );
+        // The endpoint's IP address type is the one the request asked for, and
+        // the one the service resolves for a request that asked for none: an
+        // endpoint always reports the type it answers on.
+        let expected_type = requested
+            .get("ResolverEndpointType")
+            .cloned()
+            .unwrap_or_else(|| json!(DEFAULT_ENDPOINT_TYPE));
         assert_eq!(
             created.get("ResolverEndpointType"),
-            requested.get("ResolverEndpointType"),
-            "case {case:?}: ResolverEndpointType must be the one requested, got {created}"
+            Some(&expected_type),
+            "case {case:?}: ResolverEndpointType must be the one requested, or \
+             {DEFAULT_ENDPOINT_TYPE} when the request named none, got {created}"
         );
         let creation = parse_time(case, "CreationTime", &string_member(&created, "CreationTime"));
         let modification = parse_time(
@@ -277,8 +286,8 @@ async fn a_created_endpoint_is_read_back_from_state() {
         .await;
         let fetched = endpoint(&fetched).clone();
         assert_eq!(
-            without_status(&fetched),
-            without_status(&created),
+            without_lifecycle(&fetched),
+            without_lifecycle(&created),
             "case {case:?}: GetResolverEndpoint must return the record CreateResolverEndpoint stored"
         );
 
@@ -384,8 +393,8 @@ async fn a_repeated_creator_request_id_does_not_create_a_second_endpoint() {
     let second = create_endpoint(&router, body).await;
 
     assert_eq!(
-        without_status(endpoint(&first)),
-        without_status(endpoint(&second)),
+        without_lifecycle(endpoint(&first)),
+        without_lifecycle(endpoint(&second)),
         "a retried create must return the endpoint the first one made"
     );
 
@@ -988,10 +997,10 @@ async fn an_update_writes_only_the_members_the_request_carries() {
         },
         UpdateCase {
             case: "Name and Protocols together",
-            update: json!({ "Name": "renamed-again", "Protocols": ["DoH"] }),
+            update: json!({ "Name": "renamed-again", "Protocols": ["Do53", "DoH-FIPS"] }),
             changes: vec![
                 ("Name", json!("renamed-again")),
-                ("Protocols", json!(["DoH"])),
+                ("Protocols", json!(["Do53", "DoH-FIPS"])),
             ],
         },
         UpdateCase {
@@ -1016,6 +1025,15 @@ async fn an_update_writes_only_the_members_the_request_carries() {
         .await;
         let before = endpoint(&created).clone();
         let id = string_member(&before, "Id");
+        // The endpoint's subnets span IPv6 as well, so the row that migrates the
+        // endpoint type is not refused for its placement (the rule
+        // `tests/all/endpoint_reported_configuration.rs` owns).
+        for index in 0..2 {
+            router.hold_subnet_ipv6_block(
+                &format!("subnet-req-update-{index}"),
+                "2001:db8:1234:5678::/64",
+            );
+        }
 
         // Real elapsed time, so a bumped ModificationTime is observable.
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1032,8 +1050,8 @@ async fn an_update_writes_only_the_members_the_request_carries() {
         )
         .await;
         assert_eq!(
-            without_status(endpoint(&fetched)),
-            without_status(&after),
+            without_lifecycle(endpoint(&fetched)),
+            without_lifecycle(&after),
             "case {case:?}: the read after the update must return what the update stored"
         );
 
@@ -1095,10 +1113,14 @@ async fn an_update_writes_only_the_members_the_request_carries() {
                         && modified_at.subsec_nanos() > created_at.subsec_nanos()),
                 "case {case:?}: an update must bump ModificationTime past CreationTime, got {after}"
             );
+            // `UPDATING` is where "Resolver is associating or disassociating one
+            // or more network interfaces with this endpoint", so an update that
+            // writes the endpoint's own settings alone — every row here — leaves
+            // it in the step it already stood in.
             assert_eq!(
                 string_member(&after, "Status"),
-                "UPDATING",
-                "case {case:?}: an endpoint that was just updated reports UPDATING, got {after}"
+                string_member(&before, "Status"),
+                "case {case:?}: an update that changed no address must not move Status, got {after}"
             );
         }
     }
@@ -1221,6 +1243,16 @@ async fn the_endpoint_type_can_only_move_between_ipv4_and_dualstack() {
         body["ResolverEndpointType"] = json!(from);
         let created = create_endpoint(&router, body).await;
         let id = string_member(endpoint(&created), "Id");
+        // The endpoint's subnets span IPv6 as well, so a migration to a type
+        // that needs an IPv6 address is one its placement supports — the rule
+        // `tests/all/endpoint_reported_configuration.rs` owns — and what each row
+        // here is about is the pair of types alone.
+        for index in 0..2 {
+            router.hold_subnet_ipv6_block(
+                &format!("subnet-req-type-{index}"),
+                "2001:db8:1234:5678::/64",
+            );
+        }
 
         let request = json!({ "ResolverEndpointId": id, "ResolverEndpointType": to });
         if allowed {
@@ -1231,14 +1263,27 @@ async fn the_endpoint_type_can_only_move_between_ipv4_and_dualstack() {
                 "case {case:?}: the update is allowed, so the type must change, got {updated}"
             );
         } else {
-            expect_error(
-                &router,
-                "UpdateResolverEndpoint",
-                request,
-                &case,
-                "InvalidRequestException",
-            )
-            .await;
+            let (status, parsed) = call(&router, "UpdateResolverEndpoint", request).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: the migration must be refused, got {status}: {parsed}"
+            );
+            assert!(
+                error_type(&parsed).contains("InvalidRequestException"),
+                "case {case:?}: the refusal must be the modelled InvalidRequestException, \
+                 got {parsed}"
+            );
+            // The fault states the migrations the service DOES make, under its
+            // own Resolver service error code, which is what tells it apart from
+            // the other faults of this operation.
+            assert_eq!(
+                string_member(&parsed, "Message"),
+                format!(
+                    "[{RSLVR_CODE_ENDPOINT_TYPE_MIGRATION}] Only migration of endpoint type \
+                     IPV4 to endpoint type DUALSTACK or DUALSTACK to IPV4 is supported."
+                ),
+                "case {case:?}: unexpected message, got {parsed}"
+            );
             let fetched = ok(
                 &router,
                 "GetResolverEndpoint",

@@ -271,6 +271,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // `Protocols` names what the endpoint answers DNS queries on, and no one
+        // endpoint answers on both DoH and DoH-FIPS, so such a request is
+        // refused before the store is locked rather than stored and reported
+        // back. "None, which is treated as Do53" is resolved first, so the
+        // default is judged as the combination it is.
+        let protocols = input
+            .protocols
+            .clone()
+            .filter(|protocols| !protocols.is_empty())
+            .unwrap_or_else(|| vec![crate::state::DEFAULT_PROTOCOL.to_string()]);
+        if let Some(refusal) = crate::state::endpoint_protocol_pair_refusal(&protocols) {
+            return Err(
+                CreateResolverEndpointErrorModeled::InvalidParameterException(refusal).into(),
+            );
+        }
+
         // The model puts no length on `SecurityGroupIds`, and a stored endpoint's
         // groups are walked once per filtered list scan, so the list is bounded
         // here: both what one record can hold and the per-record cost of filtering
@@ -404,6 +420,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 creation_time: timestamp.clone(),
                 modification_time: timestamp.clone(),
                 attached_at: ready_at,
+                detaching_at: None,
             });
         }
 
@@ -417,14 +434,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             direction: input.direction.clone(),
             host_vpc_id: crate::state::host_vpc_id(&placements),
             status: crate::state::ENDPOINT_STATUS_CREATING.to_string(),
-            status_message: None,
-            endpoint_type: input.resolver_endpoint_type.clone(),
-            // `Protocols`: "None, which is treated as Do53."
-            protocols: input
-                .protocols
+            // The endpoint is being provisioned under the trace of THIS request,
+            // which is what the sentence that step states is opened by.
+            trace_root: crate::state::request_trace_root(&ctx.parts().headers),
+            // The endpoint's IP address type is RESOLVED here, so every
+            // projection of the endpoint reports the type it answers on rather
+            // than reporting nothing for a request that named none.
+            endpoint_type: input
+                .resolver_endpoint_type
                 .clone()
-                .filter(|protocols| !protocols.is_empty())
-                .unwrap_or_else(|| vec![crate::state::DEFAULT_PROTOCOL.to_string()]),
+                .unwrap_or_else(|| crate::state::DEFAULT_ENDPOINT_TYPE.to_string()),
+            protocols,
             outpost_arn: input.outpost_arn.clone(),
             preferred_instance_type: input.preferred_instance_type.clone(),
             rni_enhanced_metrics_enabled: input.rni_enhanced_metrics_enabled,

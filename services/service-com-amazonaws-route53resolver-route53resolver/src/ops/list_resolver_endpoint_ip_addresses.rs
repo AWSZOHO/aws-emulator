@@ -186,8 +186,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::Instant::now();
         let all: Vec<IpAddressResponse> = record
-            .ip_addresses
-            .iter()
+            // The addresses the endpoint HOLDS as of now: one whose detach the
+            // clock already owed is off the endpoint, so it is not listed.
+            .held_ip_addresses(now)
             .map(|stored| stored.to_response(now))
             .collect();
 

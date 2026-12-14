@@ -59,6 +59,13 @@ mod domain_imports;
 /// The IP addresses a Resolver endpoint answers on: the sentence each address's
 /// lifecycle step states, and which addresses a subnet of the account may hold.
 mod endpoint_ip_addresses;
+/// What a Resolver endpoint's configuration and lifecycle state is: the IP
+/// address type it resolves, the protocols its direction answers on, and the
+/// sentence each of its lifecycle steps states.
+mod endpoint_lifecycle;
+/// A Resolver endpoint and its addresses as stored, and the one projection of
+/// each onto the shape every endpoint operation answers with.
+mod endpoint_records;
 mod firewall_associations;
 mod firewall_rules;
 /// How a listing refuses a KEY it does not define — a `Filters[].Name` outside the
@@ -92,6 +99,8 @@ pub use auto_allowlist::*;
 pub use dns_firewall::*;
 pub use domain_imports::*;
 pub use endpoint_ip_addresses::*;
+pub use endpoint_lifecycle::*;
+pub use endpoint_records::*;
 pub use firewall_associations::*;
 pub use firewall_rules::*;
 pub use listing_keys::*;
@@ -158,6 +167,12 @@ pub const OUTPOST_RESOLVER_INSTANCE_COUNT_DEFAULT: i32 = 4;
 pub const IP_STATUS_CREATING: &str = "CREATING";
 pub const IP_STATUS_ATTACHED: &str = "ATTACHED";
 pub const IP_STATUS_UPDATING: &str = "UPDATING";
+
+/// The `IpAddressStatus` an address reports while the detach that takes it off
+/// the endpoint is in flight: Resolver is taking down the network interface
+/// that held it, and until that is done the endpoint still counts the address
+/// ([`IpAddressRecord::detaching_at`]).
+pub const IP_STATUS_DELETING: &str = "DELETING";
 
 /// How many IP addresses one Resolver endpoint may hold, from the model's
 /// `IpAddressesRequest` length (2..20,
@@ -3240,205 +3255,6 @@ impl FirewallConfigRecord {
             resource_id: Some(self.resource_id.clone()),
             owner_id: Some(self.owner_id.clone()),
             firewall_fail_open: Some(self.firewall_fail_open.clone()),
-        }
-    }
-}
-
-/// One IP address of a Resolver endpoint, as stored.
-#[derive(Debug, Clone)]
-pub struct IpAddressRecord {
-    /// The emulator-minted `IpId` (`rni-<hex>`).
-    pub ip_id: String,
-    pub subnet_id: String,
-    pub ip: Option<String>,
-    pub ipv6: Option<String>,
-    /// The elastic network interface of the account's Amazon EC2 inventory that
-    /// holds [`Self::ip`] ([`place_endpoint_address`]), so the interface can be
-    /// given back when the endpoint gives the address up
-    /// ([`release_endpoint_addresses`]). `None` for an address no interface
-    /// could be created for.
-    pub network_interface_id: Option<String>,
-    /// The transient `IpAddressStatus` this IP reports until [`Self::attached_at`]
-    /// falls due.
-    pub status: String,
-    pub creation_time: String,
-    pub modification_time: String,
-    /// The instant at which the move to `ATTACHED` is owed.
-    pub attached_at: Instant,
-}
-
-impl IpAddressRecord {
-    /// This IP's `IpAddressStatus` as of `now`: the transient status until the
-    /// attach the clock owes falls due, `ATTACHED` after it.
-    pub fn status_at(&self, now: Instant) -> &str {
-        if now < self.attached_at {
-            &self.status
-        } else {
-            IP_STATUS_ATTACHED
-        }
-    }
-
-    /// Whether this is the address an `IpAddressUpdate` NAMES, as
-    /// `DisassociateResolverEndpointIpAddress` reads one: its `IpId` identifies
-    /// an address on its own, and otherwise the address literal does, narrowed
-    /// by `SubnetId` when the request carries one. A request that carries only a
-    /// subnet names the address stored in that subnet.
-    pub fn is_named_by(&self, requested: &IpAddressUpdate) -> bool {
-        if let Some(ip_id) = &requested.ip_id {
-            return &self.ip_id == ip_id;
-        }
-        let subnet_matches = requested
-            .subnet_id
-            .as_ref()
-            .is_none_or(|subnet_id| &self.subnet_id == subnet_id);
-        if let Some(ip) = &requested.ip {
-            return subnet_matches && self.ip.as_ref() == Some(ip);
-        }
-        if let Some(ipv6) = &requested.ipv6 {
-            return subnet_matches && self.ipv6.as_ref() == Some(ipv6);
-        }
-        requested.subnet_id.is_some() && subnet_matches
-    }
-
-    /// WHICH address an `IpAddressUpdate` carries that this stored address
-    /// already holds, which is what `AssociateResolverEndpointIpAddress`
-    /// consults before adding one: an IP address is unique within the VPC the
-    /// endpoint is in, so one the endpoint already holds cannot be added again,
-    /// and the refusal names the address that is in use. `None` when this
-    /// address is not the one the request carries. Unlike [`Self::is_named_by`]
-    /// the subnet alone decides nothing — an endpoint may hold several addresses
-    /// in one subnet.
-    pub fn address_already_held(&self, requested: &IpAddressUpdate) -> Option<String> {
-        if requested.ip.is_some() && self.ip == requested.ip {
-            return self.ip.clone();
-        }
-        if requested.ipv6.is_some() && self.ipv6 == requested.ipv6 {
-            return self.ipv6.clone();
-        }
-        None
-    }
-
-    /// Project the record onto the modelled `IpAddressResponse`.
-    pub fn to_response(&self, now: Instant) -> IpAddressResponse {
-        IpAddressResponse {
-            ip_id: Some(self.ip_id.clone()),
-            subnet_id: Some(self.subnet_id.clone()),
-            ip: self.ip.clone(),
-            ipv6: self.ipv6.clone(),
-            status: Some(self.status_at(now).to_string()),
-            // DERIVED from the status this very projection reports
-            // ([`endpoint_ip_address_status_message`]), so the step and its
-            // sentence cannot disagree.
-            status_message: endpoint_ip_address_status_message(self.status_at(now)),
-            creation_time: Some(self.creation_time.clone()),
-            modification_time: Some(self.modification_time.clone()),
-        }
-    }
-}
-
-/// A Resolver endpoint, as stored. `IpAddressCount` is DERIVED from
-/// [`Self::ip_addresses`] and never held separately, so the count and the
-/// addresses cannot disagree.
-#[derive(Debug, Clone)]
-pub struct ResolverEndpointRecord {
-    /// Position in the store's creation order, from
-    /// [`ComAmazonawsRoute53resolverRoute53resolverState::id_seq`]. It
-    /// is the list order and the source of the minted ids.
-    pub seq: u64,
-    pub id: String,
-    pub arn: String,
-    pub name: Option<String>,
-    pub creator_request_id: String,
-    pub security_group_ids: Vec<String>,
-    pub direction: String,
-    pub host_vpc_id: Option<String>,
-    /// The transient `ResolverEndpointStatus` reported until [`Self::ready_at`]
-    /// falls due (`CREATING` after a create, `UPDATING` after an update).
-    pub status: String,
-    pub status_message: Option<String>,
-    pub endpoint_type: Option<String>,
-    pub protocols: Vec<String>,
-    pub outpost_arn: Option<String>,
-    pub preferred_instance_type: Option<String>,
-    pub rni_enhanced_metrics_enabled: Option<bool>,
-    pub target_name_server_metrics_enabled: Option<bool>,
-    pub dns64_enabled: Option<bool>,
-    pub ipv6_internet_access_enabled: Option<bool>,
-    pub ip_addresses: Vec<IpAddressRecord>,
-    pub tags: Vec<Tag>,
-    pub creation_time: String,
-    pub modification_time: String,
-    /// The instant at which the move to `OPERATIONAL` is owed.
-    pub ready_at: Instant,
-}
-
-impl ResolverEndpointRecord {
-    /// This endpoint's `ResolverEndpointStatus` as of `now`: the transient
-    /// status until the transition the clock owes falls due, `OPERATIONAL`
-    /// after it.
-    pub fn status_at(&self, now: Instant) -> &str {
-        if now < self.ready_at {
-            &self.status
-        } else {
-            ENDPOINT_STATUS_OPERATIONAL
-        }
-    }
-
-    /// `IpAddressCount`: the number of IP addresses stored for this endpoint.
-    pub fn ip_address_count(&self) -> i32 {
-        i32::try_from(self.ip_addresses.len()).unwrap_or(i32::MAX)
-    }
-
-    /// Project the record onto the modelled `ResolverEndpoint`.
-    pub fn to_endpoint(&self, now: Instant) -> ResolverEndpoint {
-        ResolverEndpoint {
-            id: Some(self.id.clone()),
-            creator_request_id: Some(self.creator_request_id.clone()),
-            arn: Some(self.arn.clone()),
-            name: self.name.clone(),
-            security_group_ids: Some(self.security_group_ids.clone()),
-            direction: Some(self.direction.clone()),
-            ip_address_count: Some(self.ip_address_count()),
-            host_vpc_id: self.host_vpc_id.clone(),
-            status: Some(self.status_at(now).to_string()),
-            status_message: self.status_message.clone(),
-            creation_time: Some(self.creation_time.clone()),
-            modification_time: Some(self.modification_time.clone()),
-            outpost_arn: self.outpost_arn.clone(),
-            preferred_instance_type: self.preferred_instance_type.clone(),
-            resolver_endpoint_type: self.endpoint_type.clone(),
-            protocols: Some(self.protocols.clone()),
-            rni_enhanced_metrics_enabled: self.rni_enhanced_metrics_enabled,
-            target_name_server_metrics_enabled: self.target_name_server_metrics_enabled,
-            dns64_enabled: self.dns64_enabled,
-            ipv6_internet_access_enabled: self.ipv6_internet_access_enabled,
-        }
-    }
-
-    /// Whether this endpoint satisfies one `ListResolverEndpoints` filter: does
-    /// any value it presents for `key` appear in `values`?
-    ///
-    /// A member that holds several values (`SecurityGroupIds`) matches when ANY
-    /// of them is among the filter values. The test allocates nothing per record
-    /// (bar the fixed-size decimal rendering of `IpAddressCount`) and is a set
-    /// lookup rather than a scan of the filter values, so the cost of a filtered
-    /// page is O(stored endpoints x filter keys) — not multiplied by how many
-    /// values the request carried.
-    pub fn matches_filter(&self, key: FilterKey, values: &HashSet<String>, now: Instant) -> bool {
-        match key {
-            FilterKey::CreatorRequestId => values.contains(self.creator_request_id.as_str()),
-            FilterKey::Direction => values.contains(self.direction.as_str()),
-            FilterKey::HostVpcId => self
-                .host_vpc_id
-                .as_deref()
-                .is_some_and(|id| values.contains(id)),
-            FilterKey::IpAddressCount => values.contains(&self.ip_address_count().to_string()),
-            FilterKey::Name => self.name.as_deref().is_some_and(|name| values.contains(name)),
-            FilterKey::SecurityGroupIds => self
-                .security_group_ids
-                .iter()
-                .any(|group| values.contains(group.as_str())),
-            FilterKey::Status => values.contains(self.status_at(now)),
         }
     }
 }

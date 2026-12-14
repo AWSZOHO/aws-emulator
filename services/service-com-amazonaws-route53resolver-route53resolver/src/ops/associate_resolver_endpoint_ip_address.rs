@@ -285,6 +285,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(in_use) = record
                 .ip_addresses
                 .iter()
+                .filter(|stored| !stored.is_detaching())
                 .find_map(|stored| stored.address_already_held(requested))
             {
                 return Err(
@@ -295,7 +296,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
             }
 
-            if record.ip_addresses.len() >= crate::state::MAX_ENDPOINT_IP_ADDRESSES {
+            if record.kept_ip_address_count() >= crate::state::MAX_ENDPOINT_IP_ADDRESSES {
                 return Err(
                     AssociateResolverEndpointIpAddressErrorModeled::LimitExceededException(
                         crate::state::endpoint_ip_address_limit_exceeded(),
@@ -348,6 +349,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             creation_time: timestamp.clone(),
             modification_time: timestamp.clone(),
             attached_at: ready_at,
+            detaching_at: None,
         };
 
         // The address is attached under the lock again. The modelled refusals
@@ -363,7 +365,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             ),
             Some(record)
-                if record.ip_addresses.len() >= crate::state::MAX_ENDPOINT_IP_ADDRESSES =>
+                if record.kept_ip_address_count() >= crate::state::MAX_ENDPOINT_IP_ADDRESSES =>
             {
                 Some(
                     AssociateResolverEndpointIpAddressErrorModeled::LimitExceededException(
@@ -374,6 +376,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(record) => record
                 .ip_addresses
                 .iter()
+                .filter(|stored| !stored.is_detaching())
                 .find_map(|stored| stored.address_already_held(requested))
                 .map(|in_use| {
                     AssociateResolverEndpointIpAddressErrorModeled::ResourceExistsException(
@@ -400,6 +403,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         record.ip_addresses.push(added);
+        // Any address whose detach the clock already owed is off the endpoint,
+        // so this write forgets it rather than leaving the record to grow one
+        // entry per address the endpoint has ever given up.
+        record.sweep_detached_addresses(now);
 
         // Attaching an address is a change to the endpoint, so it reports the
         // transient status until the clock owes the move back to `OPERATIONAL`.

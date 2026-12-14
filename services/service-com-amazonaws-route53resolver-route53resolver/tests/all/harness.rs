@@ -978,6 +978,17 @@ pub fn without_status(value: &Value) -> Value {
     cloned
 }
 
+/// The same object with `Status` and the sentence DERIVED from it dropped, so
+/// two reads of a resource whose `StatusMessage` describes its current step can
+/// be compared without the members the clock is allowed to move.
+pub fn without_lifecycle(value: &Value) -> Value {
+    let mut cloned = without_status(value);
+    if let Some(object) = cloned.as_object_mut() {
+        object.remove("StatusMessage");
+    }
+    cloned
+}
+
 /// Parse a modelled `Rfc3339TimeString` (length 20..40) into a point in time, so
 /// two timestamps are compared numerically rather than as text.
 pub fn parse_time(case: &str, member: &str, raw: &str) -> aws_smithy_types::DateTime {

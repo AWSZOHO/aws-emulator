@@ -243,7 +243,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             let stored = record
                                 .ip_addresses
                                 .iter()
-                                .find(|stored| stored.ip_id == update.ip_id)?;
+                                .find(|stored| {
+                                    !stored.is_detaching() && stored.ip_id == update.ip_id
+                                })?;
                             Some((stored.subnet_id.clone(), update.ipv6.clone()))
                         })
                         .collect()
@@ -265,6 +267,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // An endpoint answers on its IP address type at EVERY address it holds —
+        // "this endpoint type is applied to all IP addresses" — so a migration to
+        // a type that needs an IPv6 address is only made when every subnet the
+        // endpoint answers in can give its interface one. Which subnets those
+        // are is read under a lock taken for that read alone and RELEASED before
+        // the account's Amazon EC2 inventory is consulted, exactly as the
+        // address check above is, so this handler never holds two services'
+        // stores at once. The split is computed here and judged under the write
+        // lock below, so a refused update writes nothing.
+        let (type_supported, type_unsupported) = match input.resolver_endpoint_type.as_deref() {
+            Some(requested_type) => {
+                let subnets: Vec<String> = {
+                    let store = state.lock();
+                    store
+                        .resolver_endpoints
+                        .get(&input.resolver_endpoint_id)
+                        .map(|record| {
+                            let mut subnets: Vec<String> = Vec::new();
+                            for held in record.held_ip_addresses(::std::time::Instant::now()) {
+                                if !subnets.contains(&held.subnet_id) {
+                                    subnets.push(held.subnet_id.clone());
+                                }
+                            }
+                            subnets
+                        })
+                        .unwrap_or_default()
+                };
+                subnets.into_iter().partition(|subnet_id| {
+                    crate::state::subnet_supports_endpoint_type(
+                        requested_type,
+                        crate::state::subnet_ipv6_block(&*self.engine, subnet_id).as_deref(),
+                    )
+                })
+            }
+            None => (Vec::new(), Vec::new()),
+        };
+
         let mut store = state.lock();
         let Some(record) = store
             .resolver_endpoints
@@ -281,37 +320,65 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // currently supported." Refuse before any member is written, so a rejected
         // update leaves the record exactly as it was.
         if let Some(requested_type) = input.resolver_endpoint_type.as_deref() {
-            let current_type = record.endpoint_type.as_deref();
-            if requested_type == "IPV6" && current_type != Some("IPV6") {
-                return Err(UpdateResolverEndpointErrorModeled::InvalidRequestException(
-                    InvalidRequestException {
-                        message: Some(
-                            "ResolverEndpointType cannot be updated to IPV6".to_string(),
-                        ),
-                    },
-                )
-                .into());
+            if let Some(refusal) =
+                crate::state::endpoint_type_migration_refusal(&record.endpoint_type, requested_type)
+            {
+                return Err(
+                    UpdateResolverEndpointErrorModeled::InvalidRequestException(refusal).into(),
+                );
             }
-            if current_type == Some("IPV6") && requested_type != "IPV6" {
-                return Err(UpdateResolverEndpointErrorModeled::InvalidRequestException(
-                    InvalidRequestException {
-                        message: Some(
-                            "the ResolverEndpointType of an IPV6 endpoint cannot be updated"
-                                .to_string(),
-                        ),
-                    },
-                )
-                .into());
+            if let Some(refusal) = crate::state::endpoint_type_subnet_support_refusal(
+                requested_type,
+                &type_supported,
+                &type_unsupported,
+            ) {
+                return Err(
+                    UpdateResolverEndpointErrorModeled::InvalidRequestException(refusal).into(),
+                );
+            }
+        }
+
+        // No one endpoint answers DNS queries on both DoH and DoH-FIPS, so such
+        // an update is refused — as it is on the create — and nothing is
+        // written, rather than being stored and reported back by every later
+        // read. "None, which is treated as Do53" is resolved first, so the
+        // default is judged as the combination it is.
+        let requested_protocols = input.protocols.clone().map(|protocols| {
+            if protocols.is_empty() {
+                vec![crate::state::DEFAULT_PROTOCOL.to_string()]
+            } else {
+                protocols
+            }
+        });
+        if let Some(protocols) = &requested_protocols {
+            if let Some(refusal) = crate::state::endpoint_protocol_pair_refusal(protocols) {
+                return Err(
+                    UpdateResolverEndpointErrorModeled::InvalidParameterException(refusal).into(),
+                );
+            }
+            // And an inbound endpoint is not moved off the one protocol its
+            // traffic relies on in a single step: the new protocol has to stand
+            // beside the old one before the old one goes.
+            if let Some(refusal) = crate::state::endpoint_protocol_swap_refusal(
+                &record.direction,
+                &record.protocols,
+                protocols,
+            ) {
+                return Err(
+                    UpdateResolverEndpointErrorModeled::InvalidRequestException(refusal).into(),
+                );
             }
         }
 
         // `UpdateIpAddresses` names the IP to change by its `IpId`, so an id this
-        // endpoint does not hold is refused and nothing is written.
+        // endpoint does not hold is refused and nothing is written. An address a
+        // detach is in flight for is on its way off the endpoint, so it is not
+        // one this operation changes either.
         for update in input.update_ip_addresses.iter().flatten() {
             if !record
                 .ip_addresses
                 .iter()
-                .any(|stored| stored.ip_id == update.ip_id)
+                .any(|stored| !stored.is_detaching() && stored.ip_id == update.ip_id)
             {
                 return Err(UpdateResolverEndpointErrorModeled::ResourceNotFoundException(
                     crate::state::endpoint_ip_address_not_found(
@@ -329,24 +396,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Only the members the request carries are written; an absent member leaves
         // the stored value alone. A request that carries none of them writes
-        // nothing at all, so it does not drive a settled endpoint back out of
-        // `OPERATIONAL` or move its `ModificationTime`.
+        // nothing at all, so it does not move the endpoint's `ModificationTime`.
         let mut written = false;
         if input.name.is_some() {
             record.name = input.name.clone();
             written = true;
         }
-        if input.resolver_endpoint_type.is_some() {
-            record.endpoint_type = input.resolver_endpoint_type.clone();
+        if let Some(endpoint_type) = input.resolver_endpoint_type.clone() {
+            record.endpoint_type = endpoint_type;
             written = true;
         }
-        if let Some(protocols) = input.protocols.clone() {
-            // `Protocols`: "None, which is treated as Do53."
-            record.protocols = if protocols.is_empty() {
-                vec![crate::state::DEFAULT_PROTOCOL.to_string()]
-            } else {
-                protocols
-            };
+        if let Some(protocols) = requested_protocols {
+            record.protocols = protocols;
             written = true;
         }
         if input.rni_enhanced_metrics_enabled.is_some() {
@@ -366,24 +427,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             written = true;
         }
 
+        // An address of the endpoint CHANGING is work on the endpoint's network
+        // interfaces, which is what its transient status describes.
+        let mut interfaces_written = false;
         for update in input.update_ip_addresses.iter().flatten() {
             if let Some(stored) = record
                 .ip_addresses
                 .iter_mut()
-                .find(|stored| stored.ip_id == update.ip_id)
+                .find(|stored| !stored.is_detaching() && stored.ip_id == update.ip_id)
             {
                 stored.ipv6 = Some(update.ipv6.clone());
                 stored.status = crate::state::IP_STATUS_UPDATING.to_string();
                 stored.attached_at = ready_at;
                 stored.modification_time = timestamp.clone();
                 written = true;
+                interfaces_written = true;
             }
         }
 
         if written {
+            record.modification_time = timestamp;
+        }
+        // `UPDATING` is the step where "Resolver is associating or disassociating
+        // one or more network interfaces with this endpoint"
+        // (`smithy_query(query="doc",shape="ResolverEndpoint",member="Status")`),
+        // so only a change to the endpoint's addresses moves it there: a request
+        // that writes the endpoint's own settings alone leaves it in the step it
+        // already stood in, settled or not.
+        if interfaces_written {
             record.status = crate::state::ENDPOINT_STATUS_UPDATING.to_string();
             record.ready_at = ready_at;
-            record.modification_time = timestamp;
         }
 
         Ok(UpdateResolverEndpointOutput {

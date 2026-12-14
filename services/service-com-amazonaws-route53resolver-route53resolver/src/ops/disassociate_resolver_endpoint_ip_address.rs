@@ -196,10 +196,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
+        // Any address whose detach the clock already owed is off the endpoint,
+        // so this write forgets it rather than letting the record grow one entry
+        // per address the endpoint has ever given up.
+        record.sweep_detached_addresses(::std::time::Instant::now());
+
         let Some(position) = record
             .ip_addresses
             .iter()
-            .position(|stored| stored.is_named_by(requested))
+            // An address a detach is already in flight for is on its way off the
+            // endpoint, so a second request does not name it again.
+            .position(|stored| !stored.is_detaching() && stored.is_named_by(requested))
         else {
             return Err(
                 DisassociateResolverEndpointIpAddressErrorModeled::ResourceNotFoundException(
@@ -214,8 +221,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // An endpoint keeps at least the minimum number of addresses it could be
         // created with, so the last removal that would take it below that is refused
-        // and the stored address set is left exactly as it was.
-        if record.ip_addresses.len() <= crate::state::MIN_ENDPOINT_IP_ADDRESSES {
+        // and the stored address set is left exactly as it was. The addresses it
+        // KEEPS are the ones no detach is in flight for: one already on its way
+        // off the endpoint is not one of them.
+        if record.kept_ip_address_count() <= crate::state::MIN_ENDPOINT_IP_ADDRESSES {
             return Err(
                 DisassociateResolverEndpointIpAddressErrorModeled::InvalidRequestException(
                     crate::state::endpoint_ip_address_below_minimum(),
@@ -228,20 +237,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let ready_at = now + crate::state::PROVISIONING_DELAY;
         let timestamp = crate::state::now_rfc3339();
 
-        let removed = record.ip_addresses.remove(position);
+        // Removing an address is ASYNCHRONOUS: Resolver starts detaching the
+        // network interface that holds it, and the endpoint goes on counting the
+        // address — `IpAddressCount` is "the number of IP addresses that the
+        // Resolver endpoint can use for DNS queries" — until that detach falls
+        // due. So the address is MARKED detaching here rather than dropped, and
+        // the endpoint stops reporting it once the clock owes the detach.
+        let detaching = match record.ip_addresses.get_mut(position) {
+            Some(detaching) => detaching,
+            // The position was read off this very vector under this lock, so
+            // there is nothing to detach only if the address has gone in the
+            // meantime — which is the same answer as naming one the endpoint
+            // does not hold.
+            None => {
+                return Err(
+                    DisassociateResolverEndpointIpAddressErrorModeled::ResourceNotFoundException(
+                        crate::state::endpoint_ip_address_not_found(
+                            &input.resolver_endpoint_id,
+                            &crate::state::describe_requested_ip_address(requested),
+                        ),
+                    )
+                    .into(),
+                );
+            }
+        };
+        detaching.detaching_at = Some(ready_at);
+        detaching.modification_time = timestamp.clone();
+        let removed = detaching.clone();
         // Detaching an address is a change to the endpoint, so it reports the
         // transient status until the clock owes the move back to `OPERATIONAL`.
         record.status = crate::state::ENDPOINT_STATUS_UPDATING.to_string();
         record.ready_at = ready_at;
         record.modification_time = timestamp;
+        let endpoint = record.to_endpoint(now);
 
         // The address leaves the endpoint, so the elastic network interface that
         // held it leaves the account's Amazon EC2 inventory with it: the
-        // interface carried this endpoint's queries on that address alone.
+        // interface carried this endpoint's queries on that address alone, and
+        // taking it down is the detach the endpoint is waiting out.
         crate::state::release_endpoint_addresses(&*self.engine, [&removed]);
 
         Ok(DisassociateResolverEndpointIpAddressOutput {
-            resolver_endpoint: Some(record.to_endpoint(now)),
+            resolver_endpoint: Some(endpoint),
         })
     }
 }

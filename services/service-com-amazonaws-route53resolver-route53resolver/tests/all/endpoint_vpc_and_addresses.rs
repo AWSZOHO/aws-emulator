@@ -30,7 +30,7 @@
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_route53resolver_route53resolver::state::{
@@ -555,11 +555,27 @@ async fn an_address_an_endpoint_gives_up_takes_its_interface_with_it() {
         !after.contains(&added_ip),
         "the interface holding the address the endpoint gave up must be gone, got {after:?}"
     );
-    let remaining: BTreeSet<String> = listed_addresses(&router, &id)
-        .await
-        .iter()
-        .map(|address| string_member(address, "Ip"))
-        .collect();
+    // Removing an address is asynchronous, so the detach is waited for by
+    // LOOKING AGAIN until the address has left the endpoint — never for a span
+    // of the clock — and only then do the two services describe one address set
+    // again.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let remaining: BTreeSet<String> = loop {
+        let listed: BTreeSet<String> = listed_addresses(&router, &id)
+            .await
+            .iter()
+            .map(|address| string_member(address, "Ip"))
+            .collect();
+        if !listed.contains(&added_ip) {
+            break listed;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the address the endpoint gave up must leave it once the detach falls due, \
+             got {listed:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
     assert_eq!(
         remaining, after,
         "the addresses left on the endpoint must be exactly the interfaces left in Amazon EC2"
