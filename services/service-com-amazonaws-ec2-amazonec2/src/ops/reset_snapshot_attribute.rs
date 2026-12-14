@@ -172,8 +172,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // volumes can be reset": of the two members of the modelled `SnapshotAttributeName`
         // catalog, `productCodes` is not one this action knows anything to do with, so it is
         // refused in the sentence the operations that WRITE an attribute answer for that cause.
-        // The modelled enum constraint itself is refused by the request walk before this
-        // handler runs.
+        // A value outside the catalog altogether is refused the same way and by this same
+        // handler: the boundary walk is told to leave this member alone
+        // (`crate::ops::types::ResetSnapshotAttributeInput`'s `skip_validation`, and
+        // `crate::service::attribute_parameter_refusals` for the rule).
         let attribute = input.attribute.as_str();
         if attribute != SNAPSHOT_ATTRIBUTE_CREATE_VOLUME_PERMISSION {
             return Err(unrecognized_attribute());

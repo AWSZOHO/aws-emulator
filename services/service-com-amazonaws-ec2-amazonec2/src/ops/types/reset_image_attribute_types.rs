@@ -11,7 +11,18 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-ec2-amazonec2.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#ResetImageAttributeRequest")]
+// `skip_validation = ["Attribute"]`: EC2 answers an `attribute` parameter it cannot act on
+// with its OWN refusal, given by the operation that reads it, rather than with the boundary
+// walk's model-constraint report — see `crate::service::attribute_parameter_refusals`. The AMI
+// attribute surface is the one recorded answering the GENERIC invalid-request refusal for this
+// cause (`crate::state::attribute_request_is_invalid`), which this operation's handler gives for
+// every value outside `crate::ops::types::RESET_IMAGE_ATTRIBUTE_NAME_VALUES`. `skip_validation`
+// drops only this member's constraint traits; every other member of the input is still judged at
+// the boundary, and `@required` still is too.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.ec2#ResetImageAttributeRequest",
+    skip_validation = ["Attribute"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ResetImageAttributeInput {
     pub attribute: String,

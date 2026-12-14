@@ -182,9 +182,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it is refused the way EC2 refuses an `attribute` parameter it cannot act on — the
         // value it was sent and the sentence that says the service knows no such attribute
         // ([`crate::state::unknown_attribute_parameter_value`]) — rather than silently doing
-        // nothing or enumerating the subset here. The modelled enum constraint is refused by
-        // the request walk before this handler runs; this narrows that enum to the resettable
-        // subset the operation documents.
+        // nothing or enumerating the subset here. The boundary walk is told to leave this
+        // member alone (`crate::ops::types::ResetInstanceAttributeInput`'s `skip_validation`,
+        // and `crate::service::attribute_parameter_refusals` for the rule), so a value outside
+        // the modelled enum and one inside it this action cannot reset are refused in the one
+        // sentence EC2 words for both.
         let attribute = input.attribute.as_str();
         if !RESETTABLE_INSTANCE_ATTRIBUTES.contains(&attribute) {
             return Err(unknown_attribute_parameter_value(attribute));

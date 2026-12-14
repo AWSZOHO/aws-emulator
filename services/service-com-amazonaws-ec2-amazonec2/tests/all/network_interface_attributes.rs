@@ -66,11 +66,11 @@ const ABSENT_SHORT_INTERFACE: &str = "eni-0badf00d";
 /// A value that is not a network interface id at all.
 const MALFORMED_INTERFACE: &str = "eni-not-an-id";
 
-/// The error code the centralized request walk answers for an input that breaks a MODELLED
-/// constraint — here an `Attribute` outside the `NetworkInterfaceAttribute` enum, which is
-/// refused before any handler runs, and so carries the boundary's own code rather than one
-/// a handler chose.
-const BOUNDARY_CONSTRAINT_CODE: &str = "ValidationError";
+/// The code EC2 answers for an `attribute` parameter the action cannot act on — here an
+/// `Attribute` outside the `NetworkInterfaceAttribute` enum, which the HANDLER refuses in EC2's
+/// own words rather than the boundary refusing it with a model-constraint report
+/// (`crate::service::attribute_parameter_refusals` holds the rule).
+const UNKNOWN_ATTRIBUTE_CODE: &str = ec2::state::INVALID_PARAMETER_VALUE;
 
 /// The instant the seeded attachments were made, as a fixed point so `attachTime` has a
 /// value to compare against. It is a seeded fact, not something the emulator mints.
@@ -827,8 +827,8 @@ async fn a_bad_request_is_refused_with_the_ec2_error_code_for_it() {
     // (case, the form fields, the HTTP status, the EC2 error code)
     //
     // The two rows naming an attribute outside the model's enum expect
-    // [`BOUNDARY_CONSTRAINT_CODE`]: a modelled constraint is refused by the centralized
-    // request walk (deserialize -> validate -> handle), before the handler runs.
+    // [`UNKNOWN_ATTRIBUTE_CODE`]: the attribute parameter is judged by the handler, in EC2's own
+    // code and sentence for a value it cannot act on.
     let cases: [(&str, Vec<Param>, u16, &str); 10] = [
         (
             "no attribute at all",
@@ -840,7 +840,7 @@ async fn a_bad_request_is_refused_with_the_ec2_error_code_for_it() {
             "an attribute the model does not declare",
             describe_params(&network_interface_id, "sourcedestcheck"),
             400,
-            BOUNDARY_CONSTRAINT_CODE,
+            UNKNOWN_ATTRIBUTE_CODE,
         ),
         (
             "an attribute of another resource",
@@ -849,7 +849,7 @@ async fn a_bad_request_is_refused_with_the_ec2_error_code_for_it() {
                 ec2::state::VPC_ATTRIBUTE_ENABLE_DNS_SUPPORT,
             ),
             400,
-            BOUNDARY_CONSTRAINT_CODE,
+            UNKNOWN_ATTRIBUTE_CODE,
         ),
         (
             "an interface id that is not shaped like one",

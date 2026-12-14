@@ -57,11 +57,11 @@ const ATTRIBUTES: [&str; 2] = [
     SNAPSHOT_ATTRIBUTE_PRODUCT_CODES,
 ];
 
-/// The error code the centralized request walk answers for an input that breaks a MODELLED
-/// constraint — here an `Attribute` outside the `SnapshotAttributeName` enum, which is refused
-/// before any handler runs, and so carries the boundary's own code rather than one a handler
-/// chose.
-const BOUNDARY_CONSTRAINT_CODE: &str = "ValidationError";
+/// The code EC2 answers for an `attribute` parameter the action cannot act on — here an
+/// `Attribute` outside the `SnapshotAttributeName` enum, which the HANDLER refuses in EC2's own
+/// words rather than the boundary refusing it with a model-constraint report
+/// (`crate::service::attribute_parameter_refusals` holds the rule).
+const UNKNOWN_ATTRIBUTE_CODE: &str = "InvalidParameterValue";
 
 /// A snapshot id of the long form this service mints that no snapshot of the inventory carries
 /// — a well-formed id naming nothing is a different cause from a value that is not a snapshot
@@ -548,8 +548,8 @@ async fn each_refusal_keeps_its_own_cause() {
         }
     }
 
-    // An attribute outside the modelled catalog never reaches the handler: the request
-    // boundary refuses it with its own code.
+    // An attribute outside the modelled catalog is refused by the handler, in EC2's own
+    // sentence for an `attribute` parameter the action cannot act on.
     let volume_id = create_volume(&router, "an attribute outside the catalog", 1).await;
     let snapshot_id = create_snapshot(&router, "an attribute outside the catalog", &volume_id).await;
     for attribute in ["createvolumepermission", "launchPermission", "autoEnableIO"] {
@@ -562,9 +562,15 @@ async fn each_refusal_keeps_its_own_cause() {
         );
         assert_eq!(
             error_code(&body),
-            BOUNDARY_CONSTRAINT_CODE,
-            "case {case:?}: expected the boundary's {BOUNDARY_CONSTRAINT_CODE:?}, got {:?}",
+            UNKNOWN_ATTRIBUTE_CODE,
+            "case {case:?}: expected {UNKNOWN_ATTRIBUTE_CODE:?}, got {:?}",
             error_code(&body)
+        );
+        assert_eq!(
+            error_message(&body),
+            format!("Value ({attribute}) for parameter attribute is invalid. Unknown attribute."),
+            "case {case:?}: expected EC2's sentence for an unknown attribute, got {:?}",
+            error_message(&body)
         );
     }
 

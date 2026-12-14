@@ -418,9 +418,11 @@ fn named_attributes(
     // `Attribute` names one attribute too, and the request may name it either way: the
     // attribute it names is the one the legacy pair's `Value` carries a value for. A value
     // outside the modifiable set is refused the way EC2 refuses an `attribute` parameter it
-    // cannot act on ([`crate::state::unknown_attribute_parameter_value`]) — the modelled enum
-    // constraint is already refused by the request walk, so this narrows that enum to the
-    // subset this operation documents.
+    // cannot act on ([`crate::state::unknown_attribute_parameter_value`]) — the boundary walk is
+    // told to leave this member alone (`crate::ops::types::ModifyInstanceAttributeInput`'s
+    // `skip_validation`, and `crate::service::attribute_parameter_refusals` for the rule), so a
+    // value outside the modelled enum and one inside it this operation cannot write are refused
+    // in the one sentence EC2 words for both.
     if let Some(requested) = input.attribute.as_deref() {
         let Some(attribute) = state::catalog_member(&MODIFIABLE_INSTANCE_ATTRIBUTES, requested)
         else {

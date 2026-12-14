@@ -348,8 +348,10 @@ const OPERATION_TYPE_REMOVE: &str = "remove";
 /// the modification alone ("a JSON representation of the snapshot attribute modification",
 /// `CreateVolumePermission`), which says which attribute is meant by carrying it. An absent
 /// member therefore resolves to the one attribute this operation can modify rather than being
-/// refused. The modelled enum constraint is refused by the request walk before this handler
-/// runs; this is the narrowing to the subset the action serves.
+/// refused. A value outside the modelled catalog is refused here too, in the same sentence: the
+/// boundary walk is told to leave this member alone
+/// (`crate::ops::types::ModifySnapshotAttributeInput`'s `skip_validation`, and
+/// `crate::service::attribute_parameter_refusals` for the rule).
 fn attribute_to_modify<E>(attribute: Option<&str>) -> Result<&'static str, Scaffolded<E>> {
     let Some(attribute) = attribute else {
         return Ok(SNAPSHOT_ATTRIBUTE_CREATE_VOLUME_PERMISSION);

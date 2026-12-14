@@ -554,8 +554,9 @@ async fn an_afi_id_and_an_attribute_are_resolved_in_one_order() {
     );
 
     // An attribute outside the published catalog — including the plural misspelling of the
-    // load-permission one — is refused by the modelled constraint, with the boundary's own
-    // code for a value outside a declared one.
+    // load-permission one — is refused by the HANDLER, in EC2's own sentence for an `attribute`
+    // parameter the action cannot act on
+    // (`crate::service::attribute_parameter_refusals` holds the rule).
     for attribute in ["loadPermissions", "productCode", "tags"] {
         let (status, body) = describe(&router, UNKNOWN_FPGA_IMAGE_ID, attribute).await;
         assert_eq!(
@@ -564,8 +565,13 @@ async fn an_afi_id_and_an_attribute_are_resolved_in_one_order() {
         );
         assert_eq!(
             error_code(&body),
-            "ValidationError",
-            "case {attribute:?}: expected ValidationError, got {body}"
+            "InvalidParameterValue",
+            "case {attribute:?}: expected EC2's own parameter-value code, got {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            format!("Value ({attribute}) for parameter attribute is invalid. Unknown attribute."),
+            "case {attribute:?}: expected EC2's sentence for an unknown attribute, got {body}"
         );
     }
 }

@@ -454,29 +454,23 @@ async fn refuses_what_it_cannot_reset() {
             message: format!("Not authorized for images: [{partner_public}]"),
         },
         Refusal {
-            // The modelled `ResetImageAttributeName` enum is the whole catalog, so a word
-            // outside it is refused by the request walk before the handler runs — with the
-            // validator's own code and the member path it failed at.
+            // A word outside the modelled `ResetImageAttributeName` catalog is refused by the
+            // HANDLER with the generic invalid-request refusal the AMI attribute surface answers
+            // for this cause (`crate::service::attribute_parameter_refusals` holds the rule).
             case: "an attribute outside the one the action can reset",
             image_id: Some(own.clone()),
             params: vec![p("Attribute", "description")],
             status: 400,
-            code: "ValidationError",
-            message: format!(
-                "1 validation error detected: Value 'description' at 'attribute' failed to \
-                 satisfy constraint: Member must satisfy enum value set: [{LAUNCH_PERMISSION}]"
-            ),
+            code: "InvalidRequest",
+            message: "The request received was invalid.".to_string(),
         },
         Refusal {
             case: "an attribute that arrives empty",
             image_id: Some(own.clone()),
             params: vec![p("Attribute", "")],
             status: 400,
-            code: "ValidationError",
-            message: format!(
-                "1 validation error detected: Value '' at 'attribute' failed to satisfy \
-                 constraint: Member must satisfy enum value set: [{LAUNCH_PERMISSION}]"
-            ),
+            code: "InvalidRequest",
+            message: "The request received was invalid.".to_string(),
         },
         Refusal {
             case: "a request that names no attribute at all",

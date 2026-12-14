@@ -132,7 +132,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::scaffolded::Scaffolded;
         use crate::state::{
             internal_error, pending_request_already_exists, require_known_address,
-            require_service_state, ADDRESS_ATTRIBUTE_DOMAIN_NAME,
+            require_service_state, unknown_attribute_parameter_value,
+            ADDRESS_ATTRIBUTE_DOMAIN_NAME,
         };
 
         // `ctx` carries request metadata only; this operation reads none of it. The store
@@ -142,10 +143,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The attribute of the IP address" (`ResetAddressAttributeRequest$Attribute`):
         // `AddressAttributeName` has exactly ONE member, `domain-name`
         // (`smithy_query(query="shape",shape="AddressAttributeName")`), so the address's
-        // reverse DNS record is the only attribute there is to reset — which is why nothing
-        // below branches on the member. The request walk refuses every other spelling with
-        // its enum `ValidationError` before this handler runs, pinned by
-        // `tests/all/address_attribute_reset.rs`.
+        // reverse DNS record is the only attribute there is to reset. The value is judged by
+        // THIS handler rather than at the boundary
+        // (`crate::ops::types::ResetAddressAttributeInput`'s `skip_validation`, and
+        // `crate::service::attribute_parameter_refusals` for the rule), and it is judged AFTER
+        // the allocation and its record below: EC2 resolves the resource a request names before
+        // it reads the attribute parameter, so an allocation with no reverse DNS record is
+        // answered the record's own refusal however the attribute was spelled.
 
         let state = require_service_state(&*self.engine)?;
         let mut store = state.lock();
@@ -197,6 +201,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 400,
                 format!("No ptr record found for {address} ."),
             ));
+        }
+
+        // The attribute parameter, judged once the record this reset would act on has been
+        // resolved: a value outside the one member `AddressAttributeName` publishes names no
+        // attribute of an Elastic IP address, which EC2 refuses with the sentence it words for
+        // an `attribute` parameter it cannot act on
+        // ([`crate::state::unknown_attribute_parameter_value`]).
+        let attribute = input.attribute.as_str();
+        if attribute != ADDRESS_ATTRIBUTE_DOMAIN_NAME {
+            return Err(unknown_attribute_parameter_value(attribute));
         }
 
         // DryRun sits AFTER every check that could refuse the request and BEFORE the one

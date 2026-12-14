@@ -175,10 +175,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_fpga_image_id_malformed(&input.fpga_image_id));
         }
 
-        // "The name of the attribute" (`$Attribute`) and the value that goes with it. The
-        // modelled enum constraint already refuses a word outside the catalog before this
-        // handler runs; this is the same belt-and-braces check the describe of an AFI
-        // attribute keeps.
+        // "The name of the attribute" (`$Attribute`) and the value that goes with it. A value
+        // outside the catalog is refused by THIS handler, in EC2's own sentence for an
+        // `attribute` parameter the action cannot act on: the boundary walk is told to leave
+        // this member alone (`crate::ops::types::ModifyFpgaImageAttributeInput`'s
+        // `skip_validation`, and `crate::service::attribute_parameter_refusals` for the rule).
         if let Some(attribute) = input.attribute.as_deref() {
             if !FPGA_IMAGE_ATTRIBUTE_NAME_VALUES.contains(&attribute) {
                 return Err(unknown_attribute_parameter_value(attribute));

@@ -36,7 +36,7 @@ use std::time::Duration;
 use service_com_amazonaws_ec2_amazonec2::state::{
     ADDRESS_ATTRIBUTE_DOMAIN_NAME, AddressPtrRecord, ComAmazonawsEc2Amazonec2State as Ec2State,
     INVALID_ALLOCATION_ID_MALFORMED, INVALID_ALLOCATION_ID_NOT_FOUND, INVALID_PAGINATION_TOKEN,
-    PENDING_REQUEST_ALREADY_EXISTS, PTR_UPDATE_STATUS_PENDING,
+    INVALID_PARAMETER_VALUE, PENDING_REQUEST_ALREADY_EXISTS, PTR_UPDATE_STATUS_PENDING,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -477,24 +477,30 @@ async fn reset_refuses_an_id_the_account_holds_no_address_for() {
     );
 }
 
-/// RULE 3: an attribute other than the one `AddressAttributeName` has is refused by the
-/// boundary's own enum check, and the refusal stores nothing.
+/// RULE 3: the allocation and the reverse DNS record this reset would act on are resolved
+/// BEFORE the attribute parameter is judged, so an address carrying no record is answered the
+/// record's own not-found refusal however the attribute is spelled; once a record is in effect,
+/// an attribute outside the one `AddressAttributeName` publishes is refused in EC2's own
+/// sentence for an `attribute` parameter the action cannot act on
+/// (`crate::service::attribute_parameter_refusals` holds the rule). Neither stores a thing.
 #[tokio::test]
 async fn reset_refuses_an_attribute_the_address_does_not_have() {
     let router = emulator();
-    let (allocation_id, _) = allocate_one(&router, "the stored address").await;
+    let (allocation_id, public_ip) = allocate_one(&router, "the stored address").await;
 
     // Rows differing along the FORM of the value: another service's attribute name, the one
     // member in the wrong case, the member of another EC2 attribute enum, and nothing at
     // all. `AddressAttributeName` has exactly one member, `domain-name`
     // (`smithy_query(query="shape",shape="AddressAttributeName")`), so none of these names
-    // an attribute of an Elastic IP address.
+    // an attribute of an Elastic IP address — and this address carries no record, so what
+    // decides every row is the record rather than the attribute.
     let rows: [(&str, &str); 4] = [
         ("another service's attribute", "ptrRecord"),
         ("the one member in the wrong case", "Domain-Name"),
         ("another enum's member", "sourceDestCheck"),
         ("no value at all", ""),
     ];
+    let no_record = format!("No ptr record found for {public_ip} .");
     for (case, attribute) in rows {
         let params = vec![
             p("AllocationId", allocation_id.as_str()),
@@ -508,8 +514,15 @@ async fn reset_refuses_an_attribute_the_address_does_not_have() {
         );
         assert_eq!(
             error_code(&body),
-            "ValidationError",
-            "case {case:?}: expected the enum constraint's refusal, got body {body}"
+            INVALID_ALLOCATION_ID_NOT_FOUND,
+            "case {case:?}: the record this reset would act on is resolved first, so the \
+             refusal is the record's own, got body {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            no_record,
+            "case {case:?}: expected the sentence naming the address whose record was looked \
+             for, got body {body}"
         );
         let reported = described_one(&router, case, &allocation_id).await;
         assert_eq!(
@@ -524,6 +537,34 @@ async fn reset_refuses_an_attribute_the_address_does_not_have() {
     // The attribute is the only thing that stopped the request: named as the model spells
     // it, the same request works on an address that carries a record.
     give_record(&router, "the stored address", &allocation_id).await;
+
+    // And with a record in effect, the attribute IS what the refusal is about — EC2's own
+    // sentence for an `attribute` parameter the action cannot act on, naming the value sent.
+    for (case, attribute) in rows {
+        let params = vec![
+            p("AllocationId", allocation_id.as_str()),
+            p("Attribute", attribute),
+        ];
+        let (status, body) = call(&router, REGION, "ResetAddressAttribute", &params).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?} with a record in effect: expected HTTP 400, got {status} with body \
+             {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            INVALID_PARAMETER_VALUE,
+            "case {case:?} with a record in effect: expected EC2's parameter-value code, got \
+             body {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            format!("Value ({attribute}) for parameter attribute is invalid. Unknown attribute."),
+            "case {case:?} with a record in effect: expected EC2's sentence for an unknown \
+             attribute, got body {body}"
+        );
+    }
+
     let (status, body) = reset(&router, &allocation_id, &[]).await;
     assert_eq!(
         status, 200,

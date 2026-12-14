@@ -11,7 +11,20 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-ec2-amazonec2.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#ResetAddressAttributeRequest")]
+// `skip_validation = ["Attribute"]`: EC2 answers an `attribute` parameter it cannot act on
+// with its OWN refusal, given by the operation that reads it, rather than with the boundary
+// walk's model-constraint report — see `crate::service::attribute_parameter_refusals`. This
+// reset resolves the ALLOCATION and its reverse DNS record before it judges the attribute, so
+// an allocation that carries no such record is answered the record's own not-found refusal
+// whatever the attribute was spelled; the handler answers
+// `crate::state::unknown_attribute_parameter_value` for a value outside
+// `crate::ops::types::ADDRESS_ATTRIBUTE_NAME_VALUES` once the record is resolved.
+// `skip_validation` drops only this member's constraint traits; every other member of the input
+// is still judged at the boundary, and `@required` still is too.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.ec2#ResetAddressAttributeRequest",
+    skip_validation = ["Attribute"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ResetAddressAttributeInput {
     pub allocation_id: String,

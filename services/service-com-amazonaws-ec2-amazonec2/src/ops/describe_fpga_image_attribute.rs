@@ -151,11 +151,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "The AFI attribute" (`DescribeFpgaImageAttributeRequest$Attribute`) is ONE
-        // `FpgaImageAttributeName`, and the result carries only the member it names. The
-        // modelled enum constraint is already refused by the request walk before this
-        // handler runs; this is the same belt-and-braces check `DescribeImageAttribute`
-        // keeps, so an attribute no result member corresponds to is refused rather than
-        // answered with a result carrying no attribute at all.
+        // `FpgaImageAttributeName`, and the result carries only the member it names. A value
+        // outside that catalog is refused by THIS handler, in EC2's own sentence for an
+        // `attribute` parameter the action cannot act on: the boundary walk is told to leave
+        // this member alone (`crate::ops::types::DescribeFpgaImageAttributeInput`'s
+        // `skip_validation`, and `crate::service::attribute_parameter_refusals` for the rule).
         let attribute = input.attribute.as_str();
         if !FPGA_IMAGE_ATTRIBUTE_NAME_VALUES.contains(&attribute) {
             return Err(unknown_attribute_parameter_value(attribute));

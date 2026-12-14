@@ -151,11 +151,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
 
         // "You can specify only one attribute at a time" — `Attribute` is one
-        // `SnapshotAttributeName`, and the response carries only the member it names. The
-        // modelled enum constraint is already refused by the request walk before this handler
-        // runs, so this is the same belt-and-braces check `DescribeVolumeAttribute` and
-        // `DescribeImageAttribute` keep: without it an attribute no result member corresponds
-        // to would be answered with a response carrying no attribute at all.
+        // `SnapshotAttributeName`, and the response carries only the member it names. A value
+        // outside that catalog corresponds to no member of the result, and it is THIS handler
+        // that refuses it, in EC2's own sentence for an `attribute` parameter the action cannot
+        // act on: the boundary walk is told to leave this member alone
+        // (`crate::ops::types::DescribeSnapshotAttributeInput`'s `skip_validation`, and
+        // `crate::service::attribute_parameter_refusals` for the rule).
         let attribute = input.attribute.as_str();
         if !SNAPSHOT_ATTRIBUTE_NAME_VALUES.contains(&attribute) {
             return Err(unknown_attribute_parameter_value(attribute));

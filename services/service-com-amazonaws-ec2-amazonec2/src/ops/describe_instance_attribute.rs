@@ -219,12 +219,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
 
         // "You can specify only one attribute at a time" — `Attribute` is one
-        // `InstanceAttributeName`, and the response carries only the member it names. The
-        // modelled enum constraint is already refused by the request walk before this
-        // handler runs, so this is the same belt-and-braces check `DescribeImageAttribute`
-        // and `DescribeNetworkInterfaceAttribute` keep: without it an attribute no result
-        // member corresponds to would be answered with a response carrying no attribute at
-        // all.
+        // `InstanceAttributeName`, and the response carries only the member it names. A value
+        // outside that catalog corresponds to no member of the result, and it is THIS handler
+        // that refuses it, in EC2's own sentence for an `attribute` parameter the action cannot
+        // act on: the boundary walk is told to leave this member alone
+        // (`crate::ops::types::DescribeInstanceAttributeInput`'s `skip_validation`, and
+        // `crate::service::attribute_parameter_refusals` for the rule), so a caller reads EC2's
+        // code rather than a model-constraint report naming the whole value set.
         let attribute = input.attribute.as_str();
         if !INSTANCE_ATTRIBUTE_NAME_VALUES.contains(&attribute) {
             return Err(unknown_attribute_parameter_value(attribute));

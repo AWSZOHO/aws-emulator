@@ -432,9 +432,9 @@ async fn a_dry_run_reports_the_outcome_without_reporting_the_attribute() {
 
 /// The rule: an `Attribute` outside the model's `VpcAttributeName` enum is a BAD REQUEST,
 /// refused with HTTP 400 — never a 501, which would say the operation is unimplemented, and
-/// never a 200 reporting some attribute the request did not ask about. The enum constraint
-/// the model declares is what refuses it, before the handler runs, with the boundary's own
-/// code for a value outside a declared constraint.
+/// never a 200 reporting some attribute the request did not ask about. The HANDLER is what
+/// refuses it, in EC2's own sentence for an `attribute` parameter the action cannot act on
+/// (`crate::service::attribute_parameter_refusals` holds the rule).
 ///
 /// The rows differ in how the value misses the enum: a near-miss in casing, a name of a
 /// SUBNET attribute, and an empty value.
@@ -461,9 +461,9 @@ async fn describe_vpc_attribute_refuses_an_attribute_outside_the_enum() {
         );
         let code = error_code(&body);
         assert_eq!(
-            code, "ValidationError",
-            "case {case:?}: expected the modelled enum constraint to refuse the value \
-             at the boundary, got {code:?} in {body}"
+            code, "InvalidParameterValue",
+            "case {case:?}: expected EC2's own parameter-value code for an attribute it cannot \
+             act on, got {code:?} in {body}"
         );
         assert!(
             code != "NotImplemented",

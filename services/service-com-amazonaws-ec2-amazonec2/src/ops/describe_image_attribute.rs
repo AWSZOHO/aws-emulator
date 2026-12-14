@@ -125,8 +125,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 use crate::state::{
-    ComAmazonawsEc2Amazonec2State, dry_run_operation, internal_error, require_resolvable_image,
-    require_service_state, unknown_attribute_parameter_value,
+    ComAmazonawsEc2Amazonec2State, attribute_request_is_invalid, dry_run_operation, internal_error,
+    require_resolvable_image, require_service_state,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -212,14 +212,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let image = require_resolvable_image(&store, &input.image_id)?;
 
         // "You can specify only one attribute at a time" — `Attribute` is one
-        // `ImageAttributeName`, and the response carries only the member it names. The
-        // modelled enum constraint is already refused by the request walk before this
-        // handler runs, so this is the same belt-and-braces check `DescribeVolumeAttribute`
-        // keeps: without it an attribute no result member corresponds to would be answered
-        // with a response carrying no attribute at all.
+        // `ImageAttributeName`, and the response carries only the member it names. A value
+        // outside that catalog names no attribute of an AMI, and the AMI attribute surface
+        // answers it with EC2's GENERIC invalid-request refusal rather than with the
+        // per-parameter sentence the instance and volume surfaces word
+        // ([`crate::state::attribute_request_is_invalid`]): the refusal is the OPERATION's,
+        // which is why the boundary walk is told to leave this member alone
+        // (`crate::ops::types::DescribeImageAttributeInput`'s `skip_validation`, and
+        // `crate::service::attribute_parameter_refusals` for the rule).
         let attribute = input.attribute.as_str();
         if !IMAGE_ATTRIBUTE_NAME_VALUES.contains(&attribute) {
-            return Err(unknown_attribute_parameter_value(attribute));
+            return Err(attribute_request_is_invalid());
         }
 
         // "The blockDeviceMapping attribute is deprecated. Using this attribute returns the

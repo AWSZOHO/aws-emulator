@@ -937,6 +937,22 @@ pub fn unrecognized_attribute<E>() -> crate::scaffolded::Scaffolded<E> {
     invalid_parameter_value("Unrecognized attribute.")
 }
 
+/// How EC2 refuses an `attribute` parameter naming a value the action cannot act on where the
+/// surface answers no attribute-specific refusal at all: HTTP 400 [`INVALID_REQUEST`] with the
+/// fixed sentence `The request received was invalid.`
+///
+/// The THIRD of the sentences EC2 carries for this cause, and the one the AMI attribute surface
+/// answers: the read and the reset of an image attribute were both recorded refusing a value
+/// outside their catalog with the service's generic invalid-request code rather than with the
+/// per-parameter one the instance, volume and snapshot surfaces answer
+/// ([`unknown_attribute_parameter_value`] and [`unrecognized_attribute`]). Which of the three an
+/// operation answers is a fact of that operation's surface, recorded by its caller.
+///
+/// Nothing of the request reaches the message, so there is nothing to echo or to bound.
+pub fn attribute_request_is_invalid<E>() -> crate::scaffolded::Scaffolded<E> {
+    invalid_request("The request received was invalid.")
+}
+
 /// How EC2 refuses a request that names more than one attribute type at once: the fixed
 /// prefix and the attributes the REQUEST named, in the order the request's own members are
 /// declared.

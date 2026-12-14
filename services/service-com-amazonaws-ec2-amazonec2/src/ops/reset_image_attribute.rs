@@ -75,8 +75,8 @@
 use super::types::*;
 
 use crate::state::{
-    dry_run_operation, require_own_modifiable_image, require_service_state,
-    unrecognized_attribute,
+    attribute_request_is_invalid, dry_run_operation, require_own_modifiable_image,
+    require_service_state,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -173,15 +173,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The attribute to reset (currently you can only reset the launch permission
         // attribute)" (`$Attribute`): the modelled `ResetImageAttributeName` catalog — the
         // generated [`RESET_IMAGE_ATTRIBUTE_NAME_VALUES`] — is the whole of what this action can
-        // put back. UNREACHABLE for any request this service serves today: the member IS that
-        // enum, so the request walk refuses a value outside it (and an absent one) before this
-        // handler runs — which is why the suite's out-of-catalog row is answered the
-        // validator's `ValidationError`. It is the same belt-and-braces check its sibling
-        // attribute writers keep, so that a catalog grown by a later model revision is refused
-        // in the sentence the operations that WRITE an attribute answer for this cause rather
-        // than reset as though it were the launch permissions.
+        // put back. A value outside it names no attribute this action resets, and the AMI
+        // attribute surface answers that with EC2's GENERIC invalid-request refusal rather than
+        // with the per-parameter sentence the instance and snapshot surfaces word
+        // ([`crate::state::attribute_request_is_invalid`]), exactly as the read beside it does:
+        // the refusal is the OPERATION's, which is why the boundary walk is told to leave this
+        // member alone (`crate::ops::types::ResetImageAttributeInput`'s `skip_validation`, and
+        // `crate::service::attribute_parameter_refusals` for the rule).
         if !RESET_IMAGE_ATTRIBUTE_NAME_VALUES.contains(&input.attribute.as_str()) {
-            return Err(unrecognized_attribute());
+            return Err(attribute_request_is_invalid());
         }
 
         let state = require_service_state(&*self.engine)?;

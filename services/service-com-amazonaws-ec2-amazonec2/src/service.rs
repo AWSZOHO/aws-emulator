@@ -166,6 +166,12 @@ pub mod parameter_refusals;
 /// the dispatch walk is told to leave alone, pinned so neither half can drift.
 pub mod launch_template_instance_types;
 
+/// Why this front door does NOT judge an `attribute` PARAMETER at the boundary either, and
+/// which refusal each attribute surface answers instead: the members whose modelled value set
+/// the dispatch walk is told to leave alone because the OPERATION words EC2's own refusal for
+/// them, pinned so neither half can drift.
+pub mod attribute_parameter_refusals;
+
 /// The SPELLING a request gave a member this service reads without regard to case, held while
 /// the request is read ([`Ec2QueryEnvelope::deserialize_input`]) for the handler whose resource
 /// REPORTS that member back.

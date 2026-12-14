@@ -910,9 +910,10 @@ async fn refuses_the_ids_it_cannot_resolve_and_answers_the_dry_run_probe() {
     );
 }
 
-/// Rule 3b: an `Attribute` outside the modelled `InstanceAttributeName` catalog never
-/// reaches the handler — the request walk refuses it first, with the validator's own code
-/// and a message naming the member and the value the request sent.
+/// Rule 3b: an `Attribute` outside the modelled `InstanceAttributeName` catalog is refused by
+/// the HANDLER, in EC2's own sentence for an `attribute` parameter the action cannot act on —
+/// naming the value the request sent, and no part of the modelled value set
+/// (`crate::service::attribute_parameter_refusals` holds the rule).
 #[tokio::test]
 async fn an_attribute_outside_the_modelled_catalog_is_refused() {
     let (router, engine) = super::ec2_query::emulator();
@@ -932,14 +933,14 @@ async fn an_attribute_outside_the_modelled_catalog_is_refused() {
         );
         assert_eq!(
             error_code(&body),
-            "ValidationError",
-            "case {case:?}: expected the request walk's own code, got body {body}"
+            "InvalidParameterValue",
+            "case {case:?}: expected EC2's own parameter-value code, got body {body}"
         );
         let message = error_message(&body);
-        assert!(
-            message.contains(&format!("'{attribute}'")) && message.contains("'attribute'"),
-            "case {case:?}: expected a message naming the member and the value \
-             {attribute:?}, got {message:?}"
+        assert_eq!(
+            message,
+            format!("Value ({attribute}) for parameter attribute is invalid. Unknown attribute."),
+            "case {case:?}: expected EC2's sentence for an unknown attribute, got {message:?}"
         );
     }
 }

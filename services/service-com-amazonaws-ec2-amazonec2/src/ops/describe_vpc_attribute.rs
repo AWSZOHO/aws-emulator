@@ -142,7 +142,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state;
 
         // "You can specify only one attribute at a time" — `Attribute` is one
-        // `VpcAttributeName`, and the response carries only the member it names.
+        // `VpcAttributeName`, and the response carries only the member it names. A value outside
+        // that catalog is refused by THIS handler, in EC2's own sentence for an `attribute`
+        // parameter the action cannot act on: the boundary walk is told to leave this member
+        // alone (`crate::ops::types::DescribeVpcAttributeInput`'s `skip_validation`, and
+        // `crate::service::attribute_parameter_refusals` for the rule).
         let attribute = input.attribute.as_str();
         if !VPC_ATTRIBUTE_NAME_VALUES.contains(&attribute) {
             return Err(state::unknown_attribute_parameter_value(attribute));

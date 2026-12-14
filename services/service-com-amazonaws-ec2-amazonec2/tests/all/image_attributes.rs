@@ -498,9 +498,10 @@ async fn agrees_with_the_image_describe_about_every_attribute() {
     }
 }
 
-/// Rule 3b: an `Attribute` outside the modelled `ImageAttributeName` catalog never reaches
-/// the handler — the request walk refuses it first, with the validator's own code and a
-/// message naming the member and the value the request sent.
+/// Rule 3b: an `Attribute` outside the modelled `ImageAttributeName` catalog is refused by the
+/// HANDLER with the generic invalid-request refusal the AMI attribute surface answers for this
+/// cause — no code of the boundary's and no part of the modelled value set
+/// (`crate::service::attribute_parameter_refusals` holds the rule).
 #[tokio::test]
 async fn an_attribute_outside_the_modelled_catalog_is_refused() {
     let (router, engine) = super::ec2_query::emulator();
@@ -520,14 +521,13 @@ async fn an_attribute_outside_the_modelled_catalog_is_refused() {
         );
         assert_eq!(
             error_code(&body),
-            "ValidationError",
-            "case {case:?}: expected the request walk's own code, got body {body}"
+            "InvalidRequest",
+            "case {case:?}: expected EC2's generic invalid-request code, got body {body}"
         );
         let message = error_message(&body);
-        assert!(
-            message.contains(&format!("'{attribute}'")) && message.contains("'attribute'"),
-            "case {case:?}: expected a message naming the member and the value \
-             {attribute:?}, got {message:?}"
+        assert_eq!(
+            message, "The request received was invalid.",
+            "case {case:?}: expected the AMI attribute surface's fixed sentence, got {message:?}"
         );
     }
 }
