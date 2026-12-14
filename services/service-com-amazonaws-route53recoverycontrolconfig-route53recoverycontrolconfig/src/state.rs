@@ -43,7 +43,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::ops::types::{
     AccessDeniedException, AssertionRule, Cluster, ClusterEndpoint, ControlPanel, GatingRule,
-    RoutingControl, Rule, RuleConfig, ValidationException,
+    RoutingControl, Rule, RuleConfig, ValidationException, NETWORK_TYPE_VALUES,
 };
 
 /// The ARN service segment Route 53 Application Recovery Controller's recovery-control
@@ -1557,6 +1557,32 @@ pub fn wrong_rule_kind_message(arn: &str, stored: &str, requested: &str) -> Stri
     format!("{SAFETY_RULE_RESOURCE} {arn} is a {stored} rule, not a {requested} rule.")
 }
 
+/// The `ValidationException$Message` a `NetworkType` outside the set the model declares is
+/// refused with, or `None` when the value is one of them.
+///
+/// Both operations that write a cluster's network — the create and the update — decide the
+/// member against the SAME set ([`crate::ops::types::NETWORK_TYPE_VALUES`], the values the
+/// model declares for the enumerated type) and state the same sentence, so the set, the
+/// separator the sentence lists it with, and the quoting of the value the request sent are
+/// worded once here, beside the other refusals those operations share.
+///
+/// The sentence names the member, then every value it admits in the order the model
+/// declares them, then the value the request sent, quoted so an empty or space-carrying
+/// value is still visible in the refusal.
+///
+/// A caller does not normally see it: the request-body validator ahead of these operations
+/// refuses a value outside an enumerated type's set with its own `BadRequestException`
+/// (400) before a handler runs. It is the handlers' own decision about an input they must
+/// not store, which is why it is worded, and decided, in one place.
+pub fn network_type_refusal(network_type: &str) -> Option<String> {
+    (!NETWORK_TYPE_VALUES.contains(&network_type)).then(|| {
+        format!(
+            "NetworkType must be one of {}, got \"{network_type}\"",
+            NETWORK_TYPE_VALUES.join(", ")
+        )
+    })
+}
+
 /// A request's `Tags` map as a deterministic string, for an idempotency fingerprint.
 pub fn tags_fingerprint(tags: Option<&std::collections::HashMap<String, String>>) -> String {
     let mut pairs: Vec<(&str, &str)> = tags
@@ -1842,6 +1868,39 @@ mod tests {
                 state.token_outcome("CreateControlPanel", Some(token), "fp"),
                 TokenOutcome::Fresh,
                 "case released {case} token: it must no longer name a deleted resource"
+            );
+        }
+    }
+
+    /// The network-type gate both cluster writers share: a value the model declares is
+    /// admitted, and every value outside the declared set is refused with one sentence,
+    /// naming the whole set and quoting the value the request sent.
+    #[test]
+    fn the_network_type_gate_admits_the_declared_set_and_states_one_refusal() {
+        // Rows: every value `NetworkType` declares
+        // (`smithy_query(query="shape",shape="NetworkType")` -> DUALSTACK | IPV4), then
+        // four forms of a value outside that set — a plausible spelling the model omits, a
+        // declared value in the wrong case, a declared value with other characters around
+        // it, and the empty string.
+        let declared = ["DUALSTACK", "IPV4"];
+        let outside = ["IPV6", "ipv4", "DUALSTACK-ONLY", ""];
+
+        for value in declared {
+            let verdict = network_type_refusal(value);
+            assert!(
+                verdict.is_none(),
+                "case declared {value:?}: a value the model declares is admitted, got \
+                 {verdict:?}"
+            );
+        }
+
+        for value in outside {
+            let actual = network_type_refusal(value);
+            let expected =
+                Some(format!("NetworkType must be one of DUALSTACK, IPV4, got \"{value}\""));
+            assert_eq!(
+                actual, expected,
+                "case outside the set {value:?}: expected {expected:?}, got {actual:?}"
             );
         }
     }

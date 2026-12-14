@@ -199,14 +199,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .network_type
             .clone()
             .unwrap_or_else(|| DEFAULT_NETWORK_TYPE.to_string());
-        if !NETWORK_TYPE_VALUES.contains(&network_type.as_str()) {
-            return Err(CreateClusterErrorModeled::ValidationException(ValidationException {
-                message: format!(
-                    "NetworkType must be one of {}, got \"{network_type}\"",
-                    NETWORK_TYPE_VALUES.join(", ")
-                ),
-            })
-            .into());
+        // Only a value the model declares names a network a cluster can be created on; the
+        // set and the sentence are the ones `UpdateCluster` decides the same member
+        // against ([`crate::state::network_type_refusal`]).
+        if let Some(message) = crate::state::network_type_refusal(&network_type) {
+            return Err(
+                CreateClusterErrorModeled::ValidationException(ValidationException { message })
+                    .into(),
+            );
         }
 
         // The `Tags` a create stores are the whole tag set of the new resource, so the two

@@ -188,16 +188,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // `NetworkType` is a modelled enum, so only a value the model declares names a
-        // network a cluster can be moved to.
-        if !NETWORK_TYPE_VALUES.contains(&input.network_type.as_str()) {
-            return Err(UpdateClusterErrorModeled::ValidationException(ValidationException {
-                message: format!(
-                    "NetworkType must be one of {}, got \"{}\"",
-                    NETWORK_TYPE_VALUES.join(", "),
-                    input.network_type
-                ),
-            })
-            .into());
+        // network a cluster can be moved to — the same set, and the same sentence, the
+        // create decides the member against
+        // ([`crate::state::network_type_refusal`]).
+        if let Some(message) = crate::state::network_type_refusal(&input.network_type) {
+            return Err(
+                UpdateClusterErrorModeled::ValidationException(ValidationException { message })
+                    .into(),
+            );
         }
 
         let mut guard = state.lock();

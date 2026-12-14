@@ -383,6 +383,57 @@ async fn updating_an_unknown_cluster_is_not_found() {
     );
 }
 
+/// RULE: both operations that write a cluster's network — the create and the update —
+/// decide `NetworkType` against ONE set of declared values, so each declared value is
+/// admitted, and stored, by either of them.
+///
+/// This drives the gate both handlers now share
+/// (`state::network_type_refusal`) through an operation on each side of it: the value
+/// reaches the store from a create and from an update alike, and a later read answers it.
+#[tokio::test]
+async fn both_cluster_writers_admit_the_same_declared_network_types() {
+    let router = router();
+
+    // Rows: every declared value, reached by a create and by an update from each of the
+    // other declared values, so no row depends on which value the cluster started on.
+    for target in NETWORK_TYPES {
+        let created = create_cluster(
+            &router,
+            json!({ "ClusterName": format!("shared-create-{target}"), "NetworkType": target }),
+        )
+        .await;
+        let created_arn = created["ClusterArn"].as_str().unwrap_or_default();
+        let created_read = describe_cluster(&router, created_arn).await;
+        assert_eq!(
+            created_read["NetworkType"], json!(target),
+            "case create on {target}: the admitted value must be the stored one, got {:?}",
+            created_read["NetworkType"]
+        );
+
+        for from in NETWORK_TYPES {
+            let case = format!("update {from} -> {target}");
+            let start = create_cluster(
+                &router,
+                json!({ "ClusterName": format!("shared-{from}-{target}"), "NetworkType": from }),
+            )
+            .await;
+            let arn = start["ClusterArn"].as_str().unwrap_or_default().to_string();
+
+            let (status, answer) = update_cluster(&router, &arn, target).await;
+            assert_eq!(
+                status, 200,
+                "case {case}: a declared NetworkType must be admitted, got {status} {answer:?}"
+            );
+            let read = describe_cluster(&router, &arn).await;
+            assert_eq!(
+                read["NetworkType"], json!(target),
+                "case {case}: the admitted value must be the stored one, got {:?}",
+                read["NetworkType"]
+            );
+        }
+    }
+}
+
 /// A `NetworkType` the model does not declare never reaches this operation: the
 /// request-body validator refuses it with `BadRequestException` (400) — the class and the
 /// clause `tests/all/body_enum_refusals.rs` states the rule for — and the cluster keeps
