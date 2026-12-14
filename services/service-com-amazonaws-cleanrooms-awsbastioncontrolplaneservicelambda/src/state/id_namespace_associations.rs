@@ -24,7 +24,7 @@
 use super::*;
 
 use crate::ops::types::{
-    CollaborationIdNamespaceAssociation, CollaborationIdNamespaceAssociationSummary,
+    CollaborationIdNamespaceAssociation, CollaborationIdNamespaceAssociationSummary, IdMappingConfig,
     IdNamespaceAssociation, IdNamespaceAssociationInputReferenceProperties,
     IdNamespaceAssociationInputReferencePropertiesSummary,
 };
@@ -108,6 +108,26 @@ pub fn id_namespace_association_exists_message(association_id: &str, membership_
     )
 }
 
+/// What the service says when the ID namespace association a MEMBERSHIP-scoped request
+/// addresses is not one that membership holds.
+///
+/// Worded in the frame AWS states a missing membership sub-resource of this service in: the
+/// resource class and the identifier that resolved to nothing, the membership the lookup was
+/// scoped to, and the remediation sentence that closes it. The two variable parts are the
+/// identifiers the REQUEST carried, verbatim — an association is a sub-resource of ONE
+/// membership, so the membership is what says the lookup failed in that membership's
+/// namespace rather than that the id exists nowhere. Shared by the read and the update of
+/// the same resource, so both report the same thing.
+pub fn id_namespace_association_not_found_message(
+    association_id: &str,
+    membership_id: &str,
+) -> String {
+    format!(
+        "The ID namespace association: {association_id} does not exist for membership: \
+         {membership_id}. Confirm the ID namespace association exists and try again."
+    )
+}
+
 impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
     /// The association `membership_id` holds under `name`, if any. The name is the label a
     /// membership's associations are told apart by, so two of one membership cannot share
@@ -161,6 +181,70 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
         );
         self.id_namespace_associations.insert(id.clone(), record);
         self.id_namespace_association_order.push(id);
+    }
+
+    /// The stored association `id`, but only when it belongs to `membership_id`: an
+    /// association is a sub-resource of ONE membership, so one addressed through another
+    /// membership is not found there.
+    pub fn id_namespace_association_in(
+        &self,
+        membership_id: &str,
+        id: &str,
+    ) -> Option<&IdNamespaceAssociationRecord> {
+        self.id_namespace_associations
+            .get(id)
+            .filter(|held| held.association.membership_id == membership_id)
+    }
+
+    /// Update one association's METADATA, as `UpdateIdNamespaceAssociation` does: each
+    /// member the request carried replaces the stored one, each it omitted is left as it
+    /// was, and the association's `updateTime` moves to `at` — the same rule an analysis
+    /// template's metadata update follows ([`Self::update_analysis_template_metadata`]).
+    ///
+    /// The REFERENCE is not metadata: `UpdateIdNamespaceAssociation` declares no member for
+    /// `inputReferenceConfig`, so an update cannot move which Entity Resolution namespace
+    /// the association points at, nor the properties read from that namespace.
+    ///
+    /// A new name is re-indexed under the membership, so the name a later create collides
+    /// with, and the name a lookup resolves, are the one the association now carries.
+    ///
+    /// Scoped to `membership_id` for the same reason [`Self::id_namespace_association_in`]
+    /// is. `None` when the pair names no stored association.
+    pub fn update_id_namespace_association(
+        &mut self,
+        membership_id: &str,
+        id: &str,
+        name: Option<String>,
+        description: Option<String>,
+        id_mapping_config: Option<IdMappingConfig>,
+        at: DateTime,
+    ) -> Option<&IdNamespaceAssociation> {
+        let held = self
+            .id_namespace_associations
+            .get_mut(id)
+            .filter(|held| held.association.membership_id == membership_id)?;
+        let previous_name = held.association.name.clone();
+        if let Some(name) = name {
+            held.association.name = name;
+        }
+        if let Some(description) = description {
+            held.association.description = Some(description);
+        }
+        if let Some(id_mapping_config) = id_mapping_config {
+            held.association.id_mapping_config = Some(id_mapping_config);
+        }
+        held.association.update_time = at;
+        let current_name = held.association.name.clone();
+
+        if current_name != previous_name {
+            self.id_namespace_association_by_name
+                .remove(&(membership_id.to_string(), previous_name));
+            self.id_namespace_association_by_name
+                .insert((membership_id.to_string(), current_name), id.to_string());
+        }
+        self.id_namespace_associations
+            .get(id)
+            .map(|held| &held.association)
     }
 
     /// Drop every ID namespace association of `membership_id` — the records, their order
@@ -1094,6 +1178,481 @@ mod tests {
             minted_ids.len(),
             "each create mints its own id, got {minted_ids:?}"
         );
+    }
+
+    /// Every member the modelled `IdNamespaceAssociation` shape declares except
+    /// `updateTime`, which every successful update restamps
+    /// (`smithy_query(query="shape",shape="IdNamespaceAssociation")`). A row below asserts
+    /// that each of these either carries the value the request sent for it or is untouched.
+    const ID_NAMESPACE_ASSOCIATION_MEMBERS: [&str; 12] = [
+        "id",
+        "arn",
+        "membershipId",
+        "membershipArn",
+        "collaborationId",
+        "collaborationArn",
+        "name",
+        "description",
+        "createTime",
+        "inputReferenceConfig",
+        "inputReferenceProperties",
+        "idMappingConfig",
+    ];
+
+    /// The create request a row starts from: the reference under `name`, plus every member
+    /// an update can later replace, so a row that omits one is asserted against a stored
+    /// value rather than against nothing.
+    fn seeded_association(name: &str, arn: &str) -> Value {
+        let mut body = association(name, arn);
+        body["description"] = json!("the namespace as first associated");
+        body["idMappingConfig"] = json!({ "allowUseAsDimensionColumn": false });
+        body
+    }
+
+    /// Associate `arn` under `name` and answer `(id, the created association)`.
+    async fn seed(emulator: &Emulator, membership_id: &str, name: &str, arn: &str) -> (String, Value) {
+        let (status, created) = emulator
+            .cleanrooms(
+                "POST",
+                &format!("/memberships/{membership_id}/idnamespaceassociations"),
+                Some(seeded_association(name, arn)),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {name:?}: CreateIdNamespaceAssociation answered {status}: {created}"
+        );
+        let association = created["idNamespaceAssociation"].clone();
+        let id = at(&created, "/idNamespaceAssociation/id").to_string();
+        (id, association)
+    }
+
+    /// `PATCH /memberships/{membershipIdentifier}/idnamespaceassociations/{idNamespaceAssociationIdentifier}`
+    /// — the `UpdateIdNamespaceAssociation` binding
+    /// (`smithy_query(query="operation",operation="UpdateIdNamespaceAssociation")`).
+    async fn update_association(
+        emulator: &Emulator,
+        membership_id: &str,
+        id: &str,
+        body: Value,
+    ) -> (u16, Value) {
+        emulator
+            .cleanrooms(
+                "PATCH",
+                &format!("/memberships/{membership_id}/idnamespaceassociations/{id}"),
+                Some(body),
+            )
+            .await
+    }
+
+    /// `GET /memberships/{membershipIdentifier}/idnamespaceassociations/{idNamespaceAssociationIdentifier}`
+    /// — the `GetIdNamespaceAssociation` binding.
+    async fn read_association(emulator: &Emulator, membership_id: &str, id: &str) -> (u16, Value) {
+        emulator
+            .cleanrooms(
+                "GET",
+                &format!("/memberships/{membership_id}/idnamespaceassociations/{id}"),
+                None,
+            )
+            .await
+    }
+
+    /// The epoch-seconds value one of an association's timestamp members carries.
+    fn timestamp(association: &Value, member: &str, case: &str) -> f64 {
+        association[member].as_f64().unwrap_or_else(|| {
+            panic!("case {case:?}: {member} must be a timestamp, got {association}")
+        })
+    }
+
+    /// One row of the PATCH table: the update body, and the members it must replace.
+    struct UpdateCase {
+        label: &'static str,
+        update: Value,
+        /// `IdNamespaceAssociation` member -> the value it must carry after the update.
+        /// Every other member must equal the created record.
+        expected: Vec<(&'static str, Value)>,
+    }
+
+    /// RULE: an update of an ID namespace association is a PATCH over the stored record —
+    /// each member the request carries replaces the stored one, each it omits is left
+    /// exactly as stored, `updateTime` is restamped, and the response is the record every
+    /// later read serves, through the membership and through the collaboration.
+    ///
+    /// The rows vary what the rule generalises over: which member the request carries, how
+    /// many at once, and the value it carries — both values of
+    /// `IdMappingConfig$allowUseAsDimensionColumn` (a two-value member, so the rows span
+    /// it), and the name and description at the bounds their modelled `length` constraints
+    /// publish (`GenericResourceName` 1..100, `ResourceDescription` ..255).
+    #[tokio::test]
+    async fn an_update_replaces_the_members_it_carries_and_leaves_the_rest() {
+        let emulator = Emulator::new();
+        let (collaboration_id, membership_id) =
+            collaboration_and_membership(&emulator, "association-updates").await;
+        let arn = id_namespace(&emulator, "people-updated", "SOURCE", None).await;
+
+        let cases = vec![
+            UpdateCase {
+                label: "an update carrying no member at all",
+                update: json!({}),
+                expected: vec![],
+            },
+            UpdateCase {
+                label: "the name alone",
+                update: json!({ "name": "renamed-link" }),
+                expected: vec![("name", json!("renamed-link"))],
+            },
+            UpdateCase {
+                label: "the description alone",
+                update: json!({ "description": "the namespace after the rename" }),
+                expected: vec![("description", json!("the namespace after the rename"))],
+            },
+            UpdateCase {
+                label: "allowUseAsDimensionColumn flipped to true",
+                update: json!({ "idMappingConfig": { "allowUseAsDimensionColumn": true } }),
+                expected: vec![(
+                    "idMappingConfig",
+                    json!({ "allowUseAsDimensionColumn": true }),
+                )],
+            },
+            UpdateCase {
+                label: "allowUseAsDimensionColumn restated as false",
+                update: json!({ "idMappingConfig": { "allowUseAsDimensionColumn": false } }),
+                expected: vec![(
+                    "idMappingConfig",
+                    json!({ "allowUseAsDimensionColumn": false }),
+                )],
+            },
+            UpdateCase {
+                label: "every updatable member at once",
+                update: json!({
+                    "name": "fully-revised-link",
+                    "description": "revised everywhere",
+                    "idMappingConfig": { "allowUseAsDimensionColumn": true },
+                }),
+                expected: vec![
+                    ("name", json!("fully-revised-link")),
+                    ("description", json!("revised everywhere")),
+                    (
+                        "idMappingConfig",
+                        json!({ "allowUseAsDimensionColumn": true }),
+                    ),
+                ],
+            },
+            UpdateCase {
+                label: "a description emptied to the empty string",
+                update: json!({ "description": "" }),
+                expected: vec![("description", json!(""))],
+            },
+            UpdateCase {
+                label: "a name at the one-character minimum",
+                update: json!({ "name": "a" }),
+                expected: vec![("name", json!("a"))],
+            },
+            UpdateCase {
+                label: "a name at the hundred-character maximum",
+                update: json!({ "name": "n".repeat(100) }),
+                expected: vec![("name", json!("n".repeat(100)))],
+            },
+            UpdateCase {
+                label: "a description at the 255-character maximum",
+                update: json!({ "description": "d".repeat(255) }),
+                expected: vec![("description", json!("d".repeat(255)))],
+            },
+        ];
+
+        for (row, case) in cases.into_iter().enumerate() {
+            let label = case.label;
+            let (id, created) = seed(&emulator, &membership_id, &format!("link-{row}"), &arn).await;
+
+            let (status, answered) =
+                update_association(&emulator, &membership_id, &id, case.update).await;
+            assert_eq!(
+                status, 200,
+                "case {label:?}: expected UpdateIdNamespaceAssociation 200, got {status}: \
+                 {answered}"
+            );
+            let updated = answered["idNamespaceAssociation"].clone();
+
+            for member in ID_NAMESPACE_ASSOCIATION_MEMBERS {
+                let expected = case
+                    .expected
+                    .iter()
+                    .find(|(name, _)| *name == member)
+                    .map(|(_, value)| value.clone());
+                match expected {
+                    Some(expected) => assert_eq!(
+                        updated[member],
+                        expected,
+                        "case {label:?}: {member} must carry the updated value, got {:?}",
+                        updated.get(member)
+                    ),
+                    None => assert_eq!(
+                        updated.get(member),
+                        created.get(member),
+                        "case {label:?}: {member} was not in the request so it must be \
+                         unchanged, got {:?}",
+                        updated.get(member)
+                    ),
+                }
+            }
+
+            let created_at = timestamp(&updated, "createTime", label);
+            let updated_at = timestamp(&updated, "updateTime", label);
+            assert!(
+                updated_at >= created_at,
+                "case {label:?}: updateTime must not precede createTime, got {updated_at} < \
+                 {created_at}"
+            );
+
+            // Round trip: the membership-scoped read reports exactly what the update
+            // persisted.
+            let (status, read) = read_association(&emulator, &membership_id, &id).await;
+            assert_eq!(
+                status, 200,
+                "case {label:?}: expected GetIdNamespaceAssociation 200, got {status}: {read}"
+            );
+            assert_eq!(
+                read["idNamespaceAssociation"], updated,
+                "case {label:?}: the read must report the updated association, got {}",
+                read["idNamespaceAssociation"]
+            );
+
+            // And so does the collaboration-scoped projection of the same record: a rename
+            // is visible to every party of the collaboration, not only through the
+            // membership that made it.
+            let (status, through_collaboration) = emulator
+                .cleanrooms(
+                    "GET",
+                    &format!("/collaborations/{collaboration_id}/idnamespaceassociations/{id}"),
+                    None,
+                )
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {label:?}: expected GetCollaborationIdNamespaceAssociation 200, got \
+                 {status}: {through_collaboration}"
+            );
+            for member in ["name", "description", "idMappingConfig", "updateTime"] {
+                let projected =
+                    through_collaboration["collaborationIdNamespaceAssociation"][member].clone();
+                assert_eq!(
+                    projected, updated[member],
+                    "case {label:?}: the collaboration-scoped {member} must be the updated \
+                     one {:?}, got {projected:?}",
+                    updated[member]
+                );
+            }
+
+            // The listing serves the same updated record.
+            let summaries = listed(&emulator, &collaboration_id).await;
+            let listed_names: Vec<&str> = summaries
+                .iter()
+                .filter(|summary| at(summary, "/id") == id)
+                .map(|summary| at(summary, "/name"))
+                .collect();
+            assert_eq!(
+                listed_names,
+                vec![updated["name"].as_str().unwrap_or_default()],
+                "case {label:?}: the listing must serve the updated name once, got \
+                 {listed_names:?}"
+            );
+        }
+    }
+
+    /// RULE: an update addresses an association UNDER the membership that holds it, so a
+    /// pair that names none is refused with the not-found of the resource that resolved to
+    /// nothing — the membership when the membership is unknown, the association otherwise —
+    /// and nothing is written.
+    #[tokio::test]
+    async fn an_update_of_an_association_the_membership_does_not_hold_is_refused() {
+        let emulator = Emulator::new();
+        let (_, membership_id) = collaboration_and_membership(&emulator, "update-misses").await;
+        let (_, other_membership_id) =
+            collaboration_and_membership(&emulator, "update-misses-other").await;
+        let arn = id_namespace(&emulator, "people-missed", "TARGET", None).await;
+        let (id, created) = seed(&emulator, &membership_id, "held-link", &arn).await;
+
+        // Both identifiers in every row satisfy the modelled patterns (36 lowercase-hex
+        // characters), so the refusal comes from the handler's state lookup rather than
+        // from constraint validation.
+        let absent_membership = "00000000-0000-0000-0000-000000000000";
+        let absent_association = "ffffffff-ffff-ffff-ffff-ffffffffffff";
+        let rows: [(&str, String, String, &str); 4] = [
+            (
+                "an association id nothing created",
+                membership_id.clone(),
+                absent_association.to_string(),
+                crate::state::RESOURCE_TYPE_ID_NAMESPACE_ASSOCIATION,
+            ),
+            (
+                "an association of another membership",
+                other_membership_id.clone(),
+                id.clone(),
+                crate::state::RESOURCE_TYPE_ID_NAMESPACE_ASSOCIATION,
+            ),
+            (
+                "a membership nothing created",
+                absent_membership.to_string(),
+                id.clone(),
+                crate::state::RESOURCE_TYPE_MEMBERSHIP,
+            ),
+            (
+                "a membership nothing created and an association nothing created",
+                absent_membership.to_string(),
+                absent_association.to_string(),
+                crate::state::RESOURCE_TYPE_MEMBERSHIP,
+            ),
+        ];
+
+        for (label, membership, association_id, resource_type) in rows {
+            let (status, answered) = update_association(
+                &emulator,
+                &membership,
+                &association_id,
+                json!({ "name": "renamed-by-a-miss" }),
+            )
+            .await;
+            assert_eq!(
+                status, 404,
+                "case {label:?}: expected HTTP 404, got {status}: {answered}"
+            );
+            let code = error_code(&answered);
+            assert_eq!(
+                code, "ResourceNotFoundException",
+                "case {label:?}: expected ResourceNotFoundException, got {code:?}"
+            );
+            let reported_type = at(&answered, "/resourceType");
+            assert_eq!(
+                reported_type, resource_type,
+                "case {label:?}: expected resourceType {resource_type:?}, got {reported_type:?}"
+            );
+            let stated = error_message(&answered);
+            let expected = if resource_type == crate::state::RESOURCE_TYPE_MEMBERSHIP {
+                crate::state::membership_not_found_message(
+                    &membership,
+                    ::engine::emulator_account_id(),
+                )
+            } else {
+                super::id_namespace_association_not_found_message(&association_id, &membership)
+            };
+            assert_eq!(
+                stated, expected,
+                "case {label:?}: expected {expected:?}, got {stated:?}"
+            );
+
+            // The refused update wrote nothing: the stored association is the created one.
+            let (status, read) = read_association(&emulator, &membership_id, &id).await;
+            assert_eq!(
+                status, 200,
+                "case {label:?}: the held association must still read back, got {status}: {read}"
+            );
+            assert_eq!(
+                read["idNamespaceAssociation"], created,
+                "case {label:?}: a refused update must leave the association untouched, got {}",
+                read["idNamespaceAssociation"]
+            );
+        }
+    }
+
+    /// RULE: the name identifies an association within its membership, so a rename moves
+    /// that label with it — the name it no longer carries is free for a new association,
+    /// and the name it now carries is the one a repeat create collides with.
+    #[tokio::test]
+    async fn a_rename_moves_the_name_a_create_collides_with() {
+        let emulator = Emulator::new();
+        let (_, membership_id) = collaboration_and_membership(&emulator, "rename-index").await;
+        let arn = id_namespace(&emulator, "people-renamed", "SOURCE", None).await;
+        let (id, _) = seed(&emulator, &membership_id, "first-name", &arn).await;
+
+        let (status, answered) = update_association(
+            &emulator,
+            &membership_id,
+            &id,
+            json!({ "name": "second-name" }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "the rename must be accepted, got {status}: {answered}"
+        );
+
+        // The name it no longer carries names nothing, so a create may take it.
+        let (status, created) = emulator
+            .cleanrooms(
+                "POST",
+                &format!("/memberships/{membership_id}/idnamespaceassociations"),
+                Some(association("first-name", &arn)),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "the freed name must be available to a create, got {status}: {created}"
+        );
+
+        // The name it now carries is the one a create collides with, reported against the
+        // RENAMED association's id.
+        let (status, answered) = emulator
+            .cleanrooms(
+                "POST",
+                &format!("/memberships/{membership_id}/idnamespaceassociations"),
+                Some(association("second-name", &arn)),
+            )
+            .await;
+        assert_eq!(
+            status, 409,
+            "a create under the new name must conflict, got {status}: {answered}"
+        );
+        let stated = error_message(&answered);
+        let expected = super::id_namespace_association_exists_message(&id, &membership_id);
+        assert_eq!(
+            stated, expected,
+            "expected the conflict to name the renamed association: {expected:?}, got {stated:?}"
+        );
+    }
+
+    /// RULE: a value outside a modelled constraint is refused before the handler runs, so
+    /// the request changes nothing. The rows take the name and the description one step
+    /// past each bound their `length` constraints publish (`GenericResourceName` 1..100,
+    /// `ResourceDescription` ..255).
+    #[tokio::test]
+    async fn an_update_outside_a_modelled_bound_is_refused_and_writes_nothing() {
+        let emulator = Emulator::new();
+        let (_, membership_id) = collaboration_and_membership(&emulator, "update-bounds").await;
+        let arn = id_namespace(&emulator, "people-bounded", "SOURCE", None).await;
+        let (id, created) = seed(&emulator, &membership_id, "bounded-link", &arn).await;
+
+        let rows: [(&str, Value); 3] = [
+            ("a name below the one-character minimum", json!({ "name": "" })),
+            (
+                "a name past the hundred-character maximum",
+                json!({ "name": "n".repeat(101) }),
+            ),
+            (
+                "a description past the 255-character maximum",
+                json!({ "description": "d".repeat(256) }),
+            ),
+        ];
+
+        for (label, update) in rows {
+            let (status, answered) =
+                update_association(&emulator, &membership_id, &id, update).await;
+            assert_eq!(
+                status, 400,
+                "case {label:?}: expected HTTP 400, got {status}: {answered}"
+            );
+            let code = error_code(&answered);
+            assert_eq!(
+                code, "ValidationException",
+                "case {label:?}: expected ValidationException, got {code:?}"
+            );
+
+            let (_, read) = read_association(&emulator, &membership_id, &id).await;
+            assert_eq!(
+                read["idNamespaceAssociation"], created,
+                "case {label:?}: a refused update must leave the association untouched, got {}",
+                read["idNamespaceAssociation"]
+            );
+        }
     }
 }
 
