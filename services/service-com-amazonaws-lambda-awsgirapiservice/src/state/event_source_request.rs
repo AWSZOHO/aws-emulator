@@ -12,7 +12,10 @@
 //!    is "the Amazon Resource Name (ARN) of the event source", and that member enumerates
 //!    the source services and the resource of each one a mapping is read through, so a value
 //!    that is no ARN at all, or names another vendor or another resource type of one of those
-//!    vendors, names nothing a mapping could ever poll. Both the call that WIRES a mapping to
+//!    vendors, names nothing a mapping could ever poll. A value longer than the ceiling
+//!    Lambda reads an ARN-valued parameter in ([`ARN_PARAMETER_MAX_LENGTH`]) is refused for
+//!    that length before any of that is read, because nothing about what it names matters
+//!    once it is too long to be an ARN Lambda handles. Both the call that WIRES a mapping to
 //!    a source and the call that looks mappings UP by their source hold the value to that
 //!    enumeration, because a value naming no source is not a filter that happens to match
 //!    nothing.
@@ -222,8 +225,10 @@ pub fn absent_mapping_function_message(function_name: &str, region: &str) -> Str
 /// Why the `EventSourceArn` `event_source` names no event source a mapping could poll, or
 /// `None` when it names one.
 ///
-/// Two faults, each with its own sentence, because they tell a caller different things: a
-/// value that is no ARN at all broke the MEMBER's own requirement, so it is stated as the
+/// Three faults, each with its own sentence, because they tell a caller different things: a
+/// value longer than the ceiling Lambda holds an ARN-valued parameter to is refused for that
+/// LENGTH before anything reads what it names ([`ARN_PARAMETER_MAX_LENGTH`]), a value that is
+/// no ARN at all broke the MEMBER's own requirement, so it is stated as the
 /// request-validation failure it is, and a well-formed ARN that names no pollable resource is
 /// an event source Lambda does not recognize ([`unrecognized_event_source`]).
 ///
@@ -231,6 +236,9 @@ pub fn absent_mapping_function_message(function_name: &str, region: &str) -> Str
 /// written for: the resources of a mapping's event source live in the caller's own Region.
 #[must_use]
 pub fn event_source_arn_refusal(event_source: &str, region: &str) -> Option<String> {
+    if let Some(refusal) = arn_parameter_length_refusal(event_source) {
+        return Some(refusal);
+    }
     let Some(parsed) = ::service_common::arn::parse(event_source) else {
         return Some(format!(
             "Value '{event_source}' at 'eventSourceArn' failed to satisfy constraint: Member \
@@ -239,6 +247,37 @@ pub fn event_source_arn_refusal(event_source: &str, region: &str) -> Option<Stri
     };
     (!super::names_event_source(&parsed)).then(|| {
         unrecognized_event_source(parsed.vendor, event_source, region)
+    })
+}
+
+/// The most characters Lambda reads an ARN-valued PARAMETER of an event source mapping in.
+///
+/// The member's own modelled maximum is far wider (`smithy_query(query="shape", shape="Arn")`:
+/// `@length(min 0, max 10000)`), so the request walk lets a longer value through to the reading
+/// above; this is the ceiling the service itself holds such a value to, and the refusal states
+/// it ([`arn_parameter_length_refusal`]).
+pub const ARN_PARAMETER_MAX_LENGTH: usize = 1600;
+
+/// How a request whose ARN-valued parameter is longer than [`ARN_PARAMETER_MAX_LENGTH`] is
+/// refused: the fixed sentence naming that ceiling, followed by the value the request carried.
+///
+/// The fixed text states the ceiling and the variable part is the caller's own value, which is
+/// the only thing about the request the sentence carries. The value is quoted exactly as it was
+/// sent, held to the ceiling every clause of this service quotes a value up to
+/// (`::service_common::validation::quoted_echo`), so one request cannot draw an unbounded
+/// message.
+///
+/// Recorded behaviour: corpus `simparity-wire-aws-v1`, fixture
+/// `lambda-list-event-source-mappings-filter-length-edges`, step `task#4`, where
+/// `ListEventSourceMappings` with an `EventSourceArn` past that many characters is answered
+/// `400 InvalidParameterValueException` with `message` exactly this.
+#[must_use]
+pub fn arn_parameter_length_refusal(value: &str) -> Option<String> {
+    (value.chars().count() > ARN_PARAMETER_MAX_LENGTH).then(|| {
+        format!(
+            "Invalid event source uuid: ARNs must be at most {ARN_PARAMETER_MAX_LENGTH}: {}",
+            ::service_common::validation::quoted_echo(value)
+        )
     })
 }
 

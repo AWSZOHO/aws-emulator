@@ -2806,13 +2806,13 @@ pub use event_source_mapping::{EventSourceMappingRecord, ShardCursor, ShardSourc
 /// item is re-exported here, so a handler names them as `crate::state::…`.
 pub mod event_source_request;
 pub use event_source_request::{
-    absent_event_source_message, absent_mapping_function_message,
+    absent_event_source_message, absent_mapping_function_message, arn_parameter_length_refusal,
     document_db_database_name_refusal, event_source_arn_refusal, excess_filters_refusal,
     filter_criteria_refusal, invalid_parameters_message, names_fifo_queue,
     names_no_document_db_database, propagated_queue_read_failure, queue_batch_window_refusal,
     queue_event_source_read_refusal, too_many_filters_message, unrecognized_event_source,
-    ABSENT_BROKER_MESSAGE, ABSENT_MAPPING_FUNCTION_MESSAGE, DATABASE_NAME_MEMBER,
-    DOCUMENT_DB_EVENT_SOURCE_CONFIG_MEMBER, FIFO_BATCHING_WINDOW_MESSAGE,
+    ABSENT_BROKER_MESSAGE, ABSENT_MAPPING_FUNCTION_MESSAGE, ARN_PARAMETER_MAX_LENGTH,
+    DATABASE_NAME_MEMBER, DOCUMENT_DB_EVENT_SOURCE_CONFIG_MEMBER, FIFO_BATCHING_WINDOW_MESSAGE,
     INVALID_FILTER_PATTERN_MESSAGE, MAX_FILTER_CRITERIA_FILTERS,
     MAX_QUEUE_BATCH_SIZE_WITHOUT_WINDOW, QUEUE_BATCH_WINDOW_MESSAGE, QUEUE_SOURCE_READ_CALL,
 };
@@ -3589,6 +3589,16 @@ pub fn qualified_arn(function_arn: &str, version: &str) -> String {
 /// `CodeSigningConfigArn` pattern (`…:code-signing-config:csc-[a-z0-9]{17}`). The ARN is
 /// minted from it and the tagging surface reads it back by it, so the two cannot drift.
 pub const CODE_SIGNING_CONFIG_RESOURCE_TYPE: &str = "code-signing-config";
+
+/// The model's `CodeSigningConfigArn` pattern, which every operation addressing a
+/// code-signing configuration by ARN puts on it (`smithy_query(query="shape",
+/// shape="CodeSigningConfigArn")`).
+///
+/// Held beside its siblings for the same reason [`ALIAS_NAME_PATTERN`] is: the front door
+/// states the requirement for every operation, and the constant is where the shape's
+/// expression is written once — which is also the key the clause ORDER of this shape's
+/// refusals is read by (`crate::service::clause_order`).
+pub const CODE_SIGNING_CONFIG_ARN_PATTERN: &str = r"^arn:(aws[a-zA-Z-]*)?:lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\d{1}:\d{12}:code-signing-config:csc-[a-z0-9]{17}$";
 
 /// The ARN of a code-signing configuration:
 /// `arn:aws:lambda:<region>:<account>:code-signing-config:<id>`, as the model's

@@ -62,8 +62,12 @@ const FUNCTION_ONLY_SENTENCE: &str = "This operation is permitted on Lambda func
                                       Please specify either a function name or an unqualified \
                                       function ARN.";
 
-/// The sentence every paginated listing refuses a `Marker` it did not issue with.
+/// The sentence most paginated listings refuse a `Marker` they did not issue with.
 const INVALID_MARKER_SENTENCE: &str = "Invalid marker value from user.";
+
+/// The sentence the LAYER listings word it with
+/// (`service_com_amazonaws_lambda_awsgirapiservice::state::INVALID_PAGINATION_KEY_MESSAGE`).
+const PAGINATION_KEY_SENTENCE: &str = "Invalid pagination key.";
 
 /// The fixed half of the sentence the listing of CODE-SIGNING CONFIGURATIONS words it with,
 /// which quotes the value the request carried after it
@@ -467,12 +471,12 @@ async fn a_marker_this_service_did_not_issue_is_refused() {
         let worded = message(&answer);
         // WHICH sentence a listing words it with is recorded per operation, exactly as the
         // fault class a refusal names is: the listing of code-signing configurations QUOTES
-        // the value the request carried after the fixed text, where the listings above state
-        // fixed text alone.
-        let expected = if *operation == *"ListCodeSigningConfigs" {
-            format!("{QUOTING_MARKER_SENTENCE}{marker}")
-        } else {
-            INVALID_MARKER_SENTENCE.to_string()
+        // the value the request carried after the fixed text, the LAYER listings state the
+        // pagination-key sentence, and the rest state the marker sentence.
+        let expected = match operation {
+            "ListCodeSigningConfigs" => format!("{QUOTING_MARKER_SENTENCE}{marker}"),
+            "ListLayerVersions" => PAGINATION_KEY_SENTENCE.to_string(),
+            _ => INVALID_MARKER_SENTENCE.to_string(),
         };
         assert_eq!(
             worded.as_deref(),

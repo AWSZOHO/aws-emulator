@@ -23,7 +23,18 @@
 //! * `ListAliases$FunctionVersion` and the other members targeting
 //!   `com.amazonaws.lambda#VersionWithLatestPublished` (`@length(min 1, max 1024)`);
 //! * `AddLayerVersionPermission$Action`, targeting
-//!   `com.amazonaws.lambda#LayerPermissionAllowedAction` (`@length(min 0, max 22)`).
+//!   `com.amazonaws.lambda#LayerPermissionAllowedAction` (`@length(min 0, max 22)`);
+//! * `DeleteCodeSigningConfig$CodeSigningConfigArn` and every other member targeting
+//!   `com.amazonaws.lambda#CodeSigningConfigArn` (`@length(min 0, max 200)`), recorded by
+//!   corpus `simparity-wire-aws-v1`, fixture
+//!   `lambda-delete-code-signing-config-arn-length-and-pattern-edges`, step `task#4`, where a
+//!   value past the maximum that is no configuration ARN is answered `400` with the
+//!   expression clause before the bound clause;
+//! * `DeleteLayerVersion$LayerName` and every other member targeting
+//!   `com.amazonaws.lambda#LayerNameOrArn` (`@length(min 1, max 2048)`), recorded by the same
+//!   corpus, fixtures `lambda-delete-layer-version-layer-name-length-bounds` (step `task#1`)
+//!   and `lambda-get-layer-version-policy-name-length-edge` (step `task#5`), where a name past
+//!   that maximum earns the expression clause before the bound clause.
 //!
 //! Every other member is stated BOUND FIRST — among them the `DurableExecutionName`,
 //! `LogGroup`, `StatementId`, `LayerVersionArn`, `SourceOwner`, `RevisionId` and
@@ -47,14 +58,17 @@ use ::smithy_server_runtime::{Violation, ViolationKind};
 /// The expressions whose shapes this service's validator evaluates BEFORE the bound on the
 /// same member, so a value outside both is stated with the expression clause first.
 ///
-/// Each is the shape's own constant, held beside its siblings in [`crate::state`], so the
-/// table is keyed off the same text the clause quotes.
+/// Each is the shape's own constant — held beside its siblings in [`crate::state`], and for
+/// the layer-name alternation in [`super::published_patterns`] — so the table is keyed off the
+/// same text the clause quotes.
 fn stated_before_its_bound(pattern: &str) -> bool {
     [
         crate::state::ALIAS_NAME_PATTERN,
         crate::state::FUNCTION_URL_QUALIFIER_PATTERN,
         crate::state::VERSION_WITH_LATEST_PUBLISHED_PATTERN,
         crate::state::LAYER_PERMISSION_ALLOWED_ACTION_PATTERN,
+        crate::state::CODE_SIGNING_CONFIG_ARN_PATTERN,
+        super::published_patterns::DECLARED_LAYER_NAME_PATTERN,
     ]
     .contains(&pattern)
 }

@@ -22,7 +22,7 @@
 //! WHICH of the two an operation's own validator holds the member to is the operation's, and
 //! the recorded answers are what say so:
 //!
-//! * the operations that READ a layer's versions answer the FIRST reading: the grammar clause
+//! * the LISTING of a layer's versions answers the FIRST reading: the grammar clause
 //!   quotes the unbounded spelling, and a name past 140 characters is refused for that bound
 //!   rather than for the grammar — corpus `simparity-wire-aws-v1`, fixture
 //!   `lambda-lls-malformed-layer-name-vs-absent-name`, steps `task#1` (a name carrying
@@ -66,17 +66,16 @@ pub const PUBLISHED_LAYER_NAME_PATTERN: &str = r"(arn:(aws[a-zA-Z-]*)?:lambda:(e
 
 /// The operations whose own validator holds the layer-name member to the 140-character
 /// reading, so a clause of theirs quotes [`PUBLISHED_LAYER_NAME_PATTERN`] and a name past that
-/// bound is refused for the bound ([`PUBLISHED_LAYER_NAME_LENGTH`]): the two that READ a
-/// layer's versions.
+/// bound is refused for the bound ([`PUBLISHED_LAYER_NAME_LENGTH`]): the LISTING of a layer's
+/// versions.
 ///
 /// An ENUMERATION, because the distinction exists only in the recorded answers: this model's
 /// snapshot has every layer operation's name member target `LayerNameOrArn`, so there is no
-/// per-member fact to derive the reading from, and the operations that are recorded answering
-/// the other reading have to be named. What they have in common is that they READ a layer's
-/// versions rather than writing a layer or a permission on one. The recordings behind each
-/// side, both in the corpora this emulator is replayed against:
+/// per-member fact to derive the reading from, and the operation that is recorded answering
+/// the other reading has to be named. The recordings behind each side, both in the corpora
+/// this emulator is replayed against:
 ///
-/// * the two reads named here are recorded quoting the unbounded expression for a name the
+/// * the read named here is recorded quoting the unbounded expression for a name the
 ///   grammar admits nowhere and refusing a name past 140 characters for that BOUND (wire
 ///   fixture `lambda-lls-malformed-layer-name-vs-absent-name`, steps `task#1` and `task#3`);
 /// * the operations that take the default are recorded quoting the model's own text: a layer
@@ -84,12 +83,14 @@ pub const PUBLISHED_LAYER_NAME_PATTERN: &str = r"(arn:(aws[a-zA-Z-]*)?:lambda:(e
 ///   `lambda-layer-permission-layer-name-with-dot-refused-plain-name-granted`, step `task#2`)
 ///   and by `DeleteLayerVersion`, where a name PAST 140 characters is recorded earning that
 ///   same grammar clause rather than a bound clause, which is the bounded runs of that text
-///   failing.
+///   failing — and so are the READS of one layer version, where a name past that many
+///   characters earns the grammar clause too (wire fixtures
+///   `lambda-get-layer-version-name-length-edge`, step `task#3`, and
+///   `lambda-get-layer-version-policy-name-length-edge`, step `task#5`).
 ///
 /// An operation this model adds later therefore takes the reading its member targets, which is
 /// the model's own and needs no recording to state.
-const OPERATIONS_READING_THE_BOUNDED_LAYER_NAME: [&str; 2] =
-    ["GetLayerVersion", "ListLayerVersions"];
+const OPERATIONS_READING_THE_BOUNDED_LAYER_NAME: [&str; 1] = ["ListLayerVersions"];
 
 /// Whether `operation` holds a layer name to the 140-character reading. `None` — the refusal
 /// path that is handed the violations with no operation named — takes the model's reading,
@@ -179,12 +180,12 @@ mod tests {
 
     /// The operation the recordings show reading a layer name on the 140-character shape, and
     /// one that reads it on the shape its member targets, so every row below is asked of both.
-    const BOUNDED: Option<&str> = Some("GetLayerVersion");
+    const BOUNDED: Option<&str> = Some("ListLayerVersions");
     const TARGETED: Option<&str> = Some("AddLayerVersionPermission");
 
-    /// The OTHER read of a layer's versions, which reads the member the same way `BOUNDED`
-    /// does.
-    const BOUNDED_LISTING: Option<&str> = Some("ListLayerVersions");
+    /// The READ of one layer version, which the recordings show reading the member the way
+    /// `TARGETED` does — the shape its own member targets.
+    const TARGETED_READ: Option<&str> = Some("GetLayerVersion");
 
     /// RULE: the layer-name expression a clause quotes is the one the CALLED operation reads
     /// the member on, and every other pattern of this model is quoted exactly as the shared
@@ -201,10 +202,10 @@ mod tests {
                 PUBLISHED_LAYER_NAME_PATTERN,
             ),
             (
-                "the same alternation, refused by the LISTING of a layer's versions",
-                BOUNDED_LISTING,
+                "the same alternation, refused by the READ of one layer version",
+                TARGETED_READ,
                 DECLARED_LAYER_NAME_PATTERN,
-                PUBLISHED_LAYER_NAME_PATTERN,
+                &unanchored_declared(),
             ),
             (
                 "the same alternation, refused by an operation reading the shape it targets",
@@ -364,16 +365,16 @@ mod tests {
                 grammar.clone(),
             ),
             (
-                "a name the grammar admits nowhere, refused by the versions listing",
-                BOUNDED_LISTING,
+                "a name the grammar admits nowhere, refused by the READ of one version",
+                TARGETED_READ,
                 pattern_violation(DECLARED_LAYER_NAME_PATTERN, Some("bad layer!".to_string())),
-                grammar.clone(),
+                model_grammar.clone(),
             ),
             (
-                "a name past the bound, refused by the versions listing",
-                BOUNDED_LISTING,
+                "a name past the bound, refused by the READ of one version",
+                TARGETED_READ,
                 pattern_violation(DECLARED_LAYER_NAME_PATTERN, Some(long_name.clone())),
-                bound.clone(),
+                model_grammar.clone(),
             ),
             (
                 "a long name the grammar admits nowhere, which broke the grammar too",

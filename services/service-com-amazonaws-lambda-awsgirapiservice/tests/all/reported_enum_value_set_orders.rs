@@ -11,7 +11,7 @@
 //! and not to the operation, the member or the binding: every member targeting one enum is
 //! stated alike, at any depth and in any operation.
 //!
-//! The rows differ along what the rule generalises over: WHICH enum carries the value (six
+//! The rows differ along what the rule generalises over: WHICH enum carries the value (seven
 //! shapes, each with its own recorded order), WHICH operation and member the value arrived at
 //! (a header-bound member, a top-level body member, a member of a nested structure, a member
 //! of a structure inside a list), WHICH POSITION of a list the offending element sits at, and
@@ -114,6 +114,13 @@ const DECLARED_RECURSIVE_LOOPS: &[&str] = &["Allow", "Terminate"];
 
 /// The order AWS lists `RecursiveLoop`'s value set in.
 const STATED_RECURSIVE_LOOPS: &str = "[Terminate, Allow]";
+
+/// `InvokeMode`'s declared value set
+/// (`smithy_query(query="shape", shape="InvokeMode")`).
+const DECLARED_INVOKE_MODES: &[&str] = &["BUFFERED", "RESPONSE_STREAM"];
+
+/// The order AWS lists `InvokeMode`'s value set in.
+const STATED_INVOKE_MODES: &str = "[RESPONSE_STREAM, BUFFERED]";
 
 /// One request this suite dispatches: the route, the document it carries and any header the
 /// member under test is bound to.
@@ -401,6 +408,26 @@ fn create_function_url_config(function: &str, auth_type: &str) -> Request {
     )
 }
 
+/// `CreateFunctionUrlConfig` on `function`, stating `invoke_mode` beside an auth type the
+/// enum admits, so the refusal is about the mode alone.
+fn create_function_url_invoke_mode(function: &str, invoke_mode: &str) -> Request {
+    Request::new(
+        "POST",
+        format!("/2021-10-31/functions/{function}/url"),
+        json!({ "AuthType": "NONE", "InvokeMode": invoke_mode }),
+    )
+}
+
+/// `UpdateFunctionUrlConfig` on `function`, stating `invoke_mode` — the OTHER operation
+/// whose body carries that enum.
+fn update_function_url_invoke_mode(function: &str, invoke_mode: &str) -> Request {
+    Request::new(
+        "PUT",
+        format!("/2021-10-31/functions/{function}/url"),
+        json!({ "InvokeMode": invoke_mode }),
+    )
+}
+
 /// `PutFunctionRecursionConfig` on `function`, stating `recursive_loop`.
 fn put_recursion_config(function: &str, recursive_loop: &str) -> Request {
     Request::new(
@@ -451,7 +478,7 @@ fn refused(
     }
 }
 
-/// The catalog of refusal rows: six enum shapes, each reached through a different kind of
+/// The catalog of refusal rows: seven enum shapes, each reached through a different kind of
 /// member binding, each with several ways of being outside its set.
 fn refusal_rows() -> Vec<Refused> {
     let mut rows = Vec::new();
@@ -580,6 +607,37 @@ fn refusal_rows() -> Vec<Refused> {
         ));
     }
 
+    // `InvokeMode`, an optional top-level body member of BOTH writes of a function URL: the
+    // order is the shape's, so the create and the update state it alike.
+    for (case, value) in [
+        ("an invoke mode of no enum, on the create", "STREAMING"),
+        ("a declared invoke mode in the wrong case, on the create", "buffered"),
+        ("a prefix of a declared invoke mode, on the create", "RESPONSE"),
+    ] {
+        rows.push(refused(
+            case,
+            value,
+            "invokeMode",
+            STATED_INVOKE_MODES,
+            create_function_url_invoke_mode(PROBE_FUNCTION, value),
+        ));
+    }
+    for (case, value) in [
+        ("an invoke mode of no enum, on the update", "STREAMING"),
+        (
+            "a declared invoke mode carrying trailing space, on the update",
+            "RESPONSE_STREAM ",
+        ),
+    ] {
+        rows.push(refused(
+            case,
+            value,
+            "invokeMode",
+            STATED_INVOKE_MODES,
+            update_function_url_invoke_mode(PROBE_FUNCTION, value),
+        ));
+    }
+
     rows
 }
 
@@ -620,7 +678,7 @@ struct Admitted {
     request: Request,
 }
 
-/// The catalog of control rows: every value each of the six enums declares, on the same
+/// The catalog of control rows: every value each of the seven enums declares, on the same
 /// operations the refusal rows drive.
 fn admitted_rows() -> Vec<Admitted> {
     let mut rows = Vec::new();
@@ -662,6 +720,16 @@ fn admitted_rows() -> Vec<Admitted> {
         rows.push(Admitted {
             case: format!("the declared recursive loop setting {value:?}"),
             request: put_recursion_config(PROBE_FUNCTION, value),
+        });
+    }
+    for value in DECLARED_INVOKE_MODES {
+        rows.push(Admitted {
+            case: format!("the declared invoke mode {value:?} on the create"),
+            request: create_function_url_invoke_mode(PROBE_FUNCTION, value),
+        });
+        rows.push(Admitted {
+            case: format!("the declared invoke mode {value:?} on the update"),
+            request: update_function_url_invoke_mode(PROBE_FUNCTION, value),
         });
     }
     rows
@@ -797,6 +865,42 @@ async fn an_admitted_value_is_stored_and_read_back_through_its_own_read() {
         assert_eq!(
             stored, *auth_type,
             "case {case:?}: expected the read to report {auth_type:?}, got {stored:?} in {}",
+            read.text()
+        );
+    }
+
+    // `InvokeMode`: one function per declared value, each mode stored by the create and read
+    // back through `GetFunctionUrlConfig`.
+    for (index, invoke_mode) in DECLARED_INVOKE_MODES.iter().enumerate() {
+        let case = format!("function url invoke mode {invoke_mode:?}");
+        let function = format!("round-trip-mode-{index}");
+        create_function(&router, &function).await;
+        let created = dispatch(
+            &router,
+            &create_function_url_invoke_mode(&function, invoke_mode),
+        )
+        .await;
+        assert_eq!(
+            created.status,
+            201,
+            "case {case:?}: expected the modelled 201, got {} {}",
+            created.status,
+            created.text()
+        );
+        let read = call(
+            &router,
+            "GET",
+            &format!("/2021-10-31/functions/{function}/url"),
+            Value::Null,
+        )
+        .await;
+        let stored = read.json()["InvokeMode"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert_eq!(
+            stored, *invoke_mode,
+            "case {case:?}: expected the read to report {invoke_mode:?}, got {stored:?} in {}",
             read.text()
         );
     }

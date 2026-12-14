@@ -167,19 +167,23 @@ pub fn reserved_concurrency_read_not_found_message(
 /// `400 InvalidParameterValueException` with `message` exactly this.
 pub const INVALID_MARKER_MESSAGE: &str = "Invalid marker value from user.";
 
-/// What `ListLayers` refuses a `Marker` it did not issue with.
+/// What the LAYER listings — `ListLayers` and `ListLayerVersions` — refuse a `Marker` they
+/// did not issue with.
 ///
-/// The same CLASS of refusal as [`INVALID_MARKER_MESSAGE`] — a value this listing never
-/// handed back names no place to continue from — worded as this listing words it, and
+/// The same CLASS of refusal as [`INVALID_MARKER_MESSAGE`] — a value a listing never
+/// handed back names no place to continue from — worded as these listings word it, and
 /// carrying nothing of the request for the same reason: the value is the caller's own, and
 /// what is wrong with it is only that this service did not issue it.
 ///
 /// Which sentence a listing words it with is RECORDED per operation rather than derived,
 /// exactly as the fault class a refusal names is
-/// (`crate::service::fault_class::NAMES_NO_CLASS`). Recorded behaviour: fixture
+/// (`crate::service::fault_class::NAMES_NO_CLASS`). Recorded behaviour: corpus
+/// `simparity-wire-aws-v1`, fixture
 /// `lambda-lls-list-filter-and-paging-parameter-mistakes`, step `task#4`, where `ListLayers`
 /// with a `Marker` this service never issued is answered
-/// `400 InvalidParameterValueException` with `message` exactly this.
+/// `400 InvalidParameterValueException` with `message` exactly this, and fixture
+/// `lambda-list-layer-versions-marker-and-region-refusals`, step `task#5`, where
+/// `ListLayerVersions` with such a `Marker` is answered the same status and sentence.
 pub const INVALID_PAGINATION_KEY_MESSAGE: &str = "Invalid pagination key.";
 
 /// What `ListFunctions` and `ListCodeSigningConfigs` refuse a `Marker` they did not issue

@@ -372,6 +372,12 @@ const REPORTED_ENUM_ORDERS: &[&[&str]] = &[
     // that enum — a function's `Code` on both writes and a layer version's content — is
     // stated alike, which is what matching a row by its value SET is for.
     &["REFERENCE", "COPY"],
+    // com.amazonaws.lambda#InvokeMode (`BUFFERED | RESPONSE_STREAM` in the model), reported
+    // by AWS as below. Source: the answer the corpus unit
+    // `lambda-update-function-url-config-auth-and-invoke-mode-enums` carries for an
+    // `InvokeMode` outside its value set. Both writes of a function URL and its read target
+    // that enum, so the one row states them all.
+    &["RESPONSE_STREAM", "BUFFERED"],
 ];
 
 /// `allowed` in the order this service reports that enum in, or in the order the model
