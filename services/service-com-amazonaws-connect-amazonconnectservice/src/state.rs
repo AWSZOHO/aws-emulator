@@ -2080,11 +2080,21 @@ pub fn is_resource_id(value: &str) -> bool {
 }
 
 /// Convert a stored instant into the modelled timestamp type.
+///
+/// The instant is truncated to the MILLISECOND the wire form carries. Connect serializes a
+/// timestamp as epoch seconds (restJson1's default form for a `Timestamp` member), and the
+/// service clock behind every `LastModifiedTime`, `CreatedTime` and contact timestamp AWS
+/// reports ticks in milliseconds, so the rendered number carries at most three fractional
+/// digits. The host clock this emulator reads is finer than that, and passing its reading
+/// straight through would publish a number of a form no AWS response takes — the sub-
+/// millisecond digits are precision the API does not express, not a more accurate instant.
 pub fn to_date_time(at: SystemTime) -> ::aws_smithy_types::DateTime {
     let since_epoch = at
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default();
-    ::aws_smithy_types::DateTime::from_secs_f64(since_epoch.as_secs_f64())
+    ::aws_smithy_types::DateTime::from_millis(
+        i64::try_from(since_epoch.as_millis()).unwrap_or(i64::MAX),
+    )
 }
 
 /// Store a request's tags in deterministic order.
@@ -2330,6 +2340,70 @@ mod tests {
             assert!(
                 !store.is_retired_instance(&identifier(retired)),
                 "case {retired} retired: an identifier no delete retired is not in the record"
+            );
+        }
+    }
+
+    /// A stored instant is reported at the resolution the API expresses: epoch seconds
+    /// carrying at most the millisecond, with the host clock's finer reading dropped
+    /// rather than published.
+    ///
+    /// The rows walk what the truncation generalises over: the epoch itself, a whole
+    /// second, either end of one millisecond, a sub-millisecond reading and the last
+    /// nanosecond before the next second — the second is never carried or lost.
+    #[test]
+    fn a_reported_timestamp_carries_at_most_the_millisecond() {
+        let cases: [(&str, u64, u32, i64, u32); 6] = [
+            ("the epoch itself", 0, 0, 0, 0),
+            ("a whole second", 1_700_000_000, 0, 1_700_000_000, 0),
+            (
+                "one millisecond",
+                1_700_000_000,
+                1_000_000,
+                1_700_000_000,
+                1_000_000,
+            ),
+            (
+                "just under two milliseconds",
+                1_700_000_000,
+                1_999_999,
+                1_700_000_000,
+                1_000_000,
+            ),
+            (
+                "a sub-millisecond reading",
+                1_797_137_084,
+                933_714_400,
+                1_797_137_084,
+                933_000_000,
+            ),
+            (
+                "the last nanosecond of a second",
+                1_700_000_000,
+                999_999_999,
+                1_700_000_000,
+                999_000_000,
+            ),
+        ];
+        for (case, secs, nanos, want_secs, want_subsec) in cases {
+            let reported = to_date_time(SystemTime::UNIX_EPOCH + Duration::new(secs, nanos));
+            assert_eq!(
+                reported.secs(),
+                want_secs,
+                "case {case:?}: expected the second {want_secs}, got {}",
+                reported.secs()
+            );
+            assert_eq!(
+                reported.subsec_nanos(),
+                want_subsec,
+                "case {case:?}: expected {want_subsec} nanoseconds under the second, got {}",
+                reported.subsec_nanos()
+            );
+            assert_eq!(
+                reported.subsec_nanos() % 1_000_000,
+                0,
+                "case {case:?}: expected nothing finer than a millisecond, got {}",
+                reported.subsec_nanos()
             );
         }
     }
