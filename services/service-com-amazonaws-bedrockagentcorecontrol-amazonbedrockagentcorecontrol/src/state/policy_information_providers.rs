@@ -88,17 +88,20 @@ const PROMPT_ATTACK_CATEGORIES: [&str; 3] = ["JAILBREAK", "PROMPT_INJECTION", "P
 /// The entity types the sensitive-information check assesses: Amazon Bedrock Guardrails'
 /// own sensitive-information entity types, in the order that provider publishes them.
 ///
-/// The published sequence leads with the entity types that identify a PERSON — who they are
-/// and the ways of reaching, dating and charging them — and then takes the rest by the kind
-/// of identifier each one is: the addresses a request is made from, the credentials an
-/// account is held with, the machine that made it, the documents a person and a vehicle are
-/// licensed by, the instruments money moves through, and last the identifiers a single
-/// country issues. The MEMBERSHIP is Amazon Bedrock Guardrails' own entity catalogue — the
-/// same 31 types that provider's sensitive-information assessment reports — and the
-/// POSITIONS of the leading eleven are the published ones; the kinds the rest are grouped by
-/// are this module's reading of the same catalogue, and are deliberately NOT the ascending
-/// rendering, which is the one thing the provider's order is known not to be.
+/// The MEMBERSHIP is Amazon Bedrock Guardrails' own entity catalogue — the same 31 types that
+/// provider's sensitive-information assessment reports. The POSITIONS are the published ones:
+/// the provider publishes the catalogue as a sequence of GROUPS, each naming the entity types
+/// of one kind of identifier, in ascending order within the group, with the groups themselves
+/// in the provider's own order — who a person is and how they are reached, where a request
+/// comes from, what an account is held with, what a person is issued and knows, the keys and
+/// registered identifiers a caller or a machine is known by, the instruments money moves
+/// through, what the United States and a vehicle registry issue, and last what another
+/// country issues to the person it treats, insures or taxes. The groups are marked below, so
+/// a reader can see where each run of ascending names begins and ends; the whole sequence is
+/// therefore NOT the ascending rendering of the catalogue, which is the one thing the
+/// provider's order is known not to be.
 const SENSITIVE_INFORMATION_CATEGORIES: [&str; 31] = [
+    // Who the person is, and how they are reached, dated and charged.
     "ADDRESS",
     "AGE",
     "CREDIT_DEBIT_CARD_NUMBER",
@@ -106,30 +109,37 @@ const SENSITIVE_INFORMATION_CATEGORIES: [&str; 31] = [
     "NAME",
     "PHONE",
     "US_SOCIAL_SECURITY_NUMBER",
+    // Where the request comes from.
     "IP_ADDRESS",
     "URL",
+    // What an account is held with.
     "PASSWORD",
     "USERNAME",
+    // What a person is issued and knows.
+    "DRIVER_ID",
+    "PIN",
+    // The keys and registered identifiers a caller or a machine is known by.
     "AWS_ACCESS_KEY",
     "AWS_SECRET_KEY",
-    "MAC_ADDRESS",
-    "DRIVER_ID",
     "LICENSE_PLATE",
-    "US_PASSPORT_NUMBER",
-    "VEHICLE_IDENTIFICATION_NUMBER",
+    "MAC_ADDRESS",
+    "SWIFT_CODE",
+    // The instruments money moves through.
     "CREDIT_DEBIT_CARD_CVV",
     "CREDIT_DEBIT_CARD_EXPIRY",
     "INTERNATIONAL_BANK_ACCOUNT_NUMBER",
-    "PIN",
-    "SWIFT_CODE",
+    // What the United States, and a vehicle registry, issue.
     "US_BANK_ACCOUNT_NUMBER",
     "US_BANK_ROUTING_NUMBER",
-    "CA_HEALTH_NUMBER",
-    "CA_SOCIAL_INSURANCE_NUMBER",
+    "US_INDIVIDUAL_TAX_IDENTIFICATION_NUMBER",
+    "US_PASSPORT_NUMBER",
+    "VEHICLE_IDENTIFICATION_NUMBER",
+    // What another country issues to the person it treats, insures or taxes.
     "UK_NATIONAL_HEALTH_SERVICE_NUMBER",
     "UK_NATIONAL_INSURANCE_NUMBER",
     "UK_UNIQUE_TAXPAYER_REFERENCE_NUMBER",
-    "US_INDIVIDUAL_TAX_IDENTIFICATION_NUMBER",
+    "CA_HEALTH_NUMBER",
+    "CA_SOCIAL_INSURANCE_NUMBER",
 ];
 
 /// The methods every check of the built-in provider offers on its result.

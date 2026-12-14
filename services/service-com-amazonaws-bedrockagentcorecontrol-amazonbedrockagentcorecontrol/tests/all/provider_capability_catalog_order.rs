@@ -25,7 +25,8 @@
 //! * the FACE that reports the engine — the create, the read, a listing entry, the delete and
 //!   the update — all of which project the same provider catalogue;
 //! * the PAGE SHAPE, since the fault this pins showed on every element of a multi-engine page:
-//!   a page holding one engine and a page holding three;
+//!   a page holding one engine and a page holding three, and a listing walked one engine per
+//!   page so that an engine is read off a continuation page as well as off the first one;
 //! * the REGION the engine was created in, which the catalogue does not vary with.
 
 use std::collections::BTreeSet;
@@ -49,10 +50,10 @@ const BUILT_IN_PROVIDER: &str = "BedrockGuardrails";
 /// reading of the built-in provider's published catalogue (the content-filter types, the
 /// prompt-attack categories and the sensitive-information entity types of Amazon Bedrock
 /// Guardrails). The rows below are that catalogue written out, so a projection that re-orders
-/// it — alphabetically or by any other key — fails here whatever the name set is. Every row
-/// names entity types the issue this suite answers did not cite (its account stops at the
-/// eleventh entity name), so a catalogue that reproduced only the cited positions would fail
-/// here too.
+/// it — alphabetically, by any other key, or by a grouping of its own — fails here whatever
+/// the name set is. Every row names entity types the issues this suite answers did not cite
+/// (their accounts quote only some of the positions), so a catalogue that reproduced the cited
+/// positions and re-grouped the rest would fail here too.
 const PUBLISHED_CATALOGUE: [(&str, &[&str]); 3] = [
     (
         "BedrockGuardrails::ContentFilter",
@@ -82,26 +83,26 @@ const PUBLISHED_CATALOGUE: [(&str, &[&str]); 3] = [
             "URL",
             "PASSWORD",
             "USERNAME",
+            "DRIVER_ID",
+            "PIN",
             "AWS_ACCESS_KEY",
             "AWS_SECRET_KEY",
-            "MAC_ADDRESS",
-            "DRIVER_ID",
             "LICENSE_PLATE",
-            "US_PASSPORT_NUMBER",
-            "VEHICLE_IDENTIFICATION_NUMBER",
+            "MAC_ADDRESS",
+            "SWIFT_CODE",
             "CREDIT_DEBIT_CARD_CVV",
             "CREDIT_DEBIT_CARD_EXPIRY",
             "INTERNATIONAL_BANK_ACCOUNT_NUMBER",
-            "PIN",
-            "SWIFT_CODE",
             "US_BANK_ACCOUNT_NUMBER",
             "US_BANK_ROUTING_NUMBER",
-            "CA_HEALTH_NUMBER",
-            "CA_SOCIAL_INSURANCE_NUMBER",
+            "US_INDIVIDUAL_TAX_IDENTIFICATION_NUMBER",
+            "US_PASSPORT_NUMBER",
+            "VEHICLE_IDENTIFICATION_NUMBER",
             "UK_NATIONAL_HEALTH_SERVICE_NUMBER",
             "UK_NATIONAL_INSURANCE_NUMBER",
             "UK_UNIQUE_TAXPAYER_REFERENCE_NUMBER",
-            "US_INDIVIDUAL_TAX_IDENTIFICATION_NUMBER",
+            "CA_HEALTH_NUMBER",
+            "CA_SOCIAL_INSURANCE_NUMBER",
         ],
     ),
 ];
@@ -361,6 +362,48 @@ async fn every_element_of_a_page_reports_the_published_field_order() {
             assert_published_order(&format!("a page of {count}, element {position}"), entry);
         }
     }
+}
+
+/// A listing walked page by page reports the published order on every element of every page:
+/// the sequence is the provider's, so it cannot depend on which page an engine lands on, on
+/// how many engines share the page, or on the continuation token the previous page handed out.
+#[tokio::test]
+async fn every_page_of_a_walked_listing_reports_the_published_field_order() {
+    let region = "ap-southeast-2";
+    let router = router();
+    let engines = 3_usize;
+    for index in 0..engines {
+        create_engine(&router, region, &format!("WalkedPageEngine{index}")).await;
+    }
+
+    // One engine per page, so every engine but the first is read off a continuation page.
+    let mut uri = "/policy-engines?maxResults=1".to_string();
+    let mut seen = 0_usize;
+    loop {
+        let page = ok(&router, "GET", &uri, region, None).await;
+        let entries = page
+            .pointer("/policyEngines")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_else(|| panic!("case page {seen}: the listing reports no page, got {page}"));
+        assert!(
+            entries.len() <= 1,
+            "case page {seen}: expected at most one engine per page, got {}",
+            entries.len()
+        );
+        for entry in &entries {
+            assert_published_order(&format!("page {seen} of a walked listing"), entry);
+            seen += 1;
+        }
+        match page.get("nextToken").and_then(Value::as_str) {
+            Some(token) => uri = format!("/policy-engines?maxResults=1&nextToken={token}"),
+            None => break,
+        }
+    }
+    assert_eq!(
+        seen, engines,
+        "case walked listing: expected {engines} engines across the pages, got {seen}"
+    );
 }
 
 /// The update answers with the published order too, so the catalogue a client read before a
