@@ -7,14 +7,19 @@
 //!
 //! Two rules are under test:
 //!
-//! * a pool whose `MfaConfiguration` is not `OFF` is written with that mode
-//!   whatever SMS configuration accompanies it: the mode says that sign-ins
-//!   present a second factor, while the factors themselves — and what each one
-//!   needs — are configured by `SetUserPoolMfaConfig`, so a pool that offers only
-//!   the software token takes the mode with no SMS delivery path at all.
-//!   Auto-verifying `phone_number` is the separate question of a message the pool
-//!   really does send: "SMS configuration is required when phone_number is
-//!   selected for auto verification";
+//! * a pool whose `MfaConfiguration` is not `OFF` asks sign-ins for a second
+//!   factor, and a pool WRITE configures only one: "the `CreateUserPool`
+//!   operation supports only SMS MFA configuration. If you set
+//!   `MfaConfiguration` to either of these values, include an `SmsConfiguration`
+//!   in the same request… If you omit `SmsConfiguration`, the operation returns
+//!   an `InvalidParameterException`"
+//!   (`smithy_query(query="doc",shape="CreateUserPoolRequest",member="MfaConfiguration")`),
+//!   so such a write with no SMS configuration is refused "SMS configuration and
+//!   Auto verification for phone_number are required when MFA is
+//!   required/optional" and stores nothing, while `OFF` is stored whatever
+//!   accompanies it. Auto-verifying `phone_number` is the separate question of a
+//!   message the pool really does send: "SMS configuration is required when
+//!   phone_number is selected for auto verification";
 //! * an Amazon Cognito PREFIX domain is a label in a namespace Amazon Web
 //!   Services owns — "a prefix value of `myprefix` for a user pool in the
 //!   `us-east-1` Region results in a domain of
@@ -25,7 +30,7 @@
 //!
 //! Each table's rows differ along what the rule generalises over rather than on
 //! one recorded request: every `UserPoolMfaType` mode against every combination
-//! of the two halves of the delivery path (and an SMS caller named through either
+//! of the two halves of the second factor (and an SMS caller named through either
 //! of the two configurations that name one), and each reserved word in a prefix
 //! alone, embedded, repeated and merely resembled. Every refusal is checked to
 //! have stored nothing.
@@ -56,6 +61,11 @@ const EUMS_CALLER_ARN: &str = "arn:aws:iam::000000000000:role/eums-caller";
 /// for auto-verification with no SMS delivery configuration at all.
 const SMS_CONFIGURATION_REQUIRED: &str =
     "SMS configuration is required when phone_number is selected for auto verification";
+
+/// The sentence a user-pool write is refused with when it asks for an MFA mode
+/// without the SMS configuration such a write configures that factor through.
+const MFA_SECOND_FACTOR_REQUIRED: &str = "SMS configuration and Auto verification for \
+     phone_number are required when MFA is required/optional";
 
 /// One emulator with just this service mounted.
 fn router() -> MultiServiceRouter {
@@ -223,7 +233,7 @@ const MFA_CASES: &[MfaCase] = &[
         mode: "ON",
         caller: SmsCaller::None,
         verifies_phone: false,
-        refusal: None,
+        refusal: Some(MFA_SECOND_FACTOR_REQUIRED),
     },
     MfaCase {
         case: "MFA required with an SMS caller but no phone verification",
@@ -260,7 +270,7 @@ const MFA_CASES: &[MfaCase] = &[
         mode: "OPTIONAL",
         caller: SmsCaller::None,
         verifies_phone: false,
-        refusal: None,
+        refusal: Some(MFA_SECOND_FACTOR_REQUIRED),
     },
     MfaCase {
         case: "MFA optional with an SMS caller but no phone verification",
@@ -268,6 +278,15 @@ const MFA_CASES: &[MfaCase] = &[
         caller: SmsCaller::Sns,
         verifies_phone: false,
         refusal: None,
+    },
+    MfaCase {
+        // The phone number cannot be auto-verified without a caller to send the
+        // verification through, which is the refusal such a request meets first.
+        case: "MFA optional with phone verification but no caller",
+        mode: "OPTIONAL",
+        caller: SmsCaller::None,
+        verifies_phone: true,
+        refusal: Some(SMS_CONFIGURATION_REQUIRED),
     },
     MfaCase {
         case: "MFA optional with the whole delivery path",
@@ -302,7 +321,7 @@ fn mfa_members(case: &MfaCase) -> Value {
 }
 
 #[tokio::test]
-async fn a_pool_takes_its_mfa_mode_whatever_sms_configuration_accompanies_it() {
+async fn a_pool_takes_an_mfa_mode_only_with_the_second_factor_the_write_configures() {
     let router = router();
 
     for (index, case) in MFA_CASES.iter().enumerate() {
@@ -361,7 +380,7 @@ async fn a_pool_takes_its_mfa_mode_whatever_sms_configuration_accompanies_it() {
 }
 
 #[tokio::test]
-async fn an_update_leaves_the_mode_it_names_whatever_sms_configuration_accompanies_it() {
+async fn an_update_leaves_the_mode_it_names_only_with_that_mode_s_second_factor() {
     let router = router();
 
     /// The configuration a pool each row is applied to is created with: MFA on and the

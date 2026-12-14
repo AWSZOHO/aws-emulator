@@ -121,14 +121,50 @@ pub fn custom_sender_without_kms_key(lambda_config: &LambdaConfigType) -> bool {
             .is_none_or(str::is_empty)
 }
 
-// A pool's MFA MODE rests on no delivery path of its own: turning MFA on or
-// making it optional says that sign-ins present a second factor, not WHICH
-// factor they present, and the factors themselves are configured — and gated on
-// what each one needs — where `SetUserPoolMfaConfig` writes them. So a pool is
-// written with its mode whatever SMS configuration it carries, and a pool that
-// offers only the software token takes the mode with no SMS delivery path at
-// all. Auto-verifying `phone_number` is the separate question of a message the
-// pool really does send ([`sms_configuration_missing_for_auto_verification`]).
+// A pool's MFA MODE is not a factor of its own: turning MFA on or making it
+// optional says that sign-ins present a second factor, not WHICH factor they
+// present, and the factors themselves are configured — and gated on what each one
+// needs — where `SetUserPoolMfaConfig` writes them. What a pool WRITE is held to
+// is the SMS second factor the mode rests on at the time the pool is written
+// ([`mfa_mode_without_sms_second_factor`]); auto-verifying `phone_number` on its
+// own is the separate question of a message the pool really does send
+// ([`sms_configuration_missing_for_auto_verification`]).
+
+/// The message a user-pool write is refused with when it asks for an MFA mode
+/// without the second factor such a write configures
+/// ([`mfa_mode_without_sms_second_factor`]).
+///
+/// Entirely fixed text: the two halves of the SMS second factor are the same two
+/// for every such request, so the sentence names neither the mode asked for, the
+/// members the request carried, nor the pool.
+pub const MFA_MODE_SMS_SECOND_FACTOR_MESSAGE: &str = "SMS configuration and Auto verification for \
+     phone_number are required when MFA is required/optional";
+
+/// Whether the configuration a write would leave the pool with asks for a second
+/// authentication factor that write configures nothing to present.
+///
+/// A pool WRITE configures ONE MFA factor: "the `CreateUserPool` operation
+/// supports only SMS MFA configuration. If you set `MfaConfiguration` to either of
+/// these values, include an `SmsConfiguration` in the same request: `ON` …
+/// `OPTIONAL` … If you omit `SmsConfiguration`, the operation returns an
+/// `InvalidParameterException`. To configure TOTP or email MFA, use the
+/// `SetUserPoolMfaConfig` operation" (`CreateUserPool.MfaConfiguration` in this
+/// service's model). So a write that turns MFA on or makes it optional while
+/// leaving the pool no SMS configuration to send that factor through
+/// ([`names_an_sms_caller`]) asks sign-ins for a factor it configured nothing to
+/// deliver, and is refused rather than stored. [`MFA_OFF`] asks for no factor and
+/// is stored whatever accompanies it.
+///
+/// Every argument is the EFFECTIVE value of the request — what the pool would
+/// hold once it is written — so the configuration is judged as the caller left
+/// it, whichever operation wrote it.
+#[must_use]
+pub fn mfa_mode_without_sms_second_factor(
+    mfa_configuration: &str,
+    sms_configuration: Option<&SmsConfigurationType>,
+) -> bool {
+    mfa_configuration != MFA_OFF && !names_an_sms_caller(sms_configuration)
+}
 
 /// The message a user-pool write is refused with when its
 /// `AccountRecoverySetting` repeats a priority or a mechanism

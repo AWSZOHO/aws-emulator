@@ -519,6 +519,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> InitiateAuth<Eng>
                     &auth_parameters,
                     client_metadata,
                     caller,
+                    PasswordFlow::Direct,
                     now,
                 )
                 .await
@@ -527,12 +528,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> InitiateAuth<Eng>
                 // The code is minted under this service's lock, which this statement owns
                 // and releases: the pool's message trigger is invoked on no lock at all, like
                 // every other trigger of this service.
-                let (answer, issued) = choice_sign_in(
+                let served = choice_sign_in(
                     &mut state.lock(),
                     &input.client_id,
                     &auth_parameters,
                     now,
                 )?;
+                let (answer, issued) = match served {
+                    // The preference named the password factor and the request
+                    // carries that password, so the sign-in completes in this
+                    // call: it is the same proved password a `USER_PASSWORD_AUTH`
+                    // request presents, and it owes what every other proved
+                    // password owes ([`password_sign_in`]).
+                    ChoiceServed::PasswordPresented => {
+                        return password_sign_in(
+                            &state,
+                            ctx,
+                            &input.client_id,
+                            &auth_parameters,
+                            client_metadata,
+                            caller,
+                            PasswordFlow::Choice,
+                            now,
+                        )
+                        .await
+                    }
+                    ChoiceServed::Challenge { answer, issued } => (*answer, issued),
+                };
                 // Whatever this pool's `LambdaConfig` puts over the message this one-time
                 // password travels in is fired here: a custom sender for the medium it travels
                 // over is handed the code and delivers it, and a pool that delivers the
@@ -725,9 +747,59 @@ const DEVICE_KEY: &str = "DEVICE_KEY";
 /// sentence.
 const SECRET_HASH: &str = "SECRET_HASH";
 
+/// The `AuthParameters` entry a sign-in sends the user's password in:
+/// "`USER_PASSWORD_AUTH`: `USERNAME` (required), `PASSWORD` (required)"
+/// (`InitiateAuth.AuthParameters` in this service's model), which is also the
+/// entry the password FACTOR of the choice-based flow is presented with
+/// ([`crate::state::PASSWORD_RESPONSE`], the same name in the response map).
+const PASSWORD: &str = crate::state::PASSWORD_RESPONSE;
+
+/// Which flow a password sign-in is being performed FOR, which is the app client
+/// setting that has to enable it.
+///
+/// The credential and everything checked about the user are the same either way —
+/// the password is checked against the one stored, and the sign-in owes whatever
+/// that user's second factor owes — so the flows differ only in the
+/// `ExplicitAuthFlows` entry that admits them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PasswordFlow {
+    /// `USER_PASSWORD_AUTH`, enabled by `ALLOW_USER_PASSWORD_AUTH`.
+    Direct,
+    /// The password factor of `USER_AUTH`, enabled by `ALLOW_USER_AUTH` alone:
+    /// that setting "covers username-password, secure remote password (SRP),
+    /// passwordless, and passkey authentication… without other
+    /// `ExplicitAuthFlows` permitting them"
+    /// (`CreateUserPoolClient.ExplicitAuthFlows` in this service's model).
+    Choice,
+}
+
+impl PasswordFlow {
+    /// Whether `client` enables this flow.
+    fn enabled_by(self, client: &crate::state::UserPoolClient) -> bool {
+        match self {
+            Self::Direct => client.allows_user_password_auth(),
+            Self::Choice => client.allows_user_auth(),
+        }
+    }
+
+    /// The `AuthFlow` a refusal of a client that does not enable this flow names.
+    fn flow_name(self) -> &'static str {
+        match self {
+            Self::Direct => USER_PASSWORD_AUTH,
+            Self::Choice => USER_AUTH,
+        }
+    }
+}
+
 /// `AuthFlow=USER_PASSWORD_AUTH`: "Client-side username-password authentication with
 /// the password sent directly in the request" (`InitiateAuth.AuthFlow`), whose
 /// `AuthParameters` are `USERNAME` and `PASSWORD`, both documented "required".
+///
+/// Also the completion of the choice-based flow's PASSWORD factor, which presents
+/// the same credential in the same entry ([`PasswordFlow`]): a `USER_AUTH` request
+/// that names that factor and carries its password has already presented
+/// everything the factor asks for, so it is decided here rather than handed back
+/// as a challenge.
 ///
 /// The password is checked against the one STORED for the user, and the app client the
 /// request names is what resolves the pool.
@@ -737,6 +809,7 @@ const SECRET_HASH: &str = "SECRET_HASH";
 /// this request asked for, and the pre-token-generation trigger gates the tokens a complete
 /// one mints, so neither is waited on while every other request of this service waits for
 /// the lock.
+#[allow(clippy::too_many_arguments)]
 async fn password_sign_in(
     store: &Store,
     ctx: &smithy_server_runtime::OperationContext<'_>,
@@ -744,14 +817,15 @@ async fn password_sign_in(
     auth_parameters: &::std::collections::HashMap<String, String>,
     client_metadata: SignInMetadata<'_>,
     caller: crate::state::lambda_triggers::Caller<'_>,
+    flow: PasswordFlow,
     now: ::std::time::SystemTime,
 ) -> Result<InitiateAuthOutput, InitiateAuthError> {
     let username = auth_parameters
         .get("USERNAME")
         .ok_or_else(|| missing_auth_parameter("USERNAME"))?;
     let password = auth_parameters
-        .get("PASSWORD")
-        .ok_or_else(|| missing_auth_parameter("PASSWORD"))?;
+        .get(PASSWORD)
+        .ok_or_else(|| missing_auth_parameter(PASSWORD))?;
 
     let outcome = {
         let mut decided = decide_password_sign_in(
@@ -761,6 +835,7 @@ async fn password_sign_in(
             password,
             auth_parameters.get(SECRET_HASH).map(String::as_str),
             auth_parameters.get(DEVICE_KEY).map(String::as_str),
+            flow,
             now,
             true,
         )?;
@@ -792,6 +867,7 @@ async fn password_sign_in(
                 password,
                 auth_parameters.get(SECRET_HASH).map(String::as_str),
                 auth_parameters.get(DEVICE_KEY).map(String::as_str),
+                flow,
                 now,
                 false,
             )?;
@@ -1067,6 +1143,7 @@ fn decide_password_sign_in(
     password: &str,
     presented_secret_hash: Option<&str>,
     presented_device_key: Option<&str>,
+    flow: PasswordFlow,
     now: ::std::time::SystemTime,
     may_migrate: bool,
 ) -> Result<Decided, InitiateAuthError> {
@@ -1078,9 +1155,9 @@ fn decide_password_sign_in(
         .clients
         .get(client_id)
         .ok_or_else(|| client_not_found(client_id))?;
-    if !client.allows_user_password_auth() {
+    if !flow.enabled_by(client) {
         return Err(invalid_parameter(
-            crate::state::auth_flow_not_enabled_message(USER_PASSWORD_AUTH),
+            crate::state::auth_flow_not_enabled_message(flow.flow_name()),
         ));
     }
     // A CONFIDENTIAL app client authenticates its caller by the secret it holds
@@ -1450,6 +1527,24 @@ fn srp_sign_in(
     })
 }
 
+/// What the choice-based entry point SERVED, which decides what the operation
+/// still owes: a challenge the caller answers in a later call, or the completion
+/// of a sign-in whose credential this very request carried.
+enum ChoiceServed {
+    /// The challenge the preference asked for (or the choice between the
+    /// factors), and the one-time password it delivered, which the caller hands
+    /// to the pool's own sender. Boxed: the answer is this enum's only large
+    /// value, so the variant that carries none costs nothing to return.
+    Challenge {
+        answer: Box<InitiateAuthOutput>,
+        issued: Option<IssuedCode>,
+    },
+    /// The preference named the password factor and the same `AuthParameters`
+    /// carry that password, so there is no challenge to hand back: the sign-in is
+    /// completed by the password path ([`password_sign_in`]).
+    PasswordPresented,
+}
+
 /// `AuthFlow=USER_AUTH`: the choice-based entry point, answered with the challenge of
 /// the first authentication factor the request asked for — or, where it asked for
 /// none, with the choice between the factors this user can present.
@@ -1471,13 +1566,14 @@ fn srp_sign_in(
 ///
 /// A challenge that DELIVERS a one-time password mints it here: the code lives on the
 /// challenge SESSION, so it is answerable exactly while that session lasts, and
-/// `RespondToAuthChallenge` is what accepts it.
+/// `RespondToAuthChallenge` is what accepts it. A factor whose credential the request
+/// ALREADY carries needs no challenge at all ([`ChoiceServed::PasswordPresented`]).
 fn choice_sign_in(
     state: &mut State,
     client_id: &str,
     auth_parameters: &::std::collections::HashMap<String, String>,
     now: ::std::time::SystemTime,
-) -> Result<(InitiateAuthOutput, Option<IssuedCode>), InitiateAuthError> {
+) -> Result<ChoiceServed, InitiateAuthError> {
     let username = auth_parameters
         .get("USERNAME")
         .ok_or_else(|| missing_auth_parameter("USERNAME"))?;
@@ -1556,8 +1652,8 @@ fn choice_sign_in(
                 issued_by: crate::state::SessionIssuer::SignIn,
             },
         );
-        return Ok((
-            InitiateAuthOutput {
+        return Ok(ChoiceServed::Challenge {
+            answer: Box::new(InitiateAuthOutput {
                 challenge_name: Some(crate::state::SELECT_CHALLENGE.to_string()),
                 session: Some(session),
                 // Nothing is outstanding ABOUT the choice itself: what the caller
@@ -1565,19 +1661,24 @@ fn choice_sign_in(
                 challenge_parameters: Some(crate::state::completed_challenge_parameters()),
                 authentication_result: None,
                 available_challenges: Some(available),
-            },
-            None,
-        ));
+            }),
+            issued: None,
+        });
     }
 
     // A preference this user cannot present here is no challenge of this sign-in:
     // `SignInPolicyType.AllowedFirstAuthFactors` is what the POOL admits as a first
     // authentication factor, and what the USER is set up for decides the rest
-    // ([`crate::state::UserPool::available_first_auth_challenges`]).
+    // ([`crate::state::UserPool::available_first_auth_challenges`]). A selection
+    // outside that set earns the one fixed sentence an unavailable choice earns
+    // anywhere in this flow
+    // ([`crate::state::SELECTED_CHALLENGE_UNAVAILABLE_MESSAGE`]), whether the
+    // factor was named as this request's preference or as the answer to the
+    // `SELECT_CHALLENGE` it is offered with.
     if !available.contains(&preferred) {
-        return Err(invalid_parameter(format!(
-            "{preferred} is not an allowed first authentication factor of this user pool"
-        )));
+        return Err(invalid_parameter(
+            crate::state::SELECTED_CHALLENGE_UNAVAILABLE_MESSAGE.to_string(),
+        ));
     }
 
     match preferred.as_str() {
@@ -1631,8 +1732,8 @@ fn choice_sign_in(
                     issued_by: crate::state::SessionIssuer::SignIn,
                 },
             );
-            Ok((
-                InitiateAuthOutput {
+            Ok(ChoiceServed::Challenge {
+                answer: Box::new(InitiateAuthOutput {
                     challenge_name: Some(
                         crate::state::PASSWORD_VERIFIER_CHALLENGE.to_string(),
                     ),
@@ -1640,14 +1741,20 @@ fn choice_sign_in(
                     challenge_parameters: Some(served.challenge_parameters),
                     authentication_result: None,
                     available_challenges: None,
-                },
-                None,
-            ))
+                }),
+                issued: None,
+            })
         }
         // The password challenge carries no code and needs nothing minted: the
         // response to it is what presents the credential — "`PASSWORD`: Respond with
-        // the user's password as `PASSWORD`" (`ChallengeResponses`).
+        // the user's password as `PASSWORD`" (`ChallengeResponses`). A request that
+        // sent that very entry alongside its preference has presented the credential
+        // already, so there is nothing left for a challenge to ask for and the
+        // sign-in is completed in this call instead.
         crate::state::PASSWORD_CHALLENGE => {
+            if auth_parameters.contains_key(PASSWORD) {
+                return Ok(ChoiceServed::PasswordPresented);
+            }
             let mut challenge_parameters = ::std::collections::HashMap::new();
             challenge_parameters.insert(
                 crate::state::CHALLENGE_USERNAME.to_string(),
@@ -1666,8 +1773,8 @@ fn choice_sign_in(
                     issued_by: crate::state::SessionIssuer::SignIn,
                 },
             );
-            Ok((
-                InitiateAuthOutput {
+            Ok(ChoiceServed::Challenge {
+                answer: Box::new(InitiateAuthOutput {
                     challenge_name: Some(preferred),
                     session: Some(session),
                     challenge_parameters: Some(challenge_parameters),
@@ -1675,9 +1782,9 @@ fn choice_sign_in(
                     // This request named the challenge it wanted, so there is no
                     // selection to offer.
                     available_challenges: None,
-                },
-                None,
-            ))
+                }),
+                issued: None,
+            })
         }
         EMAIL_OTP => {
             // A one-time password is a message, so it needs an address: only a
@@ -1721,16 +1828,16 @@ fn choice_sign_in(
                     issued_by: crate::state::SessionIssuer::SignIn,
                 },
             );
-            Ok((
-                InitiateAuthOutput {
+            Ok(ChoiceServed::Challenge {
+                answer: Box::new(InitiateAuthOutput {
                     challenge_name: Some(EMAIL_OTP.to_string()),
                     session: Some(session),
                     challenge_parameters: Some(challenge_parameters),
                     authentication_result: None,
                     available_challenges: None,
-                },
-                Some(issued),
-            ))
+                }),
+                issued: Some(issued),
+            })
         }
         // A factor this emulator does not present yet says so rather than answering a
         // sign-in nothing performed: the challenge would have no stored state a

@@ -179,6 +179,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(internal_error());
         };
 
+        let now = ::std::time::SystemTime::now();
         let mut guard = state.lock();
         let pool = guard
             .pool(&input.user_pool_id)
@@ -190,6 +191,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // pool: it is fixed text in full.
         if pool.deletion_protection == "ACTIVE" {
             return Err(invalid_parameter(DELETION_PROTECTION_MESSAGE.to_string()));
+        }
+        // A pool is the PRIMARY replica of a replication set — "the primary
+        // replica supports all end user and administrator operations"
+        // (`UserPoolReplicaType.Role` in this service's model) — so while another
+        // Region still holds a secondary replica of it, deleting the pool would
+        // strand copies that no primary serves. The replicas are removed first,
+        // each by the operation that owns one (`DeleteUserPoolReplica`), and
+        // until they are, this delete is refused and the pool stays whole. A
+        // replica whose started deletion the clock has already finished is gone
+        // and holds nothing back ([`crate::state::UserPool::live_replica`]).
+        if pool.holds_a_secondary_replica(now) {
+            return Err(invalid_parameter(SECONDARY_REPLICAS_MESSAGE.to_string()));
         }
         guard.user_pools.remove(&input.user_pool_id);
         // The pool's outstanding sessions go with the pool they belong to; the
@@ -207,6 +220,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// blocks the delete and what has to happen before a delete can succeed, and
 /// names no pool.
 const DELETION_PROTECTION_MESSAGE: &str = "The user pool cannot be deleted because deletion protection is activated. Deletion protection must be inactivated first.";
+
+/// The message this operation's `InvalidParameterException` carries when the pool
+/// it was asked to delete still holds a secondary replica in another Region.
+///
+/// Fixed text in full, with no variable part: it reports what blocks the delete
+/// and what has to happen before one can succeed, and names neither the pool nor
+/// the Regions its replicas are in.
+const SECONDARY_REPLICAS_MESSAGE: &str = "Cannot delete user pool that has secondary replicas. \
+     Please delete all replicas before deleting the user pool.";
 
 /// This operation's `ResourceNotFoundException` for an absent user pool.
 fn user_pool_not_found(user_pool_id: &str) -> DeleteUserPoolError {

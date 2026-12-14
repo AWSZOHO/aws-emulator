@@ -2494,6 +2494,19 @@ impl UserPool {
         regions
     }
 
+    /// Whether this pool still holds a SECONDARY replica as of `now` — a replica
+    /// a create added and a delete has not finished removing
+    /// ([`UserPool::live_replica`]).
+    ///
+    /// The pool itself is the PRIMARY replica of its own Region
+    /// ([`UserPool::to_primary_replica`]), so it is not one of these: what this
+    /// answers is whether another Region still holds a copy of this pool.
+    pub fn holds_a_secondary_replica(&self, now: SystemTime) -> bool {
+        self.replicas
+            .keys()
+            .any(|region| self.live_replica(region, now).is_some())
+    }
+
     /// The modelled view of this pool's replica in `region` as of `now`, or
     /// `None` when the pool holds none there. A secondary replica whose
     /// deletion the clock has finished is gone, whether or not anything has

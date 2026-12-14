@@ -30,7 +30,23 @@
 //!   `ALLOW_USER_AUTH` alone enables it: that setting "can do username-password
 //!   and SRP authentication without other `ExplicitAuthFlows` permitting them";
 //! * a credential presented to one of its challenges that is not the stored one
-//!   earns the sentence a wrong password earns anywhere in this API.
+//!   earns the sentence a wrong password earns anywhere in this API;
+//! * a `USER_AUTH` request whose `PREFERRED_CHALLENGE` names a factor the pool
+//!   admits AND whose `AuthParameters` already carry that factor's credential has
+//!   presented everything the factor asks for, so the sign-in COMPLETES in that
+//!   call — the response carries an `AuthenticationResult` and no challenge —
+//!   while the same preference without the credential is answered with the
+//!   challenge that asks for it;
+//! * a factor SELECTED outside the set offered for this user and pool — as this
+//!   request's preference or as the `ANSWER` to the `SELECT_CHALLENGE` that
+//!   offered them — is refused with one fixed sentence that names no factor;
+//! * a pool WRITE configures only the SMS second factor — "the `CreateUserPool`
+//!   operation supports only SMS MFA configuration… If you omit
+//!   `SmsConfiguration`, the operation returns an `InvalidParameterException`"
+//!   (`smithy_query(query="doc",shape="CreateUserPoolRequest",member="MfaConfiguration")`)
+//!   — so a write that turns MFA on or makes it optional with no SMS
+//!   configuration is refused and stores nothing, while the mode that asks for no
+//!   factor is stored whatever accompanies it.
 //!
 //! Each table row names the case it asserts and every assertion reports the value
 //! the call actually answered. The rows differ along what the rule generalises
@@ -737,33 +753,375 @@ async fn the_preferred_challenge_is_the_one_the_sign_in_serves() {
 }
 
 #[tokio::test]
-async fn a_pool_takes_its_mfa_mode_without_an_sms_delivery_path() {
+async fn a_pool_takes_an_mfa_mode_only_with_the_second_factor_it_can_configure() {
     let router = router();
-    // Every `UserPoolMfaType` value against a pool that configures no SMS
-    // delivery at all: the mode is the pool's own setting, and the factors a
-    // sign-in may present are configured elsewhere.
+    // Every `UserPoolMfaType` value, with and without the SMS configuration a
+    // pool WRITE configures its one MFA factor through: the mode that asks for
+    // no factor is stored whatever accompanies it, and the two that do are
+    // refused unless the same request carries that configuration.
+    let path = json!({
+        "SmsConfiguration": { "SnsCallerArn": "arn:aws:iam::000000000000:role/sms-caller" },
+    });
     for (index, mode) in ["OFF", "ON", "OPTIONAL"].iter().enumerate() {
-        let (status, payload) = call(
+        let alone = call(
             &router,
             "CreateUserPool",
             &json!({ "PoolName": format!("mfa-mode-{index}"), "MfaConfiguration": mode }),
         )
         .await;
+        if *mode == "OFF" {
+            let (status, payload) = alone;
+            assert_eq!(
+                status, 200,
+                "case {mode:?}: the pool must take the mode, got {status} with {payload}"
+            );
+            let user_pool_id = payload["UserPool"]["Id"].as_str().unwrap_or_default();
+            let described = ok(
+                &router,
+                "DescribeUserPool",
+                &json!({ "UserPoolId": user_pool_id }),
+            )
+            .await;
+            assert_eq!(
+                described["UserPool"]["MfaConfiguration"].as_str(),
+                Some(*mode),
+                "case {mode:?}: the stored pool holds the mode it was created with, got \
+                 {described}"
+            );
+            continue;
+        }
+        let (status, payload) = alone;
         assert_eq!(
-            status, 200,
-            "case {mode:?}: the pool must take the mode, got {status} with {payload}"
+            (status, error_code(&payload), error_message(&payload)),
+            (
+                400,
+                "InvalidParameterException",
+                "SMS configuration and Auto verification for phone_number are required when MFA \
+                 is required/optional"
+            ),
+            "case {mode:?}: a mode with no SMS configuration to send its factor through is \
+             refused, got {status} with {payload}"
         );
-        let user_pool_id = payload["UserPool"]["Id"].as_str().unwrap_or_default();
+        // The same mode, with the configuration it rests on, is stored.
+        let mut body = path
+            .as_object()
+            .cloned()
+            .unwrap_or_else(|| panic!("the SMS configuration is a JSON object"));
+        body.insert("PoolName".to_string(), json!(format!("mfa-path-{index}")));
+        body.insert("MfaConfiguration".to_string(), json!(mode));
+        let created = ok(&router, "CreateUserPool", &Value::Object(body)).await;
         let described = ok(
             &router,
             "DescribeUserPool",
-            &json!({ "UserPoolId": user_pool_id }),
+            &json!({ "UserPoolId": created["UserPool"]["Id"].as_str().unwrap_or_default() }),
         )
         .await;
         assert_eq!(
             described["UserPool"]["MfaConfiguration"].as_str(),
             Some(*mode),
-            "case {mode:?}: the stored pool holds the mode it was created with, got {described}"
+            "case {mode:?}: the mode with its SMS configuration must be stored, got {described}"
         );
+    }
+}
+
+/// The sentence a choice-based sign-in earns for selecting a factor that is not
+/// among the ones offered for it, which names no factor at all.
+const SELECTED_CHALLENGE_UNAVAILABLE: &str = "The selected challenge is not available.";
+
+/// One row of the selection table: the factor a `SELECT_CHALLENGE` answer names,
+/// and whether this user and pool offer it as a first factor.
+struct SelectionRow {
+    case: &'static str,
+    answer: &'static str,
+    offered: bool,
+}
+
+/// The rows span the `ChallengeNameType` values a first factor can be presented
+/// through — "available challenges are `PASSWORD`, `PASSWORD_SRP`, `EMAIL_OTP`,
+/// `SMS_OTP`, and `WEB_AUTHN`"
+/// (`smithy_query(query="doc",shape="RespondToAuthChallengeRequest",member="ChallengeResponses")`)
+/// — plus a value that names no challenge of this flow at all. The pool admits the
+/// password factor alone, so the two challenges presenting it are the offered set
+/// and every other row is outside it.
+const SELECTION_ROWS: &[SelectionRow] = &[
+    SelectionRow {
+        case: "the email one-time password, which this pool does not admit",
+        answer: "EMAIL_OTP",
+        offered: false,
+    },
+    SelectionRow {
+        case: "the SMS one-time password, which this pool does not admit",
+        answer: "SMS_OTP",
+        offered: false,
+    },
+    SelectionRow {
+        case: "a passkey, which this pool does not admit",
+        answer: "WEB_AUTHN",
+        offered: false,
+    },
+    SelectionRow {
+        case: "a value that names no challenge of this flow",
+        answer: "NOT_A_CHALLENGE",
+        offered: false,
+    },
+    SelectionRow {
+        case: "the software token, which is never a first factor",
+        answer: "SOFTWARE_TOKEN_MFA",
+        offered: false,
+    },
+    SelectionRow {
+        case: "the password factor the pool admits",
+        answer: "PASSWORD",
+        offered: true,
+    },
+];
+
+#[tokio::test]
+async fn a_selection_outside_the_offered_factors_is_refused_with_the_one_sentence() {
+    let router = router();
+    let user_pool_id = pool_with_user(&router, "selection-pool", json!({})).await;
+    let client_id = client_with_flows(
+        &router,
+        &user_pool_id,
+        "selection-client",
+        &["ALLOW_USER_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"],
+    )
+    .await;
+
+    for row in SELECTION_ROWS {
+        let case = row.case;
+        // A fresh choice per row: a session answers once, so each selection is
+        // judged on a session nothing has spent.
+        let started = ok(
+            &router,
+            "InitiateAuth",
+            &json!({
+                "ClientId": client_id,
+                "AuthFlow": "USER_AUTH",
+                "AuthParameters": { "USERNAME": USERNAME },
+            }),
+        )
+        .await;
+        let offered = started["AvailableChallenges"].clone();
+        assert_eq!(
+            offered,
+            json!(["PASSWORD_SRP", "PASSWORD"]),
+            "case {case:?}: the offered set is the one this user can present, got {started}"
+        );
+        let session = started["Session"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: the choice carries a session: {started}"))
+            .to_string();
+        let (status, payload) = call(
+            &router,
+            "RespondToAuthChallenge",
+            &json!({
+                "ClientId": client_id,
+                "ChallengeName": "SELECT_CHALLENGE",
+                "Session": session,
+                "ChallengeResponses": {
+                    "USERNAME": USERNAME,
+                    "ANSWER": row.answer,
+                    "PASSWORD": GOOD_PASSWORD,
+                },
+            }),
+        )
+        .await;
+        if row.offered {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: an offered factor is answered, got {status} with {payload}"
+            );
+            continue;
+        }
+        assert_eq!(
+            (status, error_code(&payload), error_message(&payload)),
+            (
+                400,
+                "InvalidParameterException",
+                SELECTED_CHALLENGE_UNAVAILABLE
+            ),
+            "case {case:?}: an unoffered selection is refused with the fixed sentence, got \
+             {status} with {payload}"
+        );
+        assert!(
+            !error_message(&payload).contains(row.answer),
+            "case {case:?}: the sentence names no factor, got {:?}",
+            error_message(&payload)
+        );
+        assert!(
+            payload.get("AuthenticationResult").is_none(),
+            "case {case:?}: a refused selection issues no tokens, got {payload}"
+        );
+    }
+}
+
+/// One row of the one-round table: what the `USER_AUTH` request carries beside
+/// its `PREFERRED_CHALLENGE`, and what the sign-in answers.
+struct PreferredRow {
+    case: &'static str,
+    /// The `PASSWORD` entry the request carries, or `None` for one that carries
+    /// none.
+    password: Option<&'static str>,
+    /// Whether `ALLOW_USER_AUTH` is among the app client's stored flows.
+    user_auth_enabled: bool,
+    /// What the call answers: tokens, the challenge that asks for the credential,
+    /// or a refusal carrying this code and sentence.
+    answers: PreferredAnswer,
+}
+
+/// What a row expects of the call it makes.
+#[derive(PartialEq, Eq)]
+enum PreferredAnswer {
+    /// A complete `AuthenticationResult`, with no challenge outstanding.
+    Tokens,
+    /// The named challenge, which a later call answers.
+    Challenge(&'static str),
+    /// A refusal: the wire error code and the sentence it carries.
+    Refusal(&'static str, &'static str),
+}
+
+/// The rows differ along what accompanies the preference — the credential of the
+/// preferred factor, a credential that is not the stored one, no credential at all
+/// — and along whether the app client enables the flow at all.
+const PREFERRED_ROWS: &[PreferredRow] = &[
+    PreferredRow {
+        case: "the preferred factor's own credential",
+        password: Some(GOOD_PASSWORD),
+        user_auth_enabled: true,
+        answers: PreferredAnswer::Tokens,
+    },
+    PreferredRow {
+        case: "no credential, so the factor's challenge is served",
+        password: None,
+        user_auth_enabled: true,
+        answers: PreferredAnswer::Challenge("PASSWORD"),
+    },
+    PreferredRow {
+        case: "a credential that is not the stored one",
+        password: Some("not-the-password"),
+        user_auth_enabled: true,
+        answers: PreferredAnswer::Refusal(
+            "NotAuthorizedException",
+            "Incorrect username or password.",
+        ),
+    },
+    PreferredRow {
+        case: "the credential, on a client that does not enable the flow",
+        password: Some(GOOD_PASSWORD),
+        user_auth_enabled: false,
+        answers: PreferredAnswer::Refusal(
+            "InvalidParameterException",
+            "USER_AUTH flow not enabled for this client",
+        ),
+    },
+];
+
+#[tokio::test]
+async fn the_choice_based_sign_in_completes_when_it_already_carries_the_credential() {
+    let router = router();
+    let user_pool_id = pool_with_user(&router, "one-round-pool", json!({})).await;
+    let choice_client = client_with_flows(
+        &router,
+        &user_pool_id,
+        "one-round-client",
+        &["ALLOW_USER_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"],
+    )
+    .await;
+    // The same user, through an app client that enables every OTHER flow: the
+    // choice-based flow is the one `ALLOW_USER_AUTH` alone admits.
+    let other_client = client_with_flows(
+        &router,
+        &user_pool_id,
+        "one-round-other-client",
+        &["ALLOW_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"],
+    )
+    .await;
+
+    for row in PREFERRED_ROWS {
+        let case = row.case;
+        let client_id = if row.user_auth_enabled {
+            &choice_client
+        } else {
+            &other_client
+        };
+        let mut parameters = Map::new();
+        parameters.insert("USERNAME".to_string(), json!(USERNAME));
+        parameters.insert("PREFERRED_CHALLENGE".to_string(), json!("PASSWORD"));
+        if let Some(password) = row.password {
+            parameters.insert("PASSWORD".to_string(), json!(password));
+        }
+        let (status, payload) = call(
+            &router,
+            "InitiateAuth",
+            &json!({
+                "ClientId": client_id,
+                "AuthFlow": "USER_AUTH",
+                "AuthParameters": Value::Object(parameters),
+            }),
+        )
+        .await;
+
+        match row.answers {
+            PreferredAnswer::Tokens => {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: the sign-in must complete, got {status} with {payload}"
+                );
+                assert_eq!(
+                    payload.get("ChallengeName"),
+                    None,
+                    "case {case:?}: a completed sign-in leaves no challenge, got {payload}"
+                );
+                for member in ["AccessToken", "RefreshToken", "IdToken", "TokenType"] {
+                    assert!(
+                        payload["AuthenticationResult"][member]
+                            .as_str()
+                            .is_some_and(|value| !value.is_empty()),
+                        "case {case:?}: the result carries {member}, got {payload}"
+                    );
+                }
+                // The round trip: the access token it issued names the user that
+                // signed in.
+                let access_token = payload["AuthenticationResult"]["AccessToken"]
+                    .as_str()
+                    .unwrap_or_default();
+                let read = ok(
+                    &router,
+                    "GetUser",
+                    &json!({ "AccessToken": access_token }),
+                )
+                .await;
+                assert_eq!(
+                    read["Username"].as_str(),
+                    Some(USERNAME),
+                    "case {case:?}: the issued token must name the signing-in user, got {read}"
+                );
+            }
+            PreferredAnswer::Challenge(challenge) => {
+                assert_eq!(
+                    (status, payload["ChallengeName"].as_str()),
+                    (200, Some(challenge)),
+                    "case {case:?}: the factor's challenge must be served, got {status} with \
+                     {payload}"
+                );
+                assert!(
+                    payload.get("AuthenticationResult").is_none(),
+                    "case {case:?}: an outstanding challenge issues no tokens, got {payload}"
+                );
+            }
+            PreferredAnswer::Refusal(code, message) => {
+                assert_eq!(
+                    (status, error_code(&payload), error_message(&payload)),
+                    (400, code, message),
+                    "case {case:?}: expected the refusal {code} {message:?}, got {status} with \
+                     {payload}"
+                );
+                assert!(
+                    payload.get("AuthenticationResult").is_none(),
+                    "case {case:?}: a refused sign-in issues no tokens, got {payload}"
+                );
+            }
+        }
     }
 }

@@ -426,12 +426,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 MFA_NOT_TURNED_ON_BY_UPDATE_MESSAGE.to_string(),
             ));
         }
-        // A pool's MFA mode rests on no delivery path of its own: the factors a
-        // sign-in may present are configured by `SetUserPoolMfaConfig`, which
-        // gates each factor on what IT needs, so this update leaves the pool with
-        // the mode whatever SMS configuration accompanies it
-        // ([`crate::state::pool_preconditions`]).
-        //
+        // A pool write configures only the SMS second factor, so an update that
+        // would leave the pool on an MFA mode with no `SmsConfiguration` to send
+        // that factor through is refused rather than leaving sign-ins asking for
+        // a factor nothing was configured to send
+        // ([`crate::state::mfa_mode_without_sms_second_factor`], the same
+        // question `CreateUserPool` asks of the same values; both members are
+        // ones this update replaces). Asked after the pool's own move is judged,
+        // because a request that may not turn MFA on at all is told so rather
+        // than told to supply the factor of a mode it may not reach.
+        if crate::state::mfa_mode_without_sms_second_factor(
+            &mfa_configuration,
+            input.sms_configuration.as_ref(),
+        ) {
+            return Err(invalid_parameter(
+                crate::state::MFA_MODE_SMS_SECOND_FACTOR_MESSAGE.to_string(),
+            ));
+        }
         // A pool sends SMS by assuming the role its `SmsConfiguration` names and
         // publishing as it, so a role that does not let Amazon Cognito assume it,
         // or whose permissions do not let it publish, is refused rather than

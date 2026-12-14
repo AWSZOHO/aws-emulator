@@ -74,6 +74,14 @@ const GOOD_PASSWORD: &str = "Passw0rd!2024";
 const SMS_CONFIGURATION_REQUIRED: &str =
     "SMS configuration is required when phone_number is selected for auto verification";
 
+/// The sentence a user-pool write is refused with when it asks for an MFA mode
+/// with no SMS configuration to send that factor through: "the `CreateUserPool`
+/// operation supports only SMS MFA configuration… If you omit
+/// `SmsConfiguration`, the operation returns an `InvalidParameterException`"
+/// (`smithy_query(query="doc",shape="CreateUserPoolRequest",member="MfaConfiguration")`).
+const MFA_SECOND_FACTOR_REQUIRED: &str = "SMS configuration and Auto verification for \
+     phone_number are required when MFA is required/optional";
+
 /// The sentence a user-pool write is refused with when its
 /// `AccountRecoverySetting` repeats a priority or a mechanism.
 const DUPLICATE_RECOVERY_MECHANISMS: &str =
@@ -891,21 +899,21 @@ async fn an_update_of_a_created_pool_cannot_turn_its_mfa_on() {
             refusal: None,
         },
         // The transition is allowed here — the pool is already on — and the mode
-        // rests on no delivery path of its own, so the update is served and the
-        // pool keeps the mode it asked for.
+        // the update leaves is one a pool write configures only the SMS factor
+        // for, so an update that leaves it with no SMS configuration is refused.
         MfaUpdateRow {
             label: "a pool created ON, asked for ON with no delivery path",
             created: Some("ON"),
             requested: Some("ON"),
             carries_delivery: false,
-            refusal: None,
+            refusal: Some(MFA_SECOND_FACTOR_REQUIRED),
         },
         MfaUpdateRow {
             label: "a pool created ON, asked for OPTIONAL with no delivery path",
             created: Some("ON"),
             requested: Some("OPTIONAL"),
             carries_delivery: false,
-            refusal: None,
+            refusal: Some(MFA_SECOND_FACTOR_REQUIRED),
         },
         MfaUpdateRow {
             label: "a pool created ON, asked to turn MFA off",

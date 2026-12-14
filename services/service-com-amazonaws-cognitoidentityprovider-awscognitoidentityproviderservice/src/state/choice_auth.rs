@@ -165,6 +165,15 @@ pub enum AnsweredChoice {
     },
 }
 
+/// The sentence a choice-based sign-in is refused with when the factor it SELECTS
+/// is none of the ones offered for it ([`ChoiceRefusal::NotAnAvailableChallenge`]).
+///
+/// Entirely fixed text: the defect is that the selection is outside the offered
+/// set, which the caller was handed in the `AvailableChallenges` of the
+/// `SELECT_CHALLENGE` it is answering, so the sentence names neither the factor
+/// the request chose, the user, nor the pool.
+pub const SELECTED_CHALLENGE_UNAVAILABLE_MESSAGE: &str = "The selected challenge is not available.";
+
 /// Why a response to a challenge of the choice-based sign-in does not answer it.
 /// The operation that carried the response maps each one to a modelled error IT
 /// declares.
@@ -177,8 +186,9 @@ pub enum ChoiceRefusal {
     /// the challenge was served for.
     IncorrectCredentials,
     /// The response names a challenge that is none of the choice-based sign-in's
-    /// own, or one this user and pool do not offer as a first factor.
-    NotAnAvailableChallenge(String),
+    /// own, or one this user and pool do not offer as a first factor
+    /// ([`SELECTED_CHALLENGE_UNAVAILABLE_MESSAGE`]).
+    NotAnAvailableChallenge,
     /// The `SRP_A` the response presented is no public value of the exchange's
     /// group ([`INVALID_SRP_A_MESSAGE`]).
     InvalidPublicValue,
@@ -234,7 +244,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                 .available_first_auth_challenges(user)
                 .contains(&presented)
             {
-                return Err(ChoiceRefusal::NotAnAvailableChallenge(presented));
+                return Err(ChoiceRefusal::NotAnAvailableChallenge);
             }
             (
                 responses.get(DEVICE_KEY_ENTRY).cloned(),

@@ -1535,9 +1535,11 @@ const DEVICE_KEY: &str = "DEVICE_KEY";
 /// that sent the wrong password directly gets, which is what keeps the refusal
 /// from stating whether the user exists or what state it is in. An entry the
 /// challenge requires and the response did not carry is a parameter of the
-/// request; a choice outside the factors this user can present here, and a
-/// factor it holds no verified address for, are parameter errors of the value
-/// the response named; and a challenge this emulator does not serve yet says so
+/// request; a choice outside the factors this user can present here is the one
+/// fixed sentence that selection earns
+/// ([`crate::state::SELECTED_CHALLENGE_UNAVAILABLE_MESSAGE`]); a factor the user
+/// holds no verified address for is a parameter error of the value the response
+/// named; and a challenge this emulator does not serve yet says so
 /// rather than answering a sign-in nothing checked.
 fn choice_refused(refusal: crate::state::ChoiceRefusal) -> RespondToAuthChallengeError {
     match refusal {
@@ -1545,9 +1547,9 @@ fn choice_refused(refusal: crate::state::ChoiceRefusal) -> RespondToAuthChalleng
         crate::state::ChoiceRefusal::IncorrectCredentials => {
             not_authorized(crate::state::INCORRECT_CREDENTIALS_MESSAGE)
         }
-        crate::state::ChoiceRefusal::NotAnAvailableChallenge(named) => invalid_parameter(format!(
-            "{named} is not an allowed first authentication factor of this user pool"
-        )),
+        crate::state::ChoiceRefusal::NotAnAvailableChallenge => invalid_parameter(
+            crate::state::SELECTED_CHALLENGE_UNAVAILABLE_MESSAGE.to_string(),
+        ),
         crate::state::ChoiceRefusal::InvalidPublicValue => {
             invalid_parameter(crate::state::INVALID_SRP_A_MESSAGE.to_string())
         }
