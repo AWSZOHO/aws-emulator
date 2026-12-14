@@ -23,7 +23,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::{
     messages, ComAmazonawsGlueAwsglueState, StatementEntry, FIRST_STATEMENT_ID,
-    MAX_STATEMENTS_PER_SESSION, STATEMENT_CLAIM_ABANDONED_AFTER,
+    MAX_STATEMENTS_PER_SESSION, STATEMENT_CLAIM_ABANDONED_AFTER, STATEMENT_OUTPUT_STATUS_OK,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -521,7 +521,7 @@ async fn a_session_queues_the_statements_submitted_back_to_back() {
                 Some(STATE_AVAILABLE),
                 "case {case}: queued statement {index} must run to its end, got {settled}"
             );
-            let computed = format!("{}\n", index * 7 + 3);
+            let computed = (index * 7 + 3).to_string();
             assert_eq!(
                 settled
                     .pointer("/Output/Data/TextPlain")
@@ -699,7 +699,7 @@ async fn a_claim_nothing_answers_for_does_not_stall_the_queue() {
         settled
             .pointer("/Output/Data/TextPlain")
             .and_then(Value::as_str),
-        Some("42\n"),
+        Some("42"),
         "it must report what its own code computed, got {settled}"
     );
 }
@@ -1061,18 +1061,19 @@ async fn an_address_nothing_holds_is_a_miss() {
             messages::statement_not_found((held + 987_654) as i32),
         ),
         (
-            // "default 0" (`IntegerValue`): the id a request that named none carries, which
-            // is below the first id a session mints.
-            "the modelled default id",
-            0,
-            "EntityNotFoundException",
-            messages::statement_not_found(0),
-        ),
-        (
+            // The ids a session mints count up from the first one
+            // ([`FIRST_STATEMENT_ID`]), so every id below it names no statement of any
+            // session.
             "an id below the id space",
             -1,
             "EntityNotFoundException",
             messages::statement_not_found(-1),
+        ),
+        (
+            "far below the id space",
+            -987_654,
+            "EntityNotFoundException",
+            messages::statement_not_found(-987_654),
         ),
     ];
 
@@ -1142,12 +1143,12 @@ async fn the_clock_owes_every_statement_the_state_its_execution_came_to() {
         .unwrap_or_else(|| panic!("a finished statement reports an Output, got {settled}"));
     assert_eq!(
         output["Status"].as_str(),
-        Some(STATE_AVAILABLE),
-        "the output status must be the state the statement came to rest in, got {output}"
+        Some(STATEMENT_OUTPUT_STATUS_OK),
+        "the output status must be the status of the execution that produced it, got {output}"
     );
     assert_eq!(
         output.pointer("/Data/TextPlain").and_then(Value::as_str),
-        Some("owed\n"),
+        Some("owed"),
         "the output must carry what the code itself wrote, got {output}"
     );
     assert!(

@@ -179,8 +179,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        // The only write a read makes: the status changes the clock had already made due.
+        // The only writes a read makes: the status changes the clock had already made due,
+        // and the states it had already made due to this session's own statements — a
+        // statement was due to leave the state its run put it in whether or not anybody
+        // called, and what the session reports of the code it is running
+        // ([`crate::state::SessionEntry::progress`]) follows from those states, so a read that
+        // left them stale would report a session less far along than the clock had taken it.
         entry.settle_if_due(now);
+        entry.settle_due_statements(now);
 
         // "The session object is returned in the response" — rebuilt from the stored
         // record, so this read reports what the create wrote and what the clock has since

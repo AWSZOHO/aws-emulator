@@ -36,6 +36,9 @@ use crate::statements::{
     get, ready_session, run, statement_at_rest, STATEMENT_AT_REST_DEADLINE, STATE_AVAILABLE,
 };
 use crate::wire::{call, emulator_on, error_code, error_message, ok};
+use service_com_amazonaws_glue_awsglue::state::{
+    STATEMENT_OUTPUT_STATUS_ERROR, STATEMENT_OUTPUT_STATUS_OK,
+};
 
 /// The `StatementState` values this suite observes, of the modelled enum (`WAITING`,
 /// `RUNNING`, `AVAILABLE`, `CANCELLING`, `CANCELLED`, `ERROR`, from
@@ -157,9 +160,9 @@ async fn what_a_statements_code_came_to_is_what_the_statement_reports() {
                 );
                 assert_eq!(
                     settled.pointer("/Output/Status").and_then(Value::as_str),
-                    Some(STATE_AVAILABLE),
-                    "case {case}: the output status must be the state the statement rests \
-                     in, got {settled}"
+                    Some(STATEMENT_OUTPUT_STATUS_OK),
+                    "case {case}: the output status must be the status of the execution that \
+                     produced it, got {settled}"
                 );
                 match text {
                     Some(expected_text) => assert_eq!(
@@ -187,6 +190,12 @@ async fn what_a_statements_code_came_to_is_what_the_statement_reports() {
                     Some(STATE_ERROR),
                     "case {case}: code that failed must come to rest in {STATE_ERROR}, got \
                      {settled}"
+                );
+                assert_eq!(
+                    settled.pointer("/Output/Status").and_then(Value::as_str),
+                    Some(STATEMENT_OUTPUT_STATUS_ERROR),
+                    "case {case}: the output status must be the status of the execution that \
+                     produced it, got {settled}"
                 );
                 assert_eq!(
                     settled.pointer("/Output/ErrorName").and_then(Value::as_str),

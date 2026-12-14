@@ -366,6 +366,35 @@ impl SessionEntry {
         }
     }
 
+    /// `Session$Progress`: "The code execution progress of the session" — how far the code
+    /// this session has taken has got, as a share of all of it.
+    ///
+    /// A session whose remote Spark runtime environment has not COME UP has got nowhere with
+    /// any of it, so it reports none: one still being provisioned, and one that never came up
+    /// at all. Otherwise the figure is the share of the statements the session has taken that
+    /// have FINISHED ([`StatementEntry::is_terminal`]) — a session that ran code and then ended
+    /// keeps the share it reached — so a session with nothing outstanding reports all of it:
+    /// one whose statements have every one finished, and one that has taken no statement at
+    /// all, where there is no code execution left to wait for.
+    pub(super) fn progress(&self) -> f64 {
+        if self.status == SESSION_STATUS_PROVISIONING || self.status == SESSION_STATUS_FAILED {
+            return CODE_EXECUTION_UNSTARTED;
+        }
+        let total = self.statements.len();
+        if total == 0 {
+            return CODE_EXECUTION_COMPLETE;
+        }
+        let finished = self
+            .statements
+            .iter()
+            .filter(|statement| statement.is_terminal())
+            .count();
+        // Both counts are bounded by [`MAX_STATEMENTS_PER_SESSION`], so each is exactly
+        // representable and the share is the one the counts state.
+        let share = |count: usize| f64::from(u16::try_from(count).unwrap_or(u16::MAX));
+        share(finished) / share(total)
+    }
+
     /// `Session$ExecutionTime`: "The total time the session ran for", in seconds — the span
     /// from the instant it was created to the instant it completed, and 0 for a session that
     /// has not completed, since no time has been accounted to it yet.
@@ -392,9 +421,8 @@ impl SessionEntry {
             command: Some(self.command.clone()),
             default_arguments: Some(self.default_arguments.clone()),
             connections: self.connections.clone(),
-            // "The code execution progress of the session", which is the model's own
-            // default until a statement of this session has run code.
-            progress: 0.0,
+            // "The code execution progress of the session" ([`Self::progress`]).
+            progress: self.progress(),
             max_capacity: self.max_capacity,
             security_configuration: self.security_configuration.clone(),
             glue_version: self.glue_version.clone(),
@@ -602,7 +630,21 @@ pub const STATEMENT_CLAIM_ABANDONED_AFTER: Duration = STATEMENT_HOST_WAIT;
 
 /// The `Id` the first statement of a session is given, which a session's ids then count
 /// up from.
-pub const FIRST_STATEMENT_ID: i32 = 1;
+///
+/// `Statement$Id` is "the ID of the statement", an `IntegerValue` whose documented `default`
+/// is 0 (`smithy_query shape=Statement`), so the first statement of a session carries that id
+/// and the sequence counts up from it.
+pub const FIRST_STATEMENT_ID: i32 = 0;
+
+/// A code execution that has got nowhere, which is what `Session$Progress` and
+/// `Statement$Progress` — both `DoubleValue` members, whose documented `default` is 0 — report
+/// for code nothing has finished running.
+pub(super) const CODE_EXECUTION_UNSTARTED: f64 = 0.0;
+
+/// A code execution that has got all the way, which is what `Session$Progress` and
+/// `Statement$Progress` report once there is none of it left to run. See
+/// [`CODE_EXECUTION_UNSTARTED`].
+pub(super) const CODE_EXECUTION_COMPLETE: f64 = 1.0;
 
 /// How many statements one session keeps.
 ///
@@ -883,13 +925,32 @@ impl StatementEntry {
             // runtime produced it, which is the position of this statement in the sequence
             // the session mints ([`SessionEntry::next_statement_id`]).
             execution_count: self.id,
-            // "The status of the code execution output", which is the state the statement
-            // came to rest in.
-            status: Some(self.state.clone()),
+            // "The status of the code execution output": the status of the EXECUTION that
+            // produced this output ([`StatementOutcome::output_status`]), and not the state
+            // the statement itself rests in. A statement whose code nothing ran had no
+            // execution, so it has no such status and none is invented for it.
+            status: self
+                .outcome
+                .as_ref()
+                .map(|outcome| outcome.output_status().to_string()),
             error_name,
             error_value,
             traceback,
         })
+    }
+
+    /// `Statement$Progress`: "The code execution progress" — how far the execution of this
+    /// statement's code has got, as a share of all of it.
+    ///
+    /// A statement that has reached a state it never leaves has no code execution left to
+    /// wait for, so it reports all of it; one still queued or still running reports none,
+    /// because what remains is the whole of what a caller is waiting for.
+    pub(super) fn progress(&self) -> f64 {
+        if self.is_terminal() {
+            CODE_EXECUTION_COMPLETE
+        } else {
+            CODE_EXECUTION_UNSTARTED
+        }
     }
 
     /// Rebuild the modelled `Statement` shape from what is stored, so every reader of a
@@ -900,9 +961,8 @@ impl StatementEntry {
             code: Some(self.code.clone()),
             state: Some(self.state.clone()),
             output: self.output(),
-            // "The code execution progress", which is the model's own default for a
-            // statement whose code nothing ran.
-            progress: 0.0,
+            // "The code execution progress" ([`Self::progress`]).
+            progress: self.progress(),
             started_on: to_unix_millis(self.started_on),
             // The model's own default of 0 while the statement has not completed.
             completed_on: self.completed_on.map(to_unix_millis).unwrap_or_default(),

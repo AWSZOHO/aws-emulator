@@ -163,16 +163,15 @@ fn assert_cancelled(case: &str, read: &Value) {
         read["CompletedOn"].as_i64().is_some_and(|at| at > 0),
         "case {case}: a cancelled statement must carry the instant it ended, got {read}"
     );
-    // "The status of the code execution output" is the state the statement ended in.
-    assert_eq!(
-        read.pointer("/Output/Status").and_then(Value::as_str),
-        Some(STATE_CANCELLED),
-        "case {case}: the output of a cancelled statement must report the state it ended in, \
-         got {read}"
-    );
     // A statement a cancel stopped produced nothing a caller can read, and nothing is
-    // invented for it: no data, and no error of code that never answered.
-    for member in ["/Output/Data", "/Output/ErrorName", "/Output/ErrorValue"] {
+    // invented for it: no code execution status, no data, and no error of code that never
+    // answered.
+    for member in [
+        "/Output/Status",
+        "/Output/Data",
+        "/Output/ErrorName",
+        "/Output/ErrorValue",
+    ] {
         assert!(
             read.pointer(member).is_none_or(Value::is_null),
             "case {case}: a cancelled statement reports no {member}, got {read}"
@@ -298,7 +297,7 @@ async fn a_cancelled_statement_is_never_executed() {
         settled
             .pointer("/Output/Data/TextPlain")
             .and_then(Value::as_str),
-        Some("runs\n"),
+        Some("runs"),
         "the statement the cancel did not name must report what its code wrote, got {settled}"
     );
 
@@ -320,8 +319,8 @@ async fn a_cancelled_statement_is_never_executed() {
 async fn a_cancel_leaves_every_other_statement_alone() {
     const STATEMENTS: i64 = 4;
 
-    for target in 1..=STATEMENTS {
-        let case = format!("cancelling statement {target} of {STATEMENTS}");
+    for target_index in 0..STATEMENTS {
+        let case = format!("cancelling statement {target_index} of {STATEMENTS}");
         let (router, engine) = harness();
         let session = "many";
         // A second session nothing in this row addresses: the cancel must leave it alone.
@@ -329,9 +328,11 @@ async fn a_cancel_leaves_every_other_statement_alone() {
         ready_session(&router, &engine, session).await;
         ready_session(&router, &engine, bystander).await;
 
+        let mut minted = Vec::new();
         for index in 0..STATEMENTS {
-            run(&router, session, &format!("print({index})")).await;
+            minted.push(run(&router, session, &format!("print({index})")).await);
         }
+        let target = minted[target_index as usize];
         let bystanding = run(&router, bystander, "print('bystander')").await;
         // Every statement of both sessions is held where its run put it, so the only change
         // either session reports is the one the cancel makes.
@@ -340,14 +341,15 @@ async fn a_cancel_leaves_every_other_statement_alone() {
 
         cancel(&router, session, target).await;
 
-        let expected: Vec<(i64, String)> = (1..=STATEMENTS)
+        let expected: Vec<(i64, String)> = minted
+            .iter()
             .map(|id| {
-                let state = if id == target {
+                let state = if *id == target {
                     STATE_CANCELLED
                 } else {
                     STATE_WAITING
                 };
-                (id, state.to_string())
+                (*id, state.to_string())
             })
             .collect();
         assert_eq!(
@@ -390,7 +392,7 @@ async fn a_cancel_of_a_finished_statement_changes_nothing() {
         );
         assert_eq!(
             read.pointer("/Output/Data/TextPlain").and_then(Value::as_str),
-            Some("finished\n"),
+            Some("finished"),
             "attempt {attempt}: a statement that came to rest keeps its output, got {read}"
         );
         assert_eq!(
@@ -519,18 +521,18 @@ async fn a_cancel_of_an_address_nothing_holds_is_refused() {
             messages::statement_not_found((held + 987_654) as i32),
         ),
         (
-            // "default 0" (`IntegerValue`): the id a request that named none carries, which is
-            // below the first id a session mints.
-            "the modelled default id",
-            0,
-            "EntityNotFoundException",
-            messages::statement_not_found(0),
-        ),
-        (
+            // The ids a session mints count up from the first one, so every id below it
+            // names no statement of any session.
             "an id below the id space",
             -1,
             "EntityNotFoundException",
             messages::statement_not_found(-1),
+        ),
+        (
+            "far below the id space",
+            -987_654,
+            "EntityNotFoundException",
+            messages::statement_not_found(-987_654),
         ),
     ];
 

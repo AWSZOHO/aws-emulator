@@ -230,7 +230,30 @@ impl StatementOutcome {
             Self::Errored { .. } => STATEMENT_STATE_ERROR,
         }
     }
+
+    /// `StatementOutput$Status`: "the status of the code execution output" — the status of
+    /// the EXECUTION this output came out of, which is [`STATEMENT_OUTPUT_STATUS_OK`] for code
+    /// that ran to its end and [`STATEMENT_OUTPUT_STATUS_ERROR`] for one that did not.
+    #[must_use]
+    pub fn output_status(&self) -> &'static str {
+        match self {
+            Self::Available(_) => STATEMENT_OUTPUT_STATUS_OK,
+            Self::Errored { .. } => STATEMENT_OUTPUT_STATUS_ERROR,
+        }
+    }
 }
+
+/// `StatementOutput$Status` of a cell that ran to its end.
+///
+/// "The status of the code execution output" is the status of the code EXECUTION, which the
+/// interactive-session protocol a session's statements are driven over reports as this for
+/// code that answered — not the `StatementState` the statement itself rests in, which the
+/// statement reports in its own `State`.
+pub const STATEMENT_OUTPUT_STATUS_OK: &str = "ok";
+
+/// `StatementOutput$Status` of a cell that raised, or that a bound stopped. See
+/// [`STATEMENT_OUTPUT_STATUS_OK`].
+pub const STATEMENT_OUTPUT_STATUS_ERROR: &str = "error";
 
 /// Everything one execution of a statement's code needs, copied out of the store under its
 /// guard so the execution itself holds none.
@@ -616,7 +639,7 @@ fn read_outcome(finished: &python::Finished) -> StatementOutcome {
         // A cell is a program rather than a function, so what the module ANSWERED is not part
         // of the statement: what it reports is the text the code itself wrote.
         python::Completion::Returned(_) | python::Completion::Streamed { .. } => {
-            StatementOutcome::Available(finished.log.clone())
+            StatementOutcome::Available(statement_output_text(&finished.log))
         }
         python::Completion::Raised {
             error_type,
@@ -641,6 +664,22 @@ fn read_outcome(finished: &python::Finished) -> StatementOutcome {
             traceback: Vec::new(),
         },
     }
+}
+
+/// `StatementOutputData$TextPlain` for a cell that ran to its end: "the code execution output
+/// in text format", which is what the code itself WROTE.
+///
+/// It is reported as the TEXT of that output rather than as the stream of lines the code wrote
+/// it on, so the line terminator that ended its last line is not part of it: a cell that wrote
+/// one line reports that line, and one that wrote several reports them separated by the breaks
+/// between them. Only the final terminator goes — everything else the code wrote, including
+/// blank lines inside the output, is reported exactly as it was written.
+fn statement_output_text(written: &str) -> String {
+    let without_newline = written.strip_suffix('\n').unwrap_or(written);
+    without_newline
+        .strip_suffix('\r')
+        .unwrap_or(without_newline)
+        .to_string()
 }
 
 /// `StatementOutput$ErrorName` for a failure that is not the cell's own exception: a bound this
