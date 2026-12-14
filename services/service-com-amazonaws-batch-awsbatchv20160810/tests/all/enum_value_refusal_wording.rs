@@ -620,9 +620,15 @@ async fn a_refused_value_stores_nothing_and_every_declared_one_is_accepted() {
         );
     }
 
-    // The positive control, one row per declared value: the state the model declares is
-    // accepted and reads back exactly as it was stored.
-    for state in SERVICE_ENVIRONMENT_STATES {
+    // The positive control, for the state a CREATE may carry: it is accepted and reads back
+    // exactly as it was stored. The other value `ServiceEnvironmentState` declares is not a
+    // create-time value at all — a service environment is created ENABLED and moved to
+    // DISABLED by `UpdateServiceEnvironment` (`service_environment` asserts that move) — so
+    // it is a control of that operation rather than of this one.
+    for state in SERVICE_ENVIRONMENT_STATES
+        .iter()
+        .filter(|state| **state == "ENABLED")
+    {
         let name = format!("se-{}", state.to_lowercase());
         let created = batch
             .ok(

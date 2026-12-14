@@ -40,6 +40,7 @@ use smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, Servic
 use std::sync::Arc;
 
 use super::authorization;
+use super::frontend_values;
 use super::served_request;
 
 /// The header AWS reports a response's own request id in.
@@ -141,16 +142,26 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestIdHeaderOperation<En
             }
             match modeled_operation(svc, req) {
                 Some(op) => {
+                    // The request as this service's frontend READS it: the two values the
+                    // model's declared constraints would refuse where AWS Batch accepts
+                    // them are resolved to the spelling the modelled member holds, before
+                    // the framework's validating walk sees them (see [`frontend_values`]).
+                    // Every other request is handed on exactly as it arrived.
+                    let operation = routing_key(svc, req).unwrap_or_default().to_string();
+                    let read = frontend_values::as_read(&operation, req);
+                    let dispatched = read.as_ref().unwrap_or(req);
                     // The request this walk is serving, in scope for the whole of it: the
                     // framework refuses a bad value before any handler runs and words that
                     // refusal through a seam it hands no request, while Batch words some of
                     // those refusals from the operation and from the document the request
-                    // carried (see [`served_request`]).
+                    // carried (see [`served_request`]). It is the DISPATCHED document, so
+                    // the refusal seam and the handler read one request.
                     let request = served_request::ServedRequest {
-                        operation: routing_key(svc, req).unwrap_or_default().to_string(),
-                        body: req.body().bytes().unwrap_or_default().to_vec(),
+                        operation,
+                        body: dispatched.body().bytes().unwrap_or_default().to_vec(),
                     };
-                    let served = served_request::serving(request, op.run(svc, req, ctx)).await;
+                    let served =
+                        served_request::serving(request, op.run(svc, dispatched, ctx)).await;
                     with_request_id_header(served)
                 }
                 // Unreachable through `Service::override_operation`, which claims a

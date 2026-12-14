@@ -23,8 +23,9 @@
 //!   filter TARGET it does not hold selects nothing, which is a 200 with an empty page;
 //! * `TerminateJob` accepts a `jobId` the service holds no job for, and fabricates
 //!   nothing for it;
-//! * a refusal this service answers carries a code the Batch API declares —
-//!   `BadRequestException` for its tag map, `ClientException` otherwise — never the
+//! * a refusal this service answers carries a code the Batch API declares — the tagging
+//!   endpoint's own `BadRequestException` for a refusal IT raises, the modelled
+//!   `ClientException` for every refusal of Batch's own operations — never the
 //!   framework's synthetic `ValidationException`, and its message is the one the refusing
 //!   code states.
 
@@ -1037,16 +1038,22 @@ fn tagged_requests(tag_map: Value) -> Vec<(&'static str, &'static str, Value)> {
     ]
 }
 
-/// A tag map outside the bounds `TagrisTagsMap` declares is refused with the Tagris
-/// code, `BadRequestException`, on EVERY operation that takes one — and a map at the
-/// bound is accepted, so the refusal is the bound and not the member.
+/// RULE: a `tags` map past the maximum `TagrisTagsMap` declares is refused on EVERY
+/// operation of Batch's own control plane that takes one, with the modelled
+/// `ClientException` and the sentence that plane counts the map with — and a map at the
+/// maximum, or an EMPTY map, is accepted, so the refusal is the ceiling and not the member.
+///
+/// The empty map is the row the declared minimum would refuse and AWS accepts: `tags` is an
+/// optional member on each of these operations, so a caller that supplies no tags (an SDK
+/// wrapper or a template interpolating an empty variable) is creating a resource with no
+/// tags, not making a request about tags at all.
 #[tokio::test]
-async fn an_out_of_bounds_tag_map_is_a_bad_request_exception() {
+async fn an_out_of_bounds_tag_map_is_refused_with_the_tag_count_sentence() {
     // The published bounds of `TagrisTagsMap`: @length(min: 1, max: 50).
     const MIN_TAGS: usize = 1;
     const MAX_TAGS: usize = 50;
 
-    for count in [MIN_TAGS - 1, MAX_TAGS + 1, MAX_TAGS + 10] {
+    for count in [MAX_TAGS + 1, MAX_TAGS + 10] {
         for (operation, uri, request) in tagged_requests(tags(count)) {
             let batch = Batch::new();
             compute_environment(&batch, "ce-tags").await;
@@ -1057,15 +1064,21 @@ async fn an_out_of_bounds_tag_map_is_a_bad_request_exception() {
             );
             assert_eq!(
                 error_code(&refused),
-                "BadRequestException",
-                "case {operation} with {count} tags: expected the Tagris \
-                 BadRequestException, got {refused}"
+                "ClientException",
+                "case {operation} with {count} tags: expected the modelled ClientException, \
+                 got {refused}"
+            );
+            assert!(
+                error_message(&refused).contains(&state::tag_count_exceeded_detail()),
+                "case {operation} with {count} tags: expected the sentence {:?}, got {refused}",
+                state::tag_count_exceeded_detail()
             );
         }
     }
 
-    // Each published bound itself is accepted.
-    for count in [MIN_TAGS, MAX_TAGS] {
+    // Each published bound itself is accepted, and so is the empty map one past the
+    // declared minimum.
+    for count in [MIN_TAGS - 1, MIN_TAGS, MAX_TAGS] {
         for (operation, uri, request) in tagged_requests(tags(count)) {
             let batch = Batch::new();
             compute_environment(&batch, "ce-tags").await;

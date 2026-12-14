@@ -183,13 +183,15 @@ impl SerializableStruct for ValidationException {
 /// Two layers in front of this service read a request before any operation of it resolves
 /// anything: the tag frontend, which serves the tagging endpoint, and the ARN layer, which
 /// reads a value AS an ARN. A refusal either of them raises is HTTP 400 under this one code
-/// rather than the `ClientException` this service's operations declare — recorded for a
-/// 51-entry `tags` map on a Batch resource, for the tagging endpoint's refusal of a
-/// `resourceArn` of the wrong shape, and for a `CreateQuotaShare` whose `jobQueue` ARN
-/// carries an account field that is not an account id. The model declares the shape for
-/// none of them, so the code lives here rather than in a modeled shape; the service's
-/// refusal seam (`crate::service`) words boundary refusals of the tag map with it too, so
-/// every layer in front of this service answers one code.
+/// rather than the `ClientException` this service's operations declare — recorded for the
+/// tagging endpoint's refusal of a `resourceArn` of the wrong shape, and for a
+/// `CreateQuotaShare` whose `jobQueue` ARN carries an account field that is not an account id.
+/// A `tags` map on one of Batch's OWN operations is not one of these: it arrives as an
+/// optional member beside the resource being created, and a refusal of it is that operation's
+/// own modelled `ClientException` (`crate::service`). The model declares the shape for none of
+/// these refusals, so the code lives here rather than in a modeled shape; the service's
+/// refusal seam (`crate::service`) words boundary refusals raised on the tagging endpoint with
+/// it too, so every layer in front of this service answers one code.
 pub const FRONTEND_REFUSAL_CODE: &str = "BadRequestException";
 
 /// The error code that same surface carries for a well-formed `resourceArn` that names no

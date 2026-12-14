@@ -181,6 +181,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // "The state of the service environment. Valid values are ENABLED and DISABLED"
+        // (`state`) — but a service environment is only CREATED enabled: a create that states
+        // any other state is refused and stores nothing
+        // ([`batch::SERVICE_ENVIRONMENT_CREATED_ENABLED`]), and an environment reaches the
+        // disabled state afterwards, through `UpdateServiceEnvironment`.
+        if let Some(detail) =
+            batch::service_environment_initial_state_detail(input.state.as_deref())
+        {
+            return Err(CreateServiceEnvironmentErrorModeled::ClientException(
+                batch::client_exception_enveloped(detail),
+            )
+            .into());
+        }
         // `capacityLimits` is stored and walked every time a service job of a queue over
         // this environment is weighed against it, so how many entries are kept is bounded
         // (`state::limits::MAX_SERVICE_ENVIRONMENT_CAPACITY_LIMITS`).

@@ -12,7 +12,8 @@
 //!   reported identically by every later read, and re-creating a name is refused as a
 //!   CONFLICT (`ClientException` with Batch's conflict status) instead of overwriting;
 //! * `state` defaults to `ENABLED` when the request names none, and is echoed when it
-//!   does;
+//!   names that state — which is the only state a create may name, a DISABLED one being
+//!   refused (`service_environment_initial_state`);
 //! * the environment is returned READY: the describe that follows the create reports
 //!   `VALID`, and a read never changes it — two reads at the same instant answer
 //!   identically;
@@ -93,9 +94,9 @@ fn cases() -> Vec<Case> {
             tags: Some(json!({"team": "research"})),
         },
         Case {
-            label: "state DISABLED, three limits of mixed units, two tags",
-            name: "SE-Disabled-2".to_string(),
-            state: Some("DISABLED"),
+            label: "state ENABLED, three limits of mixed units, two tags",
+            name: "SE-Enabled-2".to_string(),
+            state: Some("ENABLED"),
             capacity_limits: json!([
                 {"maxCapacity": 1, "capacityUnit": "ml.m5.large"},
                 {"maxCapacity": 2, "capacityUnit": "ml.p4d.24xlarge"},
@@ -226,12 +227,10 @@ async fn recreating_a_name_is_refused_and_does_not_overwrite() {
             .await;
 
         // A second create of the same NAME, carrying different members: it must be
-        // refused, and the stored record must be untouched.
+        // refused, and the stored record must be untouched. Its `state` is the one a
+        // create may name, so what the second call is refused for is the NAME.
         let clashing = Case {
-            state: Some(match case.state {
-                Some("DISABLED") => "ENABLED",
-                _ => "DISABLED",
-            }),
+            state: Some("ENABLED"),
             capacity_limits: json!([{"maxCapacity": 999, "capacityUnit": "NUM_INSTANCES"}]),
             tags: Some(json!({"overwritten": "yes"})),
             ..case.clone()
@@ -268,21 +267,25 @@ async fn recreating_a_name_is_refused_and_does_not_overwrite() {
 async fn a_created_environment_is_valid_and_a_read_does_not_change_it() {
     let batch = Batch::new();
 
-    // One row per state, so the status is asserted for both — a DISABLED environment is
-    // created just as an ENABLED one is.
-    for state_value in STATES {
-        let name = format!("se-status-{}", state_value.to_lowercase());
-        batch
-            .ok(
-                "/v1/createserviceenvironment",
-                json!({
-                    "serviceEnvironmentName": name,
-                    "serviceEnvironmentType": ENVIRONMENT_TYPE,
-                    "state": state_value,
-                    "capacityLimits": [{"maxCapacity": 1, "capacityUnit": "NUM_INSTANCES"}],
-                }),
-            )
-            .await;
+    // One row per way a create states the state it may be created in: the member absent,
+    // which defaults to enabled, and the enabled state stated outright. The other declared
+    // state is not a create-time value — `CreateServiceEnvironment` refuses it
+    // (`service_environment_initial_state`) — so it is reached below, through the update.
+    for stated in [None, Some(STATES[0])] {
+        let state_value = stated.unwrap_or(STATES[0]);
+        let name = format!(
+            "se-status-{}",
+            stated.map_or("default".to_string(), str::to_lowercase)
+        );
+        let mut body = json!({
+            "serviceEnvironmentName": &name,
+            "serviceEnvironmentType": ENVIRONMENT_TYPE,
+            "capacityLimits": [{"maxCapacity": 1, "capacityUnit": "NUM_INSTANCES"}],
+        });
+        if let Some(stated) = stated {
+            body["state"] = json!(stated);
+        }
+        batch.ok("/v1/createserviceenvironment", body).await;
 
         // AWS Batch returns a service environment ready, so the describe that follows the
         // create reports `VALID` — the status a client waits for before attaching the
@@ -311,8 +314,25 @@ async fn a_created_environment_is_valid_and_a_read_does_not_change_it() {
         );
         assert_eq!(
             settled["state"].as_str(),
-            Some(*state_value),
+            Some(state_value),
             "case {state_value:?}: the clock must not touch state, got {settled}"
+        );
+
+        // The state the create would not take, reached the way AWS takes it: the update
+        // moves the environment there and it is still a VALID environment afterwards.
+        batch
+            .ok(
+                "/v1/updateserviceenvironment",
+                json!({"serviceEnvironment": &name, "state": STATES[1]}),
+            )
+            .await;
+        let disabled = describe_one(&batch, &name).await;
+        assert_eq!(
+            (disabled["state"].as_str(), disabled["status"].as_str()),
+            (Some(STATES[1]), Some("VALID")),
+            "case {state_value:?} updated to {}: expected a VALID environment in that state, \
+             got {disabled}",
+            STATES[1]
         );
     }
 }

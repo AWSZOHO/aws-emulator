@@ -69,16 +69,16 @@ use smithy_server_runtime::{
 use std::sync::Arc;
 
 pub mod authorization;
+pub mod frontend_values;
 pub mod no_content;
 pub mod request_id_header;
 pub mod served_request;
 
 use request_id_header::RequestIdHeaderOperation;
 
-// The code a refusal of this service's TAG MAP carries is the tag frontend's, not Batch's
-// own: one definition, in `crate::scaffolded`, which the handlers on the tagging endpoint
-// answer through as well, so the boundary and the handlers cannot drift to two codes for
-// one layer.
+// The code a refusal the TAGGING ENDPOINT raises carries is that layer's own, not Batch's:
+// one definition, in `crate::scaffolded`, which the handlers on that endpoint answer through
+// as well, so the boundary and the handlers cannot drift to two codes for one layer.
 use crate::scaffolded::FRONTEND_REFUSAL_CODE;
 
 /// The error code AWS answers every OTHER refusal of a Batch request with.
@@ -94,21 +94,125 @@ const REFUSAL_CODE: &str = "ClientException";
 /// (`TagResource$tags`, `CreateJobQueue$tags`, `RegisterJobDefinition$tags`, …).
 const TAGS_MEMBER: &str = "tags";
 
+/// The operations the TAGGING ENDPOINT serves — every operation this model binds to
+/// `/v1/tags/{resourceArn}` (`smithy_query(query="operation",
+/// operation="TagResource,UntagResource,ListTagsForResource")`).
+///
+/// That endpoint is a layer in FRONT of Batch's own control plane, and the two classify a
+/// refusal of the tag map differently: the tagging layer answers its own
+/// [`FRONTEND_REFUSAL_CODE`], while an operation of Batch's own plane — where `tags` is an
+/// optional member beside the resource being created — answers the `ClientException` its model
+/// declares. `TagResource` is the one operation of this set whose `tags` member is
+/// `@required`, which is why an empty map means something different on each side.
+pub(crate) const TAGGING_ENDPOINT_OPERATIONS: [&str; 3] =
+    ["TagResource", "UntagResource", "ListTagsForResource"];
+
 /// Whether `violation` is about the tag map (the member itself, or a key or value inside
-/// it), which is what makes the refusal Tagris's rather than Batch's.
+/// it), which is what sends the refusal to the layer that owns the tag map on this call
+/// ([`tag_map_refusal`]).
 fn is_tag_violation(violation: &Violation) -> bool {
     violation.path == TAGS_MEMBER || violation.path.starts_with(&format!("{TAGS_MEMBER}."))
 }
 
 /// Whether `violation` is the tag map carrying MORE entries than its declared maximum —
-/// the one tag-map rule the tagging layer states in its own words
-/// ([`crate::state::tag_set_limit_message`]) rather than as a constraint clause.
+/// the one tag-map rule each layer states in its own words ([`crate::state::tag_set_limit_message`]
+/// for the tagging endpoint, [`crate::state::tag_count_exceeded_detail`] for Batch's own
+/// plane) rather than as a constraint clause.
 ///
 /// It is the MEMBER's own length that fires this, so a key or a value inside the map is not
 /// one of these: those are bounds of the key and value shapes, which the layer reports as
 /// the framework words them.
 fn is_tag_count_violation(violation: &Violation) -> bool {
     violation.path == TAGS_MEMBER && matches!(violation.kind, ViolationKind::MaxLength(_))
+}
+
+/// Whether the request being served reached the TAGGING ENDPOINT rather than an operation of
+/// Batch's own control plane ([`TAGGING_ENDPOINT_OPERATIONS`]), which is what decides who a
+/// refusal of its tag map belongs to.
+///
+/// A refusal raised outside a served request names no operation, so it keeps the tagging
+/// layer's classification — the layer in front answers whatever it is handed.
+fn on_tagging_endpoint() -> bool {
+    served_request::with_served_request(|served| {
+        TAGGING_ENDPOINT_OPERATIONS.contains(&served.operation.as_str())
+    })
+    .unwrap_or(true)
+}
+
+/// How a refusal of the TAG MAP is answered, by the layer that owns the call.
+///
+/// The tagging endpoint classifies its own refusals under [`FRONTEND_REFUSAL_CODE`] and words
+/// a map past the ceiling as the resultant tag set it holds a resource to
+/// ([`crate::state::tag_set_limit_message`]). An operation of Batch's own plane carries the
+/// tag map as one optional member among the resource's own, so its refusal is the
+/// `ClientException` (HTTP 400) its model declares, and the ceiling is stated in Batch's own
+/// enveloped sentence ([`crate::state::tag_count_exceeded_detail`]) — the code every client
+/// branches on is then one a Batch client can map. Every other bound of the map keeps the
+/// clause the framework built from the request: it names the member and the bound it failed,
+/// which is what the caller has to fix.
+fn tag_map_refusal(violations: &[Violation]) -> Refused {
+    let past_the_ceiling = violations.iter().any(is_tag_count_violation);
+    if on_tagging_endpoint() {
+        let message = if past_the_ceiling {
+            crate::state::tag_set_limit_message()
+        } else {
+            constraint_message(violations)
+        };
+        return Refused {
+            code: FRONTEND_REFUSAL_CODE.to_string(),
+            message,
+        };
+    }
+    let message = if past_the_ceiling {
+        crate::state::client_exception_message(
+            &crate::state::tag_count_exceeded_detail(),
+            &crate::state::new_request_id(),
+        )
+    } else {
+        constraint_message(violations)
+    };
+    Refused {
+        code: REFUSAL_CODE.to_string(),
+        message,
+    }
+}
+
+/// The clause the framework builds from `violations`: the member each one names and the
+/// constraint it failed.
+fn constraint_message(violations: &[Violation]) -> String {
+    aws_smithy_schema_server::envelope(violations).unwrap_or_else(|| "invalid request".to_string())
+}
+
+/// The message Batch answers a refusal found INSIDE a member the request may not carry at all
+/// with, and `None` for a violation on no such member.
+///
+/// The member's PRESENCE is what the service refuses, so the sentence that names it
+/// ([`crate::state::inapplicable_member_detail`]) is answered ahead of — and instead of — the
+/// sentence the value's own constraint would earn: a caller is told to remove the member,
+/// not to pick another value for it. Enveloped, as every input-validation refusal Batch's
+/// frontend raises is.
+fn inapplicable_member_message(violation: &Violation) -> Option<String> {
+    let detail = crate::state::inapplicable_member_detail(&violation.path)?;
+    Some(crate::state::client_exception_message(
+        detail,
+        &crate::state::new_request_id(),
+    ))
+}
+
+/// The message Batch answers a value outside the published RANGE of a member it states a rule
+/// of its own for with, and `None` for a violation of any other class or of a member it
+/// publishes no sentence for.
+///
+/// Worded BARE, without the frontend envelope: the one range refusal recorded for this service
+/// carries the sentence alone ([`crate::state::bounded_value_message`]).
+fn bounded_value_message(violation: &Violation) -> Option<String> {
+    if !matches!(
+        violation.kind,
+        ViolationKind::MinValue(_) | ViolationKind::MaxValue(_)
+    ) {
+        return None;
+    }
+    crate::state::bounded_value_message(&violation.path)
 }
 
 /// The message Batch answers an ENUM-MEMBERSHIP refusal with, and `None` for a violation
@@ -230,56 +334,42 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // synthetic `ValidationException` is in no Batch operation's error set, so BOTH
         // the code and the message are replaced here:
         //
-        // * a refusal of the tag map is Tagris's, HTTP 400 `BadRequestException` — the
-        //   code recorded for a 51-entry `tags` map;
+        // * a refusal of the tag map belongs to the layer that was called — the tagging
+        //   endpoint's own HTTP 400 `BadRequestException`, or the `ClientException` Batch's
+        //   own plane declares ([`tag_map_refusal`]);
         // * every other refusal is the `ClientException` (HTTP 400) the model declares.
         //
-        // The MESSAGE is the service's own wherever Batch states the rule itself: a
-        // member outside the closed set its enum declares is answered with Batch's
-        // frontend envelope over that member's own refusal sentence
-        // ([`enum_membership_message`]), because the framework's generic constraint
-        // rendering is not what this API emits — it names a dotted member path and states
-        // one clause for every member, where Batch names the member as its API spells it
-        // and answers one sentence. Every other class keeps the message the
-        // framework built from the request: it names the member and the constraint it
-        // failed, which is what the caller has to fix. Authentication refusals keep the
-        // framework's wording (403 is not a Batch error shape at all).
+        // The MESSAGE is the service's own wherever Batch states the rule itself: a value
+        // inside a member the request may not carry at all is answered by the sentence
+        // naming that member ([`inapplicable_member_message`]), a member outside the closed
+        // set its enum declares with Batch's frontend envelope over that member's own
+        // refusal sentence ([`enum_membership_message`]), and a value outside a published
+        // range with that member's own sentence ([`bounded_value_message`]) — because the
+        // framework's generic constraint rendering is not what this API emits: it names a
+        // dotted member path and states one clause for every member, where Batch names the
+        // member as its API spells it and answers one sentence. Every other class keeps the
+        // message the framework built from the request: it names the member and the
+        // constraint it failed, which is what the caller has to fix. Authentication refusals
+        // keep the framework's wording (403 is not a Batch error shape at all).
         match refusal {
             Refusal::Invalid(violations) => {
                 if violations.iter().any(is_tag_violation) {
-                    // A tag map longer than the maximum it declares is the ONE tag-plane
-                    // rule the tagging layer words itself: it states the ceiling it holds a
-                    // resource's resultant tag set to
-                    // ([`crate::state::tag_set_limit_message`]) and not the entry count of
-                    // the request, which is what the framework's constraint clause would
-                    // report. Every other refusal of the map keeps that clause: it names
-                    // the member and the bound it failed, which is what the caller fixes.
-                    let message = if violations.iter().any(is_tag_count_violation) {
-                        crate::state::tag_set_limit_message()
-                    } else {
-                        aws_smithy_schema_server::envelope(violations)
-                            .unwrap_or_else(|| "invalid request".to_string())
-                    };
-                    return Some(Refused {
-                        code: FRONTEND_REFUSAL_CODE.to_string(),
-                        message,
-                    });
+                    return Some(tag_map_refusal(violations));
                 }
-                // A member outside its enum's value set is a rule Batch words itself, in
-                // its own envelope. Only the FIRST violation is considered, so the order
-                // the validating walk found the rules in is the order they are reported
-                // in: a request that also breaks a rule the walk reports earlier is still
-                // refused with that one.
-                if let Some(message) = violations.first().and_then(enum_membership_message) {
-                    return Some(Refused {
-                        code: REFUSAL_CODE.to_string(),
-                        message,
-                    });
-                }
+                // Only the FIRST violation is considered by each of the three wordings
+                // below, so the order the validating walk found the rules in is the order
+                // they are reported in: a request that also breaks a rule the walk reports
+                // earlier is still refused with that one. The INAPPLICABLE member comes
+                // first: a member that may not be there at all is refused for being there,
+                // whatever the value inside it broke.
+                let first = violations.first();
+                let stated = first
+                    .and_then(inapplicable_member_message)
+                    .or_else(|| first.and_then(enum_membership_message))
+                    .or_else(|| first.and_then(bounded_value_message));
                 Some(Refused {
                     code: REFUSAL_CODE.to_string(),
-                    message: aws_smithy_schema_server::envelope(violations)
-                        .unwrap_or_else(|| "invalid request".to_string()),
+                    message: stated.unwrap_or_else(|| constraint_message(violations)),
                 })
             }
             _ => None,

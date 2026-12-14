@@ -562,7 +562,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 configuration.access_entry = Some(access_entry);
             }
         }
-        if let Some(update_policy) = input.update_policy {
+        if let Some(mut update_policy) = input.update_policy {
+            // "The default value is 30" (`UpdatePolicy$jobExecutionTimeoutMinutes`). The
+            // timeout in force is what an infrastructure update is really bounded by, so the
+            // policy is STORED carrying it and every later read of the environment reports
+            // the timeout its policy holds rather than a member the caller has to default
+            // itself ([`batch::job_execution_timeout_in_force`]).
+            update_policy.job_execution_timeout_minutes = Some(
+                batch::job_execution_timeout_in_force(update_policy.job_execution_timeout_minutes),
+            );
             environment.update_policy = Some(update_policy);
         }
         environment.compute_resources = compute_resources;

@@ -67,6 +67,9 @@ const RESOURCE_SHARING_CONFIGURATION_MEMBER: &str = "resourceSharingConfiguratio
 const IN_SHARE_PREEMPTION_MEMBER: &str = "inSharePreemption";
 /// `CreateServiceEnvironment$serviceEnvironmentType`.
 const SERVICE_ENVIRONMENT_TYPE_MEMBER: &str = "serviceEnvironmentType";
+/// The member a listing's job-status selector arrives on (`ListJobs$jobStatus`,
+/// `ListServiceJobs$jobStatus`).
+const JOB_STATUS_MEMBER: &str = "jobStatus";
 /// The member a resource's desired state arrives on, on every operation that takes one.
 const STATE_MEMBER: &str = "state";
 
@@ -214,6 +217,17 @@ fn recorded_detail(refused: &RefusedEnumValue<'_>) -> Option<String> {
             "service environment types",
             value,
             &quoted_set(refused.allowed),
+        )),
+        // The `jobStatus` member of a LISTING (`ListJobs`, `ListServiceJobs`): AWS echoes the
+        // status it rejected and lists the statuses the member's own enum declares. Recorded
+        // for `ListJobs` with a value that is no `JobStatus` in any case; the service-job
+        // listing selects on the same kind of member and is worded from the set ITS member
+        // declares, which the walk hands over.
+        (JOB_STATUS_MEMBER, None) => Some(invalid_value_detail(
+            "job status",
+            "statuses",
+            value,
+            &bare_set(refused.allowed),
         )),
         // The `state` member: the same name on four resources, and AWS words the job
         // queue's with the resource's name and the quota share's and the service

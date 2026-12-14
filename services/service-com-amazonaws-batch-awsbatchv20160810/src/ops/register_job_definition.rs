@@ -287,6 +287,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     empty.target_nodes
                 )));
             }
+            // NETWORK CONFIGURATION IS FARGATE'S. `NetworkConfiguration` is "the network
+            // configuration for jobs that are running on Fargate resources. Jobs that are
+            // running on Amazon EC2 resources must not specify this parameter", and a
+            // multi-node parallel definition runs on EC2 ("if the job is run on Fargate
+            // resources, then multinode isn't supported"), so a node range's container may
+            // not carry the member at all. What is refused is its PRESENCE
+            // ([`crate::state::NETWORK_CONFIGURATION_NOT_FOR_EC2`]), whatever it holds — a
+            // legal `assignPublicIp` as much as one outside that enum, which the boundary
+            // walk reaches first and which this service words with this same sentence
+            // (`crate::service`) — and no revision is stored.
+            if node_properties.node_range_properties.iter().any(|range| {
+                range
+                    .container
+                    .as_ref()
+                    .is_some_and(|container| container.network_configuration.is_some())
+            }) {
+                return Err(client_exception(
+                    crate::state::NETWORK_CONFIGURATION_NOT_FOR_EC2,
+                ));
+            }
         }
 
         // A job definition describes its work exactly once: `JobDefinition`'s own

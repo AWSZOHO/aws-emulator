@@ -434,6 +434,134 @@ pub fn quota_share_capacity_limits_detail(
         .then_some(QUOTA_SHARE_MAX_CAPACITY_POSITIVE)
 }
 
+/// The state a service environment can be CREATED in.
+///
+/// `ServiceEnvironmentState` declares both `ENABLED` and `DISABLED` and
+/// `CreateServiceEnvironment$state` targets that enum, so the model admits either value; the
+/// rule is narrower than the model and is recorded behaviour: a create that states anything
+/// but the enabled state is refused and stores nothing, and an environment reaches the
+/// disabled state only through `UpdateServiceEnvironment`.
+pub const SERVICE_ENVIRONMENT_CREATED_ENABLED: &str =
+    "Service environment must be created in ENABLED state.";
+
+/// The detail a `CreateServiceEnvironment` naming `state` is refused with, and `None` for a
+/// create whose state the rule above admits.
+///
+/// A create that names NO state is admitted: the member documents `ENABLED` as its default,
+/// so the environment is created enabled.
+pub fn service_environment_initial_state_detail(state: Option<&str>) -> Option<&'static str> {
+    state
+        .filter(|stated| *stated != STATE_ENABLED)
+        .map(|_| SERVICE_ENVIRONMENT_CREATED_ENABLED)
+}
+
+/// The member a multi-node job definition's node properties arrive on
+/// (`RegisterJobDefinition$nodeProperties`).
+pub const NODE_PROPERTIES_MEMBER: &str = "nodeProperties";
+
+/// The member a container's network configuration arrives on, wherever a container shape
+/// carries one (`ContainerProperties$networkConfiguration`, which is the member a node
+/// range's `container` carries it on too).
+pub const NETWORK_CONFIGURATION_MEMBER: &str = "networkConfiguration";
+
+/// What AWS Batch answers a job definition whose node range carries a `networkConfiguration`
+/// at all.
+///
+/// `NetworkConfiguration`'s own doc is "the network configuration for jobs that are running
+/// on Fargate resources. Jobs that are running on Amazon EC2 resources must not specify this
+/// parameter", and a multi-node parallel definition runs on EC2 — "if the job is run on
+/// Fargate resources, then multinode isn't supported" (`RegisterJobDefinition$type`) — so the
+/// member does not apply to one at all. The refusal is about the member's PRESENCE, not its
+/// value: the sentence is wholly fixed and carries nothing of the request, so a legal
+/// `assignPublicIp` and one outside its enum are refused alike.
+pub const NETWORK_CONFIGURATION_NOT_FOR_EC2: &str = "networkConfiguration not applicable for EC2.";
+
+/// The detail a value refused at `path` earns for the member it sits INSIDE being
+/// inapplicable to the request, and `None` when no such member is on that path.
+///
+/// A member the request may not carry at all is refused for its presence, whatever the value
+/// inside it was: the validating walk reaches the value first (it is the value that carries
+/// the constraint), so the sentence a refusal of it states is the one that names the member
+/// the caller has to remove — [`NETWORK_CONFIGURATION_NOT_FOR_EC2`] for a container of a node
+/// range, which is the one member of this service with such a rule.
+pub fn inapplicable_member_detail(path: &str) -> Option<&'static str> {
+    let segments: Vec<&str> = path.split('.').collect();
+    (segments.first() == Some(&NODE_PROPERTIES_MEMBER)
+        && segments.contains(&NETWORK_CONFIGURATION_MEMBER))
+    .then_some(NETWORK_CONFIGURATION_NOT_FOR_EC2)
+}
+
+/// The smallest `UpdatePolicy$jobExecutionTimeoutMinutes` AWS Batch admits:
+/// `JobExecutionTimeoutMinutes` is `@range(min: 1, max: 7200)`
+/// (`smithy_query(query="shape", shape="UpdatePolicy")`).
+pub const MIN_JOB_EXECUTION_TIMEOUT_MINUTES: i64 = 1;
+
+/// The largest one, from the same range — the member's own doc says so as well: "the default
+/// value is 30. The maximum value is 7200."
+pub const MAX_JOB_EXECUTION_TIMEOUT_MINUTES: i64 = 7200;
+
+/// What AWS Batch answers an `UpdateComputeEnvironment` whose
+/// `updatePolicy.jobExecutionTimeoutMinutes` is outside that range, at EITHER end.
+///
+/// Unlike this service's other input refusals the sentence travels BARE — no
+/// `Error executing request, Exception : …, RequestId: …` envelope around it — and states the
+/// published range and no value of the request, so one caller past the maximum and another
+/// below the minimum read the same sentence. The bounds are interpolated from the constants
+/// the model declares, so the sentence cannot drift from the range that is enforced.
+pub fn job_execution_timeout_range_message() -> String {
+    format!(
+        "Job execution timeout must be between {MIN_JOB_EXECUTION_TIMEOUT_MINUTES} and \
+         {MAX_JOB_EXECUTION_TIMEOUT_MINUTES}."
+    )
+}
+
+/// The `jobExecutionTimeoutMinutes` an update policy is IN FORCE with: the value it states,
+/// and the documented default for a policy that states none.
+///
+/// `UpdatePolicy$jobExecutionTimeoutMinutes`'s own doc is "the default value is 30", and the
+/// timeout in force is what the infrastructure update is actually bounded by — so an update
+/// policy is stored carrying it, and every later read of the environment reports the timeout
+/// its policy really holds rather than a member a caller has to default itself. It is the same
+/// rule as the Fargate platform version a job definition is stored with
+/// ([`super::apply_fargate_platform_defaults`]).
+pub fn job_execution_timeout_in_force(stated: Option<i64>) -> i64 {
+    stated.unwrap_or(DEFAULT_JOB_EXECUTION_TIMEOUT_MINUTES)
+}
+
+/// The `jobExecutionTimeoutMinutes` an update policy that states none is held to, from the
+/// member's own doc: "The default value is 30."
+pub const DEFAULT_JOB_EXECUTION_TIMEOUT_MINUTES: i64 = 30;
+
+/// The dotted member path the validating walk reports a `jobExecutionTimeoutMinutes` outside
+/// its range at: the request member the update policy arrives on, then the member itself.
+const JOB_EXECUTION_TIMEOUT_PATH: &str = "updatePolicy.jobExecutionTimeoutMinutes";
+
+/// The sentence AWS Batch words a value outside the published RANGE of the member at `path`
+/// with, and `None` for a member whose range refusal it has no sentence of its own for —
+/// which keeps the clause the framework builds from the request.
+///
+/// One sentence per member, as the enum-membership refusals are worded
+/// ([`super::enum_value_detail`]): the message is the only machine-readable detail a client
+/// has, so a member AWS states a rule of its own for is answered in that rule's words.
+pub fn bounded_value_message(path: &str) -> Option<String> {
+    (path == JOB_EXECUTION_TIMEOUT_PATH).then(job_execution_timeout_range_message)
+}
+
+/// What AWS Batch's own control plane answers a request whose `tags` map carries more entries
+/// than one resource may hold.
+///
+/// The tag map arrives on Batch's own operations (the creates, the registration, the submits)
+/// as an optional member, and Batch counts it itself: the sentence states the ceiling and
+/// nothing of the request, so every such operation refuses a map past it in the same words.
+/// The tagging endpoint's own refusal of a resultant tag set past that ceiling is a different
+/// layer's and keeps its own sentence ([`super::tag_set_limit_message`]).
+pub fn tag_count_exceeded_detail() -> String {
+    format!(
+        "Number of tags exceeds {}.",
+        limits::MAX_TAGS_PER_RESOURCE
+    )
+}
+
 /// The detail a service environment's `capacityLimits` is refused with, or `None` when
 /// every entry that states a `maxCapacity` allocates capacity the environment can hold.
 ///
