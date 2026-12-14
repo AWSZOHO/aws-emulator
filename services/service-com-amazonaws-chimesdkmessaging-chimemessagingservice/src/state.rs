@@ -1704,8 +1704,9 @@ impl ChannelRecord {
     /// Record `member_arn`'s membership of this channel, answering the SUB-CHANNEL the
     /// membership belongs to.
     ///
-    /// ONE membership write, reached both by the single-member add and by each member of a
-    /// BATCH add, so a member added either way lands in the same [`Self::memberships`] set
+    /// ONE membership write, reached by the single-member add, by each member of a BATCH
+    /// add and by each member a CREATE seeds, so a member added any of those ways lands in
+    /// the same [`Self::memberships`] set
     /// — the one `DescribeChannelMembership`, `ListChannelMemberships`, `ListSubChannels`,
     /// `SearchChannels` and the privacy and send rules all read. A batch whose response
     /// reports a member as added is therefore a member the next read of the channel
@@ -2458,12 +2459,13 @@ pub enum SubChannelRefusal {
 /// Why one member could not be added to a channel —
 /// [`ChannelRecord::add_membership`]'s verdict.
 ///
-/// Stated as a value rather than as one operation's error, because the same three refusals
-/// are reported two ways: the single-member add FAILS the request with the modelled error
-/// its class owes, while a BATCH add reports the refused member in its own `Errors` list
-/// beside the members it did add. Both read the `ErrorCode` and the sentence from here, so
-/// a member refused in a batch and the same member refused on its own cannot be told
-/// apart by what the refusal says.
+/// Stated as a value rather than as one operation's error, because the same refusals are
+/// reported two ways: an add of ONE member — on its own, or as one of the members a create
+/// seeds — FAILS the request with the modelled error its class owes, while a BATCH add
+/// reports the refused member in its own `Errors` list beside the members it did add. Every
+/// one of them reads the `ErrorCode` and the sentence from here, so a member refused in a
+/// batch and the same member refused on its own cannot be told apart by what the refusal
+/// says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MembershipRefusal {
     /// The member names an app instance identity this emulator holds no registration of,
@@ -2522,10 +2524,11 @@ impl MembershipRefusal {
 /// reads, the membership counts and the send and privacy rules — would be computed against a
 /// member that does not exist.
 ///
-/// One function, so both writers of the membership set decide it the same way: the
-/// single-member add FAILS the request with the modelled error this refusal's class owes,
-/// while a BATCH add reports the member in its own `Errors` list beside the members it did
-/// add ([`MembershipRefusal`]).
+/// One function, so every writer of the membership set decides it the same way — the
+/// single-member add, the batch add and the members a create SEEDS: an add of one member
+/// FAILS the request with the modelled error this refusal's class owes, while a BATCH add
+/// reports the member in its own `Errors` list beside the members it did add
+/// ([`MembershipRefusal`]).
 #[must_use]
 pub fn unregistered_member_refusal(
     names: &IdentityNameDirectory,

@@ -4,20 +4,22 @@
 //!
 //! The rule under test: a `MemberArn` inside the app-instance identity grammar that names
 //! no `AppInstanceUser` or `AppInstanceBot` this emulator holds is NOT made a member of a
-//! channel — the single-member add fails with the modelled `ForbiddenException` (HTTP 403,
-//! `Code` `Forbidden`, "An invalid app instance user ARN was supplied for the input
-//! parameter."), and the batch add answers HTTP 200 and reports that member in `Errors`
-//! keyed to its own ARN with the same `ErrorCode` and sentence, beside the members it did
-//! add. Either way the channel's roster is unchanged for that member, so no later read of
-//! the channel reports a member nothing ever created.
+//! channel — whichever writer of the membership set is asked. The single-member add fails
+//! with the modelled `ForbiddenException` (HTTP 403, `Code` `Forbidden`, "An invalid app
+//! instance user ARN was supplied for the input parameter."), the members a `CreateChannel`
+//! SEEDS through `MemberArns` fail the create with that same refusal, and the batch add
+//! answers HTTP 200 and reports that member in `Errors` keyed to its own ARN with the same
+//! `ErrorCode` and sentence, beside the members it did add. Either way the channel's roster
+//! is unchanged for that member, so no later read of the channel reports a member nothing
+//! ever created.
 //!
 //! The rule is not about one member or one call shape, so every case drives a TABLE
 //! spanning what it generalises over: both identity kinds a member can be (`/user/<id>`
 //! and `/bot/<id>`), an identity that was created and then DELETED, the number of members
 //! in one call, where in `MemberArns` the refused entry sits (first, middle, last), a batch
 //! in which every entry is refused, a batch that mixes an unregistered member with a BANNED
-//! one (whose refusal keeps its own sentence), both `ChannelMembershipType` values and both
-//! `ChannelMode` values.
+//! one (whose refusal keeps its own sentence), both `ChannelMembershipType` values, both
+//! `ChannelMode` values, and a channel with and without an `ElasticChannelConfiguration`.
 //!
 //! Every case drives real HTTP through the production router, and every answer is checked
 //! against the persisted roster that `ListChannelMemberships` pages, so a response that
@@ -36,6 +38,11 @@ use crate::channel_messaging::encode;
 /// One row of the batch table: the case, the members in request order, which of them the
 /// channel admits, and which of them are banned.
 type BatchRow = (&'static str, Vec<String>, Vec<bool>, Vec<usize>);
+
+/// One row of the CREATE table: the case, the `MemberArns` the create seeds in request
+/// order, whether the create is refused, whether the channel carries an
+/// `ElasticChannelConfiguration`, and the `ChannelMode` it is created with.
+type CreateRow = (&'static str, Vec<String>, bool, bool, &'static str);
 
 /// The sentence a `MemberArn` that names no app instance identity is refused with. Fixed
 /// text: neither the ARN nor the channel nor the member is interpolated into it.
@@ -125,6 +132,44 @@ async fn ban(emulator: &Emulator, bearer: &str, channel: &str, who: &str) -> Rep
             Some(&json!({ "MemberArn": who })),
         )
         .await
+}
+
+/// `CreateChannel` under [`APP_INSTANCE`] as [`CREATOR`], seeding `members` through
+/// `MemberArns` — the create path's own writer of the membership set. `MemberArns` is named
+/// only when the case seeds a member, because the member is modelled `@length(min: 1)`
+/// (`smithy_query(query="operation", operation="CreateChannel")`). Nothing here registers an
+/// identity: whether each seeded member exists is what the case decides.
+async fn create_with_members(
+    emulator: &Emulator,
+    channel_id: &str,
+    token: &str,
+    members: &[String],
+    mode: &str,
+    elastic: bool,
+) -> Reply {
+    let mut body = json!({
+        "AppInstanceArn": APP_INSTANCE,
+        "Name": channel_id,
+        "ChannelId": channel_id,
+        "ClientRequestToken": token,
+        "Mode": mode,
+        "Privacy": "PRIVATE",
+    });
+    if !members.is_empty() {
+        body["MemberArns"] = json!(members);
+    }
+    if elastic {
+        // The smallest configuration the model admits — both counts are `@range(min: 2)`
+        // and the percentage `@range(min: 1, max: 40)`
+        // (`smithy_query(query="shape", shape="ElasticChannelConfiguration")`) — so an
+        // elastic row needs no large roster to be placed in sub-channels.
+        body["ElasticChannelConfiguration"] = json!({
+            "MaximumSubChannels": 2,
+            "TargetMembershipsPerSubChannel": 2,
+            "MinimumMembershipPercentage": 40,
+        });
+    }
+    emulator.call(CREATOR, "POST", "/channels", Some(&body)).await
 }
 
 /// The `Members` ARNs the batch reported, in the order it reported them.
@@ -552,3 +597,199 @@ async fn a_refused_entry_leaves_the_members_the_batch_admitted_readable() {
         "expected BatchChannelMemberships to name the channel {channel_arn}, got {body:?}"
     );
 }
+
+/// RULE: the members a `CreateChannel` SEEDS are decided by the same registration gate every
+/// other writer of the membership set asks — a `MemberArns` entry that names no app instance
+/// identity fails the create with the modelled 403 and the fixed sentence, and mints no
+/// channel at all, while a create whose entries all name registered identities is served and
+/// its roster holds exactly those members beside the creator.
+///
+/// The rows span both identity kinds, an identity whose registration was deleted, the number
+/// of seeded members, WHERE in `MemberArns` the refused entry sits (first, middle, last), a
+/// list in which every entry is refused, the same unregistered entry named twice, both
+/// `ChannelMode` values, and a channel with and without an `ElasticChannelConfiguration` —
+/// because the verdict depends on whether each seeded member exists and on nothing else
+/// about the request.
+#[tokio::test]
+async fn a_create_refuses_the_members_it_seeds_that_no_identity_was_registered_for() {
+    let emulator = Emulator::new();
+    // An identity that existed and was DELETED, which leaves nothing to resolve it by — the
+    // same answer as one that never existed.
+    let deleted = registered(&emulator, 50);
+    emulator.forget_identity(&deleted);
+    // A registered `AppInstanceBot`: the other identity kind a member can be, admitted for
+    // the same reason a registered user is.
+    let registered_bot = format!("{APP_INSTANCE}/bot/scribe-1");
+    emulator.publish_identity(&registered_bot);
+
+    let rows: Vec<CreateRow> = vec![
+        (
+            "one unregistered member alone",
+            vec![unregistered("user", 50)],
+            true,
+            false,
+            "RESTRICTED",
+        ),
+        (
+            "an AppInstanceBot nothing registered",
+            vec![unregistered("bot", 51)],
+            true,
+            false,
+            "UNRESTRICTED",
+        ),
+        (
+            "the unregistered member first",
+            vec![unregistered("user", 52), registered(&emulator, 51)],
+            true,
+            false,
+            "RESTRICTED",
+        ),
+        (
+            "the unregistered member in the middle",
+            vec![
+                registered(&emulator, 52),
+                unregistered("bot", 53),
+                registered(&emulator, 53),
+            ],
+            true,
+            false,
+            "UNRESTRICTED",
+        ),
+        (
+            "the unregistered member last, on an elastic channel",
+            vec![registered(&emulator, 54), unregistered("user", 54)],
+            true,
+            true,
+            "RESTRICTED",
+        ),
+        (
+            "every entry unregistered",
+            vec![unregistered("user", 55), unregistered("bot", 56)],
+            true,
+            false,
+            "RESTRICTED",
+        ),
+        (
+            "a member whose registration was deleted",
+            vec![deleted.clone()],
+            true,
+            false,
+            "UNRESTRICTED",
+        ),
+        (
+            "the same unregistered member named twice",
+            vec![unregistered("user", 57), unregistered("user", 57)],
+            true,
+            false,
+            "RESTRICTED",
+        ),
+        (
+            "every entry registered",
+            vec![registered(&emulator, 55), registered(&emulator, 56)],
+            false,
+            false,
+            "RESTRICTED",
+        ),
+        (
+            "every entry registered, on an elastic channel",
+            vec![registered(&emulator, 57), registered(&emulator, 58)],
+            false,
+            true,
+            "UNRESTRICTED",
+        ),
+        (
+            "a registered AppInstanceBot",
+            vec![registered_bot.clone()],
+            false,
+            false,
+            "RESTRICTED",
+        ),
+    ];
+
+    for (index, (case, members, refused, elastic, mode)) in rows.iter().enumerate() {
+        let channel_id = format!("seeded-{index}");
+        let channel_arn = format!("{APP_INSTANCE}/channel/{channel_id}");
+        let reply = create_with_members(
+            &emulator,
+            &channel_id,
+            &format!("seeded-token-{index}"),
+            members,
+            mode,
+            *elastic,
+        )
+        .await;
+
+        if *refused {
+            let actual = (reply.status, reply.error_code(), reply.error_message());
+            let expected = (403, "ForbiddenException", INVALID_APP_INSTANCE_USER_ARN);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected (status, code, message) = {expected:?}, got {actual:?}"
+            );
+
+            // NOTHING was minted: the channel the refused create asked for does not exist, so
+            // reading it is refused as access to a channel this service resolves nothing for
+            // (the rule `channel_resource_refusals.rs` owns).
+            let described = emulator
+                .call(
+                    CREATOR,
+                    "GET",
+                    &format!("/channels/{}", encode(&channel_arn)),
+                    None,
+                )
+                .await;
+            assert_eq!(
+                described.status, 403,
+                "case {case:?}: expected DescribeChannel to answer 403 for the channel the \
+                 refused create did not mint, got {} {:?}",
+                described.status, described.body
+            );
+
+            // And the same create with the unregistered entries dropped is served under that
+            // very ARN, so the refusal left neither a half-written channel nor a taken ARN
+            // behind.
+            let retry = create_with_members(
+                &emulator,
+                &channel_id,
+                &format!("retry-token-{index}"),
+                &[],
+                mode,
+                *elastic,
+            )
+            .await;
+            assert_eq!(
+                retry.status, 201,
+                "case {case:?}: expected the create without the unregistered members to \
+                 answer 201, got {} {:?}",
+                retry.status, retry.body
+            );
+            let listed = listed_members(&emulator, &channel_arn, "DEFAULT", case).await;
+            assert_eq!(
+                listed,
+                vec![CREATOR.to_string()],
+                "case {case:?}: expected the retried channel's roster to hold only its \
+                 creator, got {listed:?}"
+            );
+        } else {
+            assert_eq!(
+                reply.status, 201,
+                "case {case:?}: CreateChannel must answer 201, got {} {:?}",
+                reply.status, reply.body
+            );
+
+            // The roster every later read of the channel pages holds exactly the seeded
+            // members beside the creator — the create's seeding is a SET, so a member named
+            // twice is one member.
+            let mut expected_roster = members.clone();
+            expected_roster.push(CREATOR.to_string());
+            expected_roster.sort();
+            expected_roster.dedup();
+            let listed = listed_members(&emulator, &channel_arn, "DEFAULT", case).await;
+            assert_eq!(
+                listed, expected_roster,
+                "case {case:?}: expected the roster {expected_roster:?}, got {listed:?}"
+            );
+        }
+    }
+}
+

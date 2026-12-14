@@ -20,7 +20,12 @@
 //! `ModeratorArns` add the members and moderators the channel starts with — the same
 //! records `CreateChannelMembership` / `CreateChannelModerator` create, read back by
 //! `DescribeChannelMembership`, `ListChannelMemberships`, `DescribeChannelModerator` and
-//! `ListChannelModerators`.
+//! `ListChannelModerators`. The members go in through the one membership write this
+//! service has ([`crate::state::ChannelRecord::add_membership`]) and past the one
+//! registration gate every writer of that set asks
+//! ([`crate::state::unregistered_member_refusal`]), so a `MemberArn` that names no
+//! `AppInstanceUser` or `AppInstanceBot` the family holds is refused here exactly as it is
+//! refused when it is added later, rather than seeded into a roster every later read pages.
 //!
 //! `ExpirationSettings` is persisted and reported by `DescribeChannel`, which is the
 //! provisioning half of the feature; the automatic deletion that interval owes is NOT
@@ -225,6 +230,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some("the Chime tag directory is unavailable".to_string()),
             })
         })?;
+        // Whether a seeded `MemberArns` entry names an app instance identity that EXISTS is
+        // read from the family's shared identity directory, the record the identity service
+        // writes on every create and delete; resolved before the store is locked, so the
+        // lock order (this service's store first, the shared directory second) cannot
+        // invert.
+        let names = crate::state::identity_names(&*self.engine).ok_or_else(|| {
+            CreateChannelErrorModeled::ServiceFailureException(ServiceFailureException {
+                code: Some("ServiceFailure".to_string()),
+                message: Some("the identity name directory is unavailable".to_string()),
+            })
+        })?;
 
         // The `x-amz-chime-bearer` header names the identity that creates the channel —
         // its first member and moderator — and `MemberArns` / `ModeratorArns` name the
@@ -372,60 +388,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A seeded member that names no registered app instance identity is refused before
+        // the membership write — the SAME decision the single-member add and the batch add
+        // make ([`crate::state::unregistered_member_refusal`]): there is no identity to make
+        // a member of the channel, so nothing is written into the roster every later read of
+        // the channel pages. Asked of every entry before any of them is admitted, so a
+        // create carrying one such member mints no channel at all rather than a channel with
+        // part of the roster it asked for.
+        {
+            let names = names.lock();
+            for member_arn in input.member_arns.iter().flatten() {
+                if let Some(refusal) = crate::state::unregistered_member_refusal(&names, member_arn)
+                {
+                    return Err(membership_refused(refusal));
+                }
+            }
+        }
+
         // The caller that creates a channel is its first member AND its first moderator:
         // the model's `Mode` documentation describes "administrators, moderators, and
         // channel members" adding members, and a creator who was neither could not send
         // the first message to the channel it just created.
         let creator = input.chime_bearer.clone();
-        let mut memberships = vec![crate::state::ChannelMembershipRecord {
-            member_arn: input.chime_bearer.clone(),
-            r#type: "DEFAULT".to_string(),
-            invited_by_arn: creator.clone(),
-            created_millis: now,
-            last_updated_millis: now,
-            // A new membership carries no push-notification preferences until its own
-            // member sets them (`PutChannelMembershipPreferences`).
-            preferences: None,
-            // An ELASTIC channel's memberships belong to its sub-channels, so each of
-            // these is placed in one below, once the channel record exists to place it in.
-            sub_channel_id: None,
-            // A new membership has marked the channel read no time at all until its own
-            // member does (`UpdateChannelReadMarker`).
-            read_marker_millis: None,
-        }];
         let mut moderators = vec![crate::state::ChannelModeratorRecord {
             moderator_arn: input.chime_bearer.clone(),
             created_by_arn: creator.clone(),
             created_millis: now,
         }];
-        // `MemberArns` and `ModeratorArns` are the members and moderators the channel
-        // starts with, so each becomes the same record `CreateChannelMembership` /
-        // `CreateChannelModerator` would have created, readable through
-        // `ListChannelMemberships` / `ListChannelModerators`. An ARN named twice, or named
-        // beside the creator, is one member: the channel holds a SET of them.
-        for member_arn in input.member_arns.into_iter().flatten() {
-            if memberships.iter().any(|m| m.member_arn == member_arn) {
-                continue;
-            }
-            if memberships.len() >= crate::state::MAX_MEMBERSHIPS_PER_CHANNEL {
-                return Err(resource_limit_exceeded(format!(
-                    "this emulator holds at most {} memberships per channel",
-                    crate::state::MAX_MEMBERSHIPS_PER_CHANNEL
-                )));
-            }
-            memberships.push(crate::state::ChannelMembershipRecord {
-                member_arn,
-                r#type: "DEFAULT".to_string(),
-                invited_by_arn: creator.clone(),
-                created_millis: now,
-                last_updated_millis: now,
-                preferences: None,
-                // Placed in a sub-channel below, beside every other starting membership.
-                sub_channel_id: None,
-                // Unmarked until this member itself marks the channel read.
-                read_marker_millis: None,
-            });
-        }
+        // `ModeratorArns` are the moderators the channel starts with, so each becomes the
+        // same record `CreateChannelModerator` would have created, readable through
+        // `DescribeChannelModerator` / `ListChannelModerators`. An ARN named twice, or named
+        // beside the creator, is one moderator: the channel holds a SET of them.
         for moderator_arn in input.moderator_arns.into_iter().flatten() {
             if moderators.iter().any(|m| m.moderator_arn == moderator_arn) {
                 continue;
@@ -451,7 +444,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             mode,
             privacy,
             metadata: input.metadata,
-            created_by_arn: creator,
+            created_by_arn: creator.clone(),
             created_millis: now,
             last_updated_millis: now,
             // No message has been sent yet, so the channel has no last-message time.
@@ -471,20 +464,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             bans: Vec::new(),
             moderators,
         };
-        // An ELASTIC channel's memberships belong to its SUB-CHANNELS, so each starting
-        // member is placed in one exactly as `CreateChannelMembership` places a member
-        // added later — the creator first, then the seeded `MemberArns` in request order.
-        // The creator MODERATES the channel, so the service places no sub-channel for it;
-        // a channel with no `ElasticChannelConfiguration` has no sub-channels at all, so
-        // every placement on it is `None`. The id a placement that creates a sub-channel
-        // takes is minted here and dropped when the member fits in one the channel already
-        // has.
-        for mut membership in memberships {
+        // The channel's starting roster — the creator first, then the `MemberArns` it was
+        // asked for in request order — is written through the ONE membership write this
+        // service has ([`crate::state::ChannelRecord::add_membership`]), the same one the
+        // single-member and batch adds reach, so a member seeded at create time is the same
+        // record every reader reports and is decided by the same rules: membership is a SET,
+        // so an ARN named twice or named beside the creator is one member, and an ELASTIC
+        // channel's memberships belong to its SUB-CHANNELS, so each is placed in one exactly
+        // as a member added later is placed. The creator MODERATES the channel, so the
+        // service places no sub-channel for it; a channel with no
+        // `ElasticChannelConfiguration` has no sub-channels at all, so every placement on it
+        // is `None`. The id a placement that creates a sub-channel takes is minted here and
+        // dropped when the member fits in one the channel already has.
+        for member_arn in
+            std::iter::once(creator.clone()).chain(input.member_arns.into_iter().flatten())
+        {
             let minted_sub_channel_id = store.mint_resource_id(&arn);
-            membership.sub_channel_id = channel
-                .assign_sub_channel(&membership.member_arn, minted_sub_channel_id)
-                .map_err(|at_capacity| resource_limit_exceeded(at_capacity.message()))?;
-            channel.memberships.push(membership);
+            channel
+                .add_membership(
+                    &member_arn,
+                    "DEFAULT",
+                    &creator,
+                    now,
+                    minted_sub_channel_id,
+                )
+                .map_err(membership_refused)?;
         }
 
         store.channels.insert(arn.clone(), channel);
@@ -527,6 +531,31 @@ fn resource_limit_exceeded(message: String) -> CreateChannelError {
         message: Some(message),
     })
     .into()
+}
+
+/// Refuse a member the channel will not take, with the error class, `Code` and sentence that
+/// refusal owes ([`crate::state::MembershipRefusal`]) — the same answer the single-member
+/// add gives for the same member, because both read it from there.
+fn membership_refused(refusal: crate::state::MembershipRefusal) -> CreateChannelError {
+    let code = Some(refusal.error_code().to_string());
+    let message = refusal.message();
+    match refusal {
+        // A member that names no identity this emulator holds, and a banned member, are
+        // both refused with the family's `Forbidden` code: the first because there is no
+        // identity to admit, the second because the ban keeps it out until it is deleted.
+        crate::state::MembershipRefusal::UnregisteredMember
+        | crate::state::MembershipRefusal::Banned => {
+            CreateChannelErrorModeled::ForbiddenException(ForbiddenException {
+                code,
+                message: Some(message),
+            })
+            .into()
+        }
+        crate::state::MembershipRefusal::ChannelAtCapacity
+        | crate::state::MembershipRefusal::ElasticChannelAtCapacity(_) => {
+            resource_limit_exceeded(message)
+        }
+    }
 }
 
 /// Refuse the request with this service's own client-input error, HTTP 400.
