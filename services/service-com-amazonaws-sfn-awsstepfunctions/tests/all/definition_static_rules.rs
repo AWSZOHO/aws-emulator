@@ -206,10 +206,19 @@ async fn a_figure_outside_its_documented_bound_is_refused_at_the_figure() {
             "Minimum value is 0",
         ),
         (
+            // The one retrier figure the language documents as a POSITIVE number of
+            // seconds: a cap of no time at all caps no wait, so its floor is one second
+            // where the first interval's and the attempt count's is none.
+            "a retrier's MaxDelaySeconds of no time at all",
+            one_state("T", retrying(json!({ "MaxDelaySeconds": 0 }))),
+            "/States/T/Retry[0]/MaxDelaySeconds",
+            "Minimum value is 1",
+        ),
+        (
             "a retrier's MaxDelaySeconds below none at all",
             one_state("T", retrying(json!({ "MaxDelaySeconds": -10 }))),
             "/States/T/Retry[0]/MaxDelaySeconds",
-            "Minimum value is 0",
+            "Minimum value is 1",
         ),
         (
             // The one figure the language bounds at something other than "not
@@ -220,14 +229,18 @@ async fn a_figure_outside_its_documented_bound_is_refused_at_the_figure() {
             "Minimum value is 1.0",
         ),
         (
-            "the state machine object's own TimeoutSeconds of no seconds at all",
+            // The state machine OBJECT's own timeout is the one window the language
+            // documents a floor of none for, so it states that bound rather than a
+            // window's: a timeout of none at all is created, and only a figure below
+            // none is refused.
+            "the state machine object's own TimeoutSeconds below none at all",
             json!({
                 "StartAt": "P",
-                "TimeoutSeconds": 0,
+                "TimeoutSeconds": -1,
                 "States": { "P": { "Type": "Pass", "End": true } },
             }),
             "/TimeoutSeconds",
-            "Minimum value is 1",
+            "Minimum value is 0",
         ),
     ];
 
@@ -303,7 +316,7 @@ async fn a_figure_outside_its_documented_bound_is_refused_at_the_figure() {
                 retrying(json!({
                     "IntervalSeconds": 0,
                     "MaxAttempts": 0,
-                    "MaxDelaySeconds": 0,
+                    "MaxDelaySeconds": 1,
                     "BackoffRate": 1.0,
                 })),
             ),
@@ -313,6 +326,14 @@ async fn a_figure_outside_its_documented_bound_is_refused_at_the_figure() {
             json!({
                 "StartAt": "P",
                 "TimeoutSeconds": 1,
+                "States": { "P": { "Type": "Pass", "End": true } },
+            }),
+        ),
+        (
+            "a state machine timeout of none at all, which is its own floor",
+            json!({
+                "StartAt": "P",
+                "TimeoutSeconds": 0,
                 "States": { "P": { "Type": "Pass", "End": true } },
             }),
         ),
@@ -623,7 +644,15 @@ async fn an_unsupported_field_names_the_field_it_is_a_near_miss_of() {
                 json!({
                     "C": {
                         "Type": "Choice",
-                        "Choices": [{ "Variable": "$.n", "NumericEqual": 1, "Next": "Done" }],
+                        // The rule keeps the ONE comparison operator the language
+                        // requires of it beside the misspelled field, so what is left to
+                        // report about it is the near miss alone.
+                        "Choices": [{
+                            "Variable": "$.n",
+                            "NumericEqual": 1,
+                            "NumericEquals": 1,
+                            "Next": "Done",
+                        }],
                         "Default": "Done",
                     },
                     "Done": { "Type": "Succeed" },

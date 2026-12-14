@@ -561,65 +561,79 @@ async fn a_state_machine_object_declares_a_version_the_language_defines() {
 
 /// A WINDOW the language documents as a positive, non-zero number of seconds admits no
 /// value below one second, stating that bound at the figure itself — while the figures
-/// whose documented default IS none keep admitting none.
+/// whose documented default IS none keep admitting none, and state their own bound where
+/// a definition writes less than none.
 ///
 /// The windows are the ones the Amazon States Language declares: a `Task` state's
 /// `TimeoutSeconds` ("if the task runs longer than the specified seconds, this state
 /// fails") and `HeartbeatSeconds` ("if more time than the specified seconds elapses
-/// between heartbeats from the task, this state fails"), and a state machine object's own
-/// `TimeoutSeconds` ("the maximum number of seconds an execution of the state machine can
-/// run"). The rows probe each at the bound (admitted), at the value one below it and at a
-/// value further below, and in a nested state machine object as well as in the
-/// definition's own.
+/// between heartbeats from the task, this state fails"), each of which admits nothing
+/// below one second, and a state machine OBJECT's own `TimeoutSeconds` ("the maximum
+/// number of seconds an execution of the state machine can run"), whose floor is none at
+/// all — so a definition writing none of it is created and only a figure BELOW none is
+/// refused, stating that bound. The rows probe each at the bound (admitted), at the value
+/// one below it and at a value further below, and in a nested state machine object as
+/// well as in the definition's own.
 #[tokio::test]
 async fn a_window_of_seconds_admits_nothing_below_one_second() {
     let emulator = Emulator::new();
 
-    /// The bound such a window states, as the language writes it.
+    /// The bound a window the language documents as positive and non-zero states, as the
+    /// language writes it.
     const MINIMUM: &str = "Minimum value is 1";
 
-    // (case, the definition, the pointer the bound is reported at)
-    let rows: Vec<(&str, Value, &str)> = vec![
+    /// The bound a figure whose documented default is NONE states, which is what a state
+    /// machine object's own timeout carries.
+    const NONE_AT_ALL: &str = "Minimum value is 0";
+
+    // (case, the definition, the pointer the bound is reported at, the bound stated)
+    let rows: Vec<(&str, Value, &str, &str)> = vec![
         (
             "a Task state's TimeoutSeconds of no seconds at all",
             one_state("T", task_state(json!({ "TimeoutSeconds": 0 }))),
             "/States/T/TimeoutSeconds",
+            MINIMUM,
         ),
         (
             "a Task state's TimeoutSeconds below none at all",
             one_state("T", task_state(json!({ "TimeoutSeconds": -5 }))),
             "/States/T/TimeoutSeconds",
+            MINIMUM,
         ),
         (
             "a Task state's HeartbeatSeconds of no seconds at all",
             one_state("T", task_state(json!({ "HeartbeatSeconds": 0 }))),
             "/States/T/HeartbeatSeconds",
+            MINIMUM,
         ),
         (
             "a Task state's HeartbeatSeconds below none at all",
             one_state("T", task_state(json!({ "HeartbeatSeconds": -1 }))),
             "/States/T/HeartbeatSeconds",
+            MINIMUM,
         ),
         (
-            "the state machine object's own TimeoutSeconds of no seconds at all",
+            "the state machine object's own TimeoutSeconds below none at all",
             json!({
-                "TimeoutSeconds": 0,
+                "TimeoutSeconds": -1,
                 "StartAt": "A",
                 "States": { "A": { "Type": "Succeed" } },
             }),
             "/TimeoutSeconds",
+            NONE_AT_ALL,
         ),
         (
-            "a Parallel branch's own TimeoutSeconds of no seconds at all",
+            "a Parallel branch's own TimeoutSeconds below none at all",
             one_state(
                 "P",
                 parallel_state(json!({
-                    "TimeoutSeconds": 0,
+                    "TimeoutSeconds": -30,
                     "StartAt": "B",
                     "States": { "B": { "Type": "Succeed" } },
                 })),
             ),
             "/States/P/Branches[0]/TimeoutSeconds",
+            NONE_AT_ALL,
         ),
         (
             "a Task state's TimeoutSeconds inside a Map state's processor",
@@ -635,11 +649,12 @@ async fn a_window_of_seconds_admits_nothing_below_one_second() {
                 }),
             ),
             "/States/M/ItemProcessor/States/T/TimeoutSeconds",
+            MINIMUM,
         ),
     ];
 
-    for (index, (case, definition, pointer)) in rows.iter().enumerate() {
-        let expected = subject(SCHEMA_VALIDATION_FAILED, MINIMUM, pointer);
+    for (index, (case, definition, pointer, minimum)) in rows.iter().enumerate() {
+        let expected = subject(SCHEMA_VALIDATION_FAILED, minimum, pointer);
         let stated = refused(&emulator, case, &format!("window-{index}"), definition).await;
         assert_eq!(
             stated, expected,
@@ -669,6 +684,16 @@ async fn a_window_of_seconds_admits_nothing_below_one_second() {
             "a state machine timeout of the shortest the language admits",
             json!({
                 "TimeoutSeconds": 1,
+                "StartAt": "A",
+                "States": { "A": { "Type": "Succeed" } },
+            }),
+        ),
+        (
+            // The state machine object's own timeout is the one window whose floor is
+            // none at all, so a definition writing none of it is created.
+            "a state machine timeout of no seconds at all",
+            json!({
+                "TimeoutSeconds": 0,
                 "StartAt": "A",
                 "States": { "A": { "Type": "Succeed" } },
             }),

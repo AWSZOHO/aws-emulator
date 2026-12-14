@@ -627,10 +627,73 @@ const CHOICE_RULE_FIELDS: &[&str] = &[
 /// rules rather than read as a comparator's operand.
 const NESTED_RULE_MEMBERS: &[&str] = &["And", "Not", "Or"];
 
+/// The COMPARISON OPERATORS of [`CHOICE_RULE_FIELDS`]: the fields of a `Choice` rule
+/// that TEST the value the rule names, as against the ones that nest rules, name the
+/// operand, say where the execution goes or describe the rule.
+///
+/// "A Choice Rule […] contains exactly one comparison operator", so a rule writing two
+/// of them tests the same value twice and the language says which of the two decides the
+/// rule in neither — the alternative-field rule of a `Choice` rule, reported with the
+/// sentence that rule is reported with ([`one_of_group_message`]) and naming the whole
+/// group, because what a caller has to do is keep exactly one of them.
+///
+/// The ORDER is the service's own for this group, exactly as every other bracketed list
+/// a diagnostic states is ([`EXCLUSIVE_FIELD_GROUPS`], `CSVDelimiter`'s set): RECORDED,
+/// it is neither the sorted order the set is written in above nor the order the
+/// language's "Choice Rules" introduces the families in, so it is written here as the
+/// diagnostic about the group states it.
+pub const COMPARISON_OPERATORS: &[&str] = &[
+    "StringEquals",
+    "IsBoolean",
+    "StringLessThan",
+    "IsNumeric",
+    "BooleanEquals",
+    "StringLessThanEqualsPath",
+    "NumericLessThan",
+    "NumericGreaterThan",
+    "NumericLessThanPath",
+    "StringMatches",
+    "TimestampLessThanEqualsPath",
+    "NumericEquals",
+    "TimestampGreaterThan",
+    "StringGreaterThanEqualsPath",
+    "TimestampGreaterThanEqualsPath",
+    "TimestampLessThanEquals",
+    "NumericLessThanEqualsPath",
+    "TimestampEquals",
+    "BooleanEqualsPath",
+    "IsTimestamp",
+    "StringLessThanEquals",
+    "NumericLessThanEquals",
+    "StringLessThanPath",
+    "TimestampGreaterThanPath",
+    "StringGreaterThan",
+    "StringGreaterThanPath",
+    "IsString",
+    "StringEqualsPath",
+    "TimestampEqualsPath",
+    "TimestampLessThan",
+    "StringGreaterThanEquals",
+    "NumericGreaterThanPath",
+    "NumericGreaterThanEquals",
+    "NumericEqualsPath",
+    "TimestampLessThanPath",
+    "IsNull",
+    "IsPresent",
+    "TimestampGreaterThanEquals",
+    "NumericGreaterThanEqualsPath",
+];
+
 /// The member a `Choice` rule says where the execution goes with, which is the field
 /// every rule of a `Choice` state's own `Choices` array owes: "Each Choice Rule […] MUST
 /// have a \"Next\" field, whose value MUST match a state name".
 const CHOICE_TRANSITION_MEMBER: &str = "Next";
+
+/// The member a JSONata `Choice` rule declares its test as: "Condition […] a boolean
+/// expression" the rule holds on, which is what such a rule carries instead of the
+/// comparison operator a JSONPath rule names its test with
+/// ([`COMPARISON_OPERATORS`]).
+const CHOICE_CONDITION_MEMBER: &str = "Condition";
 
 /// What a diagnostic says about a rule of a `Choice` state that points the execution
 /// nowhere: that the transition the rule owes is missing.
@@ -1184,9 +1247,21 @@ const MAP_FIGURES: &[Bounded] = &[
 ];
 
 /// The figures a state machine OBJECT declares: "TimeoutSeconds: the maximum number of
-/// seconds an execution of the state machine can run", a WINDOW for the same reason a
-/// `Task`'s two are, and bounded at both ends like them.
-const MACHINE_FIGURES: &[Bounded] = &[window_seconds("TimeoutSeconds")];
+/// seconds an execution of the state machine can run", bounded above like a `Task`'s two
+/// windows and for the same reason — a run longer than the largest the language publishes
+/// for a window of seconds ([`MAX_WINDOW_SECONDS`]) is one no execution could finish.
+///
+/// Its FLOOR is none at all, which is RECORDED: a definition writing a figure below the
+/// bound is answered "Minimum value is 0" for this member, where a `Task`'s own window
+/// states [`MIN_WINDOW_SECONDS_STATED`] — the state machine's timeout is the one the
+/// language leaves a default of none for ("there is no timeout" where the field is
+/// absent), so the schema admits none where a window the WORK has to finish inside does
+/// not. The two are therefore told apart here rather than sharing one window's bounds.
+const MACHINE_FIGURES: &[Bounded] = &[Bounded {
+    member: "TimeoutSeconds",
+    minimum: Some((0.0, "0")),
+    maximum: Some((MAX_WINDOW_SECONDS as f64, MAX_WINDOW_SECONDS_STATED)),
+}];
 
 /// The figures one `Retry` retrier declares.
 ///
@@ -1198,6 +1273,10 @@ const MACHINE_FIGURES: &[Bounded] = &[window_seconds("TimeoutSeconds")];
 /// and "BackoffRate [...] The value must be greater than or equal to 1.0", a rate below
 /// which would SHRINK the interval it is documented to grow — the one figure here whose
 /// own bound the language states as something other than "not negative".
+///
+/// `MaxDelaySeconds` is the one of the three the language documents as a POSITIVE number
+/// of seconds ([`MIN_RETRY_DELAY_SECONDS`]), so its floor is one second where the first
+/// interval's and the attempt count's is none at all.
 ///
 /// Each of the three second/attempt figures is bounded ABOVE as well: the language
 /// publishes a maximum for each ("IntervalSeconds [...] has a maximum value of 99999999",
@@ -1219,7 +1298,7 @@ const RETRIER_FIGURES: &[Bounded] = &[
     ),
     between(
         "MaxDelaySeconds",
-        (0.0, "0"),
+        (MIN_RETRY_DELAY_SECONDS, MIN_RETRY_DELAY_SECONDS_STATED),
         (MAX_RETRY_DELAY_SECONDS, MAX_RETRY_DELAY_SECONDS_STATED),
     ),
     at_least(BACKOFF_RATE_MEMBER, MIN_BACKOFF_RATE, MIN_BACKOFF_RATE_STATED),
@@ -1246,6 +1325,18 @@ const MAX_RETRY_ATTEMPTS_STATED: &str = MAX_WINDOW_SECONDS_STATED;
 /// has a maximum value of 31622400" — the cap on how far a retrier's interval may grow,
 /// which the language publishes a ceiling of its own for.
 const MAX_RETRY_DELAY_SECONDS: f64 = 31_622_400.0;
+
+/// The smallest `MaxDelaySeconds` a retrier declares: "MaxDelaySeconds […] sets the
+/// maximum amount of time, in seconds, to wait between retry attempts" — a cap on a WAIT,
+/// and a cap of no time at all caps nothing, so the language documents a positive number
+/// of seconds there. It is what tells this figure from the two the language documents a
+/// default of NONE for, the first interval and the attempt count, which keep admitting
+/// none.
+const MIN_RETRY_DELAY_SECONDS: f64 = 1.0;
+
+/// That bound as the language writes it, which is what the diagnostic about it states: a
+/// whole number of seconds, so it is stated as the count it is.
+const MIN_RETRY_DELAY_SECONDS_STATED: &str = "1";
 
 /// That bound as the language writes it, which is what the diagnostic about it states.
 const MAX_RETRY_DELAY_SECONDS_STATED: &str = "31622400";
@@ -2500,6 +2591,7 @@ pub(super) fn diagnose_machine(
     };
     if states.is_empty() {
         diagnose_empty_value(true, &nested_at(prefix, "/States"), into);
+        diagnose_terminal_state(states, into);
         return;
     }
     // Which states of this machine something NAMES: the state its `StartAt` names, and
@@ -2514,10 +2606,6 @@ pub(super) fn diagnose_machine(
     // nothing in scope assigns is an ERROR, so every walk needs it and not only one
     // reporting WARNINGS.
     let scopes = Scopes::of(states, start_at, outer, into);
-    // Whether the machine declares a state that ENDS an execution, read before the
-    // states are judged and reported after them: the diagnostic is about the machine,
-    // so it follows the ones about its states.
-    let terminal = states.values().any(ends_an_execution);
     // The states are judged in the order the definition DECLARES them, so what is
     // reported about one state follows what is reported about the state written before
     // it.
@@ -2563,21 +2651,10 @@ pub(super) fn diagnose_machine(
             unreachable_state_message(name),
         ));
     }
-    // "MISSING_END_STATE: The workflow does not have a terminal state." A state
-    // machine is a graph that must be able to STOP, so at least one of the states it
-    // declares ends an execution; one that declares none describes a workflow no run
-    // of it can leave. It is read BEFORE the states are judged and reported AFTER
-    // them, so it follows the diagnostics about them; whether there is room left to
-    // report it is `push`'s own answer, as it is for every other diagnostic.
-    //
-    // What is missing is a terminal state ANYWHERE in the workflow this machine
-    // describes, so the diagnostic sits at no position in the document and carries no
-    // location — for a `Parallel` branch and a `Map` state's processor, each its own
-    // scope, exactly as for the definition itself ([`Diagnostic::stated`] is what a
-    // refusal states an absent location as).
-    if !terminal {
-        into.push(error(MISSING_END_STATE, None, MISSING_END_STATE_MESSAGE));
-    }
+    // And whether the workflow these states form can STOP at all, which is the last
+    // thing said about the machine because it is about the machine as a whole
+    // ([`diagnose_terminal_state`]).
+    diagnose_terminal_state(states, into);
 }
 
 /// What every state of ONE state machine is judged in: the state list its transition
@@ -2654,6 +2731,31 @@ fn ends_an_execution(state: &Value) -> bool {
         .get("Type")
         .and_then(Value::as_str)
         .is_some_and(|state_type| TERMINAL_STATE_TYPES.contains(&state_type))
+}
+
+/// "MISSING_END_STATE: The workflow does not have a terminal state." A state machine is
+/// a graph that must be able to STOP, so at least one of the states it declares ends an
+/// execution ([`ends_an_execution`]); one that declares none describes a workflow no run
+/// of it can leave.
+///
+/// It is read off the states the machine declares, so it holds whatever ELSE is wrong
+/// with the `States` member it declares them in: a machine declaring that member EMPTY
+/// declares no terminal state either, and the workflow it describes can stop no more than
+/// one whose states all continue. That the member is itself empty is reported on its own,
+/// so this is stated beside it rather than instead of it. A machine that declares no
+/// `States` member at all is a different case and reported as the field it owes: nothing
+/// of its graph is stated, so there is no graph to read this off.
+///
+/// What is missing is a terminal state ANYWHERE in the workflow this machine describes,
+/// so the diagnostic sits at no position in the document and carries no location — for a
+/// `Parallel` branch and a `Map` state's processor, each its own scope, exactly as for
+/// the definition itself ([`Diagnostic::stated`] is what a refusal states an absent
+/// location as). Whether there is room left to report it is `push`'s own answer, as it is
+/// for every other diagnostic.
+fn diagnose_terminal_state(states: &Map<String, Value>, into: &mut Diagnosis) {
+    if !states.values().any(ends_an_execution) {
+        into.push(error(MISSING_END_STATE, None, MISSING_END_STATE_MESSAGE));
+    }
 }
 
 /// [`diagnose_machine`] for ONE state of a state machine: the rules the state's own
@@ -3117,6 +3219,35 @@ fn diagnose_choice_rules(
                 at(&at_entry, &format!("/{CHOICE_TRANSITION_MEMBER}")),
                 MISSING_TRANSITION_POINTER_MESSAGE,
             ));
+        }
+        // "A Choice Rule […] contains exactly one comparison operator": the comparison
+        // operators ([`COMPARISON_OPERATORS`]) are the ALTERNATIVE-field group of a
+        // `Choice` rule, and both ways the rule is broken are read off it exactly as they
+        // are for a state's own groups ([`diagnose_exclusive_fields`]) — a rule writing
+        // more than one of them tests the value it names twice over and the language says
+        // which test decides it in neither, and a rule writing none of them declares no
+        // test at all. Each is located at the RULE, which is what carries one test too
+        // many or none: no single operator of the group is the one to remove or the one
+        // to add, which is why both sentences name the whole group.
+        //
+        // A rule that nests rules of its own ([`NESTED_RULE_MEMBERS`]) declares its test
+        // as those rules, and a JSONata rule declares it as the `Condition` it carries,
+        // so neither owes a comparator of its own.
+        let operators = COMPARISON_OPERATORS
+            .iter()
+            .filter(|operator| entry.contains_key(**operator))
+            .count();
+        let tests_otherwise = entry.contains_key(CHOICE_CONDITION_MEMBER)
+            || NESTED_RULE_MEMBERS
+                .iter()
+                .any(|member| entry.contains_key(*member));
+        let broken = match operators {
+            0 if !tests_otherwise => Some(one_of_group_message(COMPARISON_OPERATORS)),
+            operators if operators > 1 => Some(one_of_fields_message(COMPARISON_OPERATORS)),
+            _ => None,
+        };
+        if let Some(broken) = broken {
+            into.push(error(SCHEMA_VALIDATION_FAILED, at(&at_entry, ""), broken));
         }
         for (field, value) in into.order().members(&at_entry, entry) {
             if !CHOICE_RULE_FIELDS.contains(&field.as_str()) {

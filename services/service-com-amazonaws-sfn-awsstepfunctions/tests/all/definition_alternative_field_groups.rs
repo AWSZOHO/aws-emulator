@@ -21,7 +21,12 @@
 //! 4. a state no execution can REACH from the machine's entry point is reported,
 //!    whether something names it or not;
 //! 5. a figure the language BOUNDS is held to that bound wherever the schema declares
-//!    it — on a state, and on an object the state carries.
+//!    it — on a state, and on an object the state carries;
+//! 6. one rule of a `Choice` state states exactly one COMPARISON OPERATOR, which is the
+//!    same alternative-field rule over a group of a rule rather than of a state: a rule
+//!    stating several tests and a rule stating none each earn the sentence for their side
+//!    of it, and a rule whose test is what it nests or the JSONata condition it carries
+//!    earns neither.
 //!
 //! The harness (`Emulator`, `error_code`, `ROLE_ARN`) is the one `state_machine_lifecycle`
 //! builds and the validation readers are `definition_validation`'s; `tests/all/main.rs`
@@ -30,7 +35,8 @@
 use serde_json::{json, Value};
 
 use service_com_amazonaws_sfn_awsstepfunctions::state::asl::{
-    EMPTY_VALUE_MESSAGE, MISSING_TRANSITION_TARGET, SCHEMA_VALIDATION_FAILED,
+    COMPARISON_OPERATORS, EMPTY_VALUE_MESSAGE, MISSING_TRANSITION_TARGET,
+    SCHEMA_VALIDATION_FAILED,
 };
 use service_com_amazonaws_sfn_awsstepfunctions::state::{
     INVALID_STATE_MACHINE_DEFINITION, SEVERITY_ERROR, VALIDATION_RESULT_FAIL, VALIDATION_RESULT_OK,
@@ -676,5 +682,244 @@ async fn a_bounded_figure_is_judged_wherever_the_schema_declares_it() {
                 "case {case:?}: expected nothing reported at {location:?}, got {found:?}"
             ),
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rule 6: a Choice rule states exactly one comparison operator
+// ---------------------------------------------------------------------------
+
+/// The comparison operators as the diagnostic about the group lists them: the one
+/// catalogue the validator states the group from, so the test cannot disagree with the
+/// service about which fields the group holds or about the order it names them in.
+fn operators() -> String {
+    COMPARISON_OPERATORS.join(", ")
+}
+
+/// One rule of a `Choice` state states exactly one comparison operator: a rule stating
+/// SEVERAL tests of the value it names, and a rule stating no test at all, each earn one
+/// `SCHEMA_VALIDATION_FAILED` ERROR located at the RULE and naming the whole group —
+/// while a rule stating exactly one, and a rule whose test is the rules it nests or the
+/// JSONata condition it carries, earn none.
+///
+/// It is the alternative-field rule of rule 1 over a group of a RULE rather than of a
+/// state, so the two sides of it are stated by the same two sentences
+/// ([`one_of_group`], [`only_one_of`]).
+///
+/// The rows differ along how many operators the rule states (none, two, three), along
+/// WHICH operators they are (one family's two orderings, two families at once, a
+/// comparator beside the `*Path` form that reads its operand), along where the rule sits
+/// (the state's own array, a position in it other than the first, nested under `And`,
+/// nested under `Not`) and along what else states the rule's test (`And`, `Or`, `Not`, a
+/// JSONata `Condition`).
+#[tokio::test]
+async fn a_choice_rule_states_exactly_one_comparison_operator() {
+    let emulator = Emulator::new();
+    let group = operators();
+
+    // The catalogue is the comparison operators of a Choice rule and nothing else: the
+    // rules below state a test with one of them, so a group that named a member saying
+    // where the execution goes, nesting rules or describing the rule would be naming the
+    // wrong fields.
+    for member in ["And", "Or", "Not", "Next", "Variable", "Condition", "Comment"] {
+        assert!(
+            !COMPARISON_OPERATORS.contains(&member),
+            "the comparison operators name no {member:?}, got {COMPARISON_OPERATORS:?}"
+        );
+    }
+
+    // (case, the Choices array, the location the diagnostic sits at, the sentence)
+    let rows: Vec<(&str, Value, &str, String)> = vec![
+        (
+            "a rule stating two orderings of one family over the value it names",
+            json!([{
+                "Variable": "$.n",
+                "NumericLessThan": 3,
+                "NumericGreaterThan": 1,
+                "Next": "Done",
+            }]),
+            "/States/Work/Choices[0]",
+            only_one_of(&group),
+        ),
+        (
+            "a rule stating tests of two families at once",
+            json!([{
+                "Variable": "$.n",
+                "NumericEquals": 3,
+                "IsString": true,
+                "Next": "Done",
+            }]),
+            "/States/Work/Choices[0]",
+            only_one_of(&group),
+        ),
+        (
+            "a rule stating a comparator beside the form that reads its operand",
+            json!([{
+                "Variable": "$.s",
+                "StringEquals": "go",
+                "StringEqualsPath": "$.other",
+                "Next": "Done",
+            }]),
+            "/States/Work/Choices[0]",
+            only_one_of(&group),
+        ),
+        (
+            "a rule stating three tests",
+            json!([{
+                "Variable": "$.s",
+                "StringMatches": "go*",
+                "IsPresent": true,
+                "StringLessThanEquals": "zz",
+                "Next": "Done",
+            }]),
+            "/States/Work/Choices[0]",
+            only_one_of(&group),
+        ),
+        (
+            "a rule naming a value and stating no test of it",
+            json!([{ "Variable": "$.n", "Next": "Done" }]),
+            "/States/Work/Choices[0]",
+            one_of_group(&group),
+        ),
+        (
+            "a rule stating neither a value nor a test",
+            json!([{ "Next": "Done" }]),
+            "/States/Work/Choices[0]",
+            one_of_group(&group),
+        ),
+        (
+            "a rule written after one the language admits",
+            json!([
+                { "Variable": "$.n", "NumericEquals": 1, "Next": "Done" },
+                { "Variable": "$.n", "NumericEquals": 2, "IsNull": true, "Next": "Done" },
+            ]),
+            "/States/Work/Choices[1]",
+            only_one_of(&group),
+        ),
+        (
+            "a rule nested under And stating two tests",
+            json!([{
+                "And": [{ "Variable": "$.n", "NumericEquals": 1, "IsNumeric": true }],
+                "Next": "Done",
+            }]),
+            "/States/Work/Choices[0]/And[0]",
+            only_one_of(&group),
+        ),
+        (
+            "a rule nested under Not stating no test",
+            json!([{ "Not": { "Variable": "$.n" }, "Next": "Done" }]),
+            "/States/Work/Choices[0]/Not",
+            one_of_group(&group),
+        ),
+    ];
+
+    for (index, (case, choices, location, message)) in rows.into_iter().enumerate() {
+        let definition = machine(
+            "Work",
+            json!({ "Type": "Choice", "Choices": choices, "Default": "Done" }),
+        );
+        let found = reported(&emulator, case, &definition).await;
+        assert_eq!(
+            found,
+            vec![(message.clone(), location.to_string())],
+            "case {case:?}: expected exactly {message:?} at {location:?}, got {found:?}"
+        );
+        // And the create refuses the same definition, stating that diagnostic as its one
+        // subject: one walk answers both.
+        let (status, code, refused) =
+            created(&emulator, &format!("operators-{index}"), &definition).await;
+        assert_eq!(
+            (status, code.as_str()),
+            (400, "InvalidDefinition"),
+            "case {case:?}: expected 400 InvalidDefinition, got {status} {code} with {refused:?}"
+        );
+        let expected = format!(
+            "{INVALID_STATE_MACHINE_DEFINITION}: '{}'",
+            stated_subject(&message, location)
+        );
+        assert_eq!(
+            refused, expected,
+            "case {case:?}: expected the refusal {expected:?}, got {refused:?}"
+        );
+    }
+
+    // The complement: a rule stating exactly one test, whichever operator states it, and
+    // a rule whose test is stated by what it nests or by a JSONata condition.
+    let admitted: Vec<(&str, Value)> = vec![
+        (
+            "a rule stating one string comparison",
+            json!([{ "Variable": "$.s", "StringEquals": "go", "Next": "Done" }]),
+        ),
+        (
+            "a rule stating one numeric ordering",
+            json!([{ "Variable": "$.n", "NumericGreaterThanEquals": 3, "Next": "Done" }]),
+        ),
+        (
+            "a rule stating one presence test",
+            json!([{ "Variable": "$.s", "IsPresent": true, "Next": "Done" }]),
+        ),
+        (
+            "a rule stating one test that reads its operand from the data",
+            json!([{ "Variable": "$.at", "TimestampLessThanPath": "$.deadline", "Next": "Done" }]),
+        ),
+        (
+            "a rule whose tests are the rules nested under its And",
+            json!([{
+                "And": [
+                    { "Variable": "$.n", "NumericEquals": 1 },
+                    { "Variable": "$.s", "StringEquals": "go" },
+                ],
+                "Next": "Done",
+            }]),
+        ),
+        (
+            "a rule whose tests are the rules nested under its Or",
+            json!([{
+                "Or": [
+                    { "Variable": "$.n", "NumericEquals": 1 },
+                    { "Variable": "$.n", "NumericEquals": 2 },
+                ],
+                "Next": "Done",
+            }]),
+        ),
+        (
+            "a rule whose test is the rule nested under its Not",
+            json!([{ "Not": { "Variable": "$.n", "NumericEquals": 1 }, "Next": "Done" }]),
+        ),
+        (
+            "a JSONata rule whose test is the condition it carries",
+            json!([{ "Condition": "{% $states.input.n > 1 %}", "Next": "Done" }]),
+        ),
+    ];
+    for (index, (case, choices)) in admitted.into_iter().enumerate() {
+        let definition = machine(
+            "Work",
+            json!({ "Type": "Choice", "Choices": choices, "Default": "Done" }),
+        );
+        let body = validate(
+            &emulator,
+            case,
+            &json!({ "definition": definition.to_string() }),
+        )
+        .await;
+        assert_eq!(
+            result_of(&body),
+            VALIDATION_RESULT_OK,
+            "case {case:?}: a rule stating exactly one test passes verification, got {body:?}"
+        );
+        let (status, body) = emulator
+            .call(
+                "CreateStateMachine",
+                &json!({
+                    "name": format!("one-operator-{index}"),
+                    "definition": definition.to_string(),
+                    "roleArn": ROLE_ARN,
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the create to admit it, got {status} with {body:?}"
+        );
     }
 }

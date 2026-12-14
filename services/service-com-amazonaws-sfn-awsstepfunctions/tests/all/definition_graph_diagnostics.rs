@@ -20,8 +20,9 @@
 //!    nowhere, at the state itself;
 //! 2. a state machine must declare at least one state that ENDS an execution — a
 //!    `Succeed`, a `Fail`, or any state declaring `"End": true` — and one that
-//!    declares none earns `MISSING_END_STATE`, bound to no position in the document,
-//!    whether it is the definition itself or a machine nested inside one;
+//!    declares none, a machine whose `States` map declares no state at all included,
+//!    earns `MISSING_END_STATE`, bound to no position in the document, whether it is
+//!    the definition itself or a machine nested inside one;
 //! 3. a field that reads a variable no run reaching that field has certainly assigned
 //!    earns one `POSSIBLY_UNDEFINED_VARIABLE` WARNING per field, located at the field,
 //!    in either query language and through either form of read; a variable every path
@@ -365,6 +366,46 @@ async fn a_state_machine_declaring_no_terminal_state_is_reported() {
                             "StartAt": "B",
                             "States": { "B": { "Type": "Pass", "Next": "B" } },
                         }],
+                        "End": true,
+                    },
+                },
+            }),
+            Some(""),
+            None,
+        ),
+        (
+            // A machine that declares its `States` map EMPTY declares no terminal state
+            // either: the workflow it describes can stop no more than one whose states
+            // all continue. That the map is empty is a problem of its own, reported
+            // beside this one.
+            "a States map declaring no state at all",
+            json!({ "StartAt": "A", "States": {} }),
+            Some(""),
+            None,
+        ),
+        (
+            "a Map's ItemProcessor declaring no state at all",
+            json!({
+                "StartAt": "M",
+                "States": {
+                    "M": {
+                        "Type": "Map",
+                        "ItemProcessor": { "StartAt": "I", "States": {} },
+                        "End": true,
+                    },
+                },
+            }),
+            Some(""),
+            None,
+        ),
+        (
+            "a Parallel branch declaring no state at all",
+            json!({
+                "StartAt": "P",
+                "States": {
+                    "P": {
+                        "Type": "Parallel",
+                        "Branches": [{ "StartAt": "B", "States": {} }],
                         "End": true,
                     },
                 },

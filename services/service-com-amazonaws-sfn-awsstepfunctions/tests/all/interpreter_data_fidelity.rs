@@ -453,10 +453,12 @@ async fn a_comparator_the_data_does_not_fit_does_not_match() {
 /// nothing that can be decided about any data, so it is not a non-match.
 ///
 /// These are the defects the language's SCHEMA admits — every field is one the language
-/// declares on a rule — so the state machine is created and the defect surfaces when the
-/// rule is evaluated. A rule carrying a field the language declares on no rule at all
-/// (a misspelled or invented comparator) is refused where it is submitted instead, which
-/// is the other half of the rule and is asserted below.
+/// declares on a rule, and the rule names the ONE comparison operator the language
+/// requires of it — so the state machine is created and the defect surfaces when the rule
+/// is evaluated. A rule carrying a field the language declares on no rule at all (a
+/// misspelled or invented comparator), and one naming no comparison operator at all, are
+/// refused where they are submitted instead, which is the other half of the rule and is
+/// asserted below.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_structurally_broken_choice_rule_still_fails_the_execution() {
     // (case, the rule, the input)
@@ -469,11 +471,6 @@ async fn a_structurally_broken_choice_rule_still_fails_the_execution() {
         (
             "a rule naming no value to test at all",
             json!({ "NumericEquals": 3, "Next": "Matched" }),
-            r#"{"n":3}"#,
-        ),
-        (
-            "a rule naming a value and no comparator for it",
-            json!({ "Variable": "$.n", "Next": "Matched" }),
             r#"{"n":3}"#,
         ),
     ];
@@ -503,11 +500,16 @@ async fn a_structurally_broken_choice_rule_still_fails_the_execution() {
     }
 
     // A field the language declares on no rule is refused at the create: the schema of
-    // a rule is closed, so such a rule could decide nothing for any data.
+    // a rule is closed, so such a rule could decide nothing for any data. So is a rule
+    // naming no comparison operator at all, which states no test for the value it names.
     for (index, (case, rule)) in [
         (
             "a comparator name the language does not define",
             json!({ "Variable": "$.n", "NumericBetween": 3, "Next": "Matched" }),
+        ),
+        (
+            "a rule naming a value and no comparator for it",
+            json!({ "Variable": "$.n", "Next": "Matched" }),
         ),
         (
             "an ordering the language does not define over booleans",
