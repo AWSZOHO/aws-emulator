@@ -745,6 +745,214 @@ fn a_restricted_endpoint_member_is_materialised_only_where_it_may_be_carried() {
     }
 }
 
+/// A stored channel record, as the baseline of the tables below.
+fn sample_channel() -> Channel {
+    let at = now();
+    let input_type = materialized_input_type(None);
+    Channel {
+        name: "channel".to_string(),
+        group_name: "group".to_string(),
+        arn: channel_arn("us-west-2", "group", "channel"),
+        description: None,
+        ingest_endpoints: ingest_endpoints(
+            "host.example",
+            "us-west-2",
+            "group",
+            "channel",
+            &input_type,
+        ),
+        input_switch_configuration: materialized_input_switch_configuration(None),
+        output_header_configuration: materialized_output_header_configuration(None),
+        multiview_configuration: None,
+        output_locking_mode: materialized_output_locking_mode(None, &input_type),
+        input_type,
+        created_at: at,
+        modified_at: at,
+        reset_at: None,
+        version: 1,
+        etag: String::new(),
+        tags: HashMap::new(),
+        client_token: None,
+        fingerprint: String::new(),
+        policy: None,
+        ingested_objects: BTreeMap::new(),
+        origin_endpoints: BTreeMap::new(),
+    }
+}
+
+/// The entity tag a channel record is stored under, through the one derivation
+/// [`Channel::recompute_etag`] is.
+fn channel_etag(channel: &Channel) -> String {
+    let mut derived = channel.clone();
+    derived.recompute_etag();
+    derived.etag
+}
+
+/// A multiview configuration carrying the sources and layouts named.
+fn multiview(sources: &[&str], layouts: &[&str]) -> MultiviewConfiguration {
+    MultiviewConfiguration {
+        available_sources: sources.iter().map(|source| source.to_string()).collect(),
+        available_layouts: layouts.iter().map(|layout| layout.to_string()).collect(),
+    }
+}
+
+/// One row of the per-member ETag table: the member's name, and the mutation that
+/// changes it on a channel record. A `fn` pointer rather than a closure, so a row
+/// carries no captured state.
+type ChannelMutation = (&'static str, fn(&mut Channel));
+
+/// One row per member a `Create*` or an `Update*` writes on a channel.
+#[test]
+fn a_change_to_any_member_of_a_channel_moves_its_entity_tag() {
+    let baseline = sample_channel();
+    // The layouts come from the model's `MultiviewLayoutType` enum
+    // (`MULTIVIEW_LAYOUT_TYPE_VALUES`).
+    let mutations: [ChannelMutation; 11] = [
+        ("arn", |c| {
+            c.arn = channel_arn("us-west-2", "group", "other")
+        }),
+        ("description", |c| c.description = Some("a".to_string())),
+        ("input_type", |c| c.input_type = "CMAF".to_string()),
+        ("output_locking_mode", |c| {
+            c.output_locking_mode = Some(DEFAULT_OUTPUT_LOCKING_MODE.to_string())
+        }),
+        // A channel under an input type that may not carry the member has no mode at
+        // all, which is a different record from one that carries a mode — which is the
+        // row above, the baseline being such a channel.
+        ("output_locking_mode value", |c| {
+            c.output_locking_mode = Some("NON_EPOCH_LOCKED".to_string())
+        }),
+        ("input_switch_configuration.mqcs_input_switching", |c| {
+            c.input_switch_configuration.mqcs_input_switching = Some(true)
+        }),
+        ("input_switch_configuration.preferred_input", |c| {
+            c.input_switch_configuration.preferred_input = Some(1)
+        }),
+        ("output_header_configuration.publish_mqcs", |c| {
+            c.output_header_configuration.publish_mqcs = Some(true)
+        }),
+        ("multiview_configuration", |c| {
+            c.multiview_configuration = Some(multiview(&["source-a"], &["LAYOUT_2EH"]))
+        }),
+        ("tags", |c| {
+            c.tags.insert("team".to_string(), "video".to_string());
+        }),
+        ("version", |c| c.version = 2),
+    ];
+    for (member, mutate) in mutations {
+        let mut mutated = baseline.clone();
+        mutate(&mut mutated);
+        assert_ne!(
+            channel_etag(&baseline),
+            channel_etag(&mutated),
+            "case {member:?}: changing a channel's {member} must move its entity tag"
+        );
+    }
+    // Two channels that carry DIFFERENT modes are apart as well, not merely a channel
+    // that carries one from a channel that carries none.
+    let with_mode = |mode: &str| {
+        let mut channel = sample_channel();
+        channel.output_locking_mode = Some(mode.to_string());
+        channel_etag(&channel)
+    };
+    let (default_mode, other_mode) = (
+        with_mode(DEFAULT_OUTPUT_LOCKING_MODE),
+        with_mode("NON_EPOCH_LOCKED"),
+    );
+    assert_ne!(
+        default_mode, other_mode,
+        "case \"two output locking modes\": channels differing in their mode must differ \
+         in entity tag, got {default_mode:?} for both"
+    );
+    // The tag is a function of the CONTENT: the same content, built again, hashes the
+    // same, so a create and a later update of an unchanged record agree on it.
+    let twin = Channel {
+        created_at: baseline.created_at,
+        modified_at: baseline.modified_at,
+        ..sample_channel()
+    };
+    assert_eq!(
+        channel_etag(&baseline),
+        channel_etag(&twin),
+        "a record rebuilt with the same content must keep its entity tag"
+    );
+}
+
+/// What one channel offers a multiview endpoint: its available sources, and its
+/// available layouts.
+type MultiviewOffer = (&'static [&'static str], &'static [&'static str]);
+
+/// One row of the table below: the case, and the two offers it compares.
+type MultiviewRow = (&'static str, MultiviewOffer, MultiviewOffer);
+
+/// The multiview configuration reaches the digest by its CONTENT, not merely by its
+/// presence: two channels offering different sources or layouts are different channels.
+#[test]
+fn two_channels_differing_only_in_their_multiview_configuration_differ_in_entity_tag() {
+    let configured = |sources: &[&str], layouts: &[&str]| {
+        let mut channel = sample_channel();
+        channel.multiview_configuration = Some(multiview(sources, layouts));
+        channel_etag(&channel)
+    };
+    // Each row is a pair of configurations that differ along one thing the rule
+    // generalises over: a source's value, a list's length, its order, and the layouts
+    // beside the sources. The layout values are the model's `MultiviewLayoutType`
+    // (`MULTIVIEW_LAYOUT_TYPE_VALUES`).
+    let rows: [MultiviewRow; 5] = [
+        (
+            "a source's value",
+            (&["source-a"], &["LAYOUT_2EH"]),
+            (&["source-b"], &["LAYOUT_2EH"]),
+        ),
+        (
+            "how many sources",
+            (&["source-a"], &["LAYOUT_2EH"]),
+            (&["source-a", "source-b"], &["LAYOUT_2EH"]),
+        ),
+        (
+            "the order of the sources",
+            (&["source-a", "source-b"], &["LAYOUT_2EH"]),
+            (&["source-b", "source-a"], &["LAYOUT_2EH"]),
+        ),
+        (
+            "a layout's value",
+            (&["source-a"], &["LAYOUT_2EH"]),
+            (&["source-a"], &["LAYOUT_2PL"]),
+        ),
+        (
+            "how many layouts",
+            (&["source-a"], &["LAYOUT_2EH"]),
+            (&["source-a"], &["LAYOUT_2EH", "LAYOUT_2PL"]),
+        ),
+    ];
+    for (case, (one_sources, one_layouts), (other_sources, other_layouts)) in rows {
+        let one = configured(one_sources, one_layouts);
+        let other = configured(other_sources, other_layouts);
+        assert_ne!(
+            one, other,
+            "case {case:?}: channels differing in their multiview configuration must \
+             differ in entity tag, got {one:?} for both"
+        );
+        // And the same configuration, built again, still hashes the same.
+        assert_eq!(
+            one,
+            configured(one_sources, one_layouts),
+            "case {case:?}: the same configuration must keep its entity tag, got {one:?} \
+             and {:?}",
+            configured(one_sources, one_layouts)
+        );
+    }
+    // A channel carrying no configuration at all is apart from one carrying an empty
+    // one: the member is absent on a channel whose input type may not carry it.
+    let absent = channel_etag(&sample_channel());
+    assert_ne!(
+        absent,
+        configured(&[], &[]),
+        "an absent multiview configuration must be apart from an empty one, got \
+         {absent:?} for both"
+    );
+}
+
 /// A stored origin-endpoint record, as the baseline of the table below.
 fn sample_endpoint() -> OriginEndpoint {
     let at = now();
@@ -883,6 +1091,170 @@ fn a_change_to_any_member_of_an_origin_endpoint_moves_its_entity_tag() {
     assert_eq!(
         origin_endpoint_etag(&baseline),
         origin_endpoint_etag(&twin),
+        "a record rebuilt with the same content must keep its entity tag"
+    );
+}
+
+/// One row of the table below: the member's name, and the change that moves it on a
+/// submitted HLS manifest configuration.
+type ManifestMutation = (&'static str, fn(&mut CreateHlsManifestConfiguration));
+
+/// A manifest's own settings are part of the endpoint's content, so an endpoint that
+/// differs only INSIDE one of its manifests — the name unchanged — carries another tag.
+#[test]
+fn a_change_inside_a_manifest_moves_an_origin_endpoints_entity_tag() {
+    let location = || ManifestLocation {
+        data_plane_authority: "host.example",
+        region: "us-west-2",
+        group: "group",
+        channel: "channel",
+        endpoint: "endpoint",
+    };
+    // Every row keeps the manifest NAME and changes one setting the create materialises
+    // and the update rewrites.
+    let submissions: [ManifestMutation; 4] = [
+        ("manifest_window_seconds", |m| {
+            m.manifest_window_seconds = Some(120)
+        }),
+        ("child_manifest_name", |m| {
+            m.child_manifest_name = Some("child".to_string())
+        }),
+        ("program_date_time_interval_seconds", |m| {
+            m.program_date_time_interval_seconds = Some(60)
+        }),
+        ("url_encode_child_manifest", |m| {
+            m.url_encode_child_manifest = Some(true)
+        }),
+    ];
+    let with_manifest = |submitted: CreateHlsManifestConfiguration| {
+        let mut endpoint = sample_endpoint();
+        endpoint.hls_manifests = vec![stored_hls_manifest(submitted, location())];
+        origin_endpoint_etag(&endpoint)
+    };
+    let baseline_manifest = || CreateHlsManifestConfiguration {
+        manifest_name: "index".to_string(),
+        ..CreateHlsManifestConfiguration::default()
+    };
+    let baseline = with_manifest(baseline_manifest());
+    for (member, change) in submissions {
+        let mut submitted = baseline_manifest();
+        change(&mut submitted);
+        let changed = with_manifest(submitted);
+        assert_ne!(
+            baseline, changed,
+            "case {member:?}: changing a manifest's {member} must move the endpoint's \
+             entity tag, got {baseline:?} for both"
+        );
+    }
+    // The same manifest, built again, still hashes the same.
+    assert_eq!(
+        baseline,
+        with_manifest(baseline_manifest()),
+        "an endpoint rebuilt with the same manifest must keep its entity tag, got \
+         {baseline:?} and {:?}",
+        with_manifest(baseline_manifest())
+    );
+}
+
+/// A stored harvest-job record, as the baseline of the table below.
+fn sample_harvest_job() -> HarvestJobRecord {
+    let at = now();
+    HarvestJobRecord {
+        name: "job".to_string(),
+        group_name: "group".to_string(),
+        channel_name: "channel".to_string(),
+        endpoint_name: "endpoint".to_string(),
+        arn: harvest_job_arn("us-west-2", "group", "channel", "endpoint", "job"),
+        description: None,
+        harvested_manifests: HarvestedManifests {
+            hls_manifests: Some(vec![crate::ops::types::HarvestedHlsManifest {
+                manifest_name: "index".to_string(),
+            }]),
+            dash_manifests: None,
+            low_latency_hls_manifests: None,
+        },
+        schedule_configuration: HarvesterScheduleConfiguration {
+            start_time: ::aws_smithy_types::DateTime::from_secs(1_700_000_000),
+            end_time: ::aws_smithy_types::DateTime::from_secs(1_700_000_600),
+        },
+        destination: Destination {
+            s3_destination: crate::ops::types::S3DestinationConfig {
+                bucket_name: "bucket".to_string(),
+                destination_path: "path".to_string(),
+            },
+        },
+        status: HARVEST_JOB_QUEUED.to_string(),
+        error_message: None,
+        created_at: at,
+        modified_at: at,
+        in_progress_at: at,
+        version: 1,
+        etag: String::new(),
+        tags: HashMap::new(),
+        client_token: None,
+        fingerprint: String::new(),
+    }
+}
+
+/// The entity tag a harvest-job record is stored under, through the one derivation
+/// [`HarvestJobRecord::recompute_etag`] is.
+fn harvest_job_etag(job: &HarvestJobRecord) -> String {
+    let mut derived = job.clone();
+    derived.recompute_etag();
+    derived.etag
+}
+
+/// One row of the per-member ETag table of a harvest job.
+type HarvestJobMutation = (&'static str, fn(&mut HarvestJobRecord));
+
+/// One row per member the create writes on a harvest job, plus the two the job's own
+/// progress writes.
+#[test]
+fn a_change_to_any_member_of_a_harvest_job_moves_its_entity_tag() {
+    let baseline = sample_harvest_job();
+    let mutations: [HarvestJobMutation; 8] = [
+        ("arn", |j| {
+            j.arn = harvest_job_arn("us-west-2", "group", "channel", "endpoint", "other")
+        }),
+        ("description", |j| j.description = Some("a".to_string())),
+        ("harvested_manifests", |j| {
+            j.harvested_manifests.hls_manifests = Some(vec![crate::ops::types::HarvestedHlsManifest {
+                manifest_name: "backup".to_string(),
+            }])
+        }),
+        ("schedule_configuration", |j| {
+            j.schedule_configuration.end_time =
+                ::aws_smithy_types::DateTime::from_secs(1_700_000_900)
+        }),
+        ("destination", |j| {
+            j.destination.s3_destination.destination_path = "other".to_string()
+        }),
+        ("status", |j| {
+            j.status = HARVEST_JOB_IN_PROGRESS.to_string()
+        }),
+        ("error_message", |j| {
+            j.error_message = Some("a reason".to_string())
+        }),
+        ("version", |j| j.version = 2),
+    ];
+    for (member, mutate) in mutations {
+        let mut mutated = baseline.clone();
+        mutate(&mut mutated);
+        assert_ne!(
+            harvest_job_etag(&baseline),
+            harvest_job_etag(&mutated),
+            "case {member:?}: changing a job's {member} must move its entity tag"
+        );
+    }
+    let twin = HarvestJobRecord {
+        created_at: baseline.created_at,
+        modified_at: baseline.modified_at,
+        in_progress_at: baseline.in_progress_at,
+        ..sample_harvest_job()
+    };
+    assert_eq!(
+        harvest_job_etag(&baseline),
+        harvest_job_etag(&twin),
         "a record rebuilt with the same content must keep its entity tag"
     );
 }

@@ -1313,6 +1313,12 @@ pub struct Channel {
 impl Channel {
     /// Recompute this channel's entity tag from its own content. See
     /// [`ChannelGroup::recompute_etag`].
+    ///
+    /// Every member a create or an update WRITES is folded in. What stays out: the ingest
+    /// endpoints, a function of members already here (the ARN and the immutable input
+    /// type) that no later write replaces; `ResetAt`, which records when a call last
+    /// refreshed the stream rather than what the channel is configured as; and the
+    /// sub-resources hanging off the channel, each carrying a tag of its own.
     pub fn recompute_etag(&mut self) {
         self.etag = etag(&[
             self.arn.clone(),
@@ -1340,6 +1346,13 @@ impl Channel {
                         .unwrap_or_default()
                 ),
             ),
+            // The multiview configuration is a channel member just as much: it is
+            // persisted on the record, reported on every projection of the channel and
+            // written by the update, so a channel that differs only in its available
+            // sources or layouts has a different ETag. Rendered so that an ABSENT
+            // configuration and a present one stay apart: a channel whose input type may
+            // not carry the member has none at all.
+            format!("{:?}", self.multiview_configuration),
             self.version.to_string(),
             tag_fingerprint(&self.tags),
         ]);
@@ -1814,12 +1827,21 @@ pub struct HarvestJobRecord {
 }
 
 impl HarvestJobRecord {
-    /// Recompute this job's entity tag from its own content.
+    /// Recompute this job's entity tag from its own content. See
+    /// [`ChannelGroup::recompute_etag`].
     pub fn recompute_etag(&mut self) {
         self.etag = etag(&[
             self.arn.clone(),
             self.status.clone(),
             self.description.clone().unwrap_or_default(),
+            // The rest of what the job IS: the manifests it exports, the window it runs
+            // in, where it writes, and the reason it failed if it did. All of it is
+            // content of the job record, so a job that differs in any of it carries a
+            // different tag.
+            format!("{:?}", self.harvested_manifests),
+            format!("{:?}", self.schedule_configuration),
+            format!("{:?}", self.destination),
+            self.error_message.clone().unwrap_or_default(),
             self.version.to_string(),
             tag_fingerprint(&self.tags),
         ]);
@@ -4420,7 +4442,6 @@ fn container_manifest_requirement(container: &str, family: ManifestFamily) -> St
 /// create reports and the tag an update rotates are the same function of the same
 /// resource.
 pub fn origin_endpoint_etag(endpoint: &OriginEndpoint) -> String {
-    let manifest_names = |names: Vec<&str>| names.join("\u{1f}");
     etag(&[
         endpoint.arn.clone(),
         endpoint.container_type.clone(),
@@ -4429,34 +4450,14 @@ pub fn origin_endpoint_etag(endpoint: &OriginEndpoint) -> String {
         // channel that may not carry the member has none at all.
         format!("{:?}", endpoint.startover_window_seconds),
         format!("{:?}", endpoint.segment),
-        manifest_names(
-            endpoint
-                .hls_manifests
-                .iter()
-                .map(|m| m.manifest_name.as_str())
-                .collect(),
-        ),
-        manifest_names(
-            endpoint
-                .low_latency_hls_manifests
-                .iter()
-                .map(|m| m.manifest_name.as_str())
-                .collect(),
-        ),
-        manifest_names(
-            endpoint
-                .dash_manifests
-                .iter()
-                .map(|m| m.manifest_name.as_str())
-                .collect(),
-        ),
-        manifest_names(
-            endpoint
-                .mss_manifests
-                .iter()
-                .map(|m| m.manifest_name.as_str())
-                .collect(),
-        ),
+        // Each manifest list is rendered WHOLE rather than by manifest name: a manifest's
+        // settings are written by the create and rewritten by the update, so an endpoint
+        // that differs only in one of them — a window, a start tag, a filter — is a
+        // different endpoint and carries a different tag.
+        format!("{:?}", endpoint.hls_manifests),
+        format!("{:?}", endpoint.low_latency_hls_manifests),
+        format!("{:?}", endpoint.dash_manifests),
+        format!("{:?}", endpoint.mss_manifests),
         format!("{:?}", endpoint.force_endpoint_error_configuration),
         endpoint.uri_separator.clone(),
         // Rendered so that an ABSENT mode and a present one stay apart: an endpoint of a
