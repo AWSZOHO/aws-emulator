@@ -228,7 +228,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // token answers only while the connector that challenge lives under could still
         // serve a fresh one: once that connector is gone, or accepted for teardown and
         // reporting `DELETING`, there is nothing to hand out and the call falls through to
-        // be answered exactly as the same request with a token nobody has used yet.
+        // be answered exactly as the same request with a token nobody has used yet. That is
+        // the store's one composition of "the stored challenge, but only while its owning
+        // connector is serving" (`servable_challenge`), the same accessor the reader that
+        // hands a stored password back asks (`get_challenge_password.rs`).
         let replay = crate::state::token_replay(
             &store.challenge_tokens,
             &region,
@@ -236,12 +239,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &request,
             |arn| {
                 store
-                    .challenge(&region, arn)
-                    .filter(|challenge| {
-                        store
-                            .connector(&region, &challenge.connector_arn)
-                            .is_some_and(crate::state::StoredConnector::is_active)
-                    })
+                    .servable_challenge(&region, arn)
                     .map(crate::state::StoredChallenge::to_challenge)
             },
         );

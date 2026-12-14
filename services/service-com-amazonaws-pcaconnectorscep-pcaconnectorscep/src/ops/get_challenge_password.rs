@@ -169,17 +169,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // one status that lets it serve one. A connector in any other status — a teardown
         // already accepted, a creation not yet landed — cannot authenticate a request with
         // this password, so it has none to hand out, and the challenge is not a resource
-        // this read can retrieve. The same rule the sibling that MINTS a password holds a
-        // caller to (`create_challenge.rs`), through the same helper; this reader states it
-        // as the modelled 404, whose own doc covers a resource that "might have a status
-        // other than ACTIVE". Reporting the connector itself, or the challenge's metadata,
-        // keeps answering for the record — only the password does not.
-        let serving = store
-            .owning_connector(&region, &input.challenge_arn)
-            .is_some_and(crate::state::StoredConnector::is_active);
+        // this read can retrieve. That whole composition — the stored challenge, but only
+        // while its owning connector is serving — is the store's
+        // (`crate::state::ComAmazonawsPcaconnectorscepPcaconnectorscepState::servable_challenge`),
+        // which is where the sibling that MINTS a password asks the same question
+        // (`create_challenge.rs`); this reader states a `None` from it as the modelled 404,
+        // whose own doc covers a resource that "might have a status other than ACTIVE".
+        // Reporting the connector itself, or the challenge's metadata, keeps answering for
+        // the record — only the password does not.
         let stored = store
-            .challenge(&region, &input.challenge_arn)
-            .filter(|_| serving)
+            .servable_challenge(&region, &input.challenge_arn)
             .ok_or_else(|| not_found(&input.challenge_arn))?;
         Ok(GetChallengePasswordOutput {
             password: Some(stored.password.clone()),
