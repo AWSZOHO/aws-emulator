@@ -194,7 +194,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the request is refused whole rather than resolved in favour of one of the
         // two lists. Refused before the monitor is read, so a contradictory update
         // leaves the record — and `modifiedAt` — as it was.
-        if crate::state::overlapping_resources(
+        if crate::state::overlapping_entries(
             input.targets_to_add.as_deref().unwrap_or_default(),
             input.targets_to_remove.as_deref().unwrap_or_default(),
         )

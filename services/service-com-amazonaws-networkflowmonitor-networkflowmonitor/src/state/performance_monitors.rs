@@ -11,8 +11,8 @@
 //! stated once in the parent module and reached from here: the status a freshly
 //! created resource reports until the clock owes it the terminal one
 //! ([`MonitorStatus`], [`PROVISIONING_DELAY`]), the set semantics of a resource
-//! list ([`MonitorResource`]), and the `clientToken` window an update recognises a
-//! replay through ([`super::update_tokens`]).
+//! list ([`MonitorResource`], [`SetEntry`]), and the `clientToken` window an update
+//! recognises a replay through ([`super::update_tokens`]).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::time::SystemTime;
@@ -119,7 +119,7 @@ impl PerformanceMonitor {
     pub fn matches_create(&self, input: &CreatePerformanceMonitorInput) -> bool {
         self.monitor_name == input.monitor_name
             && self.scope_arn.as_deref() == input.scope_arn.as_deref()
-            && same_resources(&self.targets, &deduped_resources(&input.targets))
+            && same_entries(&self.targets, &deduped_entries(&input.targets))
             && self.tags == tags_of(input.tags.as_ref())
     }
 
@@ -158,7 +158,7 @@ impl PerformanceMonitor {
         let to_add = input.targets_to_add.as_deref().unwrap_or_default();
         let to_remove = input.targets_to_remove.as_deref().unwrap_or_default();
 
-        let targets = merged_resources(&self.targets, to_remove, to_add);
+        let targets = merged_entries(&self.targets, to_remove, to_add);
         if targets.len() > MAX_PERFORMANCE_MONITOR_TARGETS {
             return Err(("targetsToAdd", too_many_performance_targets(targets.len())));
         }
@@ -169,7 +169,7 @@ impl PerformanceMonitor {
             return Err(("targetsToAdd", mixed_performance_targets()));
         };
 
-        let changed = !same_resources(&targets, &self.targets);
+        let changed = !same_entries(&targets, &self.targets);
         self.targets = targets;
         self.monitor_type = monitor_type.to_string();
         Ok(changed)
@@ -185,6 +185,16 @@ impl MonitorResource for PerformanceMonitorTarget {
 
     fn identifier(&self) -> &str {
         self.identifier.as_str()
+    }
+}
+
+/// ...which is what makes them one of the lists [`merged_entries`] edits as a set,
+/// keyed by the two members that identify a monitor resource.
+impl SetEntry for PerformanceMonitorTarget {
+    type Key = (String, String);
+
+    fn set_key(&self) -> Self::Key {
+        identity(self)
     }
 }
 

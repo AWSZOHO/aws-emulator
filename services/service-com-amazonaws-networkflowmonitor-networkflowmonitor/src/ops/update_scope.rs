@@ -228,7 +228,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // One target named in both lists says two contradictory things about it,
         // the same contradiction `UpdateMonitor` refuses in its own four lists, in
         // the same wording.
-        if crate::state::overlapping_targets(&to_add, &to_delete).is_some() {
+        if crate::state::overlapping_entries(&to_add, &to_delete).is_some() {
             return Err(
                 UpdateScopeErrorModeled::ValidationException(crate::state::add_remove_overlap())
                     .into(),
@@ -238,7 +238,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // An addition the scope ALREADY holds asks for something already true, so
         // the request is a fault rather than a no-op: it is refused with every
         // already-present pair named, and nothing is written.
-        let already_present = crate::state::targets_already_present(&scope.targets, &to_add);
+        let already_present = crate::state::entries_already_present(&scope.targets, &to_add);
         if !already_present.is_empty() {
             return Err(UpdateScopeErrorModeled::ValidationException(
                 targets_already_in_scope(&already_present),
@@ -256,7 +256,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // removal the scope never held is the no-op it is rather than a refusal.
         let owner = crate::state::owner_account_id();
         let held_owner = holds_owner(&scope.targets, owner);
-        let targets = crate::state::merged_targets(&scope.targets, &to_delete, &to_add);
+        let targets = crate::state::merged_entries(&scope.targets, &to_delete, &to_add);
         if held_owner && !holds_owner(&targets, owner) {
             return Err(
                 UpdateScopeErrorModeled::ValidationException(owner_not_removable(owner)).into(),

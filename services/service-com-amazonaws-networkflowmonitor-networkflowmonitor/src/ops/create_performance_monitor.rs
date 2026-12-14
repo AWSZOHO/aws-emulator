@@ -254,7 +254,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // keyed by `type` + `identifier`: a duplicated entry is stored once, and the
         // record holds the same thing whether it was created that way or grown there
         // by `UpdatePerformanceMonitor`.
-        let targets = crate::state::deduped_resources(&input.targets);
+        let targets = crate::state::deduped_entries(&input.targets);
 
         // "The type of resource that you monitor determines the type of the
         // performance monitor": the type is read off the targets, so the record

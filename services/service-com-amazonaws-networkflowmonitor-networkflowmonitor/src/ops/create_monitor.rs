@@ -262,10 +262,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // create stores the request's lists as sets too: a duplicated entry is
         // stored once, and the record holds the same thing whether it was created
         // that way or grown there by `UpdateMonitor`.
-        let local_resources = crate::state::deduped_resources(&input.local_resources);
-        let remote_resources = crate::state::deduped_resources(
-            input.remote_resources.as_deref().unwrap_or_default(),
-        );
+        let local_resources = crate::state::deduped_entries(&input.local_resources);
+        let remote_resources =
+            crate::state::deduped_entries(input.remote_resources.as_deref().unwrap_or_default());
 
         // Neither resource list carries a `@length`, so the boundary validator caps
         // neither: a monitor this emulator cannot hold is refused here, with the

@@ -293,7 +293,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// Both pairs are checked — the local lists and the remote lists — because either
 /// contradiction refuses the request whole.
 fn contradiction(input: &UpdateMonitorInput) -> bool {
-    let local = crate::state::overlapping_resources(
+    let local = crate::state::overlapping_entries(
         input.local_resources_to_add.as_deref().unwrap_or_default(),
         input
             .local_resources_to_remove
@@ -302,7 +302,7 @@ fn contradiction(input: &UpdateMonitorInput) -> bool {
     )
     .is_some();
     local
-        || crate::state::overlapping_resources(
+        || crate::state::overlapping_entries(
             input.remote_resources_to_add.as_deref().unwrap_or_default(),
             input
                 .remote_resources_to_remove

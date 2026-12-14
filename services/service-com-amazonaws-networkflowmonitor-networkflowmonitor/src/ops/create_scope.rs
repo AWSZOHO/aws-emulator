@@ -243,7 +243,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a create stores the request's list as a set too: a Region/account pair
         // named twice is stored once, and the record holds the same targets whether
         // a pair was named here or added later by `UpdateScope`.
-        let targets = crate::state::deduped_targets(&input.targets);
+        let targets = crate::state::deduped_entries(&input.targets);
 
         let sequence = state.next_sequence();
         let scope_id = crate::state::scope_id(sequence);

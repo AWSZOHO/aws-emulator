@@ -298,7 +298,7 @@ pub struct Scope {
     /// `status`.
     pub status: ScopeStatus,
     /// `targets` — the Region/account pairs this scope covers, as a SET
-    /// keyed by [`target_identity`] ([`deduped_targets`], [`merged_targets`]): a
+    /// keyed by [`target_identity`] ([`deduped_entries`], [`merged_entries`]): a
     /// pair is held once whether the create named it twice or an update added it.
     pub targets: Vec<TargetResource>,
     /// The tags the create request carried.
@@ -338,7 +338,7 @@ impl Scope {
     /// ([`IdempotencyKey`]): only a scope this very Region's token minted is ever
     /// reached, so a request made elsewhere never compares against it.
     pub fn matches_create(&self, input: &CreateScopeInput) -> bool {
-        same_targets(&self.targets, &deduped_targets(&input.targets))
+        same_entries(&self.targets, &deduped_entries(&input.targets))
             && self.tags == tags_of(input.tags.as_ref())
     }
 }
@@ -432,14 +432,14 @@ impl Monitor {
             .as_deref()
             .unwrap_or_default();
 
-        let local = merged_resources(&self.local_resources, local_to_remove, local_to_add);
+        let local = merged_entries(&self.local_resources, local_to_remove, local_to_add);
         if local.len() > MAX_MONITOR_RESOURCES {
             return Err(("localResourcesToAdd", too_many_resources(local.len())));
         }
         if local.len() < MIN_MONITOR_LOCAL_RESOURCES {
             return Err(("localResourcesToRemove", no_local_resources_left()));
         }
-        let remote = merged_resources(&self.remote_resources, remote_to_remove, remote_to_add);
+        let remote = merged_entries(&self.remote_resources, remote_to_remove, remote_to_add);
         if remote.len() > MAX_MONITOR_RESOURCES {
             return Err(("remoteResourcesToAdd", too_many_resources(remote.len())));
         }
@@ -447,8 +447,8 @@ impl Monitor {
         // "The last date and time that the monitor was modified": the record
         // changed only if a list really ended up different, so a request whose
         // removals and additions cancel out is a no-op.
-        let changed = !same_resources(&local, &self.local_resources)
-            || !same_resources(&remote, &self.remote_resources);
+        let changed = !same_entries(&local, &self.local_resources)
+            || !same_entries(&remote, &self.remote_resources);
         self.local_resources = local;
         self.remote_resources = remote;
         Ok(changed)
@@ -461,13 +461,13 @@ impl Monitor {
     pub fn matches_create(&self, input: &CreateMonitorInput) -> bool {
         self.monitor_name == input.monitor_name
             && self.scope_arn == input.scope_arn
-            && same_resources(
+            && same_entries(
                 &self.local_resources,
-                &deduped_resources(&input.local_resources),
+                &deduped_entries(&input.local_resources),
             )
-            && same_resources(
+            && same_entries(
                 &self.remote_resources,
-                &deduped_resources(input.remote_resources.as_deref().unwrap_or_default()),
+                &deduped_entries(input.remote_resources.as_deref().unwrap_or_default()),
             )
             && self.tags == tags_of(input.tags.as_ref())
     }
@@ -731,7 +731,7 @@ pub fn owner_account_id() -> &'static str {
 /// `MonitorLocalResource` and `MonitorRemoteResource` are generated wire shapes
 /// that derive no `PartialEq` and share no trait, so this is how ONE comparison
 /// serves both lists (and any further resource list the service grows). It is
-/// `pub` only because the handlers' entry points ([`deduped_resources`]) are
+/// `pub` only because the handlers' entry points ([`deduped_entries`]) are
 /// generic over it; nothing outside this module implements it.
 pub trait MonitorResource {
     /// The entry's `type` member.
@@ -760,47 +760,82 @@ impl MonitorResource for MonitorRemoteResource {
     }
 }
 
+/// How ONE entry of a list this service edits as a SET is identified: the value
+/// two entries are the same entry when they agree on.
+///
+/// A monitor resource is identified by two members (`type` + `identifier`,
+/// [`identity`]) and a scope target by three (Region, target type and account,
+/// [`target_identity`]), and that arity is the ONLY difference between the two —
+/// so the add/remove merge, the overlap check and the list comparison are written
+/// ONCE over this trait ([`merged_entries`], [`overlapping_entries`],
+/// [`same_entries`]) and each list brings only its key. A further list the service
+/// grows joins them by implementing this.
+///
+/// The key is `Ord` because the identities of a list are collected into a
+/// `BTreeSet`, which is what makes one merge cost O((n + m) log n) rather than a
+/// scan per entry, and owned so it can be compared against a list that is being
+/// rebuilt.
+pub trait SetEntry {
+    /// The members that say WHICH entry this is.
+    type Key: Ord;
+
+    /// This entry's identity.
+    fn set_key(&self) -> Self::Key;
+}
+
+impl SetEntry for MonitorLocalResource {
+    type Key = (String, String);
+
+    fn set_key(&self) -> Self::Key {
+        identity(self)
+    }
+}
+
+impl SetEntry for MonitorRemoteResource {
+    type Key = (String, String);
+
+    fn set_key(&self) -> Self::Key {
+        identity(self)
+    }
+}
+
 /// The first entry an update names in BOTH its add list and its remove list, or
 /// `None` when the two lists are disjoint.
 ///
-/// An update that names one resource in both says two contradictory things about
-/// that resource, which is what makes the REQUEST bad rather than an edit with a
+/// An update that names one entry in both says two contradictory things about
+/// that entry, which is what makes the REQUEST bad rather than an edit with a
 /// winner, so every add/remove pair is checked through here before anything is
-/// applied.
-pub fn overlapping_resources<'a, T: MonitorResource>(
-    to_add: &'a [T],
-    to_remove: &[T],
-) -> Option<&'a T> {
-    let removed: BTreeSet<(String, String)> = to_remove.iter().map(identity).collect();
+/// applied — a monitor's resource lists and a scope's `targets` alike, each keyed
+/// by its own [`SetEntry::Key`].
+pub fn overlapping_entries<'a, T: SetEntry>(to_add: &'a [T], to_remove: &[T]) -> Option<&'a T> {
+    let removed: BTreeSet<T::Key> = to_remove.iter().map(T::set_key).collect();
     to_add
         .iter()
-        .find(|entry| removed.contains(&identity(*entry)))
+        .find(|entry| removed.contains(&entry.set_key()))
 }
 
 /// The list `stored` becomes when a request's removals and additions are applied:
 /// every entry `to_remove` does not name, in its stored order, followed by every
 /// entry of `to_add` the result does not already hold. Entries are compared by
-/// identity ([`MonitorResource`]) through a `BTreeSet` of identities, so one call
-/// costs O((n + m) log n) rather than a scan per entry.
+/// identity ([`SetEntry`]) through a `BTreeSet` of identities, so one call costs
+/// O((n + m) log n) rather than a scan per entry.
 ///
-/// One function serves the local and the remote list — and any further monitor
-/// resource list the service grows — for the same reason [`same_resources`] does.
-/// It never grows the result past what it was asked to merge, so the caller bounds
-/// the stored list by checking the length it answers with.
-fn merged_resources<T: MonitorResource + Clone>(
-    stored: &[T],
-    to_remove: &[T],
-    to_add: &[T],
-) -> Vec<T> {
-    let removed: BTreeSet<(String, String)> = to_remove.iter().map(identity).collect();
+/// This is the ONE add/remove merge of this service: a monitor's local and remote
+/// lists, a performance monitor's `targets` and a scope's `targets` are all edited
+/// through it, each with its own key, so the order the two lists land in and the
+/// rule a repeat is folded away by cannot differ between them. It never grows the
+/// result past what it was asked to merge, so the caller bounds the stored list by
+/// checking the length it answers with.
+pub fn merged_entries<T: SetEntry + Clone>(stored: &[T], to_remove: &[T], to_add: &[T]) -> Vec<T> {
+    let removed: BTreeSet<T::Key> = to_remove.iter().map(T::set_key).collect();
     let mut merged: Vec<T> = stored
         .iter()
-        .filter(|entry| !removed.contains(&identity(*entry)))
+        .filter(|entry| !removed.contains(&entry.set_key()))
         .cloned()
         .collect();
-    let mut present: BTreeSet<(String, String)> = merged.iter().map(identity).collect();
+    let mut present: BTreeSet<T::Key> = merged.iter().map(T::set_key).collect();
     for addition in to_add {
-        if present.insert(identity(addition)) {
+        if present.insert(addition.set_key()) {
             merged.push(addition.clone());
         }
     }
@@ -885,11 +920,14 @@ pub fn request_overflow(input: &UpdateMonitorInput) -> Option<(&'static str, Str
 }
 
 /// The list a create stores for the list a request carried: the same entries in
-/// the same order, with any entry naming a resource an earlier one already names
-/// dropped. A monitor's resource lists are sets keyed by `type` + `identifier`
-/// everywhere else, so they are sets from the moment the record is minted.
-pub fn deduped_resources<T: MonitorResource + Clone>(list: &[T]) -> Vec<T> {
-    merged_resources(&[], &[], list)
+/// the same order, with any entry whose identity an earlier one already carries
+/// dropped — [`merged_entries`] with nothing stored and nothing removed.
+///
+/// Every list this service edits as a set is a set from the moment the record is
+/// minted, so a monitor holds the same resources, and a scope the same `targets`,
+/// whether an entry was named twice by the create or added later by an update.
+pub fn deduped_entries<T: SetEntry + Clone>(list: &[T]) -> Vec<T> {
+    merged_entries(&[], &[], list)
 }
 
 /// What an `UpdateMonitor` request asks for, as ONE fixed-size value a later
@@ -938,7 +976,7 @@ pub fn update_fingerprint(input: &UpdateMonitorInput) -> String {
 /// whatever order the request named them in.
 ///
 /// An update edits every such list as a set keyed by an entry's identity
-/// ([`Monitor::apply_update`], [`merged_resources`]), so the order of its entries
+/// ([`Monitor::apply_update`], [`merged_entries`]), so the order of its entries
 /// and an entry it names twice make no difference to the record the update leaves
 /// behind. The digest a remembered `clientToken` is compared against describes
 /// that same change, so it is taken over the identity SET too — otherwise a retry
@@ -964,31 +1002,22 @@ fn identity<T: MonitorResource>(entry: &T) -> (String, String) {
     (resource_type.to_string(), identifier.to_string())
 }
 
-/// The same identity, borrowed: what the comparison paths use, so comparing two
-/// lists allocates nothing.
+/// The same identity, borrowed: what the fingerprint path reads, so digesting a
+/// list's identities allocates nothing.
 fn identity_ref<T: MonitorResource>(entry: &T) -> (&str, &str) {
     (entry.resource_type(), entry.identifier())
 }
 
-/// Whether two resource lists name the same resources in the same order, for the
-/// same reason as [`same_targets`].
-fn same_resources<T: MonitorResource>(stored: &[T], requested: &[T]) -> bool {
+/// Whether two lists name the same entries in the same order, compared by each
+/// entry's identity ([`SetEntry`]) because the generated wire shapes derive no
+/// `PartialEq`. One function for every such list, for the same reason
+/// [`merged_entries`] is one.
+fn same_entries<T: SetEntry>(stored: &[T], requested: &[T]) -> bool {
     stored.len() == requested.len()
         && stored
             .iter()
             .zip(requested)
-            .all(|(left, right)| identity_ref(left) == identity_ref(right))
-}
-
-/// Whether two `targets` lists name the same Region/account pairs in the same
-/// order. `TargetResource` is a generated wire shape and derives no `PartialEq`,
-/// so the comparison goes through each target's identity.
-fn same_targets(stored: &[TargetResource], requested: &[TargetResource]) -> bool {
-    stored.len() == requested.len()
-        && stored
-            .iter()
-            .zip(requested)
-            .all(|(left, right)| target_identity(left) == target_identity(right))
+            .all(|(left, right)| left.set_key() == right.set_key())
 }
 
 /// A target's identity: the Region, the target type and the account it names —
@@ -1003,70 +1032,30 @@ fn target_identity(target: &TargetResource) -> (String, String, String) {
     )
 }
 
-/// The first target a request names in BOTH `resourcesToAdd` and
-/// `resourcesToDelete`, or `None` when the two lists are disjoint: the target
-/// counterpart of [`overlapping_resources`], for the same reason.
-pub fn overlapping_targets<'a>(
-    to_add: &'a [TargetResource],
-    to_delete: &[TargetResource],
-) -> Option<&'a TargetResource> {
-    let deleted: BTreeSet<(String, String, String)> =
-        to_delete.iter().map(target_identity).collect();
-    to_add
-        .iter()
-        .find(|target| deleted.contains(&target_identity(target)))
+/// A scope's `targets` is a list this service edits as a set, so it is merged,
+/// deduped and compared through the same three functions a monitor's resource
+/// lists are — with the three members that identify a target as its key.
+impl SetEntry for TargetResource {
+    type Key = (String, String, String);
+
+    fn set_key(&self) -> Self::Key {
+        target_identity(self)
+    }
 }
 
-/// The targets of `to_add` that `stored` ALREADY holds, in the order the request
-/// named them, keyed by [`target_identity`] the way [`merged_targets`] keys them.
+/// The entries of `to_add` that `stored` ALREADY holds, in the order the request
+/// named them, keyed by [`SetEntry`] the way [`merged_entries`] keys them.
 ///
 /// Empty when every addition is new. An update that asks to add a Region/account
-/// pair the scope already holds is asking for something already true, so the
-/// handler refuses the request with these pairs named rather than folding them
-/// away.
-pub fn targets_already_present<'a>(
-    stored: &[TargetResource],
-    to_add: &'a [TargetResource],
-) -> Vec<&'a TargetResource> {
-    let present: BTreeSet<(String, String, String)> = stored.iter().map(target_identity).collect();
+/// pair the scope already holds is asking for something already true, so
+/// `UpdateScope` refuses the request with these pairs named rather than folding
+/// them away.
+pub fn entries_already_present<'a, T: SetEntry>(stored: &[T], to_add: &'a [T]) -> Vec<&'a T> {
+    let present: BTreeSet<T::Key> = stored.iter().map(T::set_key).collect();
     to_add
         .iter()
-        .filter(|target| present.contains(&target_identity(target)))
+        .filter(|entry| present.contains(&entry.set_key()))
         .collect()
-}
-
-/// The `targets` list a scope ends with once an update's deletions and then its
-/// additions are applied: the target counterpart of [`merged_resources`], as a set
-/// keyed by [`target_identity`], so a replay of one update lands on the same
-/// targets and a target named twice is held once.
-pub fn merged_targets(
-    stored: &[TargetResource],
-    to_delete: &[TargetResource],
-    to_add: &[TargetResource],
-) -> Vec<TargetResource> {
-    let deleted: BTreeSet<(String, String, String)> =
-        to_delete.iter().map(target_identity).collect();
-    let mut merged: Vec<TargetResource> = stored
-        .iter()
-        .filter(|target| !deleted.contains(&target_identity(target)))
-        .cloned()
-        .collect();
-    let mut present: BTreeSet<(String, String, String)> =
-        merged.iter().map(target_identity).collect();
-    for addition in to_add {
-        if present.insert(target_identity(addition)) {
-            merged.push(addition.clone());
-        }
-    }
-    merged
-}
-
-/// The `targets` list a create stores for the list a request carried: the target
-/// counterpart of [`deduped_resources`], as a set keyed by [`target_identity`], so
-/// a target named twice is held once and a scope holds the same `targets` whether
-/// a pair was named by the create or added later by an update.
-pub fn deduped_targets(list: &[TargetResource]) -> Vec<TargetResource> {
-    merged_targets(&[], &[], list)
 }
 
 /// What an `@idempotencyToken` record a create leaves behind is keyed by: the
