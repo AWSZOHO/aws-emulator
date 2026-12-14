@@ -1708,6 +1708,70 @@ async fn a_page_token_is_refused_by_a_query_that_selects_differently() {
     }
 }
 
+#[tokio::test]
+async fn a_page_token_is_refused_at_a_boundary_it_was_not_minted_for() {
+    let router = router();
+
+    // A token names the BOUNDARY its walk is continued at as well as the query, so a
+    // token the service never minted — one whose boundary was re-stated by whoever holds
+    // it — is refused exactly like a token minted for another query, rather than
+    // continuing the walk somewhere the service never offered. The rows restate the
+    // boundary ahead of, behind and far past the page it was minted for.
+    let first = ok(
+        &router,
+        "GetProducts",
+        &price_query("AmazonEC2", &price_query_conditions(), 1),
+    )
+    .await;
+    let token = first
+        .get("NextToken")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| {
+            panic!("a bounded first page of a longer set carries a token, got {first}")
+        })
+        .to_string();
+
+    for restated in [0usize, 2, 3, 9_999] {
+        let case = format!("a token restated at boundary {restated}");
+        let mut body = price_query("AmazonEC2", &price_query_conditions(), 1);
+        body["NextToken"] = json!(restated_boundary(&token, restated));
+        let parsed = err(
+            &router,
+            "GetProducts",
+            &body,
+            400,
+            "InvalidNextTokenException",
+        )
+        .await;
+        assert!(
+            parsed.get("PriceList").is_none(),
+            "case {case}: a refused token must return no page, got {parsed}"
+        );
+    }
+
+    // The token the service DID mint still continues that walk.
+    let mut body = price_query("AmazonEC2", &price_query_conditions(), 1);
+    body["NextToken"] = json!(token);
+    let page = ok(&router, "GetProducts", &body).await;
+    assert_eq!(
+        list_member(&page, "PriceList").len(),
+        1,
+        "case the minted token: the walk continues at the boundary the page ended on, got \
+         {page}"
+    );
+}
+
+/// `token` with the boundary it states replaced by `boundary`, which is what a holder of
+/// one token writes when it tries to continue a walk somewhere else.
+fn restated_boundary(token: &str, boundary: usize) -> String {
+    let raw = ::hex::decode(token).expect("a minted token is hex");
+    let text = String::from_utf8(raw).expect("a minted token is text");
+    let (_, rest) = text
+        .split_once(':')
+        .expect("a minted token states its boundary first");
+    ::hex::encode(format!("{boundary}:{rest}"))
+}
+
 // ---------------------------------------------------------------------------
 // The IDENTIFIER a product is published under: the catalog's SKU.
 // ---------------------------------------------------------------------------

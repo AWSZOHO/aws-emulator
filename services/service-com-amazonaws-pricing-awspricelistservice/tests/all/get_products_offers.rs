@@ -21,8 +21,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::pricing_support::{
-    all_attribute_values, all_offer_documents, offer_attribute, offer_documents, ok, product_sku,
-    product_skus, router,
+    all_attribute_values, all_offer_documents, list_member, offer_attribute, offer_documents, ok,
+    product_sku, product_skus, router,
 };
 
 /// The `licenseModel` of an operating system that needs no license, as
@@ -1435,25 +1435,13 @@ fn attribute_text(dimension: &Value, member: &str) -> String {
         .to_string()
 }
 
-/// The start of the month the clock is in, written as the Price List API dates a
-/// publication.
-fn current_month_start() -> String {
-    let now = ::aws_smithy_types::DateTime::from(std::time::SystemTime::now())
-        .fmt(::aws_smithy_types::date_time::Format::DateTime)
-        .expect("the current instant is representable");
-    let month = now
-        .get(..7)
-        .expect("an RFC 3339 instant starts with its year and month");
-    format!("{month}-01T00:00:00Z")
-}
-
 /// The digits of a timestamp, which is the stamp a publication is versioned by.
 fn digits(text: &str) -> String {
     text.chars().filter(char::is_ascii_digit).collect()
 }
 
 #[tokio::test]
-async fn an_offer_document_is_dated_at_the_catalogs_current_publication() {
+async fn an_offer_document_is_dated_at_the_publication_the_catalog_publishes() {
     let router = router();
 
     // Rows differ in service and product family, and in whether the product is also
@@ -1473,7 +1461,12 @@ async fn an_offer_document_is_dated_at_the_catalogs_current_publication() {
         ("AWSLambda", &[("regionCode", "us-east-1")]),
     ];
 
-    let published = current_month_start();
+    // A publication is immutable, so the instant it was published at is an attribute of
+    // the published price list itself and the same for every reader of it — never a read
+    // of the serving process's clock, which would date one unchanged catalog differently
+    // in two calendar months. Written out here rather than read from the catalog, so a
+    // change to the instant the catalog publishes has to fail this test.
+    let published = "2026-10-01T00:00:00Z";
     for (service_code, filters) in cases.iter().copied() {
         let case = format!("{service_code} {filters:?}");
         let response = ok(
@@ -1498,11 +1491,10 @@ async fn an_offer_document_is_dated_at_the_catalogs_current_publication() {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
-            // The publication is the start of the month in effect when it is served, not
-            // a date fixed when the catalog was written.
             assert_eq!(
                 publication, published,
-                "case {case}: {sku} must be dated at the current publication"
+                "case {case}: {sku} must be dated at the publication the catalog \
+                 publishes"
             );
             // The version stamp and every term's effective date name that same
             // publication, so a client keying a cache on any of them sees one publication.
@@ -1534,6 +1526,294 @@ async fn an_offer_document_is_dated_at_the_catalogs_current_publication() {
         }
     }
 }
+
+/// The member names one JSON object's TEXT states, in the order it states them.
+///
+/// A `PriceList` element is published as JSON text, so its member order is read from
+/// that text; parsing it into a value would lose the order. A member name is a string
+/// stated directly inside this object (nothing nested) and followed by its colon.
+fn published_members(object_text: &str) -> Vec<String> {
+    let bytes = object_text.as_bytes();
+    let mut names: Vec<String> = Vec::new();
+    let mut depth = 0usize;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth = depth.saturating_sub(1),
+            b'"' => {
+                let start = index + 1;
+                let mut end = start;
+                while end < bytes.len() && bytes[end] != b'"' {
+                    // An escape covers the character behind it, a quote included.
+                    end += if bytes[end] == b'\\' { 2 } else { 1 };
+                }
+                index = end.min(bytes.len().saturating_sub(1));
+                if depth == 1 && bytes.get(index + 1) == Some(&b':') {
+                    names.push(object_text[start..end].to_string());
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    names
+}
+
+/// The JSON text of the object the member `name` of `object_text` holds.
+///
+/// Found by matching braces from the member's value, which no value in this catalog
+/// carries inside a string.
+fn published_object(object_text: &str, name: &str) -> String {
+    let anchor = format!("\"{name}\":");
+    let start = object_text
+        .find(&anchor)
+        .unwrap_or_else(|| panic!("{object_text} states a member {name}"))
+        + anchor.len();
+    let mut depth = 0usize;
+    for (offset, character) in object_text[start..].char_indices() {
+        match character {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return object_text[start..=start + offset].to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("the member {name} of {object_text} is an object")
+}
+
+/// Every offer document of a `GetProducts` response, as the published TEXT of each.
+fn offer_document_texts(response: &Value) -> Vec<String> {
+    list_member(response, "PriceList")
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .expect("every PriceList element is published as text")
+                .to_string()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn an_offer_document_states_its_members_in_the_published_order() {
+    let router = router();
+
+    // Rows differ in service, product family and the number of attributes the product
+    // publishes — a compute instance carries the whole instance inventory, a volume and a
+    // storage class far fewer — so the layout is read over objects of several sizes.
+    let cases: &[(&str, &[(&str, &str)])] = &[
+        (
+            "AmazonEC2",
+            &[("instanceType", "t3.nano"), ("operatingSystem", "Linux")],
+        ),
+        (
+            "AmazonEC2",
+            &[("instanceType", "m5.large"), ("operatingSystem", "Windows")],
+        ),
+        ("AmazonEC2", &[("volumeApiName", "gp3")]),
+        ("AmazonS3", &[("storageClass", "Archive")]),
+        ("AWSLambda", &[("regionCode", "us-east-1")]),
+    ];
+
+    for (service_code, filters) in cases.iter().copied() {
+        let case = format!("{service_code} {filters:?}");
+        let response = ok(
+            &router,
+            "GetProducts",
+            &json!({
+                "ServiceCode": service_code,
+                "Filters": term_matches(filters),
+                "MaxResults": 100,
+            }),
+        )
+        .await;
+        let texts = offer_document_texts(&response);
+        assert!(
+            !texts.is_empty(),
+            "case {case}: expected at least one priced product, got {response}"
+        );
+        for text in &texts {
+            assert_eq!(
+                published_members(text),
+                DOCUMENT_MEMBERS,
+                "case {case}: expected the document's members in the published order, got \
+                 {text}"
+            );
+            let product = published_object(text, "product");
+            assert_eq!(
+                published_members(&product),
+                PRODUCT_MEMBERS,
+                "case {case}: expected the product block's members in the published \
+                 order, got {product}"
+            );
+            let terms = published_object(text, "terms");
+            for term_type in published_members(&terms) {
+                let block = published_object(&terms, &term_type);
+                for term_key in published_members(&block) {
+                    let term = published_object(&block, &term_key);
+                    assert_eq!(
+                        published_members(&term),
+                        TERM_MEMBERS,
+                        "case {case}: expected term {term_key}'s members in the published \
+                         order, got {term}"
+                    );
+                    let dimensions = published_object(&term, "priceDimensions");
+                    for rate_code in published_members(&dimensions) {
+                        let dimension = published_object(&dimensions, &rate_code);
+                        // A one-off fee prices no range of its unit, so it states two
+                        // members fewer than a usage rate; each is published in the
+                        // layout its own member names give it.
+                        let expected: &[&str] = if rate_code.ends_with(FEE_RATE_CODE_SUFFIX) {
+                            FEE_DIMENSION_MEMBERS
+                        } else {
+                            USAGE_DIMENSION_MEMBERS
+                        };
+                        assert_eq!(
+                            published_members(&dimension),
+                            expected,
+                            "case {case}: expected dimension {rate_code}'s members in the \
+                             published order, got {dimension}"
+                        );
+                    }
+                }
+            }
+        }
+        // Products that publish the SAME attribute names publish them in the same order,
+        // whatever values they carry: the order is a property of the names, not of the
+        // product.
+        let mut orders: BTreeMap<Vec<String>, BTreeSet<Vec<String>>> = BTreeMap::new();
+        for text in &texts {
+            let published = published_members(&published_object(
+                &published_object(text, "product"),
+                "attributes",
+            ));
+            let mut names = published.clone();
+            names.sort();
+            orders.entry(names).or_default().insert(published);
+        }
+        for (names, published) in &orders {
+            assert_eq!(
+                published.len(),
+                1,
+                "case {case}: the attributes {names:?} are published in one order, got \
+                 {published:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_products_attributes_are_not_published_in_name_order() {
+    let router = router();
+
+    // The published layout is not the names sorted: a compute instance's inventory opens
+    // with the attributes its layout puts first, not with the first attribute name, and
+    // it opens with the ones the published document is observed to open with.
+    let response = ok(
+        &router,
+        "GetProducts",
+        &json!({
+            "ServiceCode": "AmazonEC2",
+            "Filters": term_matches(&[
+                ("instanceType", "t3.nano"),
+                ("operatingSystem", "Linux"),
+                ("regionCode", "us-east-1"),
+                ("tenancy", "Shared"),
+                ("capacitystatus", "Used"),
+            ]),
+        }),
+    )
+    .await;
+    let texts = offer_document_texts(&response);
+    let text = texts
+        .first()
+        .unwrap_or_else(|| panic!("case the recorded lookup: expected one offer, got {response}"));
+    let attributes = published_object(&published_object(text, "product"), "attributes");
+    let published = published_members(&attributes);
+    let mut sorted = published.clone();
+    sorted.sort();
+    assert_ne!(
+        published, sorted,
+        "case a compute instance: a product's attributes are published in the layout \
+         their names give them, not in name order, got {attributes}"
+    );
+    assert_eq!(
+        published.len(),
+        sorted.len(),
+        "case a compute instance: every attribute is published exactly once, got \
+         {attributes}"
+    );
+    let opening: Vec<&str> = published
+        .iter()
+        .take(COMPUTE_INSTANCE_ATTRIBUTE_OPENING.len())
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        opening, COMPUTE_INSTANCE_ATTRIBUTE_OPENING,
+        "case a compute instance: the attribute inventory must open the way the published \
+         document opens it, got {attributes}"
+    );
+}
+
+/// The attributes a published Compute Instance offer opens its inventory with, as the
+/// published document states them — the ORDER only; the values are each product's own.
+///
+/// Source: the published offer document for a Linux t3.nano in us-east-1, whose
+/// `product.attributes` opens with these five names. The model states nothing about the
+/// document's layout (`PriceListJsonItems` carries each element as text of media type
+/// `application/json`), so the published document is the only statement of it.
+const COMPUTE_INSTANCE_ATTRIBUTE_OPENING: &[&str] = &[
+    "enhancedNetworkingSupported",
+    "intelTurboAvailable",
+    "memory",
+    "dedicatedEbsThroughput",
+    "vcpu",
+];
+
+/// The members an offer document states, in the order the price list publishes them.
+const DOCUMENT_MEMBERS: &[&str] = &[
+    "product",
+    "serviceCode",
+    "terms",
+    "version",
+    "publicationDate",
+];
+
+/// The members a document's `product` block states, in published order.
+const PRODUCT_MEMBERS: &[&str] = &["productFamily", "attributes", "sku"];
+
+/// The members one offer term states, in published order.
+const TERM_MEMBERS: &[&str] = &[
+    "priceDimensions",
+    "sku",
+    "effectiveDate",
+    "offerTermCode",
+    "termAttributes",
+];
+
+/// The members a USAGE price dimension states, in published order.
+const USAGE_DIMENSION_MEMBERS: &[&str] = &[
+    "unit",
+    "endRange",
+    "description",
+    "appliesTo",
+    "rateCode",
+    "beginRange",
+    "pricePerUnit",
+];
+
+/// The members a ONE-OFF FEE dimension states, in published order: a fee prices no range
+/// of its unit, so it states neither bound of one.
+const FEE_DIMENSION_MEMBERS: &[&str] =
+    &["unit", "description", "appliesTo", "rateCode", "pricePerUnit"];
+
+/// The rate-code suffix of the one-off fee dimension of a reserved term bought with an
+/// upfront payment.
+const FEE_RATE_CODE_SUFFIX: &str = ".2TG2D8R56U";
 
 #[tokio::test]
 async fn the_recorded_on_demand_filter_set_resolves_one_sku_per_platform() {

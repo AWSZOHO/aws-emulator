@@ -31,8 +31,11 @@ use sha2::{Digest, Sha256};
 /// The hardware and platform attributes a compute-instance product publishes beside the
 /// ones that identify its SKU, derived per instance type.
 mod instance_shapes;
+/// The member layout an offer document is published in.
+mod offer_json;
 
 use instance_shapes::instance_shape_attributes;
+use offer_json::{attributes_object, PublishedObject};
 
 /// The `FormatVersion` this catalog is published in.
 ///
@@ -1074,20 +1077,36 @@ pub fn condition_set_fingerprint(query: &[&str], conditions: &[[&str; 3]]) -> St
 }
 
 /// The opaque token for "continue this query at `offset`".
+///
+/// The token names the BOUNDARY as well as the query: the offset is stated beside a
+/// digest over that offset and the query's fingerprint, so a token continues the walk
+/// only at the boundary it was answered with. A token whose boundary or query was
+/// altered after it was minted no longer agrees with its digest and is refused like any
+/// other token this service did not issue. The digest is a CONSISTENCY check over values
+/// the caller already holds, not a secret: it is what the opaque form of a continuation
+/// token is for, not an authorization of one.
 pub fn encode_next_token(fingerprint: &str, offset: usize) -> String {
-    hex::encode(format!("{offset}:{fingerprint}"))
+    hex::encode(format!("{offset}:{}", boundary_digest(fingerprint, offset)))
 }
 
 /// The offset `token` encodes, when it is a token this service minted for the query
-/// `fingerprint` identifies.
+/// `fingerprint` identifies, at the boundary the token states.
 pub fn decode_next_token(token: &str, fingerprint: &str) -> Result<usize, InvalidToken> {
     let raw = hex::decode(token).map_err(|_| InvalidToken)?;
     let text = String::from_utf8(raw).map_err(|_| InvalidToken)?;
-    let (offset, token_fingerprint) = text.split_once(':').ok_or(InvalidToken)?;
-    if token_fingerprint != fingerprint {
+    let (stated, digest) = text.split_once(':').ok_or(InvalidToken)?;
+    let offset = stated.parse::<usize>().map_err(|_| InvalidToken)?;
+    if digest != boundary_digest(fingerprint, offset) {
         return Err(InvalidToken);
     }
-    offset.parse::<usize>().map_err(|_| InvalidToken)
+    Ok(offset)
+}
+
+/// The digest a token states beside its offset: the fingerprint of the query AND the
+/// boundary together, so neither can be restated without the token ceasing to agree with
+/// itself.
+fn boundary_digest(fingerprint: &str, offset: usize) -> String {
+    query_fingerprint(&[fingerprint, &offset.to_string()])
 }
 
 /// One page of `items`: the slice to return, and the continuation token that page is
@@ -1500,43 +1519,35 @@ fn term_types_of(draft: &ProductDraft) -> Vec<String> {
 /// The `aws_v1` product-offer document for one product: the `product` block with its
 /// attributes, and every term type that prices it.
 ///
-/// The document names the publication it is served under
-/// ([`catalog_publication_date`]): its `publicationDate`, the `version` stamp of that
+/// The document names the publication the seeded prices belong to
+/// ([`CATALOG_PUBLICATION_DATE`]): its `publicationDate`, the `version` stamp of that
 /// instant, and the `effectiveDate` each term reports its prices as applying from all
 /// name the same publication, so a client that orders or caches offers by any of them
-/// sees one consistent publication.
+/// sees one consistent publication however long after the catalog was seeded it reads.
 fn offer_document(service_code: &str, draft: &ProductDraft) -> String {
-    let mut terms = serde_json::Map::new();
-    terms.insert(
-        ON_DEMAND_TERM_TYPE.to_string(),
-        serde_json::Value::Object(on_demand_term(draft)),
-    );
+    let mut terms = PublishedObject::new().object(ON_DEMAND_TERM_TYPE, &on_demand_term(draft));
     // Only a product AWS also offers under a reservation carries a Reserved term; one
     // priced on demand only carries none, so the block is absent rather than empty.
     if draft.reserved {
-        terms.insert(
-            RESERVED_TERM_TYPE.to_string(),
-            serde_json::Value::Object(reserved_terms(draft)),
-        );
+        terms = terms.object(RESERVED_TERM_TYPE, &reserved_terms(draft));
     }
 
-    serde_json::json!({
-        "product": {
-            "productFamily": draft.product_family,
-            "attributes": draft.attributes,
-            "sku": draft.sku,
-        },
-        "serviceCode": service_code,
-        "terms": terms,
-        "version": version_stamp(catalog_publication_date()),
-        "publicationDate": catalog_publication_date(),
-    })
-    .to_string()
+    let product = PublishedObject::new()
+        .string("productFamily", draft.product_family)
+        .object("attributes", &attributes_object(&draft.attributes))
+        .string("sku", &draft.sku);
+    PublishedObject::new()
+        .object("product", &product)
+        .string("serviceCode", service_code)
+        .object("terms", &terms)
+        .string("version", &version_stamp(CATALOG_PUBLICATION_DATE))
+        .string("publicationDate", CATALOG_PUBLICATION_DATE)
+        .text()
 }
 
 /// The `terms.OnDemand` block for one product: the single on-demand term, keyed by
 /// the SKU-derived term code AWS keys it by.
-fn on_demand_term(draft: &ProductDraft) -> serde_json::Map<String, serde_json::Value> {
+fn on_demand_term(draft: &ProductDraft) -> PublishedObject {
     let sku = draft.sku.as_str();
     let term_key = format!("{sku}.{ON_DEMAND_TERM_CODE}");
     let dimensions = price_dimensions(
@@ -1545,18 +1556,13 @@ fn on_demand_term(draft: &ProductDraft) -> serde_json::Map<String, serde_json::V
         &rate_text(draft.rate_e10),
         &on_demand_description(draft, draft.rate_e10),
     );
-    let mut on_demand = serde_json::Map::new();
-    on_demand.insert(
-        term_key,
-        serde_json::json!({
-            "sku": sku,
-            "offerTermCode": ON_DEMAND_TERM_CODE,
-            "effectiveDate": catalog_publication_date(),
-            "termAttributes": {},
-            "priceDimensions": dimensions,
-        }),
-    );
-    on_demand
+    let term = PublishedObject::new()
+        .string("sku", sku)
+        .string("offerTermCode", ON_DEMAND_TERM_CODE)
+        .string("effectiveDate", CATALOG_PUBLICATION_DATE)
+        .object("termAttributes", &PublishedObject::new())
+        .object("priceDimensions", &dimensions);
+    PublishedObject::new().object(&term_key, &term)
 }
 
 /// The `terms.Reserved` block for one product: one term per lease length, offering
@@ -1566,9 +1572,9 @@ fn on_demand_term(draft: &ProductDraft) -> serde_json::Map<String, serde_json::V
 /// A term's dimensions are the ones its purchase option actually pays: the usage
 /// dimension the lease is billed per hour at, plus — only for an option that pays part
 /// or all of the lease up front — the one-off fee dimension, stated as a `Quantity`.
-fn reserved_terms(draft: &ProductDraft) -> serde_json::Map<String, serde_json::Value> {
+fn reserved_terms(draft: &ProductDraft) -> PublishedObject {
     let sku = draft.sku.as_str();
-    let mut reserved = serde_json::Map::new();
+    let mut reserved = PublishedObject::new();
     for term in RESERVED_TERMS {
         let term_key = format!("{sku}.{}", term.offer_term_code);
         // The lease's effective hourly cost, of which the upfront share is paid as a
@@ -1588,22 +1594,19 @@ fn reserved_terms(draft: &ProductDraft) -> serde_json::Map<String, serde_json::V
                 term.upfront_percent,
             );
             let (rate_code, dimension) = upfront_fee_dimension(&term_key, upfront_e10);
-            dimensions.insert(rate_code, dimension);
+            dimensions = dimensions.object(&rate_code, &dimension);
         }
-        reserved.insert(
-            term_key,
-            serde_json::json!({
-                "sku": sku,
-                "offerTermCode": term.offer_term_code,
-                "effectiveDate": catalog_publication_date(),
-                "termAttributes": {
-                    "LeaseContractLength": format!("{}yr", term.lease_years),
-                    "OfferingClass": term.offering_class,
-                    "PurchaseOption": term.purchase_option,
-                },
-                "priceDimensions": dimensions,
-            }),
-        );
+        let term_attributes = PublishedObject::new()
+            .string("LeaseContractLength", &format!("{}yr", term.lease_years))
+            .string("OfferingClass", term.offering_class)
+            .string("PurchaseOption", term.purchase_option);
+        let published = PublishedObject::new()
+            .string("sku", sku)
+            .string("offerTermCode", term.offer_term_code)
+            .string("effectiveDate", CATALOG_PUBLICATION_DATE)
+            .object("termAttributes", &term_attributes)
+            .object("priceDimensions", &dimensions);
+        reserved = reserved.object(&term_key, &published);
     }
     reserved
 }
@@ -1679,6 +1682,11 @@ fn usage_of(draft: &ProductDraft) -> &str {
 const DIMENSION_BEGIN_RANGE: &str = "0";
 const DIMENSION_END_RANGE: &str = "Inf";
 
+/// The currency a product-offer document states its prices in: the query API publishes
+/// every offer in USD, and only a price-list FILE re-denominates them
+/// ([`term_in_currency`]).
+const OFFER_DOCUMENT_CURRENCY: &str = "USD";
+
 /// ONE USAGE dimension of a term: the rate it charges, the unit it charges per, the range
 /// of that unit it prices, the sentence stating what it prices, and the rate code it is
 /// keyed by.
@@ -1690,16 +1698,18 @@ fn price_dimension(
     unit: &str,
     rate: &str,
     description: &str,
-) -> serde_json::Value {
-    serde_json::json!({
-        "rateCode": rate_code,
-        "unit": unit,
-        "beginRange": DIMENSION_BEGIN_RANGE,
-        "endRange": DIMENSION_END_RANGE,
-        "appliesTo": [],
-        "description": description,
-        "pricePerUnit": { "USD": rate },
-    })
+) -> PublishedObject {
+    PublishedObject::new()
+        .string("unit", unit)
+        .string("description", description)
+        .empty_array("appliesTo")
+        .string("rateCode", rate_code)
+        .string("beginRange", DIMENSION_BEGIN_RANGE)
+        .string("endRange", DIMENSION_END_RANGE)
+        .object(
+            "pricePerUnit",
+            &PublishedObject::new().string(OFFER_DOCUMENT_CURRENCY, rate),
+        )
 }
 
 /// ONE-OFF FEE dimension of a term: the amount it charges, the unit the amount is a count
@@ -1713,14 +1723,16 @@ fn fee_dimension(
     unit: &str,
     amount: &str,
     description: &str,
-) -> serde_json::Value {
-    serde_json::json!({
-        "rateCode": rate_code,
-        "unit": unit,
-        "appliesTo": [],
-        "description": description,
-        "pricePerUnit": { "USD": amount },
-    })
+) -> PublishedObject {
+    PublishedObject::new()
+        .string("unit", unit)
+        .string("description", description)
+        .empty_array("appliesTo")
+        .string("rateCode", rate_code)
+        .object(
+            "pricePerUnit",
+            &PublishedObject::new().string(OFFER_DOCUMENT_CURRENCY, amount),
+        )
 }
 
 /// The per-unit price dimension of one term, keyed by the rate code AWS derives from
@@ -1730,21 +1742,17 @@ fn price_dimensions(
     unit: &str,
     rate: &str,
     description: &str,
-) -> serde_json::Map<String, serde_json::Value> {
+) -> PublishedObject {
     let rate_code = format!("{term_key}.{PRICE_DIMENSION_RATE_CODE}");
-    let mut dimensions = serde_json::Map::new();
-    dimensions.insert(
-        rate_code.clone(),
-        price_dimension(&rate_code, unit, rate, description),
-    );
-    dimensions
+    let dimension = price_dimension(&rate_code, unit, rate, description);
+    PublishedObject::new().object(&rate_code, &dimension)
 }
 
 /// The one-off fee dimension of a reserved term bought with an upfront payment, as
 /// `(rate code, dimension)`. It prices a quantity rather than usage, which is the unit
 /// and the sentence it states, it prices no range of that unit, and it states the fee as
 /// a count of whole currency units rather than at the per-unit rate scale.
-fn upfront_fee_dimension(term_key: &str, fee_e10: u64) -> (String, serde_json::Value) {
+fn upfront_fee_dimension(term_key: &str, fee_e10: u64) -> (String, PublishedObject) {
     let rate_code = format!("{term_key}.{UPFRONT_FEE_RATE_CODE}");
     let dimension = fee_dimension(
         &rate_code,
@@ -1884,51 +1892,23 @@ fn epoch_secs(instant: SystemTime) -> i64 {
     }
 }
 
-/// The publication the catalog's offer documents are served under: the start of the
-/// month in effect when the catalog was built.
+/// The publication the catalog's offer documents belong to: the instant the prices
+/// seeded here were published at.
 ///
-/// The Price List API republishes the offer files for each month and dates that
-/// publication at the month's first instant, which is what a document's `publicationDate`
-/// and its `version` stamp name and what every term in it reports as the `effectiveDate`
-/// its prices apply from. It is therefore read from the CLOCK — a client that picks the
-/// rate in effect for the current month, or keys a cache on `(version, effectiveDate)`,
-/// reads the publication it is being served, not one fixed when this code was written.
+/// A publication of the price list is immutable — its products, its rates and its terms
+/// are fixed when it is published — so the instant it was published at is an attribute
+/// OF THAT PUBLICATION and the same for every reader of it, for as long as it is the
+/// publication being served. This catalog is one such publication, seeded whole, so its
+/// instant is seeded with it: it is never read from the serving process's clock, and two
+/// readers a month apart read one `publicationDate`, one `version` stamp and one
+/// `effectiveDate` for prices that never changed.
 ///
-/// The catalog is built once per process ([`SEEDED_CATALOG`]), so this is resolved once
-/// with it and every document the process serves agrees with every other.
-fn catalog_publication_date() -> &'static str {
-    &CATALOG_PUBLICATION_DATE
-}
-
-/// The current publication, resolved on first use beside the catalog it dates.
-static CATALOG_PUBLICATION_DATE: ::std::sync::LazyLock<String> =
-    ::std::sync::LazyLock::new(|| month_start_text(SystemTime::now()));
-
-/// The RFC 3339 instant the month containing `instant` begins at.
-///
-/// A publication is dated at the start of its month, so only the year and the month of
-/// the instant are read; the day, the time of day and any sub-second part are replaced by
-/// the month's first instant.
-fn month_start_text(instant: SystemTime) -> String {
-    let formatted = ::aws_smithy_types::DateTime::from(instant)
-        .fmt(::aws_smithy_types::date_time::Format::DateTime)
-        .unwrap_or_default();
-    formatted
-        .get(..MONTH_PREFIX_LENGTH)
-        .filter(|month| month.len() == MONTH_PREFIX_LENGTH)
-        .map_or_else(
-            || EPOCH_MONTH_START.to_string(),
-            |month| format!("{month}-01T00:00:00Z"),
-        )
-}
-
-/// The `yyyy-mm` prefix of an RFC 3339 instant, which is what names the month a
-/// publication belongs to.
-const MONTH_PREFIX_LENGTH: usize = 7;
-
-/// The month start reported for an instant that cannot be formatted, so a document is
-/// always dated at the first instant of SOME month rather than at no date at all.
-const EPOCH_MONTH_START: &str = "1970-01-01T00:00:00Z";
+/// Part of the SEEDED CATALOG, exactly like the rates, the terms and the attributes it
+/// dates ([`SEEDED_CATALOG`]) and like the publication instants of the price-list file
+/// sets ([`PRICE_LIST_VERSIONS`]): the prices seeded here are the ones that publication
+/// carried, so its instant is seeded beside them and is dated the way the Price List API
+/// dates a monthly publication — the first instant of the month the prices apply from.
+const CATALOG_PUBLICATION_DATE: &str = "2026-10-01T00:00:00Z";
 
 /// One published version of a price-list file set.
 ///
