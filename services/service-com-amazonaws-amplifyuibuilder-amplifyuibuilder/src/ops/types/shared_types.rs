@@ -31,14 +31,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-amplifyuibuilder-amplif
 // call sites in the tree are hand-written service code), so a macro-built member schema
 // reports no format and the restJson1 JSON codec falls back to its protocol default,
 // epoch seconds — a NUMBER where the model (and every AWS SDK's generated deserializer
-// for a `date-time` member) requires an RFC 3339 / ISO-8601 string. The schemas below
-// differ from the macro's output in exactly that one chain call, which [`schema_for`]
-// attaches for the `date_time` member kind.
+// for a `date-time` member) requires an RFC 3339 / ISO-8601 string. Those four schemas
+// differ from the macro's output in exactly that one chain call, which `schema_for`
+// attaches for the `date_time` member kind and which no other macro here writes.
 //
-// `CodegenJobSummary` and `ComponentSummary` are each reached by one operation only, so by
-// this module's own rule they would live in `list_codegen_jobs_types` and in
-// `list_components_types`; they are here because the macros below are what carries the
-// format and the two unmodelled members, and they are local to this module.
+// `CodegenJobSummary`, `ComponentSummary` and `FormSummary` — the THREE shapes here
+// reached by one operation only, each the projection the list of its collection reports —
+// would by this module's own rule live in `list_codegen_jobs_types`,
+// `list_components_types` and `list_forms_types`; they are here because the hand-written
+// schemas are what carries the format and the two unmodelled members, and the macros that
+// write those schemas out are local to this module.
 //
 // Everything else mirrors the macro's output for a structure: one `M_<MEMBER>` member
 // schema per member (index = that member's position in the model's member list, and a

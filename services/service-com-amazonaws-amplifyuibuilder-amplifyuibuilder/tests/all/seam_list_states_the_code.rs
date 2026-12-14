@@ -60,9 +60,12 @@ const OVERRIDDEN_MARK: &str = "THIS SERVICE";
 /// answers nothing but `None` must carry.
 const DEFAULT_PROSE: &str = "default returns `None`";
 
-/// The number words a seam-list header may count with, so the header's own count is
-/// checked against the bullets under it rather than trusted.
-const NUMBER_WORDS: [(&str, usize); 8] = [
+/// The number words a counted statement may count with, so the header's own count is
+/// checked against the bullets under it rather than trusted. `one` is deliberately absent:
+/// a census of one item needs no number word to be read, and these statements also use the
+/// word as a quantifier. [`super::shared_types_census_states_the_code`] counts the census
+/// block of a types module with the same table.
+pub(crate) const NUMBER_WORDS: [(&str, usize); 8] = [
     ("two", 2),
     ("three", 3),
     ("four", 4),
