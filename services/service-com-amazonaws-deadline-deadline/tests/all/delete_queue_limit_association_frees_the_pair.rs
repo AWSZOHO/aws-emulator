@@ -74,8 +74,8 @@ async fn deleting_an_association_frees_the_pair_it_named() {
 
     // The rule: the delete removes the stored record, so what the held pair ruled out is
     // possible again. The rows differ along which stop took the association to `STOPPED`,
-    // along the `amountRequirementName` the limits declare (an ordinary one, the empty name
-    // and one at the modelled `AmountRequirementName, len ..1024` maximum) and along what is
+    // along the `amountRequirementName` the limits declare (an ordinary one, the shortest
+    // form and one at the length maximum the service states, 1..71) and along what is
     // associated once the delete has landed: the very same limit, or a different limit whose
     // requirement name clashes with the deleted one's.
     let cases: Vec<(&str, &str, String, bool)> = vec![
@@ -88,7 +88,7 @@ async fn deleting_an_association_frees_the_pair_it_named() {
         (
             "the same limit again, after a cancel-tasks stop",
             "STOP_LIMIT_USAGE_AND_CANCEL_TASKS",
-            String::new(),
+            "amount.r".to_string(),
             true,
         ),
         (
@@ -100,7 +100,7 @@ async fn deleting_an_association_frees_the_pair_it_named() {
         (
             "another limit of a maximum-length requirement name, after a cancel-tasks stop",
             "STOP_LIMIT_USAGE_AND_CANCEL_TASKS",
-            "r".repeat(1024),
+            format!("amount.{}", "r".repeat(71 - "amount.".len())),
             false,
         ),
     ];

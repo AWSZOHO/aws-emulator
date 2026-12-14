@@ -150,14 +150,14 @@ async fn create_queue_limit_association_then_get_reports_what_was_created() {
     let houdini = create_limit(
         &emulator,
         &farm_id,
-        limit_body("Houdini", &"r".repeat(1024)),
+        limit_body("Houdini", &format!("amount.{}", "r".repeat(71 - "amount.".len()))),
     )
     .await;
 
     // The rule: the read of the three ids reports the association the create stored. The
     // rows differ along how the pairs fan out — one queue with several limits, one limit on
-    // several queues, and a limit whose `amountRequirementName` sits at its modeled length
-    // maximum (`AmountRequirementName, len ..1024`).
+    // several queues, and a limit whose `amountRequirementName` sits at the length maximum
+    // the service states (1..71).
     let cases: Vec<(&str, &String, &String)> = vec![
         ("the first limit of a queue", &first_queue, &maya),
         ("a second limit of the same queue", &first_queue, &nuke),
@@ -271,14 +271,13 @@ async fn two_limits_with_the_same_amount_requirement_name_are_not_both_associate
     // The rule: a step declares a limit requirement by the limit's `amountRequirementName`,
     // so one queue holds at most one association per name — and the same two limits are
     // both associable with a DIFFERENT queue. The rows differ along the name: an ordinary
-    // one, the empty name (`AmountRequirementName` is `len ..1024`, so "" satisfies it) and
-    // one at that length maximum.
+    // one, the shortest form, and one at the length maximum the service states (1..71).
     let names: Vec<(&str, String)> = vec![
         ("an ordinary amountRequirementName", "amount.maya".to_string()),
-        ("the empty amountRequirementName", String::new()),
+        ("the shortest amountRequirementName", "amount.r".to_string()),
         (
-            "an amountRequirementName at its modeled length maximum",
-            "r".repeat(1024),
+            "an amountRequirementName at the length maximum the service states",
+            format!("amount.{}", "r".repeat(71 - "amount.".len())),
         ),
     ];
 

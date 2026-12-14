@@ -95,9 +95,9 @@ async fn deleting_a_limit_removes_it_and_repeats_as_an_empty_success() {
 
     // The rule: the delete removes the limit from its farm, whatever the limit holds. The
     // rows differ along every member the create accepts — `maxCount` at each published
-    // bound of its modeled range (`MaxCount, range -1..2147483647`) and inside it, an
-    // empty and a maximum-length `amountRequirementName` (`len ..1024`), and a description
-    // absent or at its length maximum (`Description, len 0..100`).
+    // bound of its modeled range (`MaxCount, range -1..2147483647`) and inside it, a shortest
+    // and a maximum-length `amountRequirementName` (the 1..71 the service states), and a
+    // description absent or at its length maximum (`Description, len 0..100`).
     let cases: Vec<(&str, Value)> = vec![
         (
             "maxCount at the modeled minimum, no description member",
@@ -117,12 +117,16 @@ async fn deleting_a_limit_removes_it_and_repeats_as_an_empty_success() {
             create_body("All the licenses", "amount.houdini", 2_147_483_647),
         ),
         (
-            "an empty amountRequirementName",
-            create_body("Empty requirement name", "", 7),
+            "an amountRequirementName in its shortest form",
+            create_body("Shortest requirement name", "amount.r", 7),
         ),
         (
-            "an amountRequirementName at its modeled length maximum",
-            create_body("Long requirement name", &"r".repeat(1024), 12),
+            "an amountRequirementName at the length maximum the service states",
+            create_body(
+                "Long requirement name",
+                &format!("amount.{}", "r".repeat(71 - "amount.".len())),
+                12,
+            ),
         ),
     ];
 
@@ -249,7 +253,7 @@ async fn a_limit_a_queue_is_still_associated_with_is_not_deleted() {
             create_limit(
                 &emulator,
                 &farm_id,
-                create_body(&format!("Limit {index}"), &format!("amount.{index}"), 5),
+                create_body(&format!("Limit {index}"), &format!("amount.limit{index}"), 5),
             )
             .await,
         );

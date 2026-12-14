@@ -34,9 +34,13 @@ const MAX_DISPLAY_NAME: usize = 100;
 /// Modeled `@length` bounds of `Description`, the target of `description` (`len 0..100`).
 const MAX_DESCRIPTION: usize = 100;
 
-/// Modeled `@length` maximum of `AmountRequirementName`, the target of
-/// `amountRequirementName` (`len ..1024`, so the empty string satisfies it).
-const MAX_AMOUNT_REQUIREMENT_NAME: usize = 1024;
+/// The longest an `amountRequirementName` may be: the top of the 1..71 the service states
+/// in its refusal of a name that is not one (`amount_requirement_name_rule` owns that rule),
+/// which is shorter than the modeled `@length max 1024` of `AmountRequirementName`.
+const MAX_AMOUNT_REQUIREMENT_NAME: usize = 71;
+
+/// The prefix every `amountRequirementName` opens with, and its length.
+const AMOUNT_REQUIREMENT_NAME_PREFIX: &str = "amount.";
 
 /// `POST`/`GET` collection path of the limit resource, from
 /// `smithy_query(query="operation", operation="CreateLimit")`.
@@ -82,12 +86,12 @@ async fn create_limit_then_get_limit_returns_what_was_created() {
     // The rule: GetLimit reports the values CreateLimit persisted, and a limit nothing has
     // acquired reports `currentCount` 0. The rows differ along every member the create
     // accepts — `maxCount` at each published bound of its modeled range and inside it,
-    // `displayName` at both length bounds, `amountRequirementName` empty, ordinary and at
+    // `displayName` at both length bounds, `amountRequirementName` shortest, ordinary and at
     // its length maximum, and `description` absent, empty and at its length maximum.
     let cases: Vec<(&str, Value)> = vec![
         (
             "maxCount at the modeled minimum, no description member at all",
-            create_body("Unrestricted licenses", "maya", MIN_MAX_COUNT),
+            create_body("Unrestricted licenses", "amount.maya", MIN_MAX_COUNT),
         ),
         (
             "maxCount just above the forbidden 0",
@@ -108,14 +112,23 @@ async fn create_limit_then_get_limit_returns_what_was_created() {
             }),
         ),
         (
-            "an empty amountRequirementName",
-            create_body("Empty requirement name", "", 7),
+            "an amountRequirementName in its shortest form",
+            create_body(
+                "Shortest requirement name",
+                &format!("{AMOUNT_REQUIREMENT_NAME_PREFIX}r"),
+                7,
+            ),
         ),
         (
-            "an amountRequirementName at its modeled length maximum",
+            "an amountRequirementName at the length maximum the service states",
             create_body(
                 "Long requirement name",
-                &"r".repeat(MAX_AMOUNT_REQUIREMENT_NAME),
+                &format!(
+                    "{AMOUNT_REQUIREMENT_NAME_PREFIX}{}",
+                    "r".repeat(
+                        MAX_AMOUNT_REQUIREMENT_NAME - AMOUNT_REQUIREMENT_NAME_PREFIX.len()
+                    )
+                ),
                 12,
             ),
         ),

@@ -173,6 +173,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // `amountRequirementName` is what a step spells to declare the requirement this
+        // limit counts, so a name outside the amount-requirement naming rule addresses
+        // nothing and is refused before anything is stored. The modeled `@length max 1024`
+        // admits it, so this is the handler's refusal.
+        if !crate::state::is_amount_requirement_name(&input.amount_requirement_name) {
+            return Err(CreateLimitErrorModeled::ValidationException(
+                crate::state::amount_requirement_name_invalid(),
+            )
+            .into());
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CreateLimitErrorModeled::InternalServerErrorException(
                 crate::state::state_unavailable(),

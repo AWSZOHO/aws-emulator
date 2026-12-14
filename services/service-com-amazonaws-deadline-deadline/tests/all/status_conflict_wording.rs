@@ -167,7 +167,7 @@ async fn an_association_delete_refusal_is_worded_the_same_way() {
     let limit_id = create_limit(
         &emulator,
         &farm_id,
-        crate::queue_limit_association::limit_body("The limit", "amount.worker.vcpu"),
+        crate::queue_limit_association::limit_body("The limit", "amount.worker_vcpu"),
     )
     .await;
     crate::queue_limit_association::associate_ok(&emulator, &farm_id, &limit_queue_id, &limit_id)

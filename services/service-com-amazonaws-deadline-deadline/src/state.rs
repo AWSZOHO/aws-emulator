@@ -566,6 +566,69 @@ pub fn max_count_not_permitted(max_count: i32) -> crate::ops::types::ValidationE
     )
 }
 
+/// The shortest an `amountRequirementName` may be.
+///
+/// The modeled `AmountRequirementName` carries only `@length max 1024`
+/// (`smithy_query(query="shape", shape="AmountRequirementName")`), so the empty string
+/// satisfies the boundary validator and the service is what refuses it: a limit requirement
+/// is NAMED in a step's host requirements, and a name no step can spell addresses nothing.
+pub const MIN_AMOUNT_REQUIREMENT_NAME_LENGTH: usize = 1;
+
+/// The longest an `amountRequirementName` may be: shorter than the modeled `@length max`,
+/// which is the bound the boundary validator knows, so a name between the two is passed on
+/// and refused here.
+pub const MAX_AMOUNT_REQUIREMENT_NAME_LENGTH: usize = 71;
+
+/// The expression an `amountRequirementName` has to match: the fixed prefix an amount
+/// requirement is addressed by, a dot, and then one identifier — a letter or an underscore
+/// followed by letters, digits and underscores. The class admits no second dot, so a name
+/// carrying one addresses no amount requirement.
+///
+/// Stated here as the service words it in the refusal below, so the expression a caller is
+/// told about and the check [`is_amount_requirement_name`] makes are the one rule.
+pub const AMOUNT_REQUIREMENT_NAME_PATTERN: &str = r"^amount\.[a-zA-Z_][a-zA-Z0-9_]*$";
+
+/// The prefix [`AMOUNT_REQUIREMENT_NAME_PATTERN`] opens with, the one an amount requirement
+/// is addressed by.
+const AMOUNT_REQUIREMENT_NAME_PREFIX: &str = "amount.";
+
+/// Whether `name` is an amount requirement name: inside the length bounds, and matching
+/// [`AMOUNT_REQUIREMENT_NAME_PATTERN`].
+///
+/// The expression is walked rather than compiled: it is the prefix, then one identifier
+/// character class, which is what these three tests are.
+pub fn is_amount_requirement_name(name: &str) -> bool {
+    let length = name.chars().count();
+    if !(MIN_AMOUNT_REQUIREMENT_NAME_LENGTH..=MAX_AMOUNT_REQUIREMENT_NAME_LENGTH).contains(&length)
+    {
+        return false;
+    }
+    let Some(identifier) = name.strip_prefix(AMOUNT_REQUIREMENT_NAME_PREFIX) else {
+        return false;
+    };
+    let mut characters = identifier.chars();
+    characters
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && characters.all(|rest| rest.is_ascii_alphanumeric() || rest == '_')
+}
+
+/// The modeled 400 a request earns for an `amountRequirementName` that is not one.
+///
+/// Recorded behavior: the service states the bounds and the expression — the rule itself,
+/// not anything read from the request — and nothing of the name it refused. The one place
+/// this service words that refusal, wherever an amount requirement name arrives.
+pub fn amount_requirement_name_invalid() -> crate::ops::types::ValidationException {
+    field_validation_failed(
+        "amountRequirementName",
+        &format!(
+            "The amountRequirementName length should be between \
+             {MIN_AMOUNT_REQUIREMENT_NAME_LENGTH} and {MAX_AMOUNT_REQUIREMENT_NAME_LENGTH} and \
+             should follow the pattern of \"{AMOUNT_REQUIREMENT_NAME_PATTERN}\"."
+        ),
+    )
+}
+
 /// How many bytes of caller-supplied templates this emulator stores at once.
 ///
 /// A job template is the one request member that can be a megabyte on its own

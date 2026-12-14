@@ -231,7 +231,7 @@ async fn every_create_answers_the_status_this_service_serves_a_minted_resource_w
         &limits,
         json!({
             "displayName": name,
-            "amountRequirementName": "amount.limit.seats",
+            "amountRequirementName": "amount.limit_seats",
             "maxCount": 5,
         }),
         Some(("limitId", "limit")),
@@ -455,7 +455,7 @@ async fn a_create_this_service_refuses_keeps_its_own_modelled_status() {
             path: format!("/2023-10-12/farms/{farm_id}/limits"),
             body: json!({
                 "displayName": "refused",
-                "amountRequirementName": "amount.limit.seats",
+                "amountRequirementName": "amount.limit_seats",
                 "maxCount": -2,
             }),
             status: 400,

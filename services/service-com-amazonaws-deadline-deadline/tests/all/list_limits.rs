@@ -129,7 +129,8 @@ async fn list_limits_reports_every_stored_member_of_each_limit() {
 
     // The rule: each summary carries what the farm's stored limit carries. The rows differ
     // along the members a create accepts — `maxCount` at the published bounds of its
-    // modeled range and inside it, `amountRequirementName` empty and ordinary, and
+    // modeled range and inside it, `amountRequirementName` in its shortest form and
+    // ordinary, and
     // `description` (which a summary does not carry) present and absent.
     let cases: Vec<(&str, Value)> = vec![
         (
@@ -141,10 +142,10 @@ async fn list_limits_reports_every_stored_member_of_each_limit() {
             }),
         ),
         (
-            "maxCount just above the forbidden 0, empty requirement name",
+            "maxCount just above the forbidden 0, shortest requirement name",
             json!({
                 "displayName": "One license",
-                "amountRequirementName": "",
+                "amountRequirementName": "amount.s",
                 "maxCount": 1,
                 "description": "a single seat",
             }),

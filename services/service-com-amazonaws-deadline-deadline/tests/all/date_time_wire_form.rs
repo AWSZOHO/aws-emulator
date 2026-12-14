@@ -343,7 +343,11 @@ async fn reported_documents(emulator: &Emulator) -> Vec<Reported> {
     let (status, body) = emulator
         .post(
             &format!("/2023-10-12/farms/{farm_id}/limits"),
-            json!({"displayName": "Instant limit", "amountRequirementName": "maya", "maxCount": 4}),
+            json!({
+                "displayName": "Instant limit",
+                "amountRequirementName": "amount.maya",
+                "maxCount": 4,
+            }),
         )
         .await;
     assert_eq!(status, 200, "CreateLimit: expected 200, got {status} with {body}");
