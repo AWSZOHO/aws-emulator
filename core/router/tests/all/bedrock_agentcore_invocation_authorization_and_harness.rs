@@ -946,7 +946,7 @@ async fn a_harness_invocation_establishes_the_session_a_stop_ends(router: &Multi
     );
     assert_eq!(
         message(&refused),
-        format!("No session found with id '{RUNTIME_SESSION}' for agent '{runtime_arn}'"),
+        format!("Session {RUNTIME_SESSION} not found or has been terminated"),
         "case \"a session never invoked\": expected the session's own sentence, got {:?}",
         message(&refused)
     );
@@ -1005,6 +1005,14 @@ async fn a_harness_invocation_establishes_the_session_a_stop_ends(router: &Multi
     assert_eq!(
         status, 404,
         "case \"a session already stopped\": expected HTTP 404, got {status} with {again}"
+    );
+    // The same sentence as a session nothing ever invoked: neither is running, and AWS folds
+    // the two into one answer.
+    assert_eq!(
+        message(&again),
+        format!("Session {RUNTIME_SESSION} not found or has been terminated"),
+        "case \"a session already stopped\": expected the session's own sentence, got {:?}",
+        message(&again)
     );
 }
 

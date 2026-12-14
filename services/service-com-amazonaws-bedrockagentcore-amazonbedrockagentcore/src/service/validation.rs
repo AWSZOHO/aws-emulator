@@ -28,7 +28,10 @@
 //! ONE surface of this service words such a refusal its own way rather than in that
 //! envelope: the PAYMENTS plane states one sentence naming the parameter as the request
 //! carries it — a header-bound member by its HEADER — and the requirement in prose
-//! ([`payments_refusal`]), with no clause count around it.
+//! ([`payments_refusal`]), with no clause count around it. And a member of the list in
+//! [`MISSING_FIELD_MEMBERS`] is reported as a missing FIELD naming that member alone
+//! ([`missing_required_field`]): "you did not send this field" and "the value you sent broke
+//! a constraint" are two refusals, and this service words them as two.
 //!
 //! Nothing here is keyed to an operation or to a submitted value, so the rule holds for
 //! every constrained member of every operation of this service — whatever binding carried
@@ -179,6 +182,44 @@ fn payments_refusal(violations: &[Violation]) -> Option<Refused> {
     })
 }
 
+/// The members of this service whose ABSENCE is reported as a missing FIELD, naming the
+/// member and no requirement at all ([`missing_required_field`]).
+///
+/// Which of the two sentences an absent `@required` member earns is a fact about the surface
+/// that reads it rather than one the model states: this service's recordings show the
+/// memory-record RETRIEVAL surface reporting the search criteria a request did not carry as a
+/// missing FIELD, while its tools surface states the envelope clause for a session read
+/// carrying no `sessionId`. The SURFACE is not what this seam can key on — `override_refusal`
+/// is handed violations and nothing else, with no operation and no route
+/// (`vendor/smithy-server-runtime`'s `Refusal`), exactly as the payments parameters above are
+/// keyed — so the member path is what carries the distinction, matched WHOLE: the same member
+/// absent from any operation of this service is worded alike, and a member of that name
+/// nested under another member is a different parameter. One member per surface is all there
+/// is to list for the retrieval path: its other `@required` members are an `@httpLabel`
+/// (`memoryId`, which a routed request always carries) and a `@default`ed `maxResults`, so
+/// neither can be reported absent at all.
+const MISSING_FIELD_MEMBERS: [&str; 1] = ["searchCriteria"];
+
+/// How a surface that reports an absent member as a missing FIELD words it: fixed text and
+/// the member the request did not carry, with no requirement spelled out and no envelope
+/// counting clauses around it.
+fn missing_required_field(member: &str) -> String {
+    format!("Missing required field: {member}")
+}
+
+/// [`missing_required_field`] as the answer to a refusal that holds such an absent member,
+/// and `None` for a refusal that holds none.
+fn missing_field_refusal(violations: &[Violation]) -> Option<Refused> {
+    let absent = violations.iter().find(|violation| {
+        matches!(violation.kind, ViolationKind::MissingRequiredMember)
+            && MISSING_FIELD_MEMBERS.contains(&violation.path.as_str())
+    })?;
+    Some(Refused {
+        code: VALIDATION_EXCEPTION.to_owned(),
+        message: missing_required_field(&absent.path),
+    })
+}
+
 /// Whether `violation` is one of the classes this service states WITHOUT a value: a
 /// `@pattern` miss, a violated numeric `@range` bound, a value outside an enumerated type's
 /// set, or a `@required` member the request did not carry at all. Such a refusal names the
@@ -186,7 +227,9 @@ fn payments_refusal(violations: &[Violation]) -> Option<Refused> {
 ///
 /// An absent member is here because there IS no value to state for it — the member carries
 /// none — and this service's recordings state none: a read refused for a `sessionId` the
-/// request never sent names the member and the requirement alone.
+/// request never sent names the member and the requirement alone. The members whose absence
+/// is reported as a missing FIELD instead never reach this rendering
+/// ([`MISSING_FIELD_MEMBERS`]).
 fn withholds_value(violation: &Violation) -> bool {
     matches!(
         violation.kind,
@@ -235,6 +278,12 @@ pub(crate) fn refused(refusal: &Refusal) -> Option<Refused> {
         return None;
     };
     if let Some(stated) = payments_refusal(violations) {
+        return Some(stated);
+    }
+    // A member whose absence this service reports as a missing FIELD is stated that way
+    // whatever else the same request broke: the field was not carried at all, so there is
+    // nothing of it to judge against a constraint.
+    if let Some(stated) = missing_field_refusal(violations) {
         return Some(stated);
     }
     if !violations
@@ -405,6 +454,73 @@ mod tests {
                 "case {case:?}: expected {expected:?}, got {stated:?}"
             );
         }
+    }
+
+    /// RULE: a member whose absence this service reports as a missing FIELD is stated as
+    /// that field and nothing else, while every other absent `@required` member keeps the
+    /// envelope clause naming the member and the requirement.
+    #[test]
+    fn an_absent_field_member_is_stated_as_the_field_it_is() {
+        // (case, the member path the walk reported absent, the whole message it earns)
+        let rows: [(&str, &str, String); 4] = [
+            (
+                "the search criteria of a record retrieval",
+                "searchCriteria",
+                "Missing required field: searchCriteria".to_string(),
+            ),
+            (
+                "a member of that name nested under another member",
+                "payload.1.member.searchCriteria",
+                "1 validation error detected: Value at 'payload.1.member.searchCriteria' failed \
+                 to satisfy constraint: Member must not be null"
+                    .to_string(),
+            ),
+            (
+                "a session read that carries no session",
+                "sessionId",
+                "1 validation error detected: Value at 'sessionId' failed to satisfy constraint: \
+                 Member must not be null"
+                    .to_string(),
+            ),
+            (
+                "a memory container nothing named",
+                "memoryId",
+                "1 validation error detected: Value at 'memoryId' failed to satisfy constraint: \
+                 Member must not be null"
+                    .to_string(),
+            ),
+        ];
+        for (case, member, expected) in rows {
+            let stated = refused(&Refusal::Invalid(vec![violation(
+                member,
+                ViolationKind::MissingRequiredMember,
+                None,
+            )]))
+            .unwrap_or_else(|| panic!("case {case:?}: expected an absent member to be reworded"));
+            assert_eq!(
+                stated.message, expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                stated.message
+            );
+            assert_eq!(
+                stated.code, VALIDATION_EXCEPTION,
+                "case {case:?}: expected {VALIDATION_EXCEPTION}, got {:?}",
+                stated.code
+            );
+        }
+
+        // A member of the list that WAS carried, and broke a constraint of its own, is a
+        // different refusal: the field is there, so the clause judges its value.
+        let carried = refused(&Refusal::Invalid(vec![violation(
+            "searchCriteria.searchQuery",
+            ViolationKind::MaxLength(1024),
+            Some("a query"),
+        )]));
+        assert!(
+            carried.is_none(),
+            "case \"a carried member breaking its own bound\": expected the framework's own \
+             wording, got {carried:?}"
+        );
     }
 
     /// Nothing but a constraint refusal of one of the withheld classes is reworded.

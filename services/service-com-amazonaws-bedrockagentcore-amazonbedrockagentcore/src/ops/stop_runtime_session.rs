@@ -16,8 +16,10 @@
 //!    answered with the modelled 404 that names the qualifier and the agent it asked for;
 //! 3. the SESSION — a session exists only because an invocation of that runtime
 //!    established it ([`crate::state::RuntimeSessionRecord`]), so an id addressing no
-//!    running session is the modelled 404 too, and the stop of one that IS running writes
-//!    the instant it ended and answers with the session's own id.
+//!    running session — one no invocation established, and one a stop already ended — is
+//!    the modelled 404 naming that session alone
+//!    ([`crate::state::runtime_session_not_found`]), and the stop of one that IS running
+//!    writes the instant it ended and answers with the session's own id.
 //!
 //! ## Shape of an operation
 //!
@@ -241,7 +243,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ResourceNotFoundException {
                         message: Some(crate::state::runtime_session_not_found(
                             &input.runtime_session_id,
-                            &input.agent_runtime_arn,
                         )),
                     },
                 )

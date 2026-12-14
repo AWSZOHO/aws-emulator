@@ -64,6 +64,11 @@ pub(crate) mod map_entry_constraints;
 /// `authorizationUrl`.
 pub(crate) mod resource_token_auth_consent;
 
+/// The one decision the identities CREDENTIAL surface takes ahead of the request walk: a call
+/// that names no credential provider to speak for is refused as unauthorized, which no handler
+/// of that surface could answer because the walk judges the member first.
+pub(crate) mod resource_credential_provider_name;
+
 /// The host-style endpoint this service is addressed by:
 /// `bedrock-agentcore.<region>.amazonaws.com`.
 ///
@@ -177,6 +182,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The address a user authorizes a resource-token flow at, which no modelled operation
     /// describes; see [`resource_token_auth_consent`].
     resource_token_auth_consent: resource_token_auth_consent::ResourceTokenAuthConsent<Eng>,
+    /// The refusal the identities credential surface answers a call that names no credential
+    /// provider with; see [`resource_credential_provider_name`].
+    credential_provider_name_required:
+        resource_credential_provider_name::CredentialProviderNameRequired,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -197,6 +206,8 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             get_code_interpreter_session: GetCodeInterpreterSession::new(Arc::clone(&engine)),
             resource_token_auth_consent:
                 resource_token_auth_consent::ResourceTokenAuthConsent::new(engine),
+            credential_provider_name_required:
+                resource_credential_provider_name::CredentialProviderNameRequired,
         }
     }
 }
@@ -315,6 +326,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // the authorization the confirmation of the session then proves.
         if resource_token_auth_consent::ResourceTokenAuthConsent::<Eng>::serves(req) {
             return Some(&self.resource_token_auth_consent as &dyn ErasedOperation);
+        }
+        // A call of the identities CREDENTIAL surface that names no credential provider to
+        // speak for: refused as unauthorized here, ahead of the walk that would otherwise
+        // judge the member against the length and pattern its shape declares. Every other
+        // request of those three paths resolves through the generated table.
+        if resource_credential_provider_name::refuses_for_a_missing_provider_name(req) {
+            return Some(&self.credential_provider_name_required as &dyn ErasedOperation);
         }
         let addresses_tool_invocation = service_common::nth_path_segment(path, 0)
             == Some(CODE_INTERPRETERS_SEGMENT)

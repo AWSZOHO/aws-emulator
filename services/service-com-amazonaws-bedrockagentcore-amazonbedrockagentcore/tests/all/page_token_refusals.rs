@@ -11,8 +11,10 @@
 //!    `InvalidInputException` "Invalid next token", the memory record listing and the
 //!    relevance search `InvalidInputException` "Provided next token is not valid", a
 //!    session's events listing `ValidationException` "Invalid next token.", the evaluation
-//!    surface `ValidationException` "The provided nextToken is invalid. Use the nextToken
-//!    value returned by a previous request." and the payments surface
+//!    surface `ValidationException` naming the DECODER's own reason for a token it could not
+//!    read back at all ("Invalid nextToken: Incorrect padding") and "The provided nextToken
+//!    is invalid. Use the nextToken value returned by a previous request." for one it did
+//!    read back but cannot resume, and the payments surface
 //!    `ValidationException` "The request failed a data-layer precondition. Please check your
 //!    input parameters.";
 //! 2. a token carries the listing it was computed over, so one issued for another resource
@@ -232,17 +234,40 @@ async fn each_paginated_operation_refuses_an_unissued_token_in_its_own_words() {
         }
     }
 
-    // The two surfaces that page with query parameters, refused the same way.
+    // The two surfaces that page with query parameters, which tell a token they could not
+    // DECODE at all from one they read back but cannot resume.
     for (case, path, expected_message) in [
         (
-            "ListBatchEvaluations",
+            "ListBatchEvaluations, a token short of its padding",
+            "/evaluations/batch-evaluate?nextToken=aW52YWxpZA",
+            "Invalid nextToken: Incorrect padding",
+        ),
+        (
+            "ListABTests, a token short of its padding",
+            "/ab-tests?nextToken=aW52YWxpZA",
+            "Invalid nextToken: Incorrect padding",
+        ),
+        (
+            "ListBatchEvaluations, a token one character past a group",
             "/evaluations/batch-evaluate?nextToken=not-a-token",
+            "Invalid nextToken: Invalid base64-encoded string: number of data characters (9) \
+             cannot be 1 more than a multiple of 4",
+        ),
+        (
+            "ListABTests, a token one character past a group",
+            "/ab-tests?nextToken=not-a-token",
+            "Invalid nextToken: Invalid base64-encoded string: number of data characters (9) \
+             cannot be 1 more than a multiple of 4",
+        ),
+        (
+            "ListBatchEvaluations, base64 that decodes but names no page",
+            "/evaluations/batch-evaluate?nextToken=YWJj",
             "The provided nextToken is invalid. Use the nextToken value returned by a previous \
              request.",
         ),
         (
-            "ListABTests",
-            "/ab-tests?nextToken=not-a-token",
+            "ListABTests, base64 that decodes but names no page",
+            "/ab-tests?nextToken=YWJj",
             "The provided nextToken is invalid. Use the nextToken value returned by a previous \
              request.",
         ),

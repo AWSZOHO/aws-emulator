@@ -196,7 +196,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) => Some(crate::state::decode_next_token(PAGE_KIND, token).ok_or_else(
                 || {
                     ListBatchEvaluationsErrorModeled::ValidationException(ValidationException {
-                        message: crate::state::EVALUATION_PAGE_TOKEN_MESSAGE.to_string(),
+                        message: crate::state::evaluation_page_token_message(token),
                         reason: "CannotParse".to_string(),
                         field_list: None,
                     })

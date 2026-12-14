@@ -2536,7 +2536,9 @@ pub enum NotFoundResource {
     Browser,
     /// A batch evaluation job, addressed by `batchEvaluationId`.
     BatchEvaluation,
-    /// A recommendation job, addressed by `recommendationId`.
+    /// A recommendation job, addressed by `recommendationId` — which the sentence names by
+    /// that member, `recommendationId=<id>`, rather than by the identifier alone
+    /// ([`NotFoundResource::message`]).
     Recommendation,
     /// A payment session a payment manager owns, addressed by `paymentSessionId`.
     PaymentSession,

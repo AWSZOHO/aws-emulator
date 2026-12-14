@@ -59,15 +59,16 @@ pub fn runtime_endpoint_not_found(qualifier: &str, agent_runtime_arn: &str) -> S
     )
 }
 
-/// How this plane words a call addressed to a runtime session that is not running: the
-/// session the request named, on the agent it named it for.
+/// How AWS words a call addressed to a runtime session that is not running: the SESSION the
+/// request named, and nothing else of the request.
 ///
-/// A session exists only because an invocation of the runtime established it, so an id no
-/// invocation ever used addresses nothing to stop.
-pub fn runtime_session_not_found(runtime_session_id: &str, agent_runtime_arn: &str) -> String {
-    format!(
-        "No session found with id '{runtime_session_id}' for agent '{agent_runtime_arn}'"
-    )
+/// A session exists only because an invocation of the runtime established it and a stop ends
+/// it, so an id no invocation ever used and an id whose session was already stopped address
+/// the same thing — nothing that is running — and AWS folds both into the one sentence:
+/// fixed text around the session id the request carried. The agent the session ran in is not
+/// named: the caller addressed a session, and it is the session that is not there.
+pub fn runtime_session_not_found(runtime_session_id: &str) -> String {
+    format!("Session {runtime_session_id} not found or has been terminated")
 }
 
 /// How AWS words an invocation whose agent answered with a failure of its OWN: the status
@@ -390,6 +391,29 @@ mod tests {
             let expected = format!(
                 "No endpoint or agent found with qualifier '{qualifier}' for agent '{agent}'"
             );
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// RULE: a call addressed to a session that is not running names the SESSION the request
+    /// carried and nothing else — not the agent, and not whether the session was stopped or
+    /// never established.
+    #[test]
+    fn the_session_refusal_names_the_session_the_request_carried() {
+        // (case, the `runtimeSessionId` the request carried in its header)
+        for (case, session_id) in [
+            (
+                "a session id a caller chose",
+                "session-id-of-at-least-thirty-three-characters",
+            ),
+            ("a minted session id", &mint_runtime_session_id(7)),
+            ("the shortest id the shape admits", &"a".repeat(33)),
+        ] {
+            let stated = runtime_session_not_found(session_id);
+            let expected = format!("Session {session_id} not found or has been terminated");
             assert_eq!(
                 stated, expected,
                 "case {case:?}: expected {expected:?}, got {stated:?}"

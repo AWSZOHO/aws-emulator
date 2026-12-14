@@ -27,7 +27,9 @@
 //!   [`EVENT_PAGE_TOKEN_MESSAGE`];
 //! * the memory RECORD listing and the relevance search over records —
 //!   `InvalidInputException` with [`MEMORY_RECORD_PAGE_TOKEN_MESSAGE`];
-//! * the EVALUATION surface's listings — `ValidationException` with
+//! * the EVALUATION surface's listings — `ValidationException`, worded by
+//!   [`evaluation_page_token_message`]: a token that could not be DECODED is reported with
+//!   the decoder's own reason for it, and one that decoded but resumes nothing with
 //!   [`EVALUATION_PAGE_TOKEN_MESSAGE`];
 //! * the PAYMENTS surface's listings — `ValidationException` with
 //!   [`PAYMENT_PAGE_TOKEN_MESSAGE`].
@@ -52,9 +54,10 @@ pub const EVENT_PAGE_TOKEN_MESSAGE: &str = "Invalid next token.";
 /// unusable `nextToken` with, carried by the `InvalidInputException` both of them model.
 pub const MEMORY_RECORD_PAGE_TOKEN_MESSAGE: &str = "Provided next token is not valid";
 
-/// The sentence the EVALUATION surface's listings refuse an unusable `nextToken` with,
-/// carried by the `ValidationException` they model — the only class they declare for a
-/// refused value.
+/// The sentence the EVALUATION surface's listings refuse a `nextToken` they DID read back
+/// but cannot resume with, carried by the `ValidationException` they model — the only class
+/// they declare for a refused value. A token that cannot be DECODED at all is reported by the
+/// decoder's own reason instead ([`evaluation_page_token_message`]).
 pub const EVALUATION_PAGE_TOKEN_MESSAGE: &str =
     "The provided nextToken is invalid. Use the nextToken value returned by a previous request.";
 
@@ -70,6 +73,86 @@ pub const PAYMENT_PAGE_TOKEN_MESSAGE: &str =
 /// token the operation does not know.
 pub const EVENT_PAGE_TOKEN_FILTER_MISMATCH_MESSAGE: &str =
     "Initial metadata filter in the token does not match provided metadata filter";
+
+/// The fixed text the EVALUATION surface's listings report a `nextToken` they could not
+/// DECODE with, in front of the reason the decode failed.
+///
+/// What follows it is the decoder's own reason for THAT token, not a sentence about page
+/// tokens: a caller that hand-edited an opaque token is told why the value could not be read
+/// back at all.
+pub const INVALID_NEXT_TOKEN_PREFIX: &str = "Invalid nextToken: ";
+
+/// The reason the base64 decoder gives for data it cannot close into whole four-character
+/// groups: the token carries two or three characters past a group, so the padding that would
+/// have closed it is missing.
+const INCORRECT_PADDING: &str = "Incorrect padding";
+
+/// The padding character a base64 value closes its last group with.
+const PADDING: char = '=';
+
+/// Whether `ch` is one of the 64 characters the base64 alphabet holds. A decoder passes over
+/// every other character of the value it is handed, so a token's hyphens, spaces and
+/// punctuation are not data — which is what the reason below is counted over, and why it can
+/// name a reason for a value a STRICTER decoder would refuse for the stray character instead.
+fn is_base64_character(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || ch == '+' || ch == '/'
+}
+
+/// Why `token` could not be DECODED, as the base64 decoder of an opaque page token states
+/// it, or `None` for a value the decoder reads back — whatever that value then turns out to
+/// name.
+///
+/// A page token travels base64-encoded ([`super::encode_next_token`]), so being decodable is
+/// a property of the value alone and the reason is the decoder's: data characters are counted
+/// in four-character groups, a group closed by padding ends there, and a value left part way
+/// through a group cannot be read — one character past a group is a count no base64 value can
+/// have, and two or three are a group whose padding is missing ([`INCORRECT_PADDING`]).
+#[must_use]
+pub fn next_token_decode_failure(token: &str) -> Option<String> {
+    // The data characters read, the position inside the current four-character group, and
+    // the padding seen since the last data character.
+    let (mut data, mut quad, mut pads) = (0usize, 0usize, 0usize);
+    for ch in token.chars() {
+        if ch == PADDING {
+            pads += 1;
+            // Padding that completes the group closes it, exactly as the trailing `=` of a
+            // whole token does.
+            if quad >= 2 && quad + pads >= 4 {
+                pads = 0;
+                quad = 0;
+            }
+            continue;
+        }
+        if !is_base64_character(ch) {
+            continue;
+        }
+        pads = 0;
+        data += 1;
+        quad = (quad + 1) % 4;
+    }
+    match quad {
+        0 => None,
+        1 => Some(format!(
+            "Invalid base64-encoded string: number of data characters ({data}) cannot be 1 more \
+             than a multiple of 4"
+        )),
+        _ => Some(INCORRECT_PADDING.to_string()),
+    }
+}
+
+/// How the EVALUATION surface's listings refuse `token`.
+///
+/// Two conditions, told apart: a token this surface could not DECODE at all is reported as
+/// that failure, with the decoder's reason behind [`INVALID_NEXT_TOKEN_PREFIX`], and a token
+/// that was read back but resumes no page of the listing is the sentence that surface
+/// publishes for one ([`EVALUATION_PAGE_TOKEN_MESSAGE`]).
+#[must_use]
+pub fn evaluation_page_token_message(token: &str) -> String {
+    match next_token_decode_failure(token) {
+        Some(reason) => format!("{INVALID_NEXT_TOKEN_PREFIX}{reason}"),
+        None => EVALUATION_PAGE_TOKEN_MESSAGE.to_string(),
+    }
+}
 
 /// The page KIND a listing issues and accepts tokens under: the operation's own `kind`,
 /// bound to the listing `scope` the page was computed over.
@@ -263,6 +346,81 @@ mod tests {
                 PresentedPageToken::Unissued,
                 "case {case:?}: expected Unissued, got {presented:?}"
             );
+        }
+    }
+
+    /// RULE: the evaluation surface reports a token it could not DECODE with the decoder's
+    /// own reason for that token, and a token it read back but cannot resume with the
+    /// sentence it publishes for one.
+    #[test]
+    fn an_undecodable_token_is_reported_with_the_decoders_reason() {
+        // (case, the token presented, the whole sentence it earns)
+        let rows: Vec<(&str, String, String)> = vec![
+            (
+                "two data characters past a group",
+                "aW52YWxpZA".to_string(),
+                format!("{INVALID_NEXT_TOKEN_PREFIX}{INCORRECT_PADDING}"),
+            ),
+            (
+                "three data characters past a group",
+                "abc".to_string(),
+                format!("{INVALID_NEXT_TOKEN_PREFIX}{INCORRECT_PADDING}"),
+            ),
+            (
+                "one data character past a group, which no base64 value can be",
+                "notatoken".to_string(),
+                format!(
+                    "{INVALID_NEXT_TOKEN_PREFIX}Invalid base64-encoded string: number of data \
+                     characters (9) cannot be 1 more than a multiple of 4"
+                ),
+            ),
+            (
+                "a hyphenated token, whose hyphens are not data",
+                "not-a-token".to_string(),
+                format!(
+                    "{INVALID_NEXT_TOKEN_PREFIX}Invalid base64-encoded string: number of data \
+                     characters (9) cannot be 1 more than a multiple of 4"
+                ),
+            ),
+            (
+                "base64 that decodes but names no page",
+                ::aws_smithy_types::base64::encode("hello"),
+                EVALUATION_PAGE_TOKEN_MESSAGE.to_string(),
+            ),
+            (
+                "a token of another listing, which decodes",
+                encode_next_token(&page_scope("sessions", &["mem-1"]), 1, "row-1"),
+                EVALUATION_PAGE_TOKEN_MESSAGE.to_string(),
+            ),
+            (
+                "an empty token, which decodes to nothing",
+                String::new(),
+                EVALUATION_PAGE_TOKEN_MESSAGE.to_string(),
+            ),
+        ];
+        for (case, token, expected) in rows {
+            let stated = evaluation_page_token_message(&token);
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// RULE: every token this service ISSUES decodes, so no page of a walk is ever reported
+    /// as an undecodable token.
+    #[test]
+    fn a_token_this_service_issued_always_decodes() {
+        for reported in [0usize, 1, 2, 3, 7, 100] {
+            for row in ["row-1", "a row with : in it", &"r".repeat(reported + 1)] {
+                let token = encode_next_token(&page_scope("abTests", &[]), reported, row);
+                let failure = next_token_decode_failure(&token);
+                assert!(
+                    failure.is_none(),
+                    "case {reported} rows ending on {row:?}: expected the issued token to \
+                     decode, got {failure:?}"
+                );
+            }
         }
     }
 
