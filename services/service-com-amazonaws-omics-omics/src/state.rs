@@ -236,6 +236,17 @@ pub const READ_SET_STATUS_PROCESSING_UPLOAD: &str = "PROCESSING_UPLOAD";
 /// can be read under.
 pub const READ_SET_STATUS_ACTIVE: &str = "ACTIVE";
 
+/// The `ReadSetStatus` a read set stands in while its archived data is being made
+/// readable again, from the same enum: the step an activation takes a read set through.
+///
+/// A read set already in it has an activation under way, so another activation job that
+/// lands on it has nothing of its own to restore.
+pub const READ_SET_STATUS_ACTIVATING: &str = "ACTIVATING";
+
+/// The `ReadSetStatus` of a read set whose data the service has moved to archival storage,
+/// from the same enum: the one status an activation has work to do in.
+pub const READ_SET_STATUS_ARCHIVED: &str = "ARCHIVED";
+
 /// The `ReadSetStatus` of a read set that has been deleted, from the same enum. A read
 /// set in it holds nothing a store still needs to keep.
 pub const READ_SET_STATUS_DELETED: &str = "DELETED";

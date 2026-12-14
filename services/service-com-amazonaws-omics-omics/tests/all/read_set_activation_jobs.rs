@@ -19,7 +19,9 @@
 //!    (`COMPLETED`), none activated (`FAILED`), or some of each
 //!    (`COMPLETED_WITH_FAILURES`) — where a source is activated exactly when the store the
 //!    job was started against still holds the read set that source names, and each source
-//!    reports its own outcome;
+//!    reports its own outcome, its `statusMessage` read off the state the read set it names
+//!    stood in when the activation reached it (a read set an upload already formed is
+//!    readable, so its source reports that no activation was needed);
 //! 3. an activated read set is readable: it stands in the modelled active status and every
 //!    other member of its metadata is the one it already carried, because an activation
 //!    changes what a read set is reachable as and nothing about what it holds;
@@ -36,7 +38,7 @@ use std::time::Instant;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_omics_omics::state::{
-    ACTIVATION_JOB_COMPLETED_MESSAGE, ACTIVATION_SOURCE_COMPLETED_MESSAGE,
+    ACTIVATION_JOB_COMPLETED_MESSAGE, ACTIVATION_SOURCE_NO_ACTIVATION_NEEDED_MESSAGE,
     ACTIVATION_SOURCE_READ_SET_ABSENT_MESSAGE, FIRST_SEQUENCE_STORE_ID,
     READ_SET_ACTIVATION_JOB_ID_OFFSET, READ_SET_ACTIVATION_JOB_NOT_FOUND_MESSAGE,
     READ_SET_ACTIVATION_JOB_STATUS_COMPLETED,
@@ -99,11 +101,14 @@ impl Source {
         }
     }
 
-    /// The `statusMessage` it must carry: the fixed wording of a source that did its work,
-    /// or the statement that the read set it named is not one the store holds.
+    /// The `statusMessage` it must carry: a read set this store holds was formed by an
+    /// upload, so it is already readable and the source reports that it needed no
+    /// activation; an id the store holds no read set under gets the statement that says so.
     fn expected_message(self) -> &'static str {
         match self {
-            Self::HeldHere | Self::HeldHereAgain => ACTIVATION_SOURCE_COMPLETED_MESSAGE,
+            Self::HeldHere | Self::HeldHereAgain => {
+                ACTIVATION_SOURCE_NO_ACTIVATION_NEEDED_MESSAGE
+            }
             Self::Absent | Self::OtherStore => ACTIVATION_SOURCE_READ_SET_ABSENT_MESSAGE,
         }
     }
