@@ -18,12 +18,92 @@ use smithy_server_runtime::MultiServiceRouter;
 /// engine.
 pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<::engine::InMemoryEngine> = Arc::new(::engine::InMemoryEngine::new());
+    emulator_on(engine)
+}
+
+/// The same emulator, on an engine the case already holds — which is how a case
+/// seeds the store a request then reads, for state no operation of this service
+/// creates.
+pub(crate) fn emulator_on(engine: Arc<::engine::InMemoryEngine>) -> MultiServiceRouter {
     let mut router = MultiServiceRouter::new();
     // Signatures are the emulator core's business, not this service's; off here
     // so a case asserts the service's behaviour rather than its signing.
     router.set_request_authentication(false);
     router.register_service(crate::EmulatedService::new(engine));
     router
+}
+
+/// A finding reporting Macie's analysis of ONE object of a bucket, as a case
+/// writes it into a store: the object `object_key` of `bucket_name`, with the
+/// `ClassificationResultStatus$code` the result records, the occurrences of
+/// sensitive data it found, and what produced it (`originType`). An object
+/// analysed twice is two of these, the later one superseding the earlier.
+///
+/// `object_key` of `None` is a result that names no object; to report something
+/// about the bucket that analysed no object at all, as a policy finding does,
+/// use [`bucket_report_finding`].
+pub(crate) fn analysis_finding(
+    id: &str,
+    bucket_name: &str,
+    object_key: Option<&str>,
+    status_code: Option<&str>,
+    detections: i64,
+    origin_type: Option<&str>,
+) -> crate::ops::types::Finding {
+    crate::ops::types::Finding {
+        classification_details: Some(crate::ops::types::ClassificationDetails {
+            origin_type: origin_type.map(str::to_string),
+            result: Some(crate::ops::types::ClassificationResult {
+                sensitive_data: Some(vec![crate::ops::types::SensitiveDataItem {
+                    total_count: Some(detections),
+                    ..crate::ops::types::SensitiveDataItem::default()
+                }]),
+                status: status_code.map(|code| crate::ops::types::ClassificationResultStatus {
+                    code: Some(code.to_string()),
+                    reason: None,
+                }),
+                ..crate::ops::types::ClassificationResult::default()
+            }),
+            ..crate::ops::types::ClassificationDetails::default()
+        }),
+        ..bucket_report_finding(id, bucket_name, object_key)
+    }
+}
+
+/// A finding reporting something about the bucket `bucket_name` that analysed
+/// no object — what `Finding$classificationDetails` is null for.
+pub(crate) fn bucket_report_finding(
+    id: &str,
+    bucket_name: &str,
+    object_key: Option<&str>,
+) -> crate::ops::types::Finding {
+    crate::ops::types::Finding {
+        id: Some(id.to_string()),
+        resources_affected: Some(crate::ops::types::ResourcesAffected {
+            s3_bucket: Some(crate::ops::types::S3Bucket {
+                name: Some(bucket_name.to_string()),
+                ..crate::ops::types::S3Bucket::default()
+            }),
+            s3_object: object_key.map(|key| crate::ops::types::S3Object {
+                key: Some(key.to_string()),
+                ..crate::ops::types::S3Object::default()
+            }),
+        }),
+        ..crate::ops::types::Finding::default()
+    }
+}
+
+/// That finding as the store holds it: in `region`, reported at `at`.
+pub(crate) fn held_finding(
+    region: &str,
+    at: std::time::SystemTime,
+    finding: crate::ops::types::Finding,
+) -> crate::state::StoredFinding {
+    crate::state::StoredFinding {
+        region: region.to_string(),
+        created_at: at,
+        finding,
+    }
 }
 
 /// A buffered `restJson1` request whose SigV4 credential scope names `region`

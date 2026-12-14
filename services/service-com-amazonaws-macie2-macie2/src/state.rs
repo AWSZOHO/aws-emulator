@@ -1348,6 +1348,14 @@ pub fn s3_bucket_arn(name: &str) -> String {
     format!("arn:{}:s3:::{name}", emulator_partition())
 }
 
+/// The ARN of an object in an S3 bucket: `arn:<partition>:s3:::<bucket>/<key>`.
+/// An object ARN is a bucket ARN with the object's key as a further resource
+/// segment, which is the one thing that tells the two apart
+/// ([`profiled_bucket_name`]).
+pub fn s3_object_arn(bucket_name: &str, object_key: &str) -> String {
+    format!("{}/{object_key}", s3_bucket_arn(bucket_name))
+}
+
 /// Mint the ARN of an associated member account:
 /// `arn:aws:macie2:<region>:<account>:member/<memberAccountId>`.
 pub fn member_arn(region: &str, account_id: &str) -> String {

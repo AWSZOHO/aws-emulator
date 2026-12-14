@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListResourceProfileArtifacts
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListResourceProfileArtifacts`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListResourceProfileArtifacts::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -159,18 +150,667 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListResourceProfileArtifacts` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListResourceProfileArtifactsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListResourceProfileArtifacts"))
+        // The bucket the request addresses, read from its `resourceArn` BEFORE
+        // anything is looked up, in the words this service refuses such a value
+        // with wherever it carries one. A request that carries no `resourceArn`
+        // parameter at all never reaches here: it matches no route, and
+        // `crate::service` answers it with the parameter the REST front door
+        // finds missing.
+        let Some(bucket_name) = crate::state::profiled_bucket_name(&input.resource_arn) else {
+            return Err(
+                ListResourceProfileArtifactsErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(crate::state::invalid_s3_resource_arn_message(
+                            &input.resource_arn,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                ListResourceProfileArtifactsErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(
+                            "the resource profile store is unavailable on this engine".to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+        let region = crate::state::request_region(ctx);
+        let state = store.lock();
+
+        if state.session(&region).is_none() {
+            return Err(
+                ListResourceProfileArtifactsErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: Some(crate::state::MACIE_NOT_ENABLED_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // A `nextToken` is this service's own opaque encoding of the cursor a
+        // page resumes after, so one it did not issue names no page and is
+        // refused rather than silently read as "start again". A parameter that
+        // is present but carries nothing asks for no page in particular, which
+        // is the first one.
+        let resume_after = match input.next_token.as_deref().filter(|it| !it.is_empty()) {
+            Some(token) => match crate::state::decode_page_token(token) {
+                Some(cursor) => Some(cursor),
+                None => {
+                    return Err(
+                        ListResourceProfileArtifactsErrorModeled::ValidationException(
+                            ValidationException {
+                                message: Some(
+                                    crate::state::FOREIGN_PAGE_TOKEN_MESSAGE.to_string(),
+                                ),
+                            },
+                        )
+                        .into(),
+                    )
+                }
+            },
+            None => None,
+        };
+
+        // "Retrieves information about objects that Amazon Macie selected from
+        // an S3 bucket for automated sensitive data discovery": the selection
+        // is derived from the analysis results Macie holds for the bucket, so
+        // this read reports what the store says NOW and writes nothing.
+        let Some(selected) = state.resource_profile_artifacts(&region, bucket_name) else {
+            return Err(
+                ListResourceProfileArtifactsErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::bucket_profile_absent_message(bucket_name)),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // The selection is ordered, and each object's place in that order is one
+        // comparable value, so a page starts exactly after the object the
+        // previous one ended on.
+        let cursors: Vec<String> = selected
+            .iter()
+            .map(crate::state::SelectedObject::page_cursor)
+            .collect();
+        let start = match resume_after.as_deref() {
+            Some(cursor) => cursors.partition_point(|at| at.as_str() <= cursor),
+            None => 0,
+        };
+        let end = start
+            .saturating_add(crate::state::MAX_RESOURCE_PROFILE_ARTIFACTS)
+            .min(selected.len());
+        let page = selected.get(start..end).unwrap_or_default();
+
+        let artifacts: Vec<ResourceProfileArtifact> = page
+            .iter()
+            .map(|object| object.to_modeled(bucket_name))
+            .collect();
+
+        // A token only when objects remain after this page, so a caller stops
+        // paging exactly when the selection is exhausted.
+        let next_token = (end < selected.len())
+            .then(|| {
+                page.last()
+                    .map(|object| crate::state::encode_page_token(&object.page_cursor()))
+            })
+            .flatten();
+
+        Ok(ListResourceProfileArtifactsOutput {
+            artifacts: Some(artifacts),
+            next_token,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! What a read of a bucket's artifacts reports, end to end through the
+    //! production `MultiServiceRouter` with this service mounted on one shared
+    //! engine: every case dispatches a real `restJson1` request, so what is
+    //! pinned is the HTTP behaviour and the response BODY rather than a handler
+    //! called directly.
+    //!
+    //! The rules each table states, over a SET of inputs rather than one
+    //! request:
+    //!
+    //! * a request that carries no `resourceArn` parameter at all matches no
+    //!   route and is refused 400 with that parameter in brackets; one carrying
+    //!   a value this service cannot read as the ARN of an S3 bucket is refused
+    //!   400 with the service's own sentence for such a value — both settled
+    //!   before anything about the account is consulted;
+    //! * a bucket Macie holds nothing about in the addressed region has no
+    //!   profile, so no artifacts, and a region with no Macie session answers
+    //!   for the session first;
+    //! * the artifacts of a bucket are the objects automated sensitive data
+    //!   discovery analysed in it, each named by its own ARN and reporting the
+    //!   status and the result of that analysis;
+    //! * the selection is reported a page at a time, in the documented order —
+    //!   the objects sensitive data was found in, then the ones analysed
+    //!   without any, then the ones Macie was stopped on — and a token this
+    //!   read did not issue names no page.
+
+    use std::sync::Arc;
+    use std::time::{Duration, SystemTime};
+
+    use serde_json::Value;
+    use smithy_server_runtime::MultiServiceRouter;
+
+    use crate::service::test_emulator::{
+        analysis_finding, call, emulator, emulator_on, enable, encoded, error_code, error_message,
+        held_finding,
+    };
+
+    /// The region most cases sign for.
+    const REGION: &str = "us-west-2";
+
+    /// A second region, for the cases that pin the per-region scope of a
+    /// selection.
+    const OTHER_REGION: &str = "eu-west-1";
+
+    /// This operation's URI, from its `@http` binding.
+    const ARTIFACTS_URI: &str = "/resource-profiles/artifacts";
+
+    /// Where a sample finding is created, from `CreateSampleFindings`'s own
+    /// binding.
+    const SAMPLE_URI: &str = "/findings/sample";
+
+    /// The bucket every sample finding of this service applies to, and the
+    /// objects the three sampled types below report. Written out here rather
+    /// than read from the crate, so these expectations can fail.
+    const SAMPLE_BUCKET: &str = "amzn-s3-demo-bucket";
+
+    /// The status the sample analysis results record.
+    const COMPLETE: &str = "COMPLETE";
+
+    /// The status of an object Macie was stopped on.
+    const SKIPPED: &str = "SKIPPED";
+
+    /// How this service refuses a request that carries no `resourceArn`
+    /// parameter at all: the parameter the REST front door finds missing, in
+    /// brackets.
+    const MISSING_RESOURCE_ARN_MESSAGE: &str = "[resourceArn]";
+
+    /// How it refuses a `resourceArn` it cannot read as the ARN of an S3
+    /// bucket: fixed text naming the kind of ARN it wanted, with the value the
+    /// request carried in brackets.
+    fn invalid_resource_arn_message(value: &str) -> String {
+        format!("Invalid S3 resource ARN [{value}]")
+    }
+
+    /// How it refuses a call addressing a bucket it holds no profile for.
+    fn absent_bucket_message(bucket_name: &str) -> String {
+        format!("The S3 bucket doesn't exist: {bucket_name}")
+    }
+
+    /// The ARN of the S3 bucket `name`, as a request addresses one.
+    fn bucket_arn(name: &str) -> String {
+        format!("arn:aws:s3:::{name}")
+    }
+
+    /// The ARN of the object `object_key` of that bucket, as an artifact names
+    /// it.
+    fn object_arn(bucket_name: &str, object_key: &str) -> String {
+        format!("{}/{object_key}", bucket_arn(bucket_name))
+    }
+
+    /// This operation's URI, with the parameters the case carries.
+    fn artifacts_uri(resource_arn: Option<&str>, next_token: Option<&str>) -> String {
+        let mut parameters: Vec<String> = Vec::new();
+        if let Some(value) = resource_arn {
+            parameters.push(format!("resourceArn={}", encoded(value)));
+        }
+        if let Some(value) = next_token {
+            parameters.push(format!("nextToken={}", encoded(value)));
+        }
+        if parameters.is_empty() {
+            return ARTIFACTS_URI.to_string();
+        }
+        format!("{ARTIFACTS_URI}?{}", parameters.join("&"))
+    }
+
+    /// `GET /resource-profiles/artifacts`.
+    async fn read_artifacts(
+        router: &MultiServiceRouter,
+        region: &str,
+        resource_arn: Option<&str>,
+        next_token: Option<&str>,
+    ) -> (u16, Value) {
+        call(
+            router,
+            region,
+            "GET",
+            &artifacts_uri(resource_arn, next_token),
+            "",
+        )
+        .await
+    }
+
+    /// The artifacts of `reply`, each as the triple a case asserts on.
+    fn artifact_rows(reply: &Value, case: &str) -> Vec<(String, String, bool)> {
+        let artifacts = reply["artifacts"].as_array().unwrap_or_else(|| {
+            panic!("case {case:?}: artifacts must be an array, got {reply:?}")
+        });
+        artifacts
+            .iter()
+            .map(|artifact| {
+                (
+                    artifact["arn"].as_str().unwrap_or_default().to_string(),
+                    artifact["classificationResultStatus"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                    artifact["sensitive"].as_bool().unwrap_or_else(|| {
+                        panic!("case {case:?}: sensitive must be a boolean, got {artifact:?}")
+                    }),
+                )
+            })
+            .collect()
+    }
+
+    /// A read of a bucket's artifacts, requiring the documented 200.
+    async fn artifacts_of(
+        router: &MultiServiceRouter,
+        region: &str,
+        bucket_name: &str,
+        next_token: Option<&str>,
+        case: &str,
+    ) -> Value {
+        let (status, reply) =
+            read_artifacts(router, region, Some(&bucket_arn(bucket_name)), next_token).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a bucket Macie holds a profile for must answer 200, got {status} \
+             with {reply:?}"
+        );
+        reply
+    }
+
+    /// Create the sample findings of `finding_types`, requiring the documented
+    /// 200.
+    async fn sample(router: &MultiServiceRouter, region: &str, finding_types: &[&str], case: &str) {
+        let body = serde_json::json!({ "findingTypes": finding_types }).to_string();
+        let (status, reply) = call(router, region, "POST", SAMPLE_URI, &body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: CreateSampleFindings must answer 200, got {status} with {reply:?}"
+        );
+    }
+
+    /// A request that carries no `resourceArn` is refused with that parameter
+    /// in brackets, and one carrying a value that names no S3 bucket with the
+    /// service's own sentence for such a value — both whether or not Macie is
+    /// enabled, because each is settled from the request alone.
+    ///
+    /// The rows differ along what the rule generalises over: no parameter at
+    /// all, the parameter carrying nothing, a value that is no ARN, an ARN of
+    /// another service, and an ARN naming an object inside a bucket.
+    #[tokio::test]
+    async fn a_resource_arn_naming_no_bucket_is_refused_with_what_the_request_sent() {
+        let other_service_arn =
+            "arn:aws:macie2:us-west-2:000000000000:allow-list/aaaaaaaaaaaaaaaaaaaaaa";
+        let rows: Vec<(&str, Option<&str>, String)> = vec![
+            (
+                "no parameter at all",
+                None,
+                MISSING_RESOURCE_ARN_MESSAGE.to_string(),
+            ),
+            (
+                "the parameter carrying nothing",
+                Some(""),
+                invalid_resource_arn_message(""),
+            ),
+            (
+                "a value that is no ARN",
+                Some("not-an-arn"),
+                invalid_resource_arn_message("not-an-arn"),
+            ),
+            (
+                "an ARN of another service",
+                Some(other_service_arn),
+                invalid_resource_arn_message(other_service_arn),
+            ),
+            (
+                "an ARN naming an object inside a bucket",
+                Some("arn:aws:s3:::sensitive-data/records.csv"),
+                invalid_resource_arn_message("arn:aws:s3:::sensitive-data/records.csv"),
+            ),
+        ];
+
+        let without_session = emulator();
+        let with_session = emulator();
+        enable(&with_session, REGION).await;
+        for (enabled, router) in [(false, &without_session), (true, &with_session)] {
+            for (case, resource_arn, expected) in &rows {
+                let (status, reply) = read_artifacts(router, REGION, *resource_arn, None).await;
+                assert_eq!(
+                    status, 400,
+                    "case {case:?} (Macie enabled: {enabled}): expected 400, got {status} \
+                     with {reply:?}"
+                );
+                assert_eq!(
+                    error_code(&reply),
+                    "ValidationException",
+                    "case {case:?} (Macie enabled: {enabled}): expected the modelled \
+                     ValidationException, got {reply:?}"
+                );
+                let message = error_message(&reply);
+                assert_eq!(
+                    message, expected,
+                    "case {case:?} (Macie enabled: {enabled}): expected {expected:?}, got \
+                     {message:?}"
+                );
+            }
+        }
+    }
+
+    /// A bucket Macie holds nothing about in the addressed region has no
+    /// profile and so no artifacts, and a region with no Macie session answers
+    /// for the session before any bucket is looked up.
+    #[tokio::test]
+    async fn a_bucket_macie_holds_nothing_about_has_no_artifacts() {
+        let router = emulator();
+        let arn = bucket_arn(SAMPLE_BUCKET);
+
+        let (status, reply) = read_artifacts(&router, REGION, Some(&arn), None).await;
+        assert_eq!(
+            status, 403,
+            "case {:?}: expected 403 before Macie is enabled, got {status} with {reply:?}",
+            "no Macie session"
+        );
+        assert_eq!(
+            error_code(&reply),
+            "AccessDeniedException",
+            "case {:?}: expected AccessDeniedException, got {reply:?}",
+            "no Macie session"
+        );
+
+        enable(&router, REGION).await;
+        enable(&router, OTHER_REGION).await;
+        sample(
+            &router,
+            OTHER_REGION,
+            &["SensitiveData:S3Object/Financial"],
+            "another region",
+        )
+        .await;
+
+        for (case, bucket) in [
+            ("a bucket nothing was ever reported about", "records-archive"),
+            ("a bucket analysed in another region only", SAMPLE_BUCKET),
+        ] {
+            let (status, reply) =
+                read_artifacts(&router, REGION, Some(&bucket_arn(bucket)), None).await;
+            assert_eq!(
+                status, 404,
+                "case {case:?}: expected 404, got {status} with {reply:?}"
+            );
+            assert_eq!(
+                error_code(&reply),
+                "ResourceNotFoundException",
+                "case {case:?}: expected ResourceNotFoundException, got {reply:?}"
+            );
+            let message = error_message(&reply);
+            let expected = absent_bucket_message(bucket);
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+        }
+
+        // The region the results WERE reported in still has the selection,
+        // which is what makes the refusals above a scope and not an absence.
+        let reply = artifacts_of(
+            &router,
+            OTHER_REGION,
+            SAMPLE_BUCKET,
+            None,
+            "the reporting region",
+        )
+        .await;
+        assert_eq!(
+            artifact_rows(&reply, "the reporting region"),
+            vec![(
+                object_arn(SAMPLE_BUCKET, "sample-data/transactions.csv"),
+                COMPLETE.to_string(),
+                true
+            )],
+            "the region the result was reported in must report the object it names, got {reply:?}"
+        );
+    }
+
+    /// The artifacts of a bucket are the objects Macie analysed in it, each
+    /// named by its own ARN and reporting the status and the result of that
+    /// analysis — and a read changes nothing.
+    ///
+    /// The rows differ along what the rule generalises over: how many objects
+    /// Macie analysed, how many categories of sensitive data one result
+    /// reports, whether a custom or a managed data identifier detected it, and
+    /// a report that analyses no object at all (a policy finding, which reports
+    /// a change to the bucket and so names no artifact).
+    #[tokio::test]
+    async fn the_artifacts_report_the_objects_macie_analysed_in_the_bucket() {
+        /// What one set of sampled finding types must leave in the selection:
+        /// the objects the artifacts name, in order.
+        struct Row {
+            case: &'static str,
+            sampled: &'static [&'static str],
+            objects: &'static [&'static str],
+        }
+        let rows: &[Row] = &[
+            Row {
+                case: "a policy finding alone, which analyses no object",
+                sampled: &["Policy:IAMUser/S3BucketPublic"],
+                objects: &[],
+            },
+            Row {
+                case: "one object with one category of sensitive data",
+                sampled: &["SensitiveData:S3Object/Financial"],
+                objects: &["sample-data/transactions.csv"],
+            },
+            Row {
+                case: "one object with two categories",
+                sampled: &["SensitiveData:S3Object/Multiple"],
+                objects: &["sample-data/customer-records.csv"],
+            },
+            Row {
+                case: "one object a custom data identifier matched",
+                sampled: &["SensitiveData:S3Object/CustomIdentifier"],
+                objects: &["sample-data/support-tickets.txt"],
+            },
+            Row {
+                case: "two analysed objects beside a policy finding",
+                sampled: &[
+                    "SensitiveData:S3Object/Financial",
+                    "SensitiveData:S3Object/Personal",
+                    "Policy:IAMUser/S3BucketPublic",
+                ],
+                // In the key order the selection reports objects in, both
+                // sensitive.
+                objects: &[
+                    "sample-data/employee-records.csv",
+                    "sample-data/transactions.csv",
+                ],
+            },
+        ];
+
+        for row in rows {
+            // One emulator per row, so each row's selection is its own results
+            // and nothing else's.
+            let router = emulator();
+            enable(&router, REGION).await;
+            sample(&router, REGION, row.sampled, row.case).await;
+            let reply = artifacts_of(&router, REGION, SAMPLE_BUCKET, None, row.case).await;
+
+            let expected: Vec<(String, String, bool)> = row
+                .objects
+                .iter()
+                .map(|key| {
+                    (
+                        object_arn(SAMPLE_BUCKET, key),
+                        COMPLETE.to_string(),
+                        true,
+                    )
+                })
+                .collect();
+            let reported = artifact_rows(&reply, row.case);
+            assert_eq!(
+                reported, expected,
+                "case {:?}: expected {expected:?}, got {reported:?}",
+                row.case
+            );
+            // The whole selection fits one page, so there is no next page to
+            // name.
+            assert_eq!(
+                reply["nextToken"],
+                Value::Null,
+                "case {:?}: a selection that fits one page names no next page, got {reply:?}",
+                row.case
+            );
+
+            // A read reports what the store says and changes nothing, so the
+            // same request answers the same thing again.
+            let again = artifacts_of(&router, REGION, SAMPLE_BUCKET, None, row.case).await;
+            assert_eq!(
+                again, reply,
+                "case {:?}: a second read must report the same selection, got {again:?}",
+                row.case
+            );
+        }
+    }
+
+    /// The selection is reported a page at a time, in the documented order, and
+    /// a token this read did not issue names no page.
+    ///
+    /// The store is seeded with more objects than one page holds, which no
+    /// operation of this service creates: the rows differ along what the rule
+    /// generalises over — the objects sensitive data was found in, the ones
+    /// analysed without any, and the ones Macie was stopped on — with keys that
+    /// sort against that order, so a page boundary is crossed in the middle of
+    /// the selection.
+    #[tokio::test]
+    async fn the_selection_is_reported_a_page_at_a_time_in_the_documented_order() {
+        /// How many objects the seeded bucket holds analysis results for: more
+        /// than one page, so the read has to issue a token.
+        const SEEDED_OBJECTS: usize = 150;
+
+        let engine: Arc<::engine::InMemoryEngine> = Arc::new(::engine::InMemoryEngine::new());
+        let router = emulator_on(Arc::clone(&engine));
+        enable(&router, REGION).await;
+
+        // What each seeded object must come back as, in the order the selection
+        // is reported in: the sensitive ones by key, then the ones analysed
+        // without sensitive data, then the skipped ones.
+        let mut sensitive: Vec<(String, String, bool)> = Vec::new();
+        let mut analysed: Vec<(String, String, bool)> = Vec::new();
+        let mut skipped: Vec<(String, String, bool)> = Vec::new();
+        {
+            let store = crate::state::service_state(&*engine)
+                .expect("the store of this service is on this engine");
+            let mut state = store.lock();
+            for index in 0..SEEDED_OBJECTS {
+                // Keys ascending, so the key order and the documented order
+                // disagree and the order under test is the documented one.
+                let key = format!("objects/{index:03}.bin");
+                let id = format!("seeded-{index:03}");
+                let (status, detections, group) = match index % 3 {
+                    0 => (COMPLETE, 1, &mut sensitive),
+                    1 => (COMPLETE, 0, &mut analysed),
+                    _ => (SKIPPED, 0, &mut skipped),
+                };
+                group.push((
+                    object_arn(SAMPLE_BUCKET, &key),
+                    status.to_string(),
+                    detections > 0,
+                ));
+                let finding = analysis_finding(
+                    &id,
+                    SAMPLE_BUCKET,
+                    Some(&key),
+                    Some(status),
+                    detections,
+                    Some(crate::state::AUTOMATED_DISCOVERY_ORIGIN),
+                );
+                let at = SystemTime::UNIX_EPOCH + Duration::from_secs(index as u64);
+                state
+                    .findings
+                    .insert(id.clone(), held_finding(REGION, at, finding));
+            }
+        }
+        let mut expected = sensitive;
+        expected.append(&mut analysed);
+        expected.append(&mut skipped);
+
+        // Paged through to the end, following only the tokens the read issues.
+        let mut reported: Vec<(String, String, bool)> = Vec::new();
+        let mut token: Option<String> = None;
+        let mut pages = 0;
+        loop {
+            let case = format!("page {pages}");
+            let reply =
+                artifacts_of(&router, REGION, SAMPLE_BUCKET, token.as_deref(), &case).await;
+            let page = artifact_rows(&reply, &case);
+            assert!(
+                page.len() <= 100,
+                "case {case:?}: a page reports at most 100 objects, got {}",
+                page.len()
+            );
+            reported.extend(page);
+            pages += 1;
+            token = reply["nextToken"].as_str().map(str::to_string);
+            if token.is_none() {
+                break;
+            }
+            assert!(
+                pages < 10,
+                "case {case:?}: paging must end, and {SEEDED_OBJECTS} objects take two pages"
+            );
+        }
+        assert_eq!(
+            pages, 2,
+            "case {:?}: {SEEDED_OBJECTS} objects take two pages of at most 100, got {pages}",
+            "the whole selection"
+        );
+        assert_eq!(
+            reported, expected,
+            "case {:?}: the pages together must report the whole selection in the documented \
+             order",
+            "the whole selection"
+        );
+
+        // A token this read did not issue names no page, and a parameter
+        // carrying nothing asks for no page in particular — which is the first.
+        for (case, candidate, expected_status) in [
+            ("a token that is no token of this service", "not-a-token", 400),
+            ("a token of the wrong alphabet", "page-two", 400),
+            ("the parameter carrying nothing", "", 200),
+        ] {
+            let (status, reply) = read_artifacts(
+                &router,
+                REGION,
+                Some(&bucket_arn(SAMPLE_BUCKET)),
+                Some(candidate),
+            )
+            .await;
+            assert_eq!(
+                status, expected_status,
+                "case {case:?}: expected {expected_status}, got {status} with {reply:?}"
+            );
+            if expected_status == 400 {
+                assert_eq!(
+                    error_code(&reply),
+                    "ValidationException",
+                    "case {case:?}: expected the modelled ValidationException, got {reply:?}"
+                );
+            }
+        }
     }
 }
