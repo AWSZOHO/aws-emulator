@@ -186,24 +186,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // THE INPUT CONSTRAINTS FIRST, before any resource is resolved: a request
         // carrying a value the service does not accept is refused by naming that
-        // member, never reported as a resource that does not exist.
+        // member, never reported as a resource that does not exist. The only one the
+        // boundary walk in front of this handler cannot reach is the value set of the
+        // enum a UNION member carries (`crate::state::retention_action_refusal`), so that
+        // is the one checked here.
         let cloned_blue_green = input.deployment_strategy_options.as_ref().is_some_and(|options| {
             options.deployment_strategy == crate::state::DEPLOYMENT_STRATEGY_CLONED_BLUE_GREEN
         });
-        let retention_in_hours = match requested_retention(input.deployment_strategy_options.as_ref())
+        if let Some(message) = submitted_retention_options(input.deployment_strategy_options.as_ref())
+            .and_then(|options| {
+                crate::state::retention_action_refusal(RETENTION_OPTIONS_MEMBERS, options)
+            })
         {
-            Ok(hours) => hours,
-            Err(message) => {
-                return Err(
-                    UpgradeElasticsearchDomainErrorModeled::ValidationException(
-                        ValidationException {
-                            message: Some(message),
-                        },
-                    )
-                    .into(),
-                )
-            }
-        };
+            return Err(
+                UpgradeElasticsearchDomainErrorModeled::ValidationException(ValidationException {
+                    message: Some(message),
+                })
+                .into(),
+            );
+        }
 
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(&ctx.parts().headers);
@@ -225,6 +226,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 ),
             ));
+        };
+
+        // THE OPERATION'S OWN RULES, once the domain is resolved: which retention setting
+        // the START of an upgrade accepts, and the period it publishes a minimum for.
+        // Both are rules of this call rather than constraints of the input, so they are
+        // stated AFTER the domain the call names has been found.
+        let retention_in_hours = match requested_retention(input.deployment_strategy_options.as_ref())
+        {
+            Ok(hours) => hours,
+            Err(message) => {
+                return Err(
+                    UpgradeElasticsearchDomainErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(message),
+                        },
+                    )
+                    .into(),
+                )
+            }
         };
 
         // THE UPGRADE PATH: the target has to be one the service offers for the release
@@ -331,6 +351,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
+/// The member path `RetentionOptions` is carried at on THIS operation, as the model names
+/// each member: the union sits under the deployment-strategy override's cloned blue/green
+/// options, so a clause about it names all three.
+const RETENTION_OPTIONS_MEMBERS: &[&str] = &[
+    "DeploymentStrategyOptions",
+    "ClonedBlueGreenOptions",
+    "RetentionOptions",
+];
+
+/// The `RetentionOptions` this request carried, if it carried any.
+///
+/// The one walk down to the union, so the input constraint stated on it and the operation's
+/// own rules below read the same member.
+fn submitted_retention_options(
+    options: Option<&DeploymentStrategyOverrideOptions>,
+) -> Option<&RetentionOptions> {
+    options.and_then(|options| {
+        options
+            .cloned_blue_green_options
+            .as_ref()
+            .and_then(|cloned| cloned.retention_options.as_ref())
+    })
+}
+
 /// The retention period a cloned blue/green upgrade is started with, in hours, or the
 /// message refusing the retention options it was asked for.
 ///
@@ -338,15 +382,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// start the upgrade, only `RetentionInHours` is accepted", and the minimum of one hour
 /// `RetentionOptions$RetentionInHours` publishes. An upgrade that names no retention
 /// options keeps nothing after cutover, which is `None`.
+///
+/// Both are rules of this CALL and not constraints of the input — they are about what
+/// starting an upgrade accepts — so they are applied after the domain is resolved, and the
+/// enum's own value set is checked before it
+/// (`crate::state::retention_action_refusal`): a `RetentionAction` outside the enum never
+/// reaches the rule below.
 fn requested_retention(
     options: Option<&DeploymentStrategyOverrideOptions>,
 ) -> Result<Option<i32>, String> {
-    let Some(retention) = options.and_then(|options| {
-        options
-            .cloned_blue_green_options
-            .as_ref()
-            .and_then(|cloned| cloned.retention_options.as_ref())
-    }) else {
+    let Some(retention) = submitted_retention_options(options) else {
         return Ok(None);
     };
     match retention {

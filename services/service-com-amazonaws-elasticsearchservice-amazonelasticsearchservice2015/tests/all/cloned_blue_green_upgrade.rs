@@ -22,8 +22,8 @@
 //! 6. `UpdateClone` takes EXACTLY ONE of the three settings, and only against a domain
 //!    that has an upgrade in progress.
 //! 7. `DescribeDomainChangeProgress` answers about the change a `ChangeId` names, the
-//!    most recent one when it names none, and nothing a caller asked for that the
-//!    domain never recorded.
+//!    most recent one when it names none, and refuses with AWS's constant sentence every
+//!    read that resolves to no change-progress record at all.
 
 use std::time::Duration;
 
@@ -46,6 +46,11 @@ const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// The retention period the clone cases start their upgrade with, in hours.
 const RETENTION_HOURS: i64 = 24;
+
+/// The whole sentence a progress read is refused with when it resolves to no
+/// change-progress record — a constant with no variable part, spelled out here rather than
+/// imported, so the wording is the expectation.
+const NO_PROGRESS: &str = "No progress information found";
 
 async fn call(
     router: &MultiServiceRouter,
@@ -344,16 +349,18 @@ async fn an_eligibility_check_writes_nothing() {
             "case {label:?}: a check records no change, got {}",
             after.body
         );
+        let unchanged = progress(&router, name, None).await;
         assert_eq!(
-            progress(&router, name, None).await.status,
-            200,
-            "case {label:?}: the progress read answers about a domain with no change"
+            unchanged.status, 400,
+            "case {label:?}: a domain nothing changed has no progress record to report, got \
+             {} {}",
+            unchanged.status, unchanged.body
         );
-        assert!(
-            progress(&router, name, None)
-                .await
-                .missing("/ChangeProgressStatus"),
-            "case {label:?}: a domain nothing changed has no progress to report"
+        assert_eq!(
+            unchanged.text(label, "/message"),
+            NO_PROGRESS,
+            "case {label:?}: expected {NO_PROGRESS:?}, got {}",
+            unchanged.body
         );
     }
 }
@@ -899,27 +906,28 @@ async fn the_progress_read_answers_about_the_change_it_names() {
         "a progress read naming no ChangeId answers about the most recent change"
     );
 
-    // An id this domain recorded nothing under names no change at all.
+    // An id this domain recorded nothing under names no change at all, and so does a name
+    // nothing created: both resolve to no change-progress record, which is one refusal.
     let unknown = "11111111-2222-3333-4444-555555555555";
-    let missing = progress(&router, name, Some(unknown)).await;
-    assert_eq!(
-        missing.status, 404,
-        "a ChangeId nothing recorded is not found, got {} {}",
-        missing.status, missing.body
-    );
-    assert!(
-        missing.text("an unknown change", "/message").contains(unknown),
-        "the refusal names the change asked for, got {}",
-        missing.body
-    );
-
-    // And a domain nothing created is not found either.
-    let absent = progress(&router, "progress-nothing-here", None).await;
-    assert_eq!(
-        absent.status, 404,
-        "a domain nothing created is not found, got {} {}",
-        absent.status, absent.body
-    );
+    for (case, read) in [
+        ("a ChangeId nothing recorded", progress(&router, name, Some(unknown)).await),
+        (
+            "a domain nothing created",
+            progress(&router, "progress-nothing-here", None).await,
+        ),
+    ] {
+        assert_eq!(
+            read.status, 400,
+            "case {case:?}: expected 400, got {} {}",
+            read.status, read.body
+        );
+        assert_eq!(
+            read.text(case, "/message"),
+            NO_PROGRESS,
+            "case {case:?}: expected {NO_PROGRESS:?}, got {}",
+            read.body
+        );
+    }
 }
 
 /// RULE 3, the other half: a cloned blue/green upgrade started with no retention period

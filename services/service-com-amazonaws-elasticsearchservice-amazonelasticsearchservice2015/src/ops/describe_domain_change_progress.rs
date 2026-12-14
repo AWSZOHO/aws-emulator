@@ -11,6 +11,11 @@
 //! retention period. Reporting a change therefore writes nothing, and two reads of a
 //! settled change agree.
 //!
+//! What this read RESOLVES is a change-progress record, not a domain: a request that
+//! resolves none — a `ChangeId` nothing was recorded under, a domain nothing has changed, a
+//! name this account holds no domain under — is refused alike, with the operation's
+//! defaulted 400 carrying AWS's constant sentence ([`no_progress_information`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -166,63 +171,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let held = store
             .domains
             .get(&crate::state::domain_key(&region, &input.domain_name));
-        let Some(domain) = held else {
-            drop(store);
-            // A domain is ONE resource published through two API versions
-            // ([`crate::state::opensearch_surface`]), so a name this store holds nothing
-            // under is resolved there before the call reports the domain as missing. A
-            // domain of that surface has no change recorded HERE, which is reported as
-            // the same "no configuration change" answer a domain of this store with none
-            // gets — not as a domain that does not exist.
-            if crate::state::opensearch_surface::domain_engine_version(
-                &*self.engine,
-                &region,
-                &input.domain_name,
-                now,
-            )
-            .is_some()
-            {
-                return Ok(DescribeDomainChangeProgressOutput {
-                    change_progress_status: None,
-                });
-            }
-            // The resource named is not there: HTTP 404
-            // (`crate::scaffolded::RESOURCE_NOT_FOUND_STATUS`), not the
-            // `@httpError(409)` the model annotates on the shape.
-            return Err(crate::scaffolded::Scaffolded::not_found(
-                DescribeDomainChangeProgressErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(format!("Domain not found: {}", input.domain_name)),
-                    },
-                ),
-            ));
-        };
 
-        // `ChangeId` "is an optional parameter. If omitted, the service returns
-        // information about the most recent configuration change." A change id the
-        // domain recorded nothing under names no change at all.
-        let change = match input.change_id.as_deref() {
-            Some(change_id) => match domain.change(change_id) {
-                Some(change) => Some(change),
-                None => {
-                    let message = format!("Change not found: {change_id}");
-                    return Err(crate::scaffolded::Scaffolded::not_found(
-                        DescribeDomainChangeProgressErrorModeled::ResourceNotFoundException(
-                            ResourceNotFoundException {
-                                message: Some(message),
-                            },
-                        ),
-                    ));
-                }
-            },
+        // "ChangeId ... is an optional parameter. If omitted, the service returns
+        // information about the most recent configuration change." A change id the domain
+        // recorded nothing under names no change at all, and so does a name this account
+        // holds no domain under: this read resolves a change-progress RECORD, not a
+        // domain, so every way of resolving none is the same answer.
+        let change = held.and_then(|domain| match input.change_id.as_deref() {
+            Some(change_id) => domain.change(change_id),
             None => domain.latest_change(),
+        });
+        let Some((domain, change)) = held.zip(change) else {
+            return Err(no_progress_information().into());
         };
 
         Ok(DescribeDomainChangeProgressOutput {
-            // A domain nothing has changed has no progress to report, and the member is
-            // not required: no change is invented for it.
-            change_progress_status: change
-                .map(|change| domain.change_progress_status(change, now)),
+            change_progress_status: Some(domain.change_progress_status(change, now)),
         })
     }
 }
+
+/// How this API refuses a progress read that resolves to NO change-progress record.
+///
+/// A constant sentence with no variable part, answered on the 400 the operation's defaulted
+/// `BaseException` carries (`smithy_query(query="operation",operation=
+/// "DescribeDomainChangeProgress")` lists it `httpError 400`, defaulted) — NOT the
+/// missing-resource refusal of the domain: this read resolves a change-progress record, and
+/// a name no domain is held under resolves one no more and no less than a domain that has
+/// never been changed does. The distinction a caller needs here is "no change is in
+/// progress", which a 4xx-class branch on 400 against 404 would otherwise take the wrong arm
+/// on.
+fn no_progress_information() -> DescribeDomainChangeProgressErrorModeled {
+    DescribeDomainChangeProgressErrorModeled::BaseException(BaseException {
+        message: Some(NO_PROGRESS_MESSAGE.to_string()),
+    })
+}
+
+/// The whole message such a refusal carries.
+const NO_PROGRESS_MESSAGE: &str = "No progress information found";

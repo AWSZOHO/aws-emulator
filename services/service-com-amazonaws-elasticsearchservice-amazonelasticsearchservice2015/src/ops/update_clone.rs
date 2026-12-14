@@ -176,8 +176,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // THE INPUT CONSTRAINTS FIRST, before the domain is resolved: exactly one
-        // setting per request, and a retention period the service accepts.
+        // THE INPUT CONSTRAINTS FIRST, before the domain is resolved: the only one the
+        // boundary walk in front of this handler cannot reach is the value set of the enum
+        // a UNION member carries (`crate::state::retention_action_refusal`).
+        if let Some(message) = input.retention_options.as_ref().and_then(|options| {
+            crate::state::retention_action_refusal(RETENTION_OPTIONS_MEMBERS, options)
+        }) {
+            return Err(validation(message));
+        }
+
+        // Then the operation's own rules: exactly one setting per request, and a retention
+        // period the service accepts.
         let requested = match Requested::of(&input) {
             Ok(requested) => requested,
             Err(message) => return Err(validation(message)),
@@ -324,6 +333,11 @@ fn validation(message: impl Into<String>) -> UpdateCloneError {
     .into()
 }
 
+/// The member path `RetentionOptions` is carried at on THIS operation, as the model names
+/// it: the union is a member of the request itself, so a clause about it names one segment
+/// before the union's own member.
+const RETENTION_OPTIONS_MEMBERS: &[&str] = &["RetentionOptions"];
+
 /// The ONE setting a request asks to change.
 enum Requested {
     /// The share of the read traffic the cloned cluster is to take.
@@ -343,6 +357,10 @@ impl Requested {
     /// `RetentionOptions` in each request" — so a request naming none, or more than one,
     /// is refused rather than part-applied, and a retention period shorter than the
     /// published minimum is refused at the member that carries it.
+    ///
+    /// The `RetentionAction`'s own value set is an INPUT constraint, checked ahead of this
+    /// (`crate::state::retention_action_refusal`), so an action reaching here is one the
+    /// model's enum declares.
     fn of(input: &UpdateCloneInput) -> Result<Self, String> {
         let named: Vec<&str> = [
             input

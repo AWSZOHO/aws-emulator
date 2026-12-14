@@ -3,7 +3,7 @@
 //! The input constraints THIS surface applies itself, and how it words a refusal of one.
 //!
 //! The boundary walk in front of a handler checks every constraint the model declares on
-//! a member it can reach. Two classes it cannot reach are this module's:
+//! a member it can reach. Three classes it cannot reach are this module's:
 //!
 //! * a member whose string shape in THIS model declares no syntax while the RESOURCE it
 //!   addresses declares one. `PackageID` here is a bare string
@@ -15,12 +15,23 @@
 //! * a MAP whose KEY shape is an enumerated type. The validating walk treats a map key as
 //!   a path SEGMENT rather than as a constrained leaf, so nothing ahead of the handler
 //!   checks the key against its shape's value set.
+//! * a member of a UNION. Codegen gives a union's members a bare member schema with no
+//!   trait map at all, where a STRUCTURE's members carry the `@length`, `@range`,
+//!   `@pattern` and `@enum` traits codegen captured, so the walk finds no constraint to
+//!   check on the value a union carries. Only a SCALAR member is affected: a union member
+//!   targeting a structure is walked as that structure, whose own members carry their
+//!   traits.
+//!   `RetentionOptions$RetentionAction` is this model's one such member
+//!   (`smithy_query(query="shape",shape="RetentionOptions,RetentionAction")`): an
+//!   enumerated type, carried into `UpgradeElasticsearchDomain` under
+//!   `DeploymentStrategyOptions.ClonedBlueGreenOptions` and into `UpdateClone` at the top
+//!   level of the request.
 //!
-//! Both are INPUT constraints, and an input constraint is evaluated BEFORE the request's
-//! resources are resolved: a value outside a member's declared syntax is refused by
-//! naming that member, never reported as a resource that does not exist — which is a
-//! different claim, about a different thing, and sends a caller to fix the wrong half of
-//! its request.
+//! All three are INPUT constraints, and an input constraint is evaluated BEFORE the
+//! request's resources are resolved: a value outside a member's declared syntax or value
+//! set is refused by naming that member, never reported as a resource that does not exist —
+//! which is a different claim, about a different thing, and sends a caller to fix the wrong
+//! half of its request.
 //!
 //! The WORDS are the framework's and the fleet's rather than this crate's: the envelope and
 //! the map-key clause ([`::service_common::validation_message::map_key_requirements_refusal`],
@@ -37,7 +48,9 @@ use ::aws_smithy_schema_server::constraints::path;
 use ::aws_smithy_schema_server::{envelope, Violation, ViolationKind};
 use ::service_common::validation_message::{map_key_requirements_refusal, requirement};
 
-use crate::ops::types::{LogPublishingOption, LOG_TYPE_VALUES};
+use crate::ops::types::{
+    LogPublishingOption, RetentionOptions, LOG_TYPE_VALUES, RETENTION_ACTION_VALUES,
+};
 
 /// The syntax a VPC endpoint id has to satisfy, as this model declares it
 /// (`smithy_query(query="shape",shape="VpcEndpointId")`): the service's own `aos-` prefix
@@ -134,8 +147,17 @@ pub fn package_id_refusal(package_id: &str) -> Option<String> {
 /// clause: `kind` is the requirement the value broke, and the member is spelled the way a
 /// clause spells one (lowerCamel, so `PackageID` reads `packageID`).
 fn member_refusal(member: &str, value: &str, kind: ViolationKind) -> String {
+    nested_member_refusal(&[member], value, kind)
+}
+
+/// [`member_refusal`] for a member reached THROUGH other members: `members` are the Smithy
+/// member names from the input shape down to the offending one, and the clause states them
+/// joined the way the framework's own walk spells a nested path
+/// ([`::aws_smithy_schema_server::constraints::path`]), each segment lowerCamel.
+fn nested_member_refusal(members: &[&str], value: &str, kind: ViolationKind) -> String {
+    let segments: Vec<String> = members.iter().copied().map(path::member).collect();
     let violation = Violation {
-        path: path::member(member),
+        path: path::join(&segments),
         kind,
         value: Some(value.to_string()),
         sensitive: false,
@@ -143,6 +165,52 @@ fn member_refusal(member: &str, value: &str, kind: ViolationKind) -> String {
     let clause = violation.message();
     envelope(std::slice::from_ref(&violation)).unwrap_or(clause)
 }
+
+/// The retention actions this surface admits, in the ORDER its refusal states them — the
+/// same walk of the front door's own hash table the map-key clause below states a set with
+/// ([`::service_common::validation_message::hashed_enum_order`]). MEMBERSHIP is the model's,
+/// the generated [`RETENTION_ACTION_VALUES`] for shape `RetentionAction`.
+fn retention_actions_as_stated() -> Vec<String> {
+    ::service_common::validation_message::hashed_enum_order(RETENTION_ACTION_VALUES)
+        .into_iter()
+        .map(str::to_string)
+        .collect()
+}
+
+/// `Some(message)` when `options` carries a `RetentionAction` the model's `RetentionAction`
+/// enum does not declare — the whole `ValidationException` message, stating the member path,
+/// the value the request carried and the set the value had to come from.
+///
+/// `enclosing` are the Smithy member names from the operation's input shape down to the
+/// union member itself, so one check serves every member path the union is carried at:
+/// `["DeploymentStrategyOptions", "ClonedBlueGreenOptions", "RetentionOptions"]` on the
+/// upgrade, `["RetentionOptions"]` on the clone update. The `RetentionAction` segment is
+/// appended here rather than passed, because the member the clause names is the union's own
+/// and not the caller's to choose.
+///
+/// This is an INPUT constraint: it is evaluated before the request's resources are resolved
+/// and before any rule about WHEN a retention setting may be used, so a value outside the
+/// enum is refused by naming that member rather than reported as something else.
+/// `RetentionInHours` carries no modelled constraint (`IntegerClass` declares no `@range`),
+/// so the bound the service publishes for it stays a rule of the operations that apply it.
+pub fn retention_action_refusal(enclosing: &[&str], options: &RetentionOptions) -> Option<String> {
+    let RetentionOptions::RetentionAction(action) = options else {
+        return None;
+    };
+    if RETENTION_ACTION_VALUES.contains(&action.as_str()) {
+        return None;
+    }
+    let mut members: Vec<&str> = enclosing.to_vec();
+    members.push(RETENTION_ACTION);
+    Some(nested_member_refusal(
+        &members,
+        action,
+        ViolationKind::EnumValue(retention_actions_as_stated()),
+    ))
+}
+
+/// The union member a retention refusal is stated at, as the model names it.
+const RETENTION_ACTION: &str = "RetentionAction";
 
 /// The log types this surface admits, in the ORDER its refusal states them: the order the
 /// front door's own hash table over the admissible values is walked

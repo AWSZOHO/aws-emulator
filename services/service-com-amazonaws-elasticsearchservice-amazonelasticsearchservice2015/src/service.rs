@@ -45,9 +45,11 @@
 //! This API words a constraint refusal from the REQUEST — the member path, the value as
 //! submitted, and the requirement as the service itself publishes it. One part of that
 //! sentence the refusal seam cannot produce on its own: the value a clause states at a
-//! COLLECTION member when one of its ELEMENTS failed. AWS reports such a failure at the
-//! collection and echoes the collection the request carried, while the violation carries
-//! the offending element alone, and
+//! COLLECTION member — the collection the request carried, both when one of its ELEMENTS
+//! failed (AWS reports such a failure at the collection, while the violation carries the
+//! offending element alone) and when the member's own `@length` failed (the framework's
+//! walk stores the SIZE it counted, which no caller sent). Either way the collection is in
+//! the request and not in the violations, and
 //! [`Service::override_refusal`](smithy_server_runtime::Service::override_refusal) is handed
 //! the violations without the request they were found in.
 //!
@@ -56,7 +58,8 @@
 //! against that operation's input schema together with the request's own lists, and
 //! [`validation`] turns them into the sentence. `override_refusal` states a refusal that
 //! reaches the centralized walk anyway through that same module, so the wording lives in ONE
-//! place and a clause there simply has no collection to quote.
+//! place and a clause there has only the EMPTY collection — the one the walk's own size
+//! summary determines completely — to quote.
 
 mod validation;
 
@@ -325,18 +328,23 @@ where
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            // The definition is read, used and dropped inside each statement:
-            // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the await
-            // below would make this future non-`Send`.
-            let refused = stated_refusal::<O>(svc.definition().protocol(), req);
-            if let Some((violations, stated)) = refused {
-                return svc
-                    .definition()
+        // No `async` block of this wrapper's own, and no await: the refusal is decided
+        // SYNCHRONOUSLY, before any future exists, and a request it does not refuse is
+        // served by handing back the wrapped operation's OWN future unchanged. Two things
+        // follow. `&dyn ErasedServiceDefinition` is not `Sync`, and here it is read, used
+        // and dropped before anything is returned, so no future ever holds it — the
+        // question of whether this wrapper's future is `Send` does not arise. And this
+        // crate's one integration-test binary links every service of this workspace
+        // unoptimised: an `async` block here would be a future type, a poll body and its
+        // drop glue PER WRAPPED OPERATION, fifty-odd of them, for nothing but forwarding a
+        // future that already exists.
+        if let Some((violations, stated)) = stated_refusal::<O>(svc.definition().protocol(), req) {
+            let response =
+                svc.definition()
                     .refusal_response(ProtocolError::Invalid(violations), Some(stated), req);
-            }
-            self.operation.run(svc, req, ctx).await
-        })
+            return Box::pin(std::future::ready(response));
+        }
+        self.operation.run(svc, req, ctx)
     }
 
     /// The wrapped operation's modelled auth schemes: wrapping an operation must not change
