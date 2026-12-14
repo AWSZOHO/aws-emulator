@@ -136,15 +136,16 @@ const MAX_TEMPORARY_RELATIONS: usize = 64;
 /// `version()` reports that PostgreSQL version, the platform it was built on and
 /// then the Amazon Redshift engine build. The PostgreSQL version is the one the
 /// endpoint publishes as `server_version`
-/// ([`super::CLUSTER_SERVER_VERSION`]) and the build is the engine build this
-/// service publishes for its cluster version
-/// ([`crate::state::PUBLISHED_ENGINE_BUILD`]), so the sentence cannot disagree
-/// with either.
+/// ([`super::CLUSTER_SERVER_VERSION`]) and the build is the engine build a
+/// cluster of its engine version is RUNNING
+/// ([`crate::state::PUBLISHED_ENGINE_FULL_VERSION`] — the same build a snapshot
+/// of such a cluster reports as its `EngineFullVersion`), so the sentence cannot
+/// disagree with either.
 fn redshift_version_sentence(server_version: &str) -> String {
     format!(
         "PostgreSQL {server_version} on i686-pc-linux-gnu, compiled by GCC gcc (GCC) 3.4.2 \
          20041017 (Red Hat 3.4.2-6.fc3), Redshift {}",
-        crate::state::PUBLISHED_ENGINE_BUILD
+        crate::state::PUBLISHED_ENGINE_FULL_VERSION
     )
 }
 
@@ -1541,10 +1542,10 @@ mod tests {
             "case the version sentence: it must name Redshift, got {sentence:?}"
         );
         assert!(
-            sentence.contains(crate::state::PUBLISHED_ENGINE_BUILD),
-            "case the version sentence: it must carry the published engine build {:?}, got \
+            sentence.contains(crate::state::PUBLISHED_ENGINE_FULL_VERSION),
+            "case the version sentence: it must carry the engine build a cluster runs {:?}, got \
              {sentence:?}",
-            crate::state::PUBLISHED_ENGINE_BUILD
+            crate::state::PUBLISHED_ENGINE_FULL_VERSION
         );
         assert!(
             sentence.starts_with(&format!("PostgreSQL {}", super::super::CLUSTER_SERVER_VERSION)),

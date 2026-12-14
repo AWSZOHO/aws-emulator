@@ -23,10 +23,10 @@
 //! * the volume is MEASURED: a snapshot of a cluster no statement has run
 //!   against holds nothing, and a snapshot of a cluster holding more data reports
 //!   more than one holding less;
-//! * `EngineFullVersion` is the engine build the source cluster's version
-//!   publishes — the one the version catalog reports as that version's
-//!   description — and `RestorableNodeTypes` is the node type the snapshot was
-//!   taken of;
+//! * `EngineFullVersion` is the engine build the source cluster was RUNNING —
+//!   the full version this service publishes for that cluster's engine version,
+//!   which the `snapshot_engine_build` suite pins as a rule — and
+//!   `RestorableNodeTypes` is the node type the snapshot was taken of;
 //! * a snapshot a call DELETED is reported with no tags, however many it carried
 //!   while it existed.
 
@@ -93,24 +93,13 @@ fn member(case: &str, answer: &Answer, name: &str) -> String {
     })
 }
 
-/// The engine build this service publishes for engine version `version`, read off
-/// the VERSION CATALOG on the wire rather than from a constant — Amazon Redshift
-/// reports a version's build as its `ClusterVersion$Description`, in the
-/// `PADB <build>` form.
-async fn published_engine_build(emulator: &Emulator, version: &str) -> String {
-    let answer = emulator
-        .call("DescribeClusterVersions", &[("ClusterVersion", version)])
-        .await;
-    assert_eq!(
-        answer.status, 200,
-        "case the version catalog: expected 200, got {} with body {}",
-        answer.status, answer.body
-    );
-    let description = member("the version catalog", &answer, "Description");
-    description
-        .rsplit(' ')
-        .next()
-        .unwrap_or_default()
+/// The engine build a cluster running engine version `version` is on: the full
+/// version this service publishes for it, which is what a snapshot of such a
+/// cluster reports as its `EngineFullVersion` (the rule itself is pinned by the
+/// `snapshot_engine_build` suite).
+fn published_engine_build(version: &str) -> String {
+    state::engine_full_version_of(version)
+        .unwrap_or_else(|| panic!("case {version}: expected a published engine build"))
         .to_string()
 }
 
@@ -162,7 +151,7 @@ async fn a_backup_just_begun_reports_every_counter_at_its_initial_value() {
         },
     ];
 
-    let build = published_engine_build(&emulator, state::DEFAULT_CLUSTER_VERSION).await;
+    let build = published_engine_build(state::DEFAULT_CLUSTER_VERSION);
     assert!(
         !build.is_empty(),
         "case the version catalog: expected a published engine build, got {build:?}"
@@ -220,8 +209,8 @@ async fn a_backup_just_begun_reports_every_counter_at_its_initial_value() {
             );
         }
 
-        // The engine build the SOURCE cluster ran, which is the build the version
-        // catalog publishes for the engine version it runs.
+        // The engine build the SOURCE cluster was RUNNING, which is the full
+        // version this service publishes for the engine version it runs.
         assert_eq!(
             member(row.case, &taken, "EngineFullVersion"),
             build,

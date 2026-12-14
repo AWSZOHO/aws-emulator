@@ -149,15 +149,17 @@ pub fn refresh_backup_accounting(
 /// cluster ran the engine version `cluster_version`.
 ///
 /// The engine version a cluster runs is a two-part number
-/// ([`DEFAULT_CLUSTER_VERSION`]); the FULL version is the BUILD of that version,
-/// which this service publishes per version in [`PUBLISHED_ENGINE_BUILDS`] and
-/// reports as a `ClusterVersion$Description`. So the snapshot's full version is
-/// read off that one catalog rather than being a second number for the same
-/// thing, and `None` for a record carrying a version the catalog does not
-/// publish — there is no build to report for it.
+/// ([`DEFAULT_CLUSTER_VERSION`]); the FULL version is the three-part BUILD of
+/// that version the cluster is RUNNING, which this service publishes per version
+/// in [`PUBLISHED_ENGINE_FULL_VERSIONS`]. So the snapshot's full version is read
+/// off that one table rather than being a second number for the same thing, and
+/// `None` for a record carrying a version the service does not offer — there is
+/// no build to report for it. It is NOT the build the version CATALOG names as
+/// that version's `ClusterVersion$Description` ([`engine_build_of`]), which the
+/// service publishes separately.
 pub fn snapshot_engine_full_version(cluster_version: Option<&str>) -> Option<String> {
     let cluster_version = cluster_version?;
-    engine_build_of(cluster_version).map(str::to_string)
+    engine_full_version_of(cluster_version).map(str::to_string)
 }
 
 /// `Snapshot$RestorableNodeTypes` — "the list of node types that this cluster

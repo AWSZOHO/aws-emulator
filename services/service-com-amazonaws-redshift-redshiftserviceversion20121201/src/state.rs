@@ -512,24 +512,25 @@ pub fn published_parameter_group_families() -> Vec<String> {
     families
 }
 
-/// The engine BUILD Amazon Redshift publishes for the engine version this
+/// The engine BUILD the VERSION CATALOG publishes for the engine version this
 /// service offers.
 ///
-/// Amazon Redshift reports the engine build of a version as that version's
-/// `ClusterVersion$Description` (`smithy_query(query="shape",
-/// shape="ClusterVersion")` — "The description of the cluster version"), and the
-/// build it publishes for engine version 1.0 is this one. A build is catalog
-/// data: the same for every account and stable across reads, never a per-run
-/// value.
+/// Amazon Redshift names a build in a version's `ClusterVersion$Description`
+/// (`smithy_query(query="shape", shape="ClusterVersion")` — "The description of
+/// the cluster version"), and the build its catalog entry for engine version 1.0
+/// names is this one. A catalog build is catalog data: the same for every
+/// account and stable across reads, never a per-run value.
 ///
-/// It is a DIFFERENT published value from the cluster release a maintenance
-/// track applies ([`PUBLISHED_TRACK_RELEASES`]): the service publishes the
-/// engine build of a VERSION and the release of a TRACK independently, so
-/// neither is derived from the other.
+/// It is a DIFFERENT published value from the engine build a provisioned cluster
+/// of that version actually RUNS ([`PUBLISHED_ENGINE_FULL_VERSION`]) and from the
+/// cluster release a maintenance track applies ([`PUBLISHED_TRACK_RELEASES`]):
+/// the service publishes the catalog entry of a VERSION, the full version a
+/// CLUSTER runs and the release of a TRACK independently, so none of the three
+/// is derived from another.
 pub const PUBLISHED_ENGINE_BUILD: &str = "1.0.49795";
 
 /// Every engine version this service offers, paired with the engine BUILD that
-/// version currently runs.
+/// version's CATALOG ENTRY names.
 ///
 /// Source for the version list: `smithy_query(query="doc",
 /// shape="CreateClusterMessage", member="ClusterVersion")` — "Only version 1.0
@@ -537,6 +538,35 @@ pub const PUBLISHED_ENGINE_BUILD: &str = "1.0.49795";
 /// [`PUBLISHED_ENGINE_BUILD`].
 pub const PUBLISHED_ENGINE_BUILDS: [(&str, &str); 1] =
     [(DEFAULT_CLUSTER_VERSION, PUBLISHED_ENGINE_BUILD)];
+
+/// The engine build a provisioned cluster of the engine version this service
+/// offers is RUNNING — the FULL version of that engine version.
+///
+/// `Snapshot$EngineFullVersion` is "The cluster version of the cluster used to
+/// create the snapshot. For example, 1.0.15503" (`smithy_query(query="shape",
+/// shape="Snapshot")`), i.e. the three-part build behind the two-part
+/// `ClusterVersion` a cluster reports, and the service publishes one such build
+/// per engine version it offers. A running build moves with each maintenance
+/// release the service certifies, so the digits are release-dependent catalog
+/// data: the same for every account, stable across reads and identical in every
+/// envelope that carries the resource, never a per-run value.
+///
+/// The build a cluster RUNS is not the build the VERSION CATALOG entry names
+/// ([`PUBLISHED_ENGINE_BUILD`], which keeps naming the build the version was
+/// published as): Amazon Redshift answers a snapshot of a version-1.0 cluster
+/// with a build later than the one its `DescribeClusterVersions` entry names, so
+/// this emulator publishes each from its own datum rather than deriving one from
+/// the other.
+pub const PUBLISHED_ENGINE_FULL_VERSION: &str = "1.0.670567";
+
+/// Every engine version this service offers, paired with the engine build a
+/// cluster of that version RUNS.
+///
+/// The version list is [`PUBLISHED_ENGINE_BUILDS`]' own, so the versions the
+/// catalog publishes and the versions a cluster can be running cannot disagree;
+/// the build is [`PUBLISHED_ENGINE_FULL_VERSION`].
+pub const PUBLISHED_ENGINE_FULL_VERSIONS: [(&str, &str); 1] =
+    [(PUBLISHED_ENGINE_BUILDS[0].0, PUBLISHED_ENGINE_FULL_VERSION)];
 
 /// `ClusterVersion$Description` for an engine build: the Amazon Redshift engine
 /// (ParAccel Analytic DataBase) build string, `PADB <build>`.
@@ -548,23 +578,49 @@ pub fn engine_build_description(build: &str) -> String {
     format!("PADB {build}")
 }
 
-/// The engine BUILD this service publishes for the engine version
+/// The build one of the tables above publishes for the engine version
+/// `cluster_version`, or `None` for a version that table does not offer.
+///
+/// Both published builds are read through this one lookup, so a version the
+/// service does not offer resolves to no build at all whichever build is asked
+/// for.
+fn published_build_of(
+    published: &[(&'static str, &'static str)],
+    cluster_version: &str,
+) -> Option<&'static str> {
+    published
+        .iter()
+        .find(|(version, _)| *version == cluster_version)
+        .map(|(_, build)| *build)
+}
+
+/// The engine BUILD this service's VERSION CATALOG names for the engine version
 /// `cluster_version`, or `None` for a version it does not offer.
 ///
 /// Read off [`PUBLISHED_ENGINE_BUILDS`], the one table every member that carries
-/// an engine build resolves against — the `ClusterVersion$Description` a version
-/// read reports, and the `Snapshot$EngineFullVersion` a snapshot of a cluster
-/// running that version reports ([`snapshot_engine_full_version`]).
+/// a version's CATALOG build resolves against — the `ClusterVersion$Description`
+/// a version read reports, and the patch revision a cluster's database revision
+/// record carries ([`engine_patch_revision`]). The build a cluster of that
+/// version is RUNNING is [`engine_full_version_of`].
 pub fn engine_build_of(cluster_version: &str) -> Option<&'static str> {
-    PUBLISHED_ENGINE_BUILDS
-        .into_iter()
-        .find(|(published, _)| *published == cluster_version)
-        .map(|(_, build)| build)
+    published_build_of(&PUBLISHED_ENGINE_BUILDS, cluster_version)
 }
 
-/// The PATCH revision of the engine build a cluster running `cluster_version`
-/// is on: the last component of that build number, and `None` for a version this
-/// service does not offer.
+/// The engine build a cluster running `cluster_version` IS ON — its FULL engine
+/// version — and `None` for a version this service does not offer.
+///
+/// Read off [`PUBLISHED_ENGINE_FULL_VERSIONS`], the one table every member that
+/// reports the build a RUNNING cluster is on resolves against: the
+/// `Snapshot$EngineFullVersion` a snapshot of such a cluster reports
+/// ([`snapshot_engine_full_version`]) and the build the cluster's own engine
+/// names in the sentence it answers `version()` with.
+pub fn engine_full_version_of(cluster_version: &str) -> Option<&'static str> {
+    published_build_of(&PUBLISHED_ENGINE_FULL_VERSIONS, cluster_version)
+}
+
+/// The PATCH revision of the engine build the version catalog publishes
+/// `cluster_version` with: the last component of that build number, and `None`
+/// for a version this service does not offer.
 ///
 /// An engine build is the version it patches plus the patch itself
 /// ([`PUBLISHED_ENGINE_BUILD`] — "1.0" patched to that build), so the patch
