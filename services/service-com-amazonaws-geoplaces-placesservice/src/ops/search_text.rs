@@ -445,20 +445,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (
                 "BiasPosition",
                 area.bias_position
-                    .map(|position| format!("{},{}", position[0], position[1]))
+                    .map(|position| crate::state::fingerprint_coordinates(&position))
                     .unwrap_or_default(),
             ),
-            ("IncludeCountries", countries.unwrap_or_default().join(",")),
+            (
+                "IncludeCountries",
+                crate::state::fingerprint_list(countries.unwrap_or_default()),
+            ),
             (
                 "BoundingBox",
                 area.bounding_box
-                    .map(|values| {
-                        values
-                            .iter()
-                            .map(f64::to_string)
-                            .collect::<Vec<_>>()
-                            .join(",")
-                    })
+                    .map(crate::state::fingerprint_coordinates)
                     .unwrap_or_default(),
             ),
             (
@@ -466,8 +463,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 area.circle
                     .map(|circle| {
                         format!(
-                            "{:?}/{}",
-                            circle.center.iter().map(f64::to_string).collect::<Vec<_>>(),
+                            "{}/{}",
+                            crate::state::fingerprint_coordinates(&circle.center),
                             circle.radius
                         )
                     })

@@ -282,7 +282,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let fingerprint = crate::state::query_fingerprint(&[
             (
                 "QueryPosition",
-                format!("{},{}", query_position[0], query_position[1]),
+                crate::state::fingerprint_coordinates(&query_position),
             ),
             (
                 "QueryRadius",
@@ -391,8 +391,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// The filter, canonicalized for the page token's fingerprint: one entry per
 /// dimension the filter declares, in the order the model declares them.
+///
+/// Every dimension renders through [`crate::state::fingerprint_list`], so a
+/// dimension whose entries carry the separator a rendering joins them with — any
+/// of them may, the entries are free-form text — still renders as text only the
+/// same list renders as.
 fn filter_fingerprint(filter: &SearchNearbyFilter) -> String {
-    let dimension = |values: Option<&Vec<String>>| values.cloned().unwrap_or_default().join(",");
+    let dimension = |values: Option<&Vec<String>>| {
+        crate::state::fingerprint_list(values.map(Vec::as_slice).unwrap_or_default())
+    };
     [
         dimension(filter.include_countries.as_ref()),
         dimension(filter.include_categories.as_ref()),
@@ -403,9 +410,106 @@ fn filter_fingerprint(filter: &SearchNearbyFilter) -> String {
         dimension(filter.exclude_food_types.as_ref()),
         filter
             .bounding_box
-            .as_ref()
-            .map(|values| values.iter().map(f64::to_string).collect::<Vec<_>>().join(","))
+            .as_deref()
+            .map(crate::state::fingerprint_coordinates)
             .unwrap_or_default(),
     ]
     .join("|")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    /// How a request writes a list of entries into one filter dimension.
+    type WriteDimension = fn(&mut SearchNearbyFilter, Vec<String>);
+
+    /// The filter dimensions whose entries are FREE-FORM text, each paired with
+    /// the way a request writes a list into it.
+    ///
+    /// Source: the members of `SearchNearbyFilter` that target
+    /// `FilterCategoryList`, `FilterBusinessChainList` and `FilterFoodTypeList`
+    /// (`smithy_query` query="shape"
+    /// shape="SearchNearbyFilter,FilterCategoryList,FilterBusinessChainList,FilterFoodTypeList").
+    /// Each of those lists holds 1..10 entries of 1..100 characters with NO
+    /// modeled pattern, so an entry may spell anything — a comma included.
+    /// `IncludeCountries` is left out: its entries are country codes
+    /// (`pattern ^([A-Z]{2}|[A-Z]{3})$`).
+    const FREE_FORM_DIMENSIONS: [(&str, WriteDimension); 6] = [
+        ("IncludeCategories", |filter, values| {
+            filter.include_categories = Some(values)
+        }),
+        ("ExcludeCategories", |filter, values| {
+            filter.exclude_categories = Some(values)
+        }),
+        ("IncludeBusinessChains", |filter, values| {
+            filter.include_business_chains = Some(values)
+        }),
+        ("ExcludeBusinessChains", |filter, values| {
+            filter.exclude_business_chains = Some(values)
+        }),
+        ("IncludeFoodTypes", |filter, values| {
+            filter.include_food_types = Some(values)
+        }),
+        ("ExcludeFoodTypes", |filter, values| {
+            filter.exclude_food_types = Some(values)
+        }),
+    ];
+
+    /// The ways one text splits into entries, and the orders those entries come
+    /// in: the differences between two filters that a rendering joining entries
+    /// with a separator loses.
+    fn splits() -> Vec<(&'static str, Vec<&'static str>)> {
+        vec![
+            ("three-entries", vec!["restaurant", "hotel", "cafe"]),
+            ("leading-pair-joined", vec!["restaurant,hotel", "cafe"]),
+            ("trailing-pair-joined", vec!["restaurant", "hotel,cafe"]),
+            ("all-joined", vec!["restaurant,hotel,cafe"]),
+            ("reordered", vec!["hotel", "restaurant", "cafe"]),
+            ("separator-entry", vec!["restaurant", ",", "hotel,cafe"]),
+            ("one-entry", vec!["restaurant"]),
+        ]
+    }
+
+    /// A filter renders as the text only an EQUAL filter renders as, so the token
+    /// a query mints resumes that query and no other.
+    ///
+    /// The rows are every free-form dimension of the filter crossed with every
+    /// split and order of one text, plus the dimension the entries were written
+    /// into — the three things two filters can differ in that a separator-joined
+    /// rendering collapses.
+    #[test]
+    fn a_filter_renders_as_only_an_equal_filter_does() {
+        let mut seen: BTreeMap<String, String> = BTreeMap::new();
+        for (member, write) in FREE_FORM_DIMENSIONS {
+            for (split, entries) in splits() {
+                let case = format!("{member}-{split}");
+                let entries: Vec<String> =
+                    entries.iter().map(|entry| (*entry).to_string()).collect();
+                let mut filter = SearchNearbyFilter::default();
+                write(&mut filter, entries.clone());
+                let rendered = filter_fingerprint(&filter);
+
+                // The same filter, built again: one query always renders alike,
+                // which is what lets its own token resume it.
+                let mut again = SearchNearbyFilter::default();
+                write(&mut again, entries);
+                assert_eq!(
+                    filter_fingerprint(&again),
+                    rendered,
+                    "case {case}: one filter must always render alike, got {:?} and \
+                     {rendered:?}",
+                    filter_fingerprint(&again)
+                );
+
+                let clash = seen.insert(rendered.clone(), case.clone());
+                assert!(
+                    clash.is_none(),
+                    "case {case}: a different filter must render differently, got \
+                     {rendered:?}, which case {clash:?} already renders as"
+                );
+            }
+        }
+    }
 }

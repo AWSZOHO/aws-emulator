@@ -248,6 +248,99 @@ fn a_bounding_box_corner_outside_the_wgs84_range_is_no_box() {
     }
 }
 
+/// The dimensions of one query, as [`query_fingerprint`] takes them.
+fn dimensions(values: &[(&'static str, &str)]) -> Vec<(&'static str, String)> {
+    values
+        .iter()
+        .map(|(dimension, value)| (*dimension, (*value).to_string()))
+        .collect()
+}
+
+/// Distinct queries fingerprint distinctly: a dimension's value is written
+/// length-first, so no value can carry the separators a canonical rendering uses
+/// and so pass itself off as another query's dimensions.
+///
+/// The rows differ along what the rendering has to keep apart — where one
+/// dimension's text ends and the next begins, the SPLIT of a list dimension's
+/// entries, their order, and an entry that is a separator — and every pair of them
+/// renders alike when the values are merely pasted between separators.
+#[test]
+fn only_equal_queries_fingerprint_equally() {
+    let splits: Vec<(&str, Vec<&str>)> = vec![
+        ("three-entries", vec!["restaurant", "hotel", "cafe"]),
+        ("leading-pair-joined", vec!["restaurant,hotel", "cafe"]),
+        ("trailing-pair-joined", vec!["restaurant", "hotel,cafe"]),
+        ("all-joined", vec!["restaurant,hotel,cafe"]),
+        ("reordered", vec!["hotel", "restaurant", "cafe"]),
+        ("separator-entry", vec!["restaurant", ",", "hotel,cafe"]),
+        ("one-entry", vec!["restaurant"]),
+        ("no-entries", vec![]),
+    ];
+
+    let mut seen: BTreeMap<String, String> = BTreeMap::new();
+    for (case, entries) in &splits {
+        let entries: Vec<String> = entries.iter().map(|entry| (*entry).to_string()).collect();
+        let list = fingerprint_list(&entries);
+        let query = dimensions(&[("QueryText", "cafe"), ("IncludeCategories", &list)]);
+        let fingerprint = query_fingerprint(&query);
+        // One query always fingerprints alike, however often it is rendered: that
+        // is what lets the token it minted resume it.
+        assert_eq!(
+            query_fingerprint(&dimensions(&[
+                ("QueryText", "cafe"),
+                ("IncludeCategories", &list),
+            ])),
+            fingerprint,
+            "case {case}: one query must always fingerprint alike, got {fingerprint}"
+        );
+        let clash = seen.insert(fingerprint.clone(), (*case).to_string());
+        assert!(
+            clash.is_none(),
+            "case {case}: a list the same text splits differently is a different query \
+             and must fingerprint differently, got {fingerprint}, which case {clash:?} \
+             already fingerprints as"
+        );
+    }
+
+    // Dimension boundaries, which are the same problem one level up: a value that
+    // spells the separator and the name of the dimension behind it must not
+    // fingerprint as the query that really carries that dimension.
+    let boundaries: Vec<(&str, Vec<(&'static str, &str)>)> = vec![
+        (
+            "both-dimensions",
+            vec![("QueryText", "cafe"), ("IncludeCategories", "hotel")],
+        ),
+        (
+            "second-spelled-into-the-first",
+            vec![
+                ("QueryText", "cafe;IncludeCategories=hotel"),
+                ("IncludeCategories", ""),
+            ],
+        ),
+        (
+            "first-dimension-only",
+            vec![("QueryText", "cafe"), ("IncludeCategories", "")],
+        ),
+        (
+            "second-dimension-spelled-twice",
+            vec![
+                ("QueryText", "cafe"),
+                ("IncludeCategories", "hotel;IncludeCategories="),
+            ],
+        ),
+    ];
+    let mut seen: BTreeMap<String, String> = BTreeMap::new();
+    for (case, query) in &boundaries {
+        let fingerprint = query_fingerprint(&dimensions(query));
+        let clash = seen.insert(fingerprint.clone(), (*case).to_string());
+        assert!(
+            clash.is_none(),
+            "case {case}: a query whose dimensions differ must fingerprint differently, \
+             got {fingerprint}, which case {clash:?} already fingerprints as"
+        );
+    }
+}
+
 /// A page token resumes only the operation and query that issued it.
 #[test]
 fn a_page_token_is_bound_to_its_operation_and_query() {

@@ -3364,16 +3364,59 @@ pub fn resolve_political_view(
 /// cleanly.
 const TOKEN_SEPARATOR: char = '\u{1f}';
 
+/// One value written so that NO other value renders as the same text: the bytes
+/// it spends, then the value itself.
+///
+/// A canonical rendering that joins values with a separator is only one-to-one
+/// while no value can carry that separator, and the text a query dimension
+/// carries is free-form — a free-form query is any text, a filter entry is any
+/// 1..100 characters with no modeled `pattern` — so values do carry it. Writing
+/// each value length-first keeps every boundary recoverable from the text, so
+/// two renderings are equal only when the values behind them are: the same
+/// length-prefixed shape a `QueryId` writes its blocks in
+/// ([`encode_query_id`]).
+fn length_delimited(value: &str) -> String {
+    format!("{}:{value}", value.len())
+}
+
+/// The entries of one LIST dimension, canonicalized for [`query_fingerprint`]:
+/// each entry [length-delimited](length_delimited), in the order the request
+/// named them.
+///
+/// Joining the entries alone would render two different lists alike whenever an
+/// entry carries the separator — a two-entry list and the one entry that spells
+/// both are then one text — which is exactly the collapse the length makes
+/// impossible.
+pub fn fingerprint_list(values: &[String]) -> String {
+    values
+        .iter()
+        .map(|value| length_delimited(value.as_str()))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// The coordinates of one dimension, canonicalized for [`query_fingerprint`] the
+/// same way a list's entries are, so every dimension of a query renders under one
+/// rule.
+pub fn fingerprint_coordinates(values: &[f64]) -> String {
+    fingerprint_list(&values.iter().map(f64::to_string).collect::<Vec<_>>())
+}
+
 /// A short, stable fingerprint of the query a page was produced under.
 ///
 /// A `NextToken` is only meaningful for the query that produced it: replaying it
 /// against a different query would resume in a sequence its offset does not belong
 /// to. The fingerprint travels inside the token so such a replay is refused instead
 /// of being answered from the wrong sequence.
+///
+/// That holds only while DISTINCT queries fingerprint distinctly, so each
+/// dimension's value is written [length-first](length_delimited) rather than
+/// pasted between separators the value itself may carry; a list dimension's own
+/// entries are written the same way ([`fingerprint_list`]).
 pub fn query_fingerprint(dimensions: &[(&str, String)]) -> String {
     let canonical = dimensions
         .iter()
-        .map(|(dimension, value)| format!("{dimension}={value}"))
+        .map(|(dimension, value)| format!("{dimension}={}", length_delimited(value)))
         .collect::<Vec<_>>()
         .join(";");
     hex::encode(Sha256::digest(canonical.as_bytes()))[..16].to_string()
