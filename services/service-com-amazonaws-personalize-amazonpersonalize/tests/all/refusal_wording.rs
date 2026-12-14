@@ -539,11 +539,13 @@ async fn a_lookup_that_resolves_to_nothing_names_the_kind_of_resource_it_looked_
 }
 
 /// The operations that resolve a `solutionArn`, and so can answer the not-found class for
-/// one. Source: this crate's `OPERATIONS.md` (`DescribeSolution` reads one and
-/// `CreateSolutionVersion` references one; both name that ARN alone).
+/// one. Source: this crate's `OPERATIONS.md` (`DescribeSolution` reads one,
+/// `CreateSolutionVersion` references one and `ListSolutionVersions` narrows its listing to
+/// one; each names that ARN alone).
 const SOLUTION_LOOKUPS: &[(&str, &str)] = &[
     ("DescribeSolution", "solutionArn"),
     ("CreateSolutionVersion", "solutionArn"),
+    ("ListSolutionVersions", "solutionArn"),
 ];
 
 /// The same for a `solutionVersionArn`. `CreateCampaign` references one too and is
@@ -749,6 +751,7 @@ const PAGINATED_LISTINGS: &[&str] = &[
     "ListDatasets",
     "ListEventTrackers",
     "ListRecipes",
+    "ListSolutionVersions",
 ];
 
 #[tokio::test]

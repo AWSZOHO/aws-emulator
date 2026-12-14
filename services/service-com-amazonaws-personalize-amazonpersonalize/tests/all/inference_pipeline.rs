@@ -2962,3 +2962,563 @@ async fn a_dataset_import_job_reports_whether_it_publishes_attribution_metrics()
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// ListSolutionVersions
+// ---------------------------------------------------------------------------
+//
+// RULE: `ListSolutionVersions` REPORTS the solution versions the account holds — HTTP 200
+// with one summary per version, rebuilt from that version's own stored record (its ARN,
+// the terminal status its training actually reached, the training mode its create asked
+// for, whether it was asked for or created automatically, its timestamps, and a failure
+// reason only for a version that failed), in the stable ARN order the store is keyed by,
+// writing nothing. `solutionArn` narrows the listing to the versions OF that solution, and
+// an ARN the account holds no solution for is refused as a missing solution rather than
+// answered with an empty listing. `maxResults` bounds ONE page, the `nextToken` a page
+// hands back resumes after the version that page ended on, the last page carries no token,
+// and a token the listing did not itself issue is `InvalidNextTokenException`.
+//
+// The rows vary what the rule generalises over: how many solutions the account holds and
+// how many versions each of them has (none, one, two), whether a version trained on a
+// dataset group holding interactions or on one holding none, the recipe and training mode
+// it was created with, whether its create named it, the page size, the filter, and the form
+// of the `nextToken` offered.
+
+/// "Whether the solution version was created automatically or manually"
+/// (`SolutionVersion$trainingType`): every version below is one a request asked for.
+const MANUAL_TRAINING_TYPE: &str = "MANUAL";
+
+/// The terminal status of a version whose training succeeded, and of one whose training
+/// found no data to fit a model to. Source: the model's own progression, "CREATE PENDING >
+/// CREATE IN_PROGRESS > ACTIVE -or- CREATE FAILED".
+const TRAINED_STATUS: &str = "ACTIVE";
+const UNTRAINED_STATUS: &str = "CREATE FAILED";
+
+/// "A FULL training considers all of the data in your dataset group"
+/// (`SolutionVersion$trainingMode`): the mode a create that names none asks for.
+const FULL_TRAINING_MODE: &str = "FULL";
+
+/// One solution of the listing fixture: the versions it is asked for, and whether its
+/// dataset group holds the interactions a model can be fitted to.
+struct SolutionFixtureRow {
+    case: &'static str,
+    name: &'static str,
+    recipe: &'static str,
+    /// Whether the solution trains on the group holding imported interactions.
+    trained: bool,
+    /// Each version to create: the `name` its create supplies (`None` for a create that
+    /// supplies none) and the `trainingMode` it asks for (`None` for a create that asks
+    /// for none).
+    versions: &'static [(Option<&'static str>, Option<&'static str>)],
+}
+
+/// The solutions the listing suites read: two recipes on a dataset group holding imported
+/// interactions, one on a group holding none, and one solution nobody ever trained — so a
+/// filter has versions of every terminal status to report, and one solution with nothing.
+const SOLUTION_FIXTURE: &[SolutionFixtureRow] = &[
+    SolutionFixtureRow {
+        case: "a ranking solution retrained once",
+        name: "listing-ranking",
+        recipe: RANKING_RECIPE,
+        trained: true,
+        versions: &[(None, None), (Some("rerun"), None)],
+    },
+    SolutionFixtureRow {
+        case: "a user-personalization solution retrained incrementally",
+        name: "listing-user",
+        recipe: USER_RECIPE,
+        trained: true,
+        // Only a version of a recipe supporting incremental training may ask for UPDATE,
+        // which this recipe does — so the two rows differ in training mode.
+        versions: &[(Some("full_1"), Some("FULL")), (Some("update_2"), Some("UPDATE"))],
+    },
+    SolutionFixtureRow {
+        case: "a solution whose dataset group holds no interactions",
+        name: "listing-untrained",
+        recipe: RANKING_RECIPE_V2,
+        trained: false,
+        versions: &[(Some("attempt"), None)],
+    },
+    SolutionFixtureRow {
+        case: "a solution nobody trained",
+        name: "listing-unused",
+        recipe: RELATED_RECIPE,
+        trained: true,
+        versions: &[],
+    },
+];
+
+/// One created solution version, and what the listing has to report for it — written down
+/// from what the create ASKED FOR and what its dataset group held, not read back off a
+/// reply.
+struct VersionFixture {
+    case: String,
+    solution: String,
+    arn: String,
+    status: &'static str,
+    training_mode: &'static str,
+}
+
+/// Provision [`SOLUTION_FIXTURE`] and return every version it created, with the ARNs of
+/// the solutions it created (including the one with no versions).
+async fn solution_version_fixture(emulator: &Pipeline) -> (Vec<VersionFixture>, Vec<String>) {
+    let case = "the solution version listing fixture";
+    let trained_group = emulator.active_group(case, "listing-trained").await;
+    emulator
+        .import_dataset(
+            case,
+            "listing-trained",
+            &trained_group,
+            "Interactions",
+            &["USER_ID", "ITEM_ID", "TIMESTAMP", "EVENT_TYPE"],
+            &interactions_csv(3),
+        )
+        .await;
+    let empty_group = emulator.active_group(case, "listing-empty").await;
+
+    let mut versions: Vec<VersionFixture> = Vec::new();
+    let mut solutions: Vec<String> = Vec::new();
+    for row in SOLUTION_FIXTURE {
+        let group = if row.trained {
+            &trained_group
+        } else {
+            &empty_group
+        };
+        let solution = emulator
+            .control_ok(
+                "CreateSolution",
+                &json!({
+                    "name": row.name,
+                    "datasetGroupArn": group,
+                    "recipeArn": row.recipe,
+                }),
+                row.case,
+            )
+            .await["solutionArn"]
+            .as_str()
+            .expect("a solutionArn")
+            .to_string();
+        solutions.push(solution.clone());
+
+        for (name, training_mode) in row.versions {
+            let mut body = json!({"solutionArn": solution});
+            if let Some(name) = name {
+                body["name"] = json!(name);
+            }
+            if let Some(training_mode) = training_mode {
+                body["trainingMode"] = json!(training_mode);
+            }
+            let arn = emulator
+                .control_ok("CreateSolutionVersion", &body, row.case)
+                .await["solutionVersionArn"]
+                .as_str()
+                .expect("a solutionVersionArn")
+                .to_string();
+            versions.push(VersionFixture {
+                case: format!("{} ({})", row.case, name.unwrap_or("an unnamed version")),
+                solution: solution.clone(),
+                arn,
+                status: if row.trained {
+                    TRAINED_STATUS
+                } else {
+                    UNTRAINED_STATUS
+                },
+                training_mode: training_mode.unwrap_or(FULL_TRAINING_MODE),
+            });
+        }
+    }
+    (versions, solutions)
+}
+
+/// The `solutionVersionArn` of each listed summary.
+fn listed_version_arns(listed: &[Value]) -> Vec<String> {
+    listed
+        .iter()
+        .map(|summary| {
+            summary["solutionVersionArn"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
+/// Page through `ListSolutionVersions` for `solution` at `max_results`, returning every
+/// summary it reported.
+///
+/// Asserts the paging invariants as it goes: a page never exceeds the requested size, and
+/// the last page carries no token so a client's loop terminates.
+async fn list_solution_versions_all(
+    emulator: &Pipeline,
+    solution: Option<&str>,
+    max_results: Option<i64>,
+) -> Vec<Value> {
+    let case = format!("solution {solution:?} at maxResults {max_results:?}");
+    let mut collected: Vec<Value> = Vec::new();
+    let mut next_token: Option<String> = None;
+    for page in 0..100 {
+        let mut body = serde_json::Map::new();
+        if let Some(solution) = solution {
+            body.insert("solutionArn".to_string(), Value::String(solution.to_string()));
+        }
+        if let Some(max_results) = max_results {
+            body.insert("maxResults".to_string(), json!(max_results));
+        }
+        if let Some(token) = &next_token {
+            body.insert("nextToken".to_string(), Value::String(token.clone()));
+        }
+        let response = emulator
+            .control_ok("ListSolutionVersions", &Value::Object(body), &case)
+            .await;
+        let items = response["solutionVersions"]
+            .as_array()
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected a solutionVersions list, got {response}")
+            })
+            .clone();
+        if let Some(max_results) = max_results {
+            assert!(
+                items.len() as i64 <= max_results,
+                "case {case:?}: page {page} returned {} items, more than the requested \
+                 {max_results}",
+                items.len()
+            );
+        }
+        collected.extend(items);
+        next_token = response["nextToken"].as_str().map(ToString::to_string);
+        if next_token.is_none() {
+            return collected;
+        }
+    }
+    panic!("case {case:?}: pagination did not terminate");
+}
+
+#[tokio::test]
+async fn list_solution_versions_reports_every_version_of_each_solution_at_every_page_size() {
+    let emulator = Pipeline::new();
+
+    // An account holding no solution version answers a 200 with an empty list, never a
+    // refusal — whatever page size it is asked for.
+    for max_results in [None, Some(1), Some(100)] {
+        let case = format!("an empty account at maxResults {max_results:?}");
+        let listed = list_solution_versions_all(&emulator, None, max_results).await;
+        assert!(
+            listed.is_empty(),
+            "case {case:?}: expected no solution version, got {listed:?}"
+        );
+    }
+
+    let (created, solutions) = solution_version_fixture(&emulator).await;
+
+    // Every filter the rule covers: the whole account, and each solution it holds —
+    // including the one with no versions of its own.
+    let mut filters: Vec<(String, Option<String>)> =
+        vec![("the whole account".to_string(), None)];
+    for solution in &solutions {
+        filters.push((format!("the versions of {solution}"), Some(solution.clone())));
+    }
+
+    for (filter_case, filter) in &filters {
+        let mut expected: Vec<String> = created
+            .iter()
+            .filter(|version| {
+                filter
+                    .as_ref()
+                    .is_none_or(|solution| version.solution == *solution)
+            })
+            .map(|version| version.arn.clone())
+            .collect();
+        expected.sort();
+
+        // `maxResults` is modelled 1..100: every size inside the range reports exactly the
+        // filter's versions, as does an absent `maxResults`, and both bounds are accepted.
+        for max_results in [None, Some(1), Some(2), Some(3), Some(100)] {
+            let case = format!("{filter_case} at maxResults {max_results:?}");
+            let listed =
+                list_solution_versions_all(&emulator, filter.as_deref(), max_results).await;
+            assert_eq!(
+                listed_version_arns(&listed),
+                expected,
+                "case {case:?}: expected every version of the filter exactly once, in ARN order"
+            );
+
+            for summary in &listed {
+                let arn = summary["solutionVersionArn"].as_str().unwrap_or_default();
+                let fixture = created
+                    .iter()
+                    .find(|version| version.arn == arn)
+                    .unwrap_or_else(|| {
+                        panic!("case {case:?}: unexpected solution version {summary}")
+                    });
+                assert_eq!(
+                    summary["status"].as_str(),
+                    Some(fixture.status),
+                    "case {case:?}: expected {} to report the status its training reached, got \
+                     {summary}",
+                    fixture.case
+                );
+                assert_eq!(
+                    summary["trainingMode"].as_str(),
+                    Some(fixture.training_mode),
+                    "case {case:?}: expected {} to report the training mode its create asked \
+                     for, got {summary}",
+                    fixture.case
+                );
+                assert_eq!(
+                    summary["trainingType"].as_str(),
+                    Some(MANUAL_TRAINING_TYPE),
+                    "case {case:?}: expected {} to report a version a request asked for, got \
+                     {summary}",
+                    fixture.case
+                );
+                assert!(
+                    summary["creationDateTime"].is_number()
+                        && summary["lastUpdatedDateTime"].is_number(),
+                    "case {case:?}: expected {} to carry both timestamps, got {summary}",
+                    fixture.case
+                );
+                // "If training a solution version fails, the reason behind the failure":
+                // reported for a version that failed, and for no other.
+                let reason = summary["failureReason"].as_str();
+                if fixture.status == UNTRAINED_STATUS {
+                    assert!(
+                        reason.is_some_and(|reason| !reason.is_empty()),
+                        "case {case:?}: expected {} to report why its training failed, got \
+                         {summary}",
+                        fixture.case
+                    );
+                } else {
+                    assert!(
+                        reason.is_none(),
+                        "case {case:?}: expected {} to report no failure reason, got {summary}",
+                        fixture.case
+                    );
+                }
+            }
+        }
+    }
+
+    // A listing REPORTS: every summary is what a describe of that version serves, and a
+    // second listing a call later agrees with the first.
+    for fixture in &created {
+        let described = emulator
+            .describe_once(
+                "DescribeSolutionVersion",
+                "solutionVersionArn",
+                "solutionVersion",
+                &fixture.arn,
+                &fixture.case,
+            )
+            .await;
+        assert_eq!(
+            (
+                described["status"].as_str(),
+                described["trainingMode"].as_str(),
+                described["trainingType"].as_str(),
+                described["solutionArn"].as_str(),
+            ),
+            (
+                Some(fixture.status),
+                Some(fixture.training_mode),
+                Some(MANUAL_TRAINING_TYPE),
+                Some(fixture.solution.as_str()),
+            ),
+            "case {:?}: expected the describe to agree with the listing, got {described}",
+            fixture.case
+        );
+    }
+    let mut every: Vec<String> = created.iter().map(|version| version.arn.clone()).collect();
+    every.sort();
+    let again = list_solution_versions_all(&emulator, None, None).await;
+    assert_eq!(
+        listed_version_arns(&again),
+        every,
+        "case \"a second listing\": expected a read to change nothing"
+    );
+}
+
+/// What a `solutionArn` resolving to nothing is refused with, in this service's own
+/// wording for a missing solution. Written out here rather than read from `crate::state`:
+/// a test asserting the handler's own constant would pass whatever that constant said.
+fn absent_solution_message(arn: &str) -> String {
+    format!("The given solution does not exist: {arn}")
+}
+
+#[tokio::test]
+async fn list_solution_versions_refuses_an_unknown_solution_and_a_token_it_did_not_issue() {
+    let emulator = Pipeline::new();
+    let (created, solutions) = solution_version_fixture(&emulator).await;
+    let present = solutions.first().expect("a created solution").clone();
+
+    // The rows span the forms an ARN that addresses no solution of this account takes: a
+    // name nothing was created under, the ARN of a VERSION (which is not a solution), the
+    // ARN of another kind of resource entirely, and another region and account.
+    let absent: Vec<(String, String)> = vec![
+        (
+            "a solution name nothing was created under".to_string(),
+            format!("arn:aws:personalize:{REGION}:{ACCOUNT}:solution/absent-solution"),
+        ),
+        (
+            "a version's ARN offered as a solution's".to_string(),
+            created[0].arn.clone(),
+        ),
+        (
+            "a dataset group's ARN".to_string(),
+            format!("arn:aws:personalize:{REGION}:{ACCOUNT}:dataset-group/group-listing-trained"),
+        ),
+        (
+            "a solution in another region and account".to_string(),
+            "arn:aws:personalize:eu-west-1:210987654321:solution/elsewhere".to_string(),
+        ),
+    ];
+
+    for (case, arn) in &absent {
+        let (status, body) = emulator
+            .control("ListSolutionVersions", &json!({"solutionArn": arn}))
+            .await;
+        // An `awsJson1_1` service puts one client status on every modelled client error
+        // (see `client_error_status.rs`), whatever `@httpError` the shape records.
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected a client error, got {status} {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ResourceNotFoundException",
+            "case {case:?}: expected the missing-solution class, got {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            absent_solution_message(arn),
+            "case {case:?}: expected this service's wording for a missing solution, got {body}"
+        );
+    }
+
+    // The modelled range for `maxResults` is 1..100, so each value just outside it is
+    // refused before the handler runs.
+    for max_results in [0, 101, -1] {
+        let case = format!("maxResults {max_results}");
+        let (status, body) = emulator
+            .control("ListSolutionVersions", &json!({"maxResults": max_results}))
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected a maxResults outside 1..100 to be refused, got {status} \
+             {body}"
+        );
+    }
+
+    // A real page of this listing, and a real page of a SIBLING listing: the first is the
+    // only thing `ListSolutionVersions` resumes from.
+    let (status, body) = emulator
+        .control("ListSolutionVersions", &json!({"maxResults": 1}))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"a real page\": expected HTTP 200, got {status} {body}"
+    );
+    let own_token = body["nextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case \"a real page\": expected a nextToken, got {body}"))
+        .to_string();
+    let (status, body) = emulator
+        .control("ListRecipes", &json!({"maxResults": 1}))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"a sibling listing's page\": expected HTTP 200, got {status} {body}"
+    );
+    let sibling_token = body["nextToken"].as_str().map(ToString::to_string);
+
+    let mut refused: Vec<(String, String)> = vec![
+        ("an arbitrary string".to_string(), "bogus".to_string()),
+        ("an ARN pasted in raw".to_string(), created[0].arn.clone()),
+        (
+            "hex that decodes to no tagged key".to_string(),
+            "6e6f742d612d746f6b656e".to_string(),
+        ),
+        ("the empty string".to_string(), String::new()),
+    ];
+    if let Some(sibling_token) = sibling_token {
+        refused.push(("another listing's token".to_string(), sibling_token));
+    }
+
+    for (case, token) in &refused {
+        let (status, body) = emulator
+            .control("ListSolutionVersions", &json!({"nextToken": token}))
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected a client error, got {status} {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "InvalidNextTokenException",
+            "case {case:?}: expected the invalid-token class, got {body}"
+        );
+    }
+
+    // The token this listing issued resumes it, after the version its page ended on —
+    // unfiltered, and narrowed to one solution.
+    let mut every: Vec<String> = created.iter().map(|version| version.arn.clone()).collect();
+    every.sort();
+    let (status, body) = emulator
+        .control("ListSolutionVersions", &json!({"nextToken": own_token}))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"its own token\": expected HTTP 200, got {status} {body}"
+    );
+    let resumed = listed_version_arns(body["solutionVersions"].as_array().unwrap_or_else(|| {
+        panic!("case \"its own token\": expected a solutionVersions list, got {body}")
+    }));
+    assert_eq!(
+        resumed,
+        every[1..].to_vec(),
+        "case \"its own token\": expected the listing to resume after the first version"
+    );
+
+    let mut of_present: Vec<String> = created
+        .iter()
+        .filter(|version| version.solution == present)
+        .map(|version| version.arn.clone())
+        .collect();
+    of_present.sort();
+    assert!(
+        of_present.len() > 1,
+        "case \"a filtered page\": expected the fixture's first solution to hold several \
+         versions, got {of_present:?}"
+    );
+    let (status, body) = emulator
+        .control(
+            "ListSolutionVersions",
+            &json!({"solutionArn": present, "maxResults": 1}),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"a filtered page\": expected HTTP 200, got {status} {body}"
+    );
+    let filtered_token = body["nextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case \"a filtered page\": expected a nextToken, got {body}"))
+        .to_string();
+    let (status, body) = emulator
+        .control(
+            "ListSolutionVersions",
+            &json!({"solutionArn": present, "nextToken": filtered_token}),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"a filtered resume\": expected HTTP 200, got {status} {body}"
+    );
+    let resumed = listed_version_arns(body["solutionVersions"].as_array().unwrap_or_else(|| {
+        panic!("case \"a filtered resume\": expected a solutionVersions list, got {body}")
+    }));
+    assert_eq!(
+        resumed,
+        of_present[1..].to_vec(),
+        "case \"a filtered resume\": expected the solution's remaining versions"
+    );
+}
