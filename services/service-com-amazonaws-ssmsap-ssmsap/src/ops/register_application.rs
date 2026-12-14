@@ -418,7 +418,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // application's databases, which `ListDatabases` reports under that ARN when
             // the ARN names a database at all
             // (`crate::state::StoredApplication::databases`,
-            // `crate::state::arn_names_a_database`).
+            // `crate::state::arn_names_a_database`). A registration ESTABLISHES the
+            // connection rather than replacing one, so an ARN that names no database of
+            // this Region leaves this application deriving none from it and takes nothing
+            // with it — the resource it does name belongs to the registration whose ids it
+            // embeds, which keeps its tags and its grants. An UPDATE of this setting is the
+            // destructive case and refuses such an ARN instead
+            // (`crate::ops::update_application_settings`), because it would REPLACE a
+            // connection this application already has.
             database_arn: input.database_arn,
             // Nothing registers the AWS Backint Agent for SAP HANA: its configuration is
             // `UpdateApplicationSettings$Backint`'s to install, so a freshly registered

@@ -253,7 +253,10 @@ async fn register(emulator: &Emulator, case: &str, region: &str, body: Value) {
 
 /// The ARNs `ListDatabases` reports at `region`'s endpoint, narrowed to `application_id`
 /// when the caller names one and over every registration of the Region when it does not.
-async fn reported_arns(
+///
+/// `pub(crate)` for the same reason as [`wait_until_databases_are`], which reads a listing
+/// through it.
+pub(crate) async fn reported_arns(
     emulator: &Emulator,
     case: &str,
     region: &str,
@@ -289,7 +292,16 @@ async fn delete_permission(emulator: &Emulator, region: &str, resource: &str) ->
 
 /// Look at `GetApplication` until `application_id` reports `ACTIVATED` at `region`'s
 /// endpoint, which is the outcome the clock owes a registration whose discovery succeeded.
-async fn wait_until_activated(emulator: &Emulator, case: &str, region: &str, application_id: &str) {
+///
+/// `pub(crate)` because the suites of this target wait for the clock ONE way:
+/// `tests/all/settings_connection_resolution.rs` waits out the same registration before
+/// updating the settings it established.
+pub(crate) async fn wait_until_activated(
+    emulator: &Emulator,
+    case: &str,
+    region: &str,
+    application_id: &str,
+) {
     let deadline = Instant::now() + SETTLE_DEADLINE;
     loop {
         let reply = emulator
@@ -315,7 +327,10 @@ async fn wait_until_activated(emulator: &Emulator, case: &str, region: &str, app
 }
 
 /// Look at `ListDatabases` until the ARNs reported for `application_id` are `wanted`.
-async fn wait_until_databases_are(
+///
+/// `pub(crate)` for the same reason as [`wait_until_activated`]: one poll for the databases
+/// an application derives once a settled change has been applied.
+pub(crate) async fn wait_until_databases_are(
     emulator: &Emulator,
     case: &str,
     region: &str,
@@ -536,12 +551,20 @@ async fn the_two_endpoints_agree_about_one_database_arn() {
     );
 }
 
+/// The input member `UpdateApplicationSettings`'s own ARN refusal tags the value with,
+/// spelled as the model spells it (`smithy_query(query="operation",
+/// operation="UpdateApplicationSettings")`: `DatabaseArn`).
+const DATABASE_ARN_MEMBER: &str = "DatabaseArn";
+
 /// RULE: the same reading applies to the ARN an UPDATE supplies — `UpdateApplicationSettings`
-/// REPLACES the application's SAP HANA connection, so once the update falls due the
-/// database it named is held only if its ARN embeds this Region, and the database the
-/// registration had named is no longer one of this Region's resources.
+/// REPLACES the application's SAP HANA connection, so an ARN that embeds another Region
+/// names no database for an application of this Region to be connected to: the update is
+/// refused as the modelled `ValidationException` naming the member it is about, and the
+/// connection the registration named — and everything held on the database it names — is
+/// left exactly as it was. The databases this Region holds are the same before and after,
+/// and the far-Region ARN still resolves in no call of this endpoint.
 #[tokio::test]
-async fn an_update_naming_a_far_region_database_arn_leaves_this_region_holding_neither() {
+async fn an_update_naming_a_far_region_database_arn_is_refused_and_replaces_nothing() {
     let emulator = Emulator::new();
     let action = PERMISSION_ACTION_TYPE_VALUES[0];
     let source = ssm_sap_database_arn(REGION, "scope-source", "HDB");
@@ -560,14 +583,9 @@ async fn an_update_naming_a_far_region_database_arn_leaves_this_region_holding_n
     wait_until_activated(&emulator, case, REGION, "scope-update").await;
 
     // The connection the registration named is this Region's database, so it resolves.
+    let granted = BTreeSet::from([source.clone()]);
     let put = put_in_region(&emulator, REGION, &registered, action, &source).await;
-    assert_policy_grants(
-        &policy(&put, case),
-        &registered,
-        action,
-        &BTreeSet::from([source.clone()]),
-        case,
-    );
+    assert_policy_grants(&policy(&put, case), &registered, action, &granted, case);
 
     let update = emulator
         .send_in_region(
@@ -576,34 +594,43 @@ async fn an_update_naming_a_far_region_database_arn_leaves_this_region_holding_n
             json!({"ApplicationId": "scope-update", "DatabaseArn": replacement}),
         )
         .await;
-    assert_eq!(
-        update.status, 200,
-        "case {case:?}: expected 200 from UpdateApplicationSettings, got {update:?}"
-    );
+    assert_invalid_database_arn(&update, Some(DATABASE_ARN_MEMBER), &replacement, case);
 
-    // Once the update falls due this Region holds neither ARN: the replaced one is no
-    // longer named, and the replacement names a database of another Region.
-    let expected = BTreeSet::from([ssm_sap_database_arn(REGION, "scope-update", "SYSTEMDB")]);
+    // The refusal wrote nothing: the application still derives the connection it was
+    // registered with beside its own database, and the grant held on that connection is
+    // still there. Polled, so a change the refusal wrongly filed would be seen when the
+    // clock made it due rather than before.
+    let expected = BTreeSet::from([
+        registered.clone(),
+        ssm_sap_database_arn(REGION, "scope-update", "SYSTEMDB"),
+    ]);
     wait_until_databases_are(&emulator, case, REGION, "scope-update", &expected).await;
-    for arn in [&registered, &replacement] {
-        let case = format!("{case}, for {arn}");
-        assert_invalid_database_arn(
-            &put_in_region(&emulator, REGION, arn, action, &source).await,
-            Some(RESOURCE_ARN_MEMBER),
-            arn,
-            &case,
-        );
-        assert_invalid_database_arn(
-            &get_in_region(&emulator, REGION, arn, None).await,
-            None,
-            arn,
-            &case,
-        );
-        assert_not_found(
-            &tag_in_region(&emulator, REGION, arn, &[("env".to_string(), "prod".to_string())])
-                .await,
-            arn,
-            &case,
-        );
-    }
+    let read = get_in_region(&emulator, REGION, &registered, None).await;
+    assert_policy_grants(&policy(&read, case), &registered, action, &granted, case);
+
+    // And the ARN the update named still names nothing at this endpoint.
+    let far = format!("{case}, for {replacement}");
+    assert_invalid_database_arn(
+        &put_in_region(&emulator, REGION, &replacement, action, &source).await,
+        Some(RESOURCE_ARN_MEMBER),
+        &replacement,
+        &far,
+    );
+    assert_invalid_database_arn(
+        &get_in_region(&emulator, REGION, &replacement, None).await,
+        None,
+        &replacement,
+        &far,
+    );
+    assert_not_found(
+        &tag_in_region(
+            &emulator,
+            REGION,
+            &replacement,
+            &[("env".to_string(), "prod".to_string())],
+        )
+        .await,
+        &replacement,
+        &far,
+    );
 }

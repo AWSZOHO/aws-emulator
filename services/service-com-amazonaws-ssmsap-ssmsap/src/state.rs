@@ -4106,17 +4106,19 @@ pub fn application_not_found_message(reference: &str) -> String {
 /// application by its id states [`application_not_found_message`].
 pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "Resource was not found";
 
-/// The modelled `ValidationException` (HTTP 400) a resource-permission call is refused
-/// with when its `ResourceArn` does not name a SAP HANA database of this account and
-/// Region ([`RegionState::holds_database`]).
+/// The modelled `ValidationException` (HTTP 400) a call carrying the ARN of a SAP HANA
+/// database is refused with when that ARN names no such database of this account and
+/// Region ([`RegionState::holds_database`] for a call that acts on a database already
+/// derived, [`arn_names_a_database`] for one that names the database to connect to).
 ///
 /// The permissions this service holds are DATABASE-scoped — a restore permission is
-/// granted on the HANA database a backup would be restored into — so the ARN naming
-/// anything else, including a registered application or a component of one, is an input
-/// the caller has to correct rather than a resource that has gone: the refusal states
-/// that the ARN is not a valid database ARN, with the ARN the request carried quoted as
-/// the only variable part, and it is the 400 `ValidationException` every operation of
-/// this service declares rather than the 404 the model also admits.
+/// granted on the HANA database a backup would be restored into — and an application's
+/// SAP HANA connection names the HANA database it runs on, so the ARN naming anything
+/// else, including a registered application or a component of one, is an input the caller
+/// has to correct rather than a resource that has gone: the refusal states that the ARN
+/// is not a valid database ARN, with the ARN the request carried quoted as the only
+/// variable part, and it is the 400 `ValidationException` every operation of this service
+/// declares rather than the 404 the model also admits.
 ///
 /// `member_name` is the input member the refusal attributes the value to, spelled as the
 /// model spells it, for the call whose refusal tags it; `None` for the calls whose

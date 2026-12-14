@@ -108,6 +108,12 @@ impl From<UpdateApplicationSettingsErrorModeled> for UpdateApplicationSettingsEr
     }
 }
 
+/// The input member whose refusal names it, spelled as the model spells it
+/// (`smithy_query(query="operation", operation="UpdateApplicationSettings")`:
+/// `DatabaseArn`) — the same way the resource-permission grant names the member its own
+/// ARN refusal is about.
+const DATABASE_ARN_MEMBER: &str = "DatabaseArn";
+
 /// The `UpdateApplicationSettings` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -198,6 +204,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for declared in [credentials_to_add_or_update, credentials_to_remove] {
             crate::state::credential_types_within_catalogue(declared)
                 .map_err(UpdateApplicationSettingsErrorModeled::ValidationException)?;
+        }
+
+        // `DatabaseArn` REPLACES the application's SAP HANA connection, so the value it
+        // carries has to name a SAP HANA database of this Region — the one resolution this
+        // crate does for a database named by ARN
+        // (`crate::state::arn_names_a_database`, which is also the resolution
+        // `crate::state::StoredApplication::databases` derives a connection through and
+        // which the resource-permission calls ask through
+        // `crate::state::RegionState::holds_database`). An ARN naming anything else — a
+        // registered application, a component of one, a resource of another Region — names
+        // no database for the application to connect to, so it is an input to correct
+        // rather than a connection: were it stored, the application would derive nothing
+        // from it while the connection it replaced, and everything held on that database,
+        // would be gone. It is refused as the `ValidationException` this operation
+        // declares, worded in the one place this service words that refusal
+        // (`crate::state::invalid_database_arn`) and tagged with the input member it is
+        // about — and refused HERE, among the constraints on what the request CARRIES and
+        // before the application it names is resolved, because what an ARN can name is
+        // decided by the ARN and the Region alone.
+        if let Some(database_arn) = input
+            .database_arn
+            .as_deref()
+            .filter(|arn| !crate::state::arn_names_a_database(&region, arn))
+        {
+            return Err(UpdateApplicationSettingsErrorModeled::ValidationException(
+                crate::state::invalid_database_arn(Some(DATABASE_ARN_MEMBER), database_arn),
+            )
+            .into());
         }
 
         let Some(mut application) = state
