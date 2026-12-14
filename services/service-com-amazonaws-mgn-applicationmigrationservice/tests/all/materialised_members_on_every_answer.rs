@@ -19,9 +19,10 @@
 //! are both `@required` while the two destinations are optional
 //! (`…shape="com.amazonaws.mgn#ConnectorSsmCommandConfig"`).
 //!
-//! `list_page_materialised_members.rs` pins the rule over the shape of a PAGE; this
-//! suite pins it over the set of OPERATIONS that answer a record, and over a tag
-//! container a caller empties again through the tag API.
+//! `list_page_materialised_members.rs` pins the rule over the shape of a PAGE, and
+//! `filter_selected_page_members.rs` over the SELECTION a filter makes; this suite pins
+//! it over the set of OPERATIONS that answer a record, and over a tag container a caller
+//! empties again through the tag API. The assertions the three share are the ones below.
 //!
 //! Every assertion goes through the router's `dispatch`, so it exercises the same
 //! restJson1 deserialize → handle → serialize path a client drives. The harness (`Mgn`)
@@ -45,19 +46,19 @@ const HEALTHY: &str = "HEALTHY";
 
 /// The command configuration of a connector whose create named none: both `@required`
 /// booleans off, neither optional destination named.
-fn defaulted_ssm_command_config() -> Value {
+pub(crate) fn defaulted_ssm_command_config() -> Value {
     json!({"s3OutputEnabled": false, "cloudWatchOutputEnabled": false})
 }
 
 /// The tag container a create request asks for: the map it named, or the empty one.
-fn requested_tags(request: &Value) -> Value {
+pub(crate) fn requested_tags(request: &Value) -> Value {
     request.get("tags").cloned().unwrap_or_else(|| json!({}))
 }
 
 /// The record carries an aggregated status under `member`, and that status reports a
 /// `healthStatus` the model declares — `HEALTHY` for a record aggregating nothing
 /// unhealthy.
-fn assert_aggregated_health(case: &str, answered_by: &str, member: &str, record: &Value) {
+pub(crate) fn assert_aggregated_health(case: &str, answered_by: &str, member: &str, record: &Value) {
     let status = &record[member];
     assert!(
         status.is_object(),
@@ -79,7 +80,7 @@ fn assert_aggregated_health(case: &str, answered_by: &str, member: &str, record:
 }
 
 /// The record carries its tag container, and it holds exactly `owed`.
-fn assert_tag_container(case: &str, answered_by: &str, owed: &Value, record: &Value) {
+pub(crate) fn assert_tag_container(case: &str, answered_by: &str, owed: &Value, record: &Value) {
     assert!(
         record.get("tags").is_some_and(Value::is_object),
         "case {case:?}: {answered_by} must report the tags container (the empty map when \
@@ -95,7 +96,12 @@ fn assert_tag_container(case: &str, answered_by: &str, owed: &Value, record: &Va
 
 /// The connector carries its effective command configuration, both `@required` booleans
 /// included, and it is `owed`.
-fn assert_ssm_command_config(case: &str, answered_by: &str, owed: &Value, record: &Value) {
+pub(crate) fn assert_ssm_command_config(
+    case: &str,
+    answered_by: &str,
+    owed: &Value,
+    record: &Value,
+) {
     let config = &record["ssmCommandConfig"];
     assert!(
         config.is_object(),
@@ -117,7 +123,13 @@ fn assert_ssm_command_config(case: &str, answered_by: &str, owed: &Value, record
 }
 
 /// One answer, asserting its status and handing back the parsed body.
-async fn answer(mgn: &Mgn, case: &str, operation: &str, request: &Value, expected: u16) -> Value {
+pub(crate) async fn answer(
+    mgn: &Mgn,
+    case: &str,
+    operation: &str,
+    request: &Value,
+    expected: u16,
+) -> Value {
     let (status, body) = mgn.call(operation, request).await;
     assert_eq!(
         status, expected,
@@ -127,7 +139,7 @@ async fn answer(mgn: &Mgn, case: &str, operation: &str, request: &Value, expecte
 }
 
 /// The items of a 200 list answer.
-async fn page(mgn: &Mgn, case: &str, operation: &str, request: &Value) -> Vec<Value> {
+pub(crate) async fn page(mgn: &Mgn, case: &str, operation: &str, request: &Value) -> Vec<Value> {
     let body = answer(mgn, case, operation, request, 200).await;
     body["items"]
         .as_array()
@@ -137,7 +149,7 @@ async fn page(mgn: &Mgn, case: &str, operation: &str, request: &Value) -> Vec<Va
 
 /// Every page of `operation` at page size `max_results`, following the `nextToken` it
 /// issues, with `request` carrying everything else.
-async fn every_page(
+pub(crate) async fn every_page(
     mgn: &Mgn,
     case: &str,
     operation: &str,
@@ -169,7 +181,7 @@ async fn every_page(
 
 /// The element of `items` the ARN `arn` addresses — a page's items are addressed by the
 /// ARN the record was created with, not by their position.
-fn element_by_arn(case: &str, answered_by: &str, items: &[Value], arn: &str) -> Value {
+pub(crate) fn element_by_arn(case: &str, answered_by: &str, items: &[Value], arn: &str) -> Value {
     items
         .iter()
         .find(|item| item["arn"].as_str() == Some(arn))
@@ -180,7 +192,7 @@ fn element_by_arn(case: &str, answered_by: &str, items: &[Value], arn: &str) -> 
 }
 
 /// The `arn` of an answered record.
-fn arn_of(case: &str, record: &Value) -> String {
+pub(crate) fn arn_of(case: &str, record: &Value) -> String {
     record["arn"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: no arn in {record:?}"))
