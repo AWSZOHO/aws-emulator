@@ -15,11 +15,17 @@
 //! take the same path here as against AWS.
 //!
 //! The rows span what the rule generalises over — which list member carries the collection (each
-//! of the three action lists every alarm writer takes, and the alarm-name lists a write, a read
-//! and an action switch take), which operation it arrived on, the DEPTH it sits at (a member of
-//! the request and a member of a structure inside it), the modelled maximum it broke, how many
-//! entries past that maximum the request carried, and the FORM of the entries — because the class
-//! and the clause are properties of the constraint, not of any one member or recorded request.
+//! of the three action lists every alarm writer takes, and the alarm names a mute rule targets),
+//! which operation it arrived on, the DEPTH it sits at (a member of the request and a member of a
+//! structure inside it), the modelled maximum it broke, how many entries past that maximum the
+//! request carried, and the FORM of the entries — because the class and the clause are properties
+//! of the constraint, not of any one member or recorded request.
+//!
+//! The list an operation names the ALARMS IT ACTS ON by is NOT one of them: CloudWatch judges that
+//! parameter itself and states a sentence of its own for how many alarms it names, which
+//! `alarm_name_parameter_refusals` covers. The alarm names a mute rule TARGETS are tabled here
+//! because they are not that parameter: they are part of the rule the write configures, typed by a
+//! shape of their own, and they keep this clause.
 //!
 //! A collection AT its maximum is tabled beside them: it is served and reads back, which is what
 //! makes the refusals above about the entry past the maximum rather than about the member being
@@ -121,7 +127,7 @@ struct Row {
 }
 
 /// Every row: one per action member of each of the three alarm writers, at one and at three
-/// entries past the maximum, plus the alarm-name lists of a write, a read and an action switch.
+/// entries past the maximum, plus the alarm names a mute rule targets.
 fn rows() -> Vec<Row> {
     let mut rows = Vec::new();
     for (wire, path) in ACTION_MEMBERS {
@@ -156,22 +162,6 @@ fn rows() -> Vec<Row> {
             "MuteTargets": {"AlarmNames": names.clone()},
         }),
         member: "muteTargets.alarmNames",
-        maximum: ALARM_NAMES_MAX,
-        submitted: names.clone(),
-    });
-    rows.push(Row {
-        case: "the alarm names a READ is narrowed to".to_string(),
-        operation: "DescribeAlarms",
-        request: json!({"AlarmNames": names.clone()}),
-        member: "alarmNames",
-        maximum: ALARM_NAMES_MAX,
-        submitted: names.clone(),
-    });
-    rows.push(Row {
-        case: "the alarm names an action SWITCH lists".to_string(),
-        operation: "EnableAlarmActions",
-        request: json!({"AlarmNames": names.clone()}),
-        member: "alarmNames",
         maximum: ALARM_NAMES_MAX,
         submitted: names,
     });

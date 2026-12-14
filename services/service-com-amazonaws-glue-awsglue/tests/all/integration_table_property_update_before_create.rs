@@ -13,7 +13,8 @@
 //! record for with the modelled `EntityNotFoundException`, in the wording the resolved ARN
 //! kind earns, and writes nothing for it — so the read of the same pair after a refused update
 //! is refused with the same code and the same sentence, while after the create the identical
-//! update is served and the read reports every member as last written.
+//! update is served, answers with the record it left behind, and the read reports every member
+//! as last written.
 //!
 //! The rows differ along what the rule generalises over: which resource kind the ARN names,
 //! which Region and account the ARN carries, whether that resource is registered here at all,
@@ -261,6 +262,7 @@ async fn an_update_before_the_create_is_refused_and_the_read_of_the_pair_agrees(
 // The same update once the create has opened the record
 // ---------------------------------------------------------------------------
 
+/// Once `CreateIntegrationTableProperties` has opened the record, the update the pair was
 /// Once `CreateIntegrationTableProperties` has opened the record, the update the pair was
 /// refused is served, answers with the record it left behind, and the read reports every
 /// member as last written.

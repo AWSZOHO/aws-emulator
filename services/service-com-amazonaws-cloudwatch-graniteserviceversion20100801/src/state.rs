@@ -902,6 +902,55 @@ pub fn alarm_name_too_long_message() -> String {
     format!("Each alarm name must be at most {MAX_ALARM_NAME_LEN} characters long")
 }
 
+/// How CloudWatch states a request naming more alarms than one call may act on: one sentence
+/// naming that cap, and nothing of the names themselves.
+///
+/// The sibling of [`alarm_name_too_long_message`] for the OTHER thing an alarm-name parameter can
+/// break — how MANY alarms it names rather than how long one of their names is — and fixed text
+/// for the same reason: what is wrong is the SIZE of the batch, not any one of the names, so a
+/// caller logging the refusal does not write the whole request list to its log. `cap` is the
+/// maximum the model declares for the list the request carried (`AlarmNames`, `@length 0..100`,
+/// `smithy_query(query="shape",shape="AlarmNames")`) rather than a number written here.
+pub fn too_many_alarms_message(cap: usize) -> String {
+    format!("The number of alarms must be smaller or equal to {cap}")
+}
+
+/// How CloudWatch states a parameter value LONGER than the number of characters it accepts for
+/// it: the parameter, and the length the value has to stay under.
+///
+/// `shorter_than` is the first length the parameter does NOT accept — one past its maximum — which
+/// is how the sentence states the bound ("must be shorter than N characters"), so the number in
+/// it is the one a caller compares its own value's length against.
+///
+/// Beside the other parameter sentences rather than in one handler, for the reason they are: a
+/// bound the boundary validator catches and one a handler catches have to read alike.
+pub fn parameter_shorter_than_message(parameter: &str, shorter_than: usize) -> String {
+    format!("The parameter {parameter} must be shorter than {shorter_than} characters.")
+}
+
+/// How long an ACCOUNT ID a request may name an account by.
+///
+/// An AWS account id is twelve digits, and CloudWatch accepts a value of up to this many
+/// characters where a request names one — recorded behavior: the shape such a member targets is
+/// bounded far wider (`AccountId`, `@length 1..255`,
+/// `smithy_query(query="shape",shape="AccountId")`), and a value past THIS length is refused as a
+/// parameter value whatever that shape admits.
+pub const MAX_ACCOUNT_ID_LEN: usize = 20;
+
+/// Whether `account` is longer than an account id a request may name an account by
+/// ([`MAX_ACCOUNT_ID_LEN`]).
+///
+/// The ONE predicate for that length, so an operation that refuses a request for the account it
+/// names and one that reports the account on a result judge the same value by the same rule. WHICH
+/// of the two an operation does is the operation's: a listing narrowed to one source account
+/// refuses the request, where a metric DATA read reports an account it cannot answer from on the
+/// RESULT of the query that named it ([`UNLINKED_METRIC_ACCOUNT_MESSAGE`], "A list of messages with
+/// additional information about the data returned", `MetricDataResult$Messages`), so the other
+/// queries of that request are still answered.
+pub fn account_id_too_long(account: &str) -> bool {
+    account.chars().count() > MAX_ACCOUNT_ID_LEN
+}
+
 /// How CloudWatch states a request carrying two members that cannot be served together.
 pub fn mutually_exclusive_message(first: &str, second: &str) -> String {
     format!(

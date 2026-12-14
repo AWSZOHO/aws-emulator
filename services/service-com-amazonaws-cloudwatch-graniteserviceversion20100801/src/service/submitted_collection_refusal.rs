@@ -168,7 +168,8 @@ fn submitted_value_refusal(
         .filter(|(violation, _)| !super::is_unenforced_constraint(violation))
         .collect();
     let about_a_collection = enforced.iter().any(|(violation, _)| {
-        is_collection_maximum(violation) || is_a_stated_element(violation, input_schema)
+        !words_its_own_sentence(violation)
+            && (is_collection_maximum(violation) || is_a_stated_element(violation, input_schema))
     });
     let restored: Vec<Violation> = enforced
         .iter()
@@ -248,14 +249,17 @@ fn is_a_stated_element(violation: &Violation, input_schema: &'static Schema) -> 
 }
 
 /// Whether this service refuses `violation` with a sentence of its OWN rather than with the
-/// constraint clause the request-validation layer in front of it writes — an alarm NAME over the
-/// one length an alarm's name may carry, whether it arrived as a member of its own or as an
-/// element of a list of them (`super::alarm_name_length_refusal`).
+/// constraint clause the request-validation layer in front of it writes — what a request's
+/// ALARM-NAME parameter broke: the one length an alarm's name may carry, whether the name arrived
+/// as a member of its own or as an element of the list of them, and how many alarms one call may
+/// act on (`super::the_alarm_parameter_wording`).
 ///
 /// Asked of the chain that words such a refusal rather than restated here, so the one place that
-/// decides which violations this service words itself stays the one place.
+/// decides which violations this service words itself stays the one place. A violation it covers
+/// is left out of the GROUPING above as well as of the clauses: that sentence is not a constraint
+/// clause, so there is nothing to group and no collection for a clause to quote.
 fn words_its_own_sentence(violation: &Violation) -> bool {
-    super::alarm_name_length_refusal(&Refusal::Invalid(vec![violation.clone()])).is_some()
+    super::the_alarm_parameter_wording(&Refusal::Invalid(vec![violation.clone()])).is_some()
 }
 
 /// The requirement a clause states at the collection member `collection` for a constraint one
@@ -273,15 +277,54 @@ fn words_its_own_sentence(violation: &Violation) -> bool {
 ///
 /// Keyed on the MODEL declaring a constraint set for the element shape and nothing else, so it
 /// holds for every such collection of every operation mounted with the wrapper above, at any
-/// depth: the kinds of alarm an alarm read is narrowed by, the names an alarm delete or a state
-/// switch lists, the ids an anomaly-detector read narrows by and the metric names a resource
-/// metrics configuration selects are the recorded cases.
+/// depth: the kinds of alarm an alarm read is narrowed by, the ids an anomaly-detector read
+/// narrows by, the metric names a resource metrics configuration selects and the alarms a mute
+/// rule targets are the recorded cases.
 fn element_set_requirement(collection: &str, input_schema: &'static Schema) -> Option<String> {
     let declared = declared_element_constraints(collection, input_schema)?;
-    let requirements: Vec<String> = declared.into_iter().map(stated_requirement).collect();
+    let mut requirements: Vec<String> = declared.into_iter().map(stated_requirement).collect();
+    if reached_through_a_structure_member(collection) {
+        requirements.push(stated_requirement(ViolationKind::MissingRequiredMember));
+    }
     Some(service_common::validation_message::element_set_requirement(
         &requirements,
     ))
+}
+
+/// Whether the collection member `collection` is one the request reaches through a STRUCTURE
+/// MEMBER of the operation's input — a member of a structure that member carries, at any depth.
+///
+/// A clause stated at such a collection carries ONE requirement more than the element shape's own
+/// set: that the member must not be null. The member is judged where the structure around it is,
+/// so what the clause states is every requirement that position has to satisfy — the element
+/// shape's, and the member's own presence. A collection at the TOP of an input is not one: a
+/// parameter of the request the caller did not supply is answered by this service's own
+/// missing-parameter sentence (`crate::state::parameter_required_message`) rather than inside a
+/// constraint clause. Neither is a collection reached through a LIST ELEMENT, whose position is
+/// one the request chose rather than a member the model names — the recorded clauses at the metric
+/// names of a stream filter and of a resource metrics selection state the element set alone.
+///
+/// Keyed on the SHAPE of the path the validating walk builds: a list element contributes a
+/// position and the collection step (`<list>.<position>.member`,
+/// `aws_smithy_schema_server::constraints::path`), so a path whose parents are member names alone
+/// is one reached through structure members only.
+fn reached_through_a_structure_member(collection: &str) -> bool {
+    let mut segments = collection.split('.').collect::<Vec<&str>>();
+    segments.pop();
+    !segments.is_empty()
+        && segments
+            .iter()
+            .all(|segment| !is_a_collection_step(segment) && !is_a_position(segment))
+}
+
+/// Whether `segment` is the step the walk writes from a collection into one of its elements.
+fn is_a_collection_step(segment: &str) -> bool {
+    segment == "member"
+}
+
+/// Whether `segment` is an element's POSITION inside a collection rather than a member name.
+fn is_a_position(segment: &str) -> bool {
+    !segment.is_empty() && segment.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// One constraint of an element shape as a clause of THIS service states it: the framework's own
@@ -307,11 +350,12 @@ fn stated_requirement(kind: ViolationKind) -> String {
 /// path the validating walk reports it at — the member path of a TOP-LEVEL collection of the
 /// operation's own input.
 ///
-/// A collection declared by a STRUCTURE that is itself a list element is reached by its own
-/// member name instead ([`NESTED_COLLECTION_SHAPES`]): a member schema carries its target shape's
+/// A collection declared by a STRUCTURE the input carries is reached by its own member name
+/// instead ([`NESTED_COLLECTION_SHAPES`]): a member schema carries its target shape's
 /// name and nothing of that shape's members, so such a collection is not reachable from the input
-/// schema at all, and the walk spells its path through the element it sits in
-/// (`<list>.<position>.member.<collection>`). The lookup stays the shared one, and it answers
+/// schema at all, and the walk spells its path through the member or the element it sits in
+/// (`<structure>.<collection>`, `<list>.<position>.member.<collection>`). The lookup stays the
+/// shared one, and it answers
 /// `None` where two shapes declare one member name with DIFFERENT sets, so a set a clause states
 /// is always one the model really declares for that element.
 fn declared_element_constraints(
@@ -331,10 +375,16 @@ fn declared_element_constraints(
 /// for the one lookup that cannot go through an operation's own input schema
 /// ([`declared_element_constraints`]).
 ///
-/// `ResourceMetricSelection` is the whole of that set: it is the element shape of the selection
-/// list the two resource-metrics writes take, and the metric names it selects are the only
-/// collection of constrained scalars any input of this service declares inside a list element.
-static NESTED_COLLECTION_SHAPES: &[&Schema] = &[&crate::ops::types::ResourceMetricSelection::SCHEMA];
+/// Two shapes are the whole of that set: `ResourceMetricSelection`, the element shape of the
+/// selection list the two resource-metrics writes take, whose metric names are the only collection
+/// of constrained scalars any input of this service declares inside a LIST ELEMENT; and
+/// `MuteTargets`, the structure a mute rule's write carries, whose alarm names are the only such
+/// collection an input declares inside a STRUCTURE MEMBER
+/// (`smithy_query(query="shape",shape="MuteTargets,MuteTargetAlarmNameList")`).
+static NESTED_COLLECTION_SHAPES: &[&Schema] = &[
+    &crate::ops::types::ResourceMetricSelection::SCHEMA,
+    &crate::ops::types::MuteTargets::SCHEMA,
+];
 
 /// Whether `violation` is a COLLECTION carrying more entries than its member's modelled maximum.
 ///

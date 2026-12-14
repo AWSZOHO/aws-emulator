@@ -174,6 +174,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // "When you use this operation in a monitoring account, use this field to return metrics
+        // only from one source account." (`ListMetricsInput$OwningAccount`) — the value names an
+        // ACCOUNT, and CloudWatch refuses one longer than an account id may be whatever the shape
+        // it targets admits ([`crate::state::MAX_ACCOUNT_ID_LEN`]), under the parameter-value
+        // fault this operation models, naming the parameter and the length it has to stay under
+        // ([`crate::state::parameter_shorter_than_message`]).
+        if input
+            .owning_account
+            .as_deref()
+            .is_some_and(crate::state::account_id_too_long)
+        {
+            return Err(ListMetricsErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(crate::state::parameter_shorter_than_message(
+                        OWNING_ACCOUNT_PARAMETER,
+                        crate::state::MAX_ACCOUNT_ID_LEN + 1,
+                    )),
+                },
+            )
+            .into());
+        }
+
         // "Up to 500 results are returned for any one call. To retrieve additional results,
         // use the returned token with subsequent calls." (ListMetrics documentation)
         const PAGE_SIZE: usize = 500;
@@ -205,11 +227,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = crate::state::now_secs();
         let store = state.lock();
 
+        // "use this field to return metrics only from one source account. To do so, specify that
+        // source account ID in this field" (`ListMetricsInput$OwningAccount`) — this endpoint
+        // holds the metrics of the one account it serves and that account is linked to no other
+        // ([`crate::state::reads_metrics_of_own_account`], the one rule every read of this service
+        // scopes an account by), so a listing narrowed to any other source account matches no
+        // metric at all and the catalogue is not walked for it.
+        let own_account =
+            crate::state::reads_metrics_of_own_account(input.owning_account.as_deref());
+
         // Ordered by the cursor rendering so paging is stable and a token can simply name
-        // the key the next page starts at.
-        let mut keys: Vec<(String, &crate::state::MetricKey)> = store
-            .metrics
-            .iter()
+        // the key the next page starts at. A listing narrowed to ANOTHER source account walks no
+        // catalogue at all: there is no metric of another account here to match.
+        let catalogue = own_account.then(|| store.metrics.iter());
+        let mut keys: Vec<(String, &crate::state::MetricKey)> = catalogue
+            .into_iter()
+            .flatten()
             .filter(|(key, _)| {
                 if input
                     .namespace
@@ -265,10 +298,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect();
 
+        // "If you are using this operation in a monitoring account, this array contains the
+        // account IDs of the source accounts where the metrics in the returned data are from.
+        // This field is a 1:1 mapping between each metric that is returned and the ID of the
+        // owning account." (`ListMetricsOutput$OwningAccounts`) — so the array is answered to a
+        // caller that asked for the metrics of the accounts linked to its own
+        // (`ListMetricsInput$IncludeLinkedAccounts`: "specify true to include metrics from source
+        // accounts in the returned data. The default is false."), with one entry per metric this
+        // page reports, in the same order. Every metric this endpoint holds belongs to the one
+        // account it serves (`emulator_server::emulator_account_id`, the account every datapoint
+        // `PutMetricData` writes belongs to), so that account owns each of them.
+        let owning_accounts = input.include_linked_accounts.unwrap_or(false).then(|| {
+            vec![::emulator_server::emulator_account_id().to_string(); metrics.len()]
+        });
+
         Ok(ListMetricsOutput {
             metrics: Some(metrics),
             next_token,
-            owning_accounts: None,
+            owning_accounts,
         })
     }
 }
@@ -277,6 +324,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// ([`crate::state::encode_page_token`]): a token of another operation's walk carries no cursor
 /// of this one.
 const LISTING: &str = "ListMetrics";
+
+/// The member a listing names ONE source account by, as a refusal about it names the parameter:
+/// the modelled member name (`ListMetricsInput$OwningAccount`), which is how the wire spells it in
+/// the query protocol and how this service's parameter sentences name a request member.
+const OWNING_ACCOUNT_PARAMETER: &str = "OwningAccount";
 
 /// Whether a metric's dimension set satisfies every supplied `DimensionFilter`.
 ///

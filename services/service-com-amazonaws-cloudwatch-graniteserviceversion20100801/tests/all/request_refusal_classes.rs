@@ -684,6 +684,14 @@ fn over_the_maximum(submitted: &str, member: &str, maximum: usize) -> String {
     )
 }
 
+/// The sentence CloudWatch states INSTEAD of that clause for the one collection it judges itself:
+/// the list an operation names the alarms it acts on by. Fixed text naming the cap and echoing
+/// none of the names (`alarm_name_parameter_refusals`, which spans that rule); the CLASS is the
+/// same request-validation class as every row around it, which is what these rows pin.
+fn too_many_alarms(maximum: usize) -> String {
+    format!("The number of alarms must be smaller or equal to {maximum}")
+}
+
 /// `count` alarm names, as a caller that targets or lists that many sends them.
 fn alarm_names(count: usize) -> Vec<String> {
     (0..count).map(|index| format!("alarm-{index}")).collect()
@@ -717,8 +725,9 @@ async fn a_collection_over_its_modelled_maximum_is_the_request_validation_class(
     // sits at (a member of the request, and a member of a structure inside it), the modelled
     // maximum it broke, what its elements are (a name, an ARN, a structure) and whether the
     // operation reads or writes — every one of them an operation whose model declares none of
-    // this service's parameter faults, so every one carries the request-validation class and
-    // the clause AWS states, quoting the collection the request carried.
+    // this service's parameter faults, so every one carries the request-validation class,
+    // whether the sentence is the clause AWS states around the collection the request carried or
+    // the one CloudWatch states itself for the alarms a call acts on ([`too_many_alarms`]).
     let names = alarm_names(ALARM_NAMES_MAX + 1);
     let too_many_actions = actions(ACTIONS_MAX + 1);
     let too_many_dimensions = dimensions(DIMENSIONS_MAX + 1);
@@ -760,25 +769,25 @@ async fn a_collection_over_its_modelled_maximum_is_the_request_validation_class(
             "the alarm names a delete lists",
             "DeleteAlarms",
             json!({"AlarmNames": names}),
-            over_the_maximum(&quoted(&names), "alarmNames", ALARM_NAMES_MAX),
+            too_many_alarms(ALARM_NAMES_MAX),
         ),
         (
             "the alarm names an action switch lists",
             "DisableAlarmActions",
             json!({"AlarmNames": names}),
-            over_the_maximum(&quoted(&names), "alarmNames", ALARM_NAMES_MAX),
+            too_many_alarms(ALARM_NAMES_MAX),
         ),
         (
             "the alarm names the other action switch lists",
             "EnableAlarmActions",
             json!({"AlarmNames": names}),
-            over_the_maximum(&quoted(&names), "alarmNames", ALARM_NAMES_MAX),
+            too_many_alarms(ALARM_NAMES_MAX),
         ),
         (
             "the alarm names a listing is narrowed to",
             "DescribeAlarms",
             json!({"AlarmNames": names}),
-            over_the_maximum(&quoted(&names), "alarmNames", ALARM_NAMES_MAX),
+            too_many_alarms(ALARM_NAMES_MAX),
         ),
         (
             "the dimensions a metric's alarms are looked up by, as structures",

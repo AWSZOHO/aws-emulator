@@ -9,8 +9,13 @@
 //!    CloudWatch's own sentence — wholly fixed text naming that bound, echoing nothing of the
 //!    name — in the request-validation class.** The bound belongs to the `AlarmName` shape
 //!    (`@length 1..255`, `smithy_query(query="shape",shape="AlarmName")`), so the sentence holds
-//!    for every member targeting it, whichever operation carried the name and whether it
-//!    arrived as a member of its own or as an element of a list of them.
+//!    for every member an operation names the alarms it acts on by, whichever operation carried
+//!    the name and whether it arrived as a member of its own or as an element of the list of
+//!    them. A name inside a request STRUCTURE is not one of those members — the alarms a mute rule
+//!    targets are elements of `MuteTargetAlarmNameList`, typed by a shape of their own
+//!    (`smithy_query(query="shape",shape="MuteTargets,MuteTargetAlarmNameList")`) — and keeps the
+//!    constraint clause the layer in front of the service writes
+//!    (`refusal_quotes_the_submitted_value`).
 //! 2. **A collection over its modelled maximum is refused in the request-validation class,
 //!    quoting the collection the request carried**, on an operation whose own refusals are not
 //!    recorded naming one of this service's parameter faults — which the anomaly-detector
@@ -87,9 +92,9 @@ struct Refused {
 
 /// Every operation that carries an alarm NAME, at each length past the maximum the rows span.
 ///
-/// The members are the ones targeting `AlarmName`: the single name a state switch, a history
-/// read, a contributor read and the three writers take, the elements of the alarm-name lists a
-/// read, a delete, the two action switches and a mute rule's targets take, and the two members a
+/// The members are the ones an operation names the alarms it acts on by: the single name a state
+/// switch, a history read, a contributor read and the three writers take, the elements of the
+/// alarm-name lists a read, a delete and the two action switches take, and the two members a
 /// read names the alarm whose children or parents it asks for.
 fn over_long_alarm_name_rows() -> Vec<Refused> {
     let mut rows = Vec::new();
@@ -148,14 +153,6 @@ fn over_long_alarm_name_rows() -> Vec<Refused> {
             (
                 "DisableAlarmActions",
                 json!({"AlarmNames": [named("disable-")]}),
-            ),
-            (
-                "PutAlarmMuteRule",
-                json!({
-                    "Name": "mute-rule",
-                    "Rule": {"Schedule": {"Expression": "cron(0 2 * * *)", "Duration": "PT1H"}},
-                    "MuteTargets": {"AlarmNames": [named("mute-target-")]},
-                }),
             ),
         ];
         for (operation, request) in one_name {

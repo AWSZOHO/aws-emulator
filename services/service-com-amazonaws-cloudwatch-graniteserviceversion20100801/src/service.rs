@@ -1590,23 +1590,40 @@ fn judgement(
 }
 
 /// How this service words a boundary refusal when no OPERATION states one of its own: the
-/// four classes it restates, in order — the ones CloudWatch answers as one of its own
-/// PARAMETER faults ([`parameter_fault`]), then an alarm NAME over the one length an alarm's
-/// name may carry, which CloudWatch states in a sentence of its own
-/// ([`alarm_name_length_refusal`]), then a Contributor Insights rule NAME or STATE, which it
-/// judges as a parameter VALUE against its own grammar and set
+/// four classes it restates, in order — what a request's ALARM-NAME parameter broke, which
+/// CloudWatch states in sentences of its own ([`the_alarm_parameter_wording`]: the one length an
+/// alarm's name may carry, and how many alarms one call may act on), then the ones CloudWatch
+/// answers as one of its own PARAMETER faults ([`parameter_fault`]), then a Contributor Insights
+/// rule NAME or STATE, which it judges as a parameter VALUE against its own grammar and set
 /// ([`insight_rule_value_refusal`]), then a value that broke a modelled `@pattern`, whose
 /// requirement AWS quotes as the expression the WHOLE value must satisfy
-/// ([`unanchored_pattern_refusal`]) — the alarm name and the pattern keeping the framework's
-/// own class. Everything else keeps the framework's code and wording.
+/// ([`unanchored_pattern_refusal`]) — the alarm-name sentences and the pattern keeping the
+/// framework's own class. Everything else keeps the framework's code and wording.
+///
+/// The alarm-name sentences are asked FIRST because the parameter faults word a collection over
+/// its cap for every collection of this service ([`collection_cap_refusal`]), and an alarm-name
+/// list over its cap is one CloudWatch states its own sentence for.
 ///
 /// ONE chain, so the refusal `Service::override_refusal` answers with and the one a wrapper in
 /// this file words ahead of the framework's sequence cannot drift apart.
 fn the_service_wide_wording(refusal: &Refusal) -> Option<Refused> {
-    parameter_fault(refusal)
-        .or_else(|| alarm_name_length_refusal(refusal))
+    the_alarm_parameter_wording(refusal)
+        .or_else(|| parameter_fault(refusal))
         .or_else(|| insight_rule_value_refusal(refusal))
         .or_else(|| unanchored_pattern_refusal(refusal))
+}
+
+/// How this service words a boundary refusal about the alarm names a call names its alarms by: an
+/// alarm NAME longer than an alarm's name may be ([`alarm_name_length_refusal`]), and a request
+/// naming more alarms than one call may act on ([`alarm_count_refusal`]) — the two sentences
+/// CloudWatch states for that parameter itself rather than through the constraint clause the
+/// layer in front of the service writes.
+///
+/// ONE place, because both are asked twice: by the chain above, and by the wrapper that quotes the
+/// value a request carried ([`submitted_collection_refusal`]), which has to know that a violation
+/// earns a sentence of this service's own BEFORE it groups the clause at a collection member.
+pub(crate) fn the_alarm_parameter_wording(refusal: &Refusal) -> Option<Refused> {
+    alarm_count_refusal(refusal).or_else(|| alarm_name_length_refusal(refusal))
 }
 
 /// The refusal of a Contributor Insights rule NAME outside the grammar this service holds a
@@ -1664,10 +1681,9 @@ fn insight_rule_value_refusal(refusal: &Refusal) -> Option<Refused> {
 ///
 /// Keyed on the CLASS of violation and the member — a maximum length broken by a value at a
 /// member that carries an alarm's name ([`is_alarm_name`]) — so it holds for every such member
-/// of every operation, at any depth: the one name a state switch forces is the recorded case,
-/// and the names an alarm delete, an alarm read, an action switch and a mute rule's targets
-/// list are stated the same way, whether the name arrived as a member of its own or as an
-/// element of a list of them.
+/// of every operation: the one name a state switch forces is the recorded case, and the names an
+/// alarm delete, an alarm read and an action switch carry are stated the same way, whether the
+/// name arrived as a member of its own or as an element of the list of them.
 fn alarm_name_length_refusal(refusal: &Refusal) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
@@ -1683,28 +1699,80 @@ fn alarm_name_length_refusal(refusal: &Refusal) -> Option<Refused> {
     })
 }
 
+/// The refusal of a request naming MORE ALARMS than one call may act on, or `None` when nothing
+/// in `refusal` is one.
+///
+/// The other half of the rule above: CloudWatch judges the alarm names a call names its alarms by
+/// itself, and states what is wrong with them in a sentence of its own rather than in the
+/// constraint clause the request-validation layer in front of the service would have written —
+/// for how MANY alarms a request names, the sentence that states that cap
+/// ([`crate::state::too_many_alarms_message`]), carrying the cap and nothing of the names. That
+/// matters more here than for a single name: the clause the layer in front of the service writes
+/// quotes the COLLECTION, so a batch one entry over the cap comes back with the whole request list
+/// inside the message.
+///
+/// The CLASS stays that layer's ([`VALIDATION`]), as it does for the name length, and the cap
+/// stated is the one the collection actually broke — the member's own modelled maximum, read off
+/// the violation.
+///
+/// Keyed on the CLASS of violation and the member — a maximum length broken by the alarm-name
+/// LIST itself ([`is_alarm_name_list`]) rather than by one of its entries — so it holds for every
+/// operation that names its alarms that way: the delete, the two action switches and the alarm
+/// read are those operations.
+fn alarm_count_refusal(refusal: &Refusal) -> Option<Refused> {
+    let Refusal::Invalid(violations) = refusal else {
+        return None;
+    };
+    violations.iter().find_map(|violation| {
+        let aws_smithy_schema_server::ViolationKind::MaxLength(declared) = violation.kind else {
+            return None;
+        };
+        if !is_alarm_name_list(&violation.path) {
+            return None;
+        }
+        Some(Refused {
+            code: VALIDATION.shape_name.to_string(),
+            message: crate::state::too_many_alarms_message(usize::try_from(declared).ok()?),
+        })
+    })
+}
+
 /// Whether `path` points at a member carrying an ALARM's NAME: the member an operation names
-/// one alarm by, an ELEMENT of a list it names several by, or the member a read names the alarm
-/// whose children or parents it asks for — at whatever depth the walk reports it, which is the
-/// last segment of the path it builds.
+/// one alarm by, an ELEMENT of the list it names several by, or the member a read names the alarm
+/// whose children or parents it asks for.
 ///
 /// Keyed on the member's own SPELLING, which is what a violation carries: every member spelled
-/// one of these ways names an alarm, and every one of them is bounded at the one length an
-/// alarm's name may carry — the `AlarmName` shape's own
-/// (`smithy_query(query="shape",shape="AlarmName")`), and the mute-rule listing's filter targets
-/// `Name`, which declares the same 1..255 (`smithy_query(query="shape",shape="Name")`). A
-/// member spelled this way that carried some OTHER bound would state a bound it does not have,
-/// so a member added under one of these names has to target one of those two shapes.
+/// one of these ways names an alarm the call acts on, and every one of them targets the one shape
+/// an alarm's name has (`AlarmName`, `@length 1..255`,
+/// `smithy_query(query="shape",shape="AlarmName")`) — directly, or as the element shape of the
+/// list of them (`AlarmNames`, `smithy_query(query="shape",shape="AlarmNames")`). A member
+/// spelled this way that carried some OTHER bound would state a bound it does not have, so a
+/// member added under one of these names has to target that shape.
 ///
-/// An alarm name PREFIX is not an alarm name: it targets a shape of its own
+/// Only a member of the operation's OWN input is one, which is why the parent path is required to
+/// be empty: a name a request carries inside a STRUCTURE is not a name the call acts on but part
+/// of a resource's configuration, and the model types it as a shape of its own — the alarms a mute
+/// rule targets are elements of `MuteTargetAlarmNameList`, whose member targets `Name`
+/// (`smithy_query(query="shape",shape="MuteTargets,MuteTargetAlarmNameList")`) — so such a value
+/// keeps the constraint clause the layer in front of the service writes.
+///
+/// An alarm name PREFIX is not an alarm name either: it targets a shape of its own
 /// (`DescribeAlarmsInput$AlarmNamePrefix`) and names no alarm, so a prefix over its own bound
-/// keeps the clause the layer in front of the service writes.
+/// keeps that clause too.
 fn is_alarm_name(path: &str) -> bool {
-    let named = service_common::validation::list_of_element(path).unwrap_or(path);
-    matches!(
-        named.split('.').next_back(),
-        Some("alarmName" | "alarmNames" | "childrenOfAlarmName" | "parentsOfAlarmName")
-    )
+    match service_common::validation::list_of_element(path) {
+        Some(list) => is_alarm_name_list(list),
+        None => matches!(
+            path,
+            "alarmName" | "childrenOfAlarmName" | "parentsOfAlarmName"
+        ),
+    }
+}
+
+/// Whether `path` points at the LIST an operation names the alarms it acts on by — the member of
+/// its own input, not a list of names inside a structure it carries ([`is_alarm_name`]).
+fn is_alarm_name_list(path: &str) -> bool {
+    path == "alarmNames"
 }
 
 /// One modelled operation, served so that this service's own PARAMETER-VALUE rules are

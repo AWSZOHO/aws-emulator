@@ -373,10 +373,9 @@ async fn a_name_no_alarm_carries_is_ignored_and_a_list_past_the_bound_is_refused
          updates, got {updates}"
     );
 
-    // One name past the modelled bound is refused, so nothing is written: this operation's model
-    // declares none of this service's parameter faults, so a collection over the maximum its
-    // member declares is refused in the request-validation class, quoting the collection the
-    // request carried (`crate::request_refusal_classes` holds that rule and the clause).
+    // One name past the modelled bound is refused, so nothing is written: CloudWatch judges the
+    // names a call acts on itself and states the cap in a sentence of its own, in the
+    // request-validation class (`crate::alarm_name_parameter_refusals` holds that rule).
     let past_bound: Vec<String> = (0..=MAX_ALARM_NAMES)
         .map(|index| format!("absent-{index}"))
         .collect();
@@ -400,12 +399,7 @@ async fn a_name_no_alarm_carries_is_ignored_and_a_list_past_the_bound_is_refused
     );
     assert_eq!(
         error_message(&body),
-        format!(
-            "1 validation error detected: Value '[{}]' at 'alarmNames' failed to satisfy \
-             constraint: Member must have length less than or equal to {MAX_ALARM_NAMES}",
-            past_bound.join(", ")
-        ),
-        "the refusal quotes the collection the request carried and names the maximum it broke, \
-         got {body}"
+        format!("The number of alarms must be smaller or equal to {MAX_ALARM_NAMES}"),
+        "the refusal names the cap the request broke and echoes none of the names, got {body}"
     );
 }
