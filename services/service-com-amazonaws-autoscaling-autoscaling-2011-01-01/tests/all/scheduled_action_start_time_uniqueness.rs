@@ -13,7 +13,9 @@
 //!   `AlreadyExists`, `httpError` 400) — carrying the one fixed sentence for it;
 //! * `BatchPutScheduledUpdateGroupAction` reports it for the ENTRY that could not be stored,
 //!   under that entry's own `ScheduledActionName` and the code this service answers a defect
-//!   of what a request carries under, and still stores the entries beside it.
+//!   of what a request carries under, and still stores the entries beside it — and because one
+//!   call states its actions as a SET, two of its entries competing for one instant are BOTH
+//!   reported, whichever order the call states them in.
 //!
 //! The instant compared is the one the action is STORED with, which is the instant the request
 //! states or, for a purely recurring action, the next occurrence of its recurrence
@@ -397,9 +399,10 @@ async fn the_instant_a_recurring_action_resolved_to_is_held_too() {
     );
 }
 
-/// RULE, continued: a batch reports the conflict for the ENTRY that could not be stored, under
-/// that entry's own name, and stores every entry beside it — including an entry whose instant
-/// an EARLIER entry of the same call took.
+/// RULE, continued: a batch reports the conflict for each ENTRY that could not be stored, under
+/// that entry's own name, and stores every entry beside it — two entries of one call competing
+/// for one instant being reported alike, since neither of them takes an instant the other asks
+/// for.
 #[tokio::test]
 async fn a_batch_entry_whose_instant_is_taken_is_reported_on_its_own() {
     let group = "batch-start-time-taken";
@@ -414,7 +417,7 @@ async fn a_batch_entry_whose_instant_is_taken_is_reported_on_its_own() {
     .await;
 
     // One call stating a free instant, the instant the group already schedules, a second free
-    // instant, and then the instant its own first entry just took.
+    // instant, and then the instant its own first entry also asks for.
     let (status, failed, body) = batch_put(
         &router,
         group,
@@ -434,6 +437,11 @@ async fn a_batch_entry_whose_instant_is_taken_is_reported_on_its_own() {
         failed,
         vec![
             (
+                "first-free".to_string(),
+                VALIDATION_ERROR.to_string(),
+                BATCH_START_TIME_TAKEN_MESSAGE.to_string(),
+            ),
+            (
                 "takes-the-held-instant".to_string(),
                 VALIDATION_ERROR.to_string(),
                 BATCH_START_TIME_TAKEN_MESSAGE.to_string(),
@@ -451,11 +459,7 @@ async fn a_batch_entry_whose_instant_is_taken_is_reported_on_its_own() {
     let names = held_names(&router, "after the batch", group).await;
     assert_eq!(
         names,
-        vec![
-            "first-free".to_string(),
-            HOLDER.to_string(),
-            "second-free".to_string(),
-        ],
-        "expected the entries that could be stored to be stored, got {names:?}"
+        vec![HOLDER.to_string(), "second-free".to_string()],
+        "expected only the entry nothing competed with to be stored, got {names:?}"
     );
 }

@@ -18,8 +18,11 @@
 //! that name is UPDATED by it ("creates or updates one or more scheduled scaling actions"),
 //! and a name the SAME call states twice names no single action: each entry of such a name is
 //! reported, under its own name, with the duplicate-name reason, and neither is written
-//! ([`crate::state::scheduled_actions`]). Every other entry of the call is taken on its own
-//! merits.
+//! ([`crate::state::scheduled_actions`]). Every entry is taken against the group as this call
+//! FOUND it and against the other entries of the same call — never against another entry's
+//! write — so two entries naming two different actions and competing for one start instant
+//! are both reported, whichever order the call states them in. Every other entry of the call
+//! is taken on its own merits.
 //!
 //! ## Shape of an operation
 //!
@@ -222,55 +225,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(absent_group());
             }
 
-            // Every name the call states, in the order it states them: a name ONE call states
-            // twice names no single action of it, so each entry of such a name is reported on
-            // its own and neither is written, while every entry beside them is taken on its
-            // own merits ([`crate::state::scheduled_actions`]).
-            let stated: Vec<String> = requested
-                .iter()
-                .map(|request| request.scheduled_action_name.clone())
+            // Every action the call states, taken against the group as this call FOUND it and
+            // against the other entries of the same call, before any of them is written
+            // ([`crate::state::AutoScalingState::put_scheduled_actions`]): a name the group
+            // already holds is updated by the entry stating it, a name this call states twice
+            // names no action of it, and two entries competing for one start instant are both
+            // refused — whichever order the call states them in.
+            let stated: Vec<(String, crate::state::ScheduledActionPut)> = requested
+                .into_iter()
+                .map(|request| {
+                    // The batch's request shape carries no legacy `Time` member
+                    // (`smithy_query(query="shape",shape="ScheduledUpdateGroupActionRequest")`),
+                    // so `StartTime` is the only spelling of the instant an action starts at
+                    // here; everything else is the action stated whole, exactly as a single
+                    // put states it.
+                    (
+                        request.scheduled_action_name,
+                        crate::state::ScheduledActionPut {
+                            start_time: request.start_time,
+                            end_time: request.end_time,
+                            recurrence: request.recurrence,
+                            min_size: request.min_size,
+                            max_size: request.max_size,
+                            desired_capacity: request.desired_capacity,
+                            time_zone: request.time_zone,
+                        },
+                    )
+                })
                 .collect();
-            let duplicated: ::std::collections::BTreeSet<String> =
-                crate::state::duplicated_scheduled_action_names(&stated)
-                    .into_iter()
-                    .map(::std::string::ToString::to_string)
-                    .collect();
+            let names: Vec<String> = stated
+                .iter()
+                .map(|(action_name, _)| action_name.clone())
+                .collect();
+            // The group was resolved under this same lock, so the writer found it too; a name
+            // it no longer answers to is refused as any unknown name is.
+            let Some(outcomes) = state.put_scheduled_actions(&group_name, stated, now) else {
+                return Err(absent_group());
+            };
 
-            let mut written: Vec<String> = Vec::with_capacity(requested.len());
+            let mut written: Vec<String> = Vec::with_capacity(names.len());
             let mut failed: Vec<FailedScheduledUpdateGroupActionRequest> = Vec::new();
-            for request in requested {
-                let action_name = request.scheduled_action_name;
-                // Each entry is a resource of its own, so each is reported under ITS OWN
-                // name: a client keys the entries it resubmits off that name.
-                if duplicated.contains(&action_name) {
-                    failed.push(failed_entry(
-                        action_name,
-                        &crate::state::ScheduledActionRefusal::DuplicateNameInCall,
-                    ));
-                    continue;
-                }
-                // The batch's request shape carries no legacy `Time` member
-                // (`smithy_query(query="shape",shape="ScheduledUpdateGroupActionRequest")`),
-                // so `StartTime` is the only spelling of the instant an action starts at
-                // here; everything else is the action stated whole, exactly as a single put
-                // states it.
-                let put = crate::state::ScheduledActionPut {
-                    start_time: request.start_time,
-                    end_time: request.end_time,
-                    recurrence: request.recurrence,
-                    min_size: request.min_size,
-                    max_size: request.max_size,
-                    desired_capacity: request.desired_capacity,
-                    time_zone: request.time_zone,
-                };
-                match state.put_scheduled_action(&group_name, &action_name, put, now) {
-                    Ok(Some(_stored)) => written.push(format!("{group_name}/{action_name}")),
-                    // The group was resolved under this same lock, so the writer found it
-                    // too; a name it no longer answers to is refused as any unknown name is.
-                    Ok(None) => return Err(absent_group()),
+            for (action_name, outcome) in names.into_iter().zip(outcomes) {
+                match outcome {
+                    Ok(_stored) => written.push(format!("{group_name}/{action_name}")),
                     // One action the call could not store: the caller is told which action
-                    // and why, and the actions beside it are still written — each action of
-                    // this request is a resource of its own.
+                    // and why, under that action's OWN name, because a client keys the
+                    // entries it resubmits off that name.
                     Err(refusal) => failed.push(failed_entry(action_name, &refusal)),
                 }
             }

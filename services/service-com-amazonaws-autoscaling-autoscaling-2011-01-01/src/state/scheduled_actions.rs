@@ -44,7 +44,11 @@
 //!   group already starts at is refused ([`ScheduledActionRefusal::StartTimeAlreadyTaken`]),
 //!   so a group's schedule never holds two actions competing for one instant. A write of the
 //!   action that already starts at that instant is no such conflict — the instant is its
-//!   own.
+//!   own. A call that states SEVERAL actions states them as a set: every entry is taken
+//!   against the group as the call FOUND it and against the other entries of the same call,
+//!   never against another entry's write, so two entries naming two different actions and
+//!   competing for one instant are BOTH refused and the order the call states them in decides
+//!   nothing.
 //!
 //! An entry of a batch is taken against those rules ON ITS OWN: the entries one call could
 //! store are stored, and each one it could not is reported under
@@ -449,6 +453,98 @@ pub fn duplicated_scheduled_action_names(action_names: &[String]) -> BTreeSet<&s
     duplicated
 }
 
+/// One action of a call, as the uniqueness rules read it: its own name, why its own
+/// definition could not be stored when it could not, and the instant it STAKES.
+struct StatedAction {
+    /// The `ScheduledActionName` this entry states.
+    action_name: String,
+    /// Why this entry's own definition could not be stored — what the entry itself carries,
+    /// taken before any instant is compared.
+    refused: Option<ScheduledActionRefusal>,
+    /// The whole second the action this entry would leave behind starts at.
+    ///
+    /// `None` for an entry that names no instant at all and for one this call could not
+    /// store whatever the other entries state ([`Self::refused`]): such an entry leaves no
+    /// action behind, so it stakes no instant for the entries beside it to be taken against.
+    staked: Option<i64>,
+}
+
+impl StatedAction {
+    /// Read one entry of a call against `group` AS THE CALL FOUND IT: nothing another entry
+    /// of the same call would write is in `group`, so what one entry carries is never read
+    /// through another entry's write.
+    fn of(
+        action_name: &str,
+        put: &ScheduledActionPut,
+        duplicated: &BTreeSet<String>,
+        group: &StoredGroup,
+        now: SystemTime,
+    ) -> Self {
+        let refused = if duplicated.contains(action_name) {
+            Some(ScheduledActionRefusal::DuplicateNameInCall)
+        } else {
+            put.validate(group, now).err()
+        };
+        // The instant compared is the one the action would be STORED with, so a purely
+        // recurring action stakes the occurrence it resolved to exactly as a timed one stakes
+        // the instant it stated.
+        let staked = if refused.is_some() {
+            None
+        } else {
+            put.resolved_start_time(now).map(|start_time| start_time.secs())
+        };
+        Self {
+            action_name: action_name.to_string(),
+            refused,
+            staked,
+        }
+    }
+}
+
+/// Whether an entry of the call OTHER than the one at `index`, under a different name, stakes
+/// the same instant it does.
+///
+/// A call states its actions as a set: two entries of it naming two different actions compete
+/// for one instant whichever order they are stated in, so neither of them is the one that
+/// takes it.
+fn instant_staked_by_another_entry(stated: &[StatedAction], index: usize) -> bool {
+    let Some(entry) = stated.get(index) else {
+        return false;
+    };
+    let Some(staked) = entry.staked else {
+        return false;
+    };
+    stated
+        .iter()
+        .enumerate()
+        .any(|(other_index, other)| {
+            other_index != index
+                && other.action_name != entry.action_name
+                && other.staked == Some(staked)
+        })
+}
+
+/// Whether an action `group` ALREADY holds, under a name other than `action_name`, starts at
+/// `staked`.
+///
+/// The action of that very name is no conflict with itself, since the instant it is scheduled
+/// at is its own and a write naming it updates it (this module's header).
+fn instant_held_by_another_action(
+    group: &StoredGroup,
+    action_name: &str,
+    staked: Option<i64>,
+) -> bool {
+    let Some(staked) = staked else {
+        return false;
+    };
+    group.scheduled_actions.iter().any(|(held_name, held)| {
+        held_name.as_str() != action_name
+            && held
+                .start_time
+                .is_some_and(|held_start| held_start.secs() == staked)
+    })
+}
+
 impl super::AutoScalingState {
     /// Create or replace the scheduled action `action_name` of `group_name`, per the upsert
     /// rule in this module's own documentation, and answer the action as it now stands.
@@ -457,10 +553,9 @@ impl super::AutoScalingState {
     /// group that does, and the caller — which is what resolves the group — answers that with
     /// its own absent-group refusal.
     ///
-    /// Every rule is taken BEFORE anything is minted or written, so a refused put leaves the
-    /// group's actions, and this store's resource-id sequence, exactly as they were; and the
-    /// ARN is minted only for an action this put CREATES, so the identity of an existing
-    /// action survives every later put of its name.
+    /// One action is a call stating ONE action, so this takes the writer below with a single
+    /// entry: both operations that write this resource are taken against the one set of
+    /// rules, and there is one writer of a scheduled action rather than two.
     pub fn put_scheduled_action(
         &mut self,
         group_name: &str,
@@ -468,53 +563,137 @@ impl super::AutoScalingState {
         put: ScheduledActionPut,
         now: SystemTime,
     ) -> Result<Option<StoredScheduledAction>, ScheduledActionRefusal> {
-        let Some(group) = self.groups.get(group_name) else {
-            return Ok(None);
-        };
-        // The instants the action is held to are the whole seconds the schedule acts on, so
-        // the put is normalized BEFORE it is taken against any rule: what the rules read and
-        // what the store holds are then the one value ([`ScheduledActionPut::in_whole_seconds`]).
-        let put = put.in_whole_seconds();
-        put.validate(group, now)?;
-        // No two actions of one group start at the same instant, so a put that would leave a
-        // SECOND action starting where another already does is refused — the action of this
-        // very name excepted, since the instant it is scheduled at is its own
-        // (this module's header). The instant compared is the one the action would be STORED
-        // with, so a purely recurring action is held to the occurrence it resolved to exactly
-        // as a timed one is held to the instant it stated.
-        if let Some(start_time) = put.resolved_start_time(now) {
-            if group.scheduled_actions.iter().any(|(held_name, held)| {
-                held_name.as_str() != action_name
-                    && held
-                        .start_time
-                        .is_some_and(|held_start| held_start.secs() == start_time.secs())
-            }) {
-                return Err(ScheduledActionRefusal::StartTimeAlreadyTaken);
-            }
+        let outcomes =
+            self.put_scheduled_actions(group_name, vec![(action_name.to_string(), put)], now);
+        match outcomes.and_then(|outcomes| outcomes.into_iter().next()) {
+            Some(Ok(stored)) => Ok(Some(stored)),
+            Some(Err(refusal)) => Err(refusal),
+            None => Ok(None),
         }
+    }
+
+    /// Create or replace EVERY scheduled action one call states on `group_name`, and answer
+    /// what became of each entry, in the order the call states them.
+    ///
+    /// `None` when `group_name` names no group, exactly as the single put answers it.
+    ///
+    /// Every entry is taken against the group AS THE CALL FOUND IT and against the other
+    /// entries of the same call, before any entry is written: a name the group already holds
+    /// is UPDATED by the entry stating it ("creates or updates one or more scheduled scaling
+    /// actions"), while the instant an action starts at is unique within the group, so two
+    /// entries of one call naming two different actions compete for one instant exactly as an
+    /// entry competes with an action the group already holds — both of them are refused, and
+    /// the order the call states them in decides nothing. No entry is ever taken against
+    /// another entry's write, so what one entry is told does not depend on where in the call
+    /// it was stated.
+    ///
+    /// Every rule is taken BEFORE anything is minted or written, so a refused entry leaves the
+    /// group's actions, and this store's resource-id sequence, exactly as they were; and the
+    /// ARN is minted only for an action this call CREATES, so the identity of an existing
+    /// action survives every later put of its name.
+    ///
+    /// A caller states at most [`MAX_SCHEDULED_ACTIONS_PER_CALL`] actions, checked before the
+    /// store is reached at all, so taking every entry against every other is work no caller
+    /// decides the size of.
+    pub fn put_scheduled_actions(
+        &mut self,
+        group_name: &str,
+        stated: Vec<(String, ScheduledActionPut)>,
+        now: SystemTime,
+    ) -> Option<Vec<Result<StoredScheduledAction, ScheduledActionRefusal>>> {
+        // The instants an action is held to are the whole seconds the schedule acts on, so
+        // every entry is normalized BEFORE it is taken against any rule: what the rules read
+        // and what the store holds are then the one value
+        // ([`ScheduledActionPut::in_whole_seconds`]).
+        let stated: Vec<(String, ScheduledActionPut)> = stated
+            .into_iter()
+            .map(|(action_name, put)| (action_name, put.in_whole_seconds()))
+            .collect();
+        // A name ONE call states twice names no single action of it, so each entry of such a
+        // name is reported on its own and neither is written (this module's header).
+        let names: Vec<String> = stated
+            .iter()
+            .map(|(action_name, _)| action_name.clone())
+            .collect();
+        let duplicated: BTreeSet<String> = duplicated_scheduled_action_names(&names)
+            .into_iter()
+            .map(::std::string::ToString::to_string)
+            .collect();
+
+        let group = self.groups.get(group_name)?;
         let region = group.region.clone();
-        let held_arn = group
-            .scheduled_actions
-            .get(action_name)
-            .map(|held| held.scheduled_action_arn.clone());
-        if held_arn.is_none() && group.scheduled_actions.len() >= MAX_SCHEDULED_ACTIONS_PER_GROUP
+        let held_count = group.scheduled_actions.len();
+        let held_arns: Vec<Option<String>> = stated
+            .iter()
+            .map(|(action_name, _)| {
+                group
+                    .scheduled_actions
+                    .get(action_name.as_str())
+                    .map(|held| held.scheduled_action_arn.clone())
+            })
+            .collect();
+        let read: Vec<StatedAction> = stated
+            .iter()
+            .map(|(action_name, put)| {
+                StatedAction::of(action_name, put, &duplicated, group, now)
+            })
+            .collect();
+        // Whether the instant each entry stakes is taken by another action — one the group
+        // already holds, or one stated beside it in this very call — read for EVERY entry
+        // before any of them is answered, so what an entry is told never depends on where in
+        // the call it was stated.
+        let instant_taken: Vec<bool> = (0..read.len())
+            .map(|index| {
+                instant_held_by_another_action(group, &read[index].action_name, read[index].staked)
+                    || instant_staked_by_another_entry(&read, index)
+            })
+            .collect();
+        let evaluated: Vec<Result<(), ScheduledActionRefusal>> = read
+            .into_iter()
+            .zip(instant_taken)
+            .map(|(entry, instant_taken)| match entry.refused {
+                Some(refusal) => Err(refusal),
+                None if instant_taken => Err(ScheduledActionRefusal::StartTimeAlreadyTaken),
+                None => Ok(()),
+            })
+            .collect();
+
+        // Nothing is written until every entry has been read, so an entry the call could not
+        // store leaves the group exactly as the call found it.
+        let mut created = 0usize;
+        let mut outcomes: Vec<Result<StoredScheduledAction, ScheduledActionRefusal>> =
+            Vec::with_capacity(stated.len());
+        for (index, ((action_name, put), evaluated)) in
+            stated.into_iter().zip(evaluated).enumerate()
         {
-            return Err(ScheduledActionRefusal::LimitExceeded);
-        }
-        let arn = match held_arn {
-            Some(arn) => arn,
-            None => {
-                let resource_id = self.mint_resource_id();
-                scheduled_action_arn(&region, &resource_id, group_name, action_name)
+            if let Err(refusal) = evaluated {
+                outcomes.push(Err(refusal));
+                continue;
             }
-        };
-        let stored = StoredScheduledAction::from_put(arn, put, now);
-        if let Some(group) = self.groups.get_mut(group_name) {
-            group
-                .scheduled_actions
-                .insert(action_name.to_string(), stored.clone());
+            let arn = match held_arns[index].clone() {
+                Some(arn) => arn,
+                None => {
+                    // The quota is on what the GROUP holds, so every action this call creates
+                    // counts against it, and an entry updating a name the group already holds
+                    // takes no slot.
+                    if held_count + created >= MAX_SCHEDULED_ACTIONS_PER_GROUP {
+                        outcomes.push(Err(ScheduledActionRefusal::LimitExceeded));
+                        continue;
+                    }
+                    created += 1;
+                    let resource_id = self.mint_resource_id();
+                    scheduled_action_arn(&region, &resource_id, group_name, &action_name)
+                }
+            };
+            let stored = StoredScheduledAction::from_put(arn, put, now);
+            if let Some(group) = self.groups.get_mut(group_name) {
+                group
+                    .scheduled_actions
+                    .insert(action_name, stored.clone());
+            }
+            outcomes.push(Ok(stored));
         }
-        Ok(Some(stored))
+        Some(outcomes)
     }
 
     /// Delete the scheduled actions `action_names` names from `group_name`, and answer the
