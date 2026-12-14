@@ -1809,6 +1809,97 @@ async fn only_the_services_of_the_requested_account_are_analysed() {
     );
 }
 
+/// One row of the tag table: the tags the ECS service record carries, and what the
+/// recommendation must report for them.
+#[derive(Debug)]
+struct TagCase {
+    name: &'static str,
+    service: &'static str,
+    /// The tags `CreateService` puts on the service, in the order it is given them.
+    tags: &'static [(&'static str, &'static str)],
+}
+
+#[tokio::test]
+async fn a_services_tags_are_reported_where_it_carries_any_and_absent_where_it_carries_none() {
+    let (router, engine) = enrolled_emulator().await;
+    let cluster = "tagprojection";
+    create_cluster(&router, cluster, "setup").await;
+    let published_at = now_secs() - 3_600;
+
+    // The rule generalises over the tag SET a service carries, so the rows differ along
+    // exactly that: none, one, and several (including one whose value is the empty string,
+    // which the `Tag$value` constraint admits) — reported in the order the record holds them.
+    let cases = [
+        TagCase {
+            name: "a service carrying no tag",
+            service: "untagged",
+            tags: &[],
+        },
+        TagCase {
+            name: "a service carrying one tag",
+            service: "onetag",
+            tags: &[("env", "test")],
+        },
+        TagCase {
+            name: "a service carrying several tags",
+            service: "manytags",
+            tags: &[("env", "prod"), ("team", "payments"), ("owner", "")],
+        },
+    ];
+
+    for test in &cases {
+        let case = test.name;
+        let family = format!("{}family", test.service);
+        register_task_definition(&router, &family, "1024", "2048", case).await;
+        let arn = create_service_with_tags(
+            &router,
+            cluster,
+            test.service,
+            &family,
+            "FARGATE",
+            1,
+            test.tags,
+            case,
+        )
+        .await;
+        publish(
+            &engine,
+            cluster,
+            test.service,
+            CPU_METRIC,
+            &[10.0, 20.0],
+            published_at,
+        );
+        publish(
+            &engine,
+            cluster,
+            test.service,
+            MEMORY_METRIC,
+            &[10.0, 20.0],
+            published_at,
+        );
+
+        let found = only_recommendation(&router, &arn, case).await;
+
+        let expected = if test.tags.is_empty() {
+            // An empty tag set is an ABSENT member, the one wording every record of this
+            // service reports a tagless resource with.
+            Value::Null
+        } else {
+            Value::from(
+                test.tags
+                    .iter()
+                    .map(|(key, value)| json!({ "key": key, "value": value }))
+                    .collect::<Vec<Value>>(),
+            )
+        };
+        assert_eq!(
+            found["tags"], expected,
+            "case {case:?}: expected tags {expected}, got {found}"
+        );
+    }
+}
+
 /// The `serviceArn`s one sweep (a request naming no ARN and no account) reports, in ARN
 /// order.
 async fn swept(router: &MultiServiceRouter, case: &str) -> Vec<String> {
@@ -1928,6 +2019,35 @@ async fn create_service(
     desired_count: i64,
     case: &str,
 ) -> String {
+    create_service_with_tags(
+        router,
+        cluster,
+        service,
+        family,
+        launch_type,
+        desired_count,
+        &[("env", "test")],
+        case,
+    )
+    .await
+}
+
+/// Create one ECS service as [`create_service`] does, carrying exactly `tags`.
+#[allow(clippy::too_many_arguments)]
+async fn create_service_with_tags(
+    router: &MultiServiceRouter,
+    cluster: &str,
+    service: &str,
+    family: &str,
+    launch_type: &str,
+    desired_count: i64,
+    tags: &[(&str, &str)],
+    case: &str,
+) -> String {
+    let tags: Vec<Value> = tags
+        .iter()
+        .map(|(key, value)| json!({ "key": key, "value": value }))
+        .collect();
     let body = ecs_ok(
         router,
         "CreateService",
@@ -1946,7 +2066,7 @@ async fn create_service(
                     "securityGroups": ["sg-0123456789abcdef0"],
                 }
             },
-            "tags": [{ "key": "env", "value": "test" }],
+            "tags": tags,
         }),
         case,
     )

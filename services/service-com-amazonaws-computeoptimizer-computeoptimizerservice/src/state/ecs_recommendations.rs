@@ -581,7 +581,9 @@ pub fn ecs_service_recommendation(
             }),
             look_back_period: Some(candidate.look_back_period.clone()),
         }),
-        tags: Some(config.tags.clone()),
+        // The service's own tags, through the crate's one tag projection: reported where it
+        // carries any, absent where it carries none.
+        tags: modelled_tags(&config.tags),
     })
 }
 

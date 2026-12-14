@@ -161,8 +161,10 @@ pub struct EcsServiceConfig {
     pub desired_tasks: i32,
     /// Its container definitions, as the modelled `ContainerConfiguration` list.
     pub containers: Vec<ContainerConfiguration>,
-    /// The service's tags.
-    pub tags: Vec<Tag>,
+    /// The service's tags, as key/value pairs, in the order Amazon ECS reports them — the
+    /// form every analysed record of this service holds its tags in, so they are reported
+    /// through [`modelled_tags`] like every other record's.
+    pub tags: Vec<(String, String)>,
 }
 
 /// What the ECS store holds for one service, or `None` when it holds no ACTIVE record for
@@ -218,9 +220,11 @@ pub fn ecs_service_config(
         tags: record
             .tags
             .iter()
-            .map(|tag| Tag {
-                key: tag.key.clone(),
-                value: tag.value.clone(),
+            .map(|tag| {
+                (
+                    tag.key.clone().unwrap_or_default(),
+                    tag.value.clone().unwrap_or_default(),
+                )
             })
             .collect(),
     })

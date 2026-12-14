@@ -681,15 +681,9 @@ impl ObservedFunction {
                     source: Some(SAVINGS_ESTIMATION_SOURCE.to_string()),
                 }),
             }),
-            tags: (!self.tags.is_empty()).then(|| {
-                self.tags
-                    .iter()
-                    .map(|(key, value)| Tag {
-                        key: Some(key.clone()),
-                        value: Some(value.clone()),
-                    })
-                    .collect()
-            }),
+            // The function's own tags, through the crate's one tag projection: reported
+            // where it carries any, absent where it carries none.
+            tags: modelled_tags(&self.tags),
         }
     }
 
