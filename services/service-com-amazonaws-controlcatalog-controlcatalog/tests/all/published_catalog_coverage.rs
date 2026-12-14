@@ -445,6 +445,17 @@ const PUBLISHED_CONFIG_CONTROLS: &[PublishedConfigControl] = &[
         parameter_requirement_summary: "NONE",
         description: None,
     },
+    PublishedConfigControl {
+        rule: "BACKUP_RECOVERY_POINT_ENCRYPTED",
+        identifier: "f2z4q47tqvr1h0ovoy5klwp7o",
+        designators: &["CONFIG.BACKUP.DT.1"],
+        release_time: 1_626_998_400,
+        // "If GovernedResources cannot be represented by available resource types, it's
+        // returned as an empty list."
+        governed_resources: &[],
+        parameter_requirement_summary: "NONE",
+        description: None,
+    },
     // Controls the catalog publishes over the AWS Config managed rules that govern
     // Application Load Balancers, Amazon API Gateway stages, Amazon CloudFront
     // distributions, CloudWatch log groups and the Amazon EC2 inventory. They widen the
@@ -919,11 +930,10 @@ const PUBLISHED_IMPLEMENTATION_INVENTORY: &[PublishedImplementation] = &[
         scope: "REGIONAL",
     },
     PublishedImplementation {
-        // An account-level setting, which no available resource type represents.
         rule: "EC2_EBS_ENCRYPTION_BY_DEFAULT",
-        governed_resources: &[],
+        governed_resources: &["AWS::EC2::Volume"],
         parameter_requirement_summary: "NONE",
-        severity: "HIGH",
+        severity: "MEDIUM",
         scope: "REGIONAL",
     },
     PublishedImplementation {
@@ -951,14 +961,16 @@ const PUBLISHED_IMPLEMENTATION_INVENTORY: &[PublishedImplementation] = &[
         rule: "SAGEMAKER_ENDPOINT_CONFIGURATION_KMS_KEY_CONFIGURED",
         governed_resources: &["AWS::SageMaker::EndpointConfig"],
         parameter_requirement_summary: "OPTIONAL",
-        severity: "HIGH",
+        severity: "MEDIUM",
         scope: "REGIONAL",
     },
     PublishedImplementation {
         rule: "BACKUP_RECOVERY_POINT_ENCRYPTED",
-        governed_resources: &["AWS::Backup::RecoveryPoint"],
+        // "If GovernedResources cannot be represented by available resource types, it's
+        // returned as an empty list."
+        governed_resources: &[],
         parameter_requirement_summary: "NONE",
-        severity: "HIGH",
+        severity: "MEDIUM",
         scope: "REGIONAL",
     },
     PublishedImplementation {
@@ -1016,14 +1028,14 @@ const PUBLISHED_IMPLEMENTATION_INVENTORY: &[PublishedImplementation] = &[
         rule: "OPENSEARCH_NODE_TO_NODE_ENCRYPTION_CHECK",
         governed_resources: &["AWS::OpenSearchService::Domain"],
         parameter_requirement_summary: "NONE",
-        severity: "HIGH",
+        severity: "MEDIUM",
         scope: "REGIONAL",
     },
     PublishedImplementation {
         rule: "OPENSEARCH_IN_VPC_ONLY",
         governed_resources: &["AWS::OpenSearchService::Domain"],
         parameter_requirement_summary: "NONE",
-        severity: "HIGH",
+        severity: "CRITICAL",
         scope: "REGIONAL",
     },
     PublishedImplementation {
@@ -1051,7 +1063,7 @@ const PUBLISHED_IMPLEMENTATION_INVENTORY: &[PublishedImplementation] = &[
         rule: "LAMBDA_INSIDE_VPC",
         governed_resources: &["AWS::Lambda::Function"],
         parameter_requirement_summary: "OPTIONAL",
-        severity: "MEDIUM",
+        severity: "LOW",
         scope: "REGIONAL",
     },
     PublishedImplementation {
@@ -1072,7 +1084,7 @@ const PUBLISHED_IMPLEMENTATION_INVENTORY: &[PublishedImplementation] = &[
         rule: "CLOUD_TRAIL_ENCRYPTION_ENABLED",
         governed_resources: &["AWS::CloudTrail::Trail"],
         parameter_requirement_summary: "NONE",
-        severity: "HIGH",
+        severity: "MEDIUM",
         scope: "REGIONAL",
     },
     PublishedImplementation {
@@ -1093,7 +1105,7 @@ const PUBLISHED_IMPLEMENTATION_INVENTORY: &[PublishedImplementation] = &[
         rule: "EC2_SECURITY_GROUP_ATTACHED_TO_ENI",
         governed_resources: &["AWS::EC2::SecurityGroup"],
         parameter_requirement_summary: "NONE",
-        severity: "LOW",
+        severity: "MEDIUM",
         scope: "REGIONAL",
     },
     PublishedImplementation {
@@ -1108,7 +1120,7 @@ const PUBLISHED_IMPLEMENTATION_INVENTORY: &[PublishedImplementation] = &[
         rule: "IAM_USER_NO_POLICIES_CHECK",
         governed_resources: &["AWS::IAM::User"],
         parameter_requirement_summary: "NONE",
-        severity: "MEDIUM",
+        severity: "LOW",
         scope: "GLOBAL",
     },
     PublishedImplementation {

@@ -85,17 +85,19 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
                       encryption by default is enabled. The rule is NON_COMPLIANT if the \
                       account-level encryption by default is not enabled.",
         behavior: DETECTIVE,
-        severity: HIGH,
+        severity: MEDIUM,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("EC2_EBS_ENCRYPTION_BY_DEFAULT"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the fortieth of its detective controls over
+        // Amazon EC2.
+        designators: &["CONFIG.EC2.DT.40"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
-        // The account's own encryption-by-default setting, which no available resource
-        // type represents.
-        governed_resources: NO_GOVERNED_RESOURCES,
+        // The volumes the account-level setting encrypts, which is the resource type the
+        // catalog publishes this control as governing.
+        governed_resources: &["AWS::EC2::Volume"],
         governed_providers: AWS,
         implements: "encrypt-data-at-rest-in-storage-services",
         frameworks: NO_FRAMEWORK_ITEMS,
@@ -156,11 +158,13 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
                       NON_COMPLIANT if KmsKeyId is not specified for the Amazon SageMaker \
                       endpoint configuration.",
         behavior: DETECTIVE,
-        severity: HIGH,
+        severity: MEDIUM,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("SAGEMAKER_ENDPOINT_CONFIGURATION_KMS_KEY_CONFIGURED"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the second of its detective controls over
+        // Amazon SageMaker.
+        designators: &["CONFIG.SAGEMAKER.DT.2"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -175,15 +179,18 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
         description: "Checks if a recovery point is encrypted. The rule is NON_COMPLIANT \
                       if the recovery point is not encrypted.",
         behavior: DETECTIVE,
-        severity: HIGH,
+        severity: MEDIUM,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("BACKUP_RECOVERY_POINT_ENCRYPTED"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the first of its detective controls over
+        // AWS Backup.
+        designators: &["CONFIG.BACKUP.DT.1"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
-        governed_resources: &["AWS::Backup::RecoveryPoint"],
+        // The catalog publishes no governed resource type for this control.
+        governed_resources: NO_GOVERNED_RESOURCES,
         governed_providers: AWS,
         implements: "encrypt-data-at-rest-in-storage-services",
         frameworks: NO_FRAMEWORK_ITEMS,
@@ -327,11 +334,13 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
                       The rule is NON_COMPLIANT if the node-to-node encryption is not \
                       enabled on the domain.",
         behavior: DETECTIVE,
-        severity: HIGH,
+        severity: MEDIUM,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("OPENSEARCH_NODE_TO_NODE_ENCRYPTION_CHECK"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the thirteenth of its detective controls
+        // over Amazon OpenSearch Service.
+        designators: &["CONFIG.OPENSEARCH.DT.13"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -448,11 +457,13 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
                       private cloud (VPC). The rule is NON_COMPLIANT if the Lambda \
                       function is not VPC enabled.",
         behavior: DETECTIVE,
-        severity: MEDIUM,
+        severity: LOW,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("LAMBDA_INSIDE_VPC"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the fourth of its detective controls over
+        // AWS Lambda.
+        designators: &["CONFIG.LAMBDA.DT.4"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -469,11 +480,13 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
                       Virtual Private Cloud (VPC). The rule is NON_COMPLIANT if an \
                       OpenSearch Service domain endpoint is public.",
         behavior: DETECTIVE,
-        severity: HIGH,
+        severity: CRITICAL,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("OPENSEARCH_IN_VPC_ONLY"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the eleventh of its detective controls over
+        // Amazon OpenSearch Service.
+        designators: &["CONFIG.OPENSEARCH.DT.11"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -538,11 +551,13 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
                       encryption (SSE) AWS Key Management Service key encryption. The \
                       rule is NON_COMPLIANT if the KmsKeyId is not defined.",
         behavior: DETECTIVE,
-        severity: HIGH,
+        severity: MEDIUM,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("CLOUD_TRAIL_ENCRYPTION_ENABLED"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the seventh of its detective controls over
+        // AWS CloudTrail.
+        designators: &["CONFIG.CLOUDTRAIL.DT.7"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -609,11 +624,13 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
                       security group is not associated with an Elastic network interface \
                       (ENI).",
         behavior: DETECTIVE,
-        severity: LOW,
+        severity: MEDIUM,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("EC2_SECURITY_GROUP_ATTACHED_TO_ENI"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the eleventh of its detective controls over
+        // Amazon EC2.
+        designators: &["CONFIG.EC2.DT.11"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -679,11 +696,13 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
                       from IAM groups or roles. The rule is NON_COMPLIANT if there is at \
                       least one IAM user with a policy attached.",
         behavior: DETECTIVE,
-        severity: MEDIUM,
+        severity: LOW,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("IAM_USER_NO_POLICIES_CHECK"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the eleventh of its detective controls over
+        // AWS Identity and Access Management.
+        designators: &["CONFIG.IAM.DT.11"],
         // IAM is a global service, so the control is effective in every Region.
         scope: GLOBAL,
         deployable_regions: NO_REGIONS,
@@ -867,6 +886,51 @@ pub(super) const PUBLISHED_CONFIG_RULE_CATALOG_RECORDS: &[PublishedCatalogRecord
         slug: "kms-cmk-not-scheduled-for-deletion",
         identifier: "4kbh6euysu0ufxhdzh76kq6rd",
         release_time: Some(1_559_174_400),
+    },
+    PublishedCatalogRecord {
+        slug: "backup-recovery-point-encrypted",
+        identifier: "f2z4q47tqvr1h0ovoy5klwp7o",
+        release_time: Some(1_626_998_400),
+    },
+    PublishedCatalogRecord {
+        slug: "cloud-trail-encryption-enabled",
+        identifier: "b5uo2i5cg3b32u00h3fx6fbrt",
+        release_time: None,
+    },
+    PublishedCatalogRecord {
+        slug: "ec2-ebs-encryption-by-default",
+        identifier: "do2podvuuqioqdro24fny7tbf",
+        release_time: None,
+    },
+    PublishedCatalogRecord {
+        slug: "ec2-security-group-attached-to-eni",
+        identifier: "96ojkxif5ixxv48cgnmbd6486",
+        release_time: None,
+    },
+    PublishedCatalogRecord {
+        slug: "iam-user-no-policies-check",
+        identifier: "edlyctp7fji2loww5ndk0ym5w",
+        release_time: None,
+    },
+    PublishedCatalogRecord {
+        slug: "lambda-inside-vpc",
+        identifier: "jy5yd51dcuq7lndh6tzq1odh",
+        release_time: None,
+    },
+    PublishedCatalogRecord {
+        slug: "opensearch-in-vpc-only",
+        identifier: "eii6ethb01dgch5ruy0ycag5g",
+        release_time: None,
+    },
+    PublishedCatalogRecord {
+        slug: "opensearch-node-to-node-encryption-check",
+        identifier: "6zhndmw4dunmhrc0kgb7hbs4q",
+        release_time: None,
+    },
+    PublishedCatalogRecord {
+        slug: "sagemaker-endpoint-configuration-kms-key-configured",
+        identifier: "i4cdcl01auws2k0z9x9nt0ka",
+        release_time: None,
     },
     // Released with the controls over CloudWatch log-group retention, CloudFront default
     // root objects and Application Load Balancer web ACLs above, which carry the same

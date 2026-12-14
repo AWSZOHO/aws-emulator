@@ -29,6 +29,11 @@
 //! lists of three, one and no resource types; four of them are controls this project already
 //! graded correctly, so the table is not the set of rows one report named.
 //!
+//! The designator a control is published under is also a LOOKUP key a client joins on, so
+//! the second test reads each row back by its designator out of the listing of every control
+//! the same implementation type serves: a control served without the catalog's designators
+//! is unreachable that way even when its other members are right.
+//!
 //! The session, the ARN form, the page sizes and the paginated walk come from the sibling
 //! `controlcatalog_published_asset_library` suite rather than a second copy of them.
 
@@ -166,6 +171,85 @@ const PUBLISHED_CONTROLS: &[PublishedControl] = &[
         severity: "LOW",
         parameter_requirement_summary: "OPTIONAL",
         governed_resources: &["AWS::RDS::DBInstance"],
+    },
+    // Further controls the catalog publishes under a `CONFIG.…` designator of its own,
+    // across the governed services the designator families above do not reach (AWS Backup,
+    // CloudTrail, Amazon EC2, IAM, AWS Lambda, Amazon OpenSearch Service and Amazon
+    // SageMaker), including a control the catalog grades CRITICAL and one it publishes with
+    // no governed resource type at all.
+    PublishedControl {
+        rule: "BACKUP_RECOVERY_POINT_ENCRYPTED",
+        identifier: "f2z4q47tqvr1h0ovoy5klwp7o",
+        aliases: &["CONFIG.BACKUP.DT.1"],
+        severity: "MEDIUM",
+        parameter_requirement_summary: "NONE",
+        // "If GovernedResources cannot be represented by available resource types, it's
+        // returned as an empty list."
+        governed_resources: &[],
+    },
+    PublishedControl {
+        rule: "CLOUD_TRAIL_ENCRYPTION_ENABLED",
+        identifier: "b5uo2i5cg3b32u00h3fx6fbrt",
+        aliases: &["CONFIG.CLOUDTRAIL.DT.7"],
+        severity: "MEDIUM",
+        parameter_requirement_summary: "NONE",
+        governed_resources: &["AWS::CloudTrail::Trail"],
+    },
+    PublishedControl {
+        rule: "EC2_EBS_ENCRYPTION_BY_DEFAULT",
+        identifier: "do2podvuuqioqdro24fny7tbf",
+        aliases: &["CONFIG.EC2.DT.40"],
+        severity: "MEDIUM",
+        parameter_requirement_summary: "NONE",
+        governed_resources: &["AWS::EC2::Volume"],
+    },
+    PublishedControl {
+        rule: "EC2_SECURITY_GROUP_ATTACHED_TO_ENI",
+        identifier: "96ojkxif5ixxv48cgnmbd6486",
+        aliases: &["CONFIG.EC2.DT.11"],
+        severity: "MEDIUM",
+        parameter_requirement_summary: "NONE",
+        governed_resources: &["AWS::EC2::SecurityGroup"],
+    },
+    PublishedControl {
+        rule: "IAM_USER_NO_POLICIES_CHECK",
+        identifier: "edlyctp7fji2loww5ndk0ym5w",
+        aliases: &["CONFIG.IAM.DT.11"],
+        severity: "LOW",
+        parameter_requirement_summary: "NONE",
+        governed_resources: &["AWS::IAM::User"],
+    },
+    PublishedControl {
+        rule: "LAMBDA_INSIDE_VPC",
+        identifier: "jy5yd51dcuq7lndh6tzq1odh",
+        aliases: &["CONFIG.LAMBDA.DT.4"],
+        severity: "LOW",
+        parameter_requirement_summary: "OPTIONAL",
+        governed_resources: &["AWS::Lambda::Function"],
+    },
+    PublishedControl {
+        rule: "OPENSEARCH_IN_VPC_ONLY",
+        identifier: "eii6ethb01dgch5ruy0ycag5g",
+        aliases: &["CONFIG.OPENSEARCH.DT.11"],
+        severity: "CRITICAL",
+        parameter_requirement_summary: "NONE",
+        governed_resources: &["AWS::OpenSearchService::Domain"],
+    },
+    PublishedControl {
+        rule: "OPENSEARCH_NODE_TO_NODE_ENCRYPTION_CHECK",
+        identifier: "6zhndmw4dunmhrc0kgb7hbs4q",
+        aliases: &["CONFIG.OPENSEARCH.DT.13"],
+        severity: "MEDIUM",
+        parameter_requirement_summary: "NONE",
+        governed_resources: &["AWS::OpenSearchService::Domain"],
+    },
+    PublishedControl {
+        rule: "SAGEMAKER_ENDPOINT_CONFIGURATION_KMS_KEY_CONFIGURED",
+        identifier: "i4cdcl01auws2k0z9x9nt0ka",
+        aliases: &["CONFIG.SAGEMAKER.DT.2"],
+        severity: "MEDIUM",
+        parameter_requirement_summary: "OPTIONAL",
+        governed_resources: &["AWS::SageMaker::EndpointConfig"],
     },
 ];
 
@@ -346,6 +430,57 @@ async fn every_published_config_rule_control_carries_the_catalogs_grading() {
                  got {:?}",
                 selected.keys()
             );
+        }
+    }
+}
+
+/// Every designator the catalog publishes a control under resolves to that control: the
+/// designator a client joins on leads to the published ARN, and the record it finds there is
+/// the one `GetControl` answers for the same ARN.
+#[tokio::test]
+async fn a_published_designator_resolves_to_the_control_it_names() {
+    let router = emulator();
+    let case = "the published AWS Config managed-rule controls";
+    let config_rule = controls(&router, None, &type_filter(CONFIG_RULE), case).await;
+
+    // alias -> the ARN of the control the catalog publishes it for.
+    let mut by_alias: BTreeMap<String, String> = BTreeMap::new();
+    for (arn, control) in &config_rule {
+        for alias in strings(control, "Aliases") {
+            by_alias.insert(alias, arn.clone());
+        }
+    }
+
+    for row in PUBLISHED_CONTROLS {
+        let arn = catalog_arn("control", row.identifier);
+        for alias in row.aliases {
+            let case = format!("{} designator {alias}", row.rule);
+            assert_eq!(
+                by_alias.get(*alias).map(String::as_str),
+                Some(arn.as_str()),
+                "case {case}: expected the designator to name {arn}, got {:?}",
+                by_alias.get(*alias)
+            );
+            let listed = config_rule.get(&arn).unwrap_or_else(|| {
+                panic!("case {case}: the listing must publish {arn}")
+            });
+            let fetched = get_control(&router, &arn, &case).await;
+            assert_eq!(
+                strings(&fetched, "Aliases"),
+                row.aliases,
+                "case {case}: expected GetControl to serve the published designators {:?}, \
+                 got {:?}",
+                row.aliases,
+                fetched["Aliases"]
+            );
+            for reported in ["Severity", "CreateTime", "Name", "Description"] {
+                assert_eq!(
+                    fetched[reported], listed[reported],
+                    "case {case}: ListControls and GetControl must report one {reported}, \
+                     got {:?} and {:?}",
+                    listed[reported], fetched[reported]
+                );
+            }
         }
     }
 }
