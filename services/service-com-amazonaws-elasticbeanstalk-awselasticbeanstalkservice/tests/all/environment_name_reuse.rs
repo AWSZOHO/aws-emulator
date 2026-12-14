@@ -195,9 +195,9 @@ async fn a_name_is_held_until_its_environment_is_terminated_and_can_then_be_take
             "case {case:?}: the re-created environment must carry a new EnvironmentId"
         );
         assert!(
-            again.value("CNAME").is_none(),
-            "case {case:?}: the re-created environment is launching, so it publishes no CNAME, \
-             got {:?} in body {}",
+            again.value("CNAME").is_some_and(|cname| !cname.is_empty()),
+            "case {case:?}: the re-created environment stated its prefix, so it publishes the \
+             name it took, got {:?} in body {}",
             again.value("CNAME"),
             again.body
         );

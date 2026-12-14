@@ -4,18 +4,25 @@
 //! awsQuery surface.
 //!
 //! RULE: `EnvironmentDescription$CNAME` ("the URL to the CNAME for this
-//! environment", target `DNSCname` @length 1..255) and `EndpointURL` ("for
+//! environment", target `DNSCname` @length 1..255) is the ONE value this service
+//! reports for the CNAME prefix the environment holds, and `EndpointURL` ("for
 //! load-balanced, autoscaling environments, the URL to the LoadBalancer. For
-//! single-instance environments, the IP address of the instance") are PROVISIONED
-//! addresses, so neither member is reported for an environment whose initial
-//! deployment has not finished — the status the model documents as "Launching:
-//! Environment is in the process of initial deployment" — and both are reported
-//! once it has. The launch takes its CNAME prefix all the same, which is what
-//! makes that prefix unavailable to every later launch: so the prefix the launch
-//! took is exactly the one `CheckDNSAvailability` reports as taken from the
-//! accepting call onwards, a second launch asking for it is refused by the NAME
-//! that prefix reserved, and the name the settled environment publishes is the
-//! one that prefix forms.
+//! single-instance environments, the IP address of the instance") is the address
+//! of what ANSWERS behind it. The `EndpointURL` is PROVISIONED, so it is not
+//! reported for an environment whose initial deployment has not finished — the
+//! status the model documents as "Launching: Environment is in the process of
+//! initial deployment" — while the CNAME follows the prefix: "if specified, the
+//! environment attempts to use this value as the prefix for the CNAME... If not
+//! specified, the CNAME is generated automatically by appending a random
+//! alphanumeric string to the environment name"
+//! (`CreateEnvironmentMessage$CNAMEPrefix`), so a launch that STATED its prefix
+//! reports that value in its own answer and a launch that stated none reports it
+//! once the provisioning that generated the prefix has finished. The launch takes
+//! its CNAME prefix either way, which is what makes that prefix unavailable to
+//! every later launch: so the prefix the launch took is exactly the one
+//! `CheckDNSAvailability` reports as taken from the accepting call onwards, a
+//! second launch asking for it is refused by the very value the check reported for
+//! that prefix, and the name the settled environment publishes is that same value.
 //!
 //! The rows span what the rule generalises over: whether the request stated a
 //! prefix or left it to be generated, the prefix's length at both ends of the
@@ -178,25 +185,35 @@ async fn described(
         .unwrap_or_else(|| panic!("case {case:?}: expected environment {environment_id} to be described"))
 }
 
-/// Assert that `answer` reports NEITHER published member — what an environment
-/// with nothing provisioned for it publishes.
-fn assert_publishes_no_endpoint(case: &str, where_from: &str, answer: &Answer) {
-    for member in PUBLISHED_MEMBERS {
-        assert!(
-            answer.value(member).is_none(),
-            "case {case:?}: {where_from} of an environment that is still \
-             {launching} must report no {member}, got {actual:?} in body {body}",
-            launching = eb::state::STATUS_LAUNCHING,
-            actual = answer.value(member),
-            body = answer.body
-        );
-    }
+/// Assert that `answer` publishes what an environment whose initial deployment is
+/// still running publishes: the value its prefix names where that prefix was
+/// STATED by the launch, and nothing where it was generated — never an
+/// `EndpointURL`, which is answered by resources the launch is still provisioning.
+fn assert_publishes_no_endpoint(case: &str, where_from: &str, answer: &Answer, stated: bool) {
+    assert_eq!(
+        answer.value("CNAME").is_some(),
+        stated,
+        "case {case:?}: {where_from} of an environment that is still {launching} reports the \
+         value a STATED prefix names and nothing for a generated one, got {actual:?} in body \
+         {body}",
+        launching = eb::state::STATUS_LAUNCHING,
+        actual = answer.value("CNAME"),
+        body = answer.body
+    );
+    assert!(
+        answer.value("EndpointURL").is_none(),
+        "case {case:?}: {where_from} of an environment that is still {launching} must report no \
+         EndpointURL, got {actual:?} in body {body}",
+        launching = eb::state::STATUS_LAUNCHING,
+        actual = answer.value("EndpointURL"),
+        body = answer.body
+    );
 }
 
-/// RULE: the launching call publishes no endpoint — neither member — for an
-/// environment that is still in its initial deployment, every read of it while it
-/// reports that status publishes none either, and once the launch has finished
-/// both members are there, the `CNAME` being the name the launch's prefix formed.
+/// RULE: the launching call reports the value a prefix it STATED names and no
+/// `EndpointURL`, every read of it while it reports that status reports the same,
+/// and once the launch has finished both members are there, the `CNAME` being the
+/// one value the launch's prefix names.
 #[tokio::test]
 async fn a_launch_publishes_no_endpoint_until_it_has_finished() {
     let emulator = Emulator::new();
@@ -223,16 +240,22 @@ async fn a_launch_publishes_no_endpoint_until_it_has_finished() {
             "case {case:?}: a new environment starts Launching, got body {}",
             created.body
         );
-        // Nothing is provisioned for it yet, so the call that accepted it
-        // publishes no address at all.
-        assert_publishes_no_endpoint(case, "the launching call's answer", &created);
+        // Nothing answers behind the name yet, so the call that accepted it
+        // publishes no `EndpointURL`; the name itself is reported where the launch
+        // stated the prefix it takes.
+        assert_publishes_no_endpoint(
+            case,
+            "the launching call's answer",
+            &created,
+            row.cname_prefix.is_some(),
+        );
 
-        // And a read of that environment agrees with the status it reports: no
-        // published member while it is still launching, both of them once the
+        // And a read of that environment agrees with the status it reports: the
+        // same publication while it is still launching, both members once the
         // launch the clock owed has finished.
         let read = described(&emulator, case, row.region, &environment_id).await;
         if read.value("Status") == Some(eb::state::STATUS_LAUNCHING) {
-            assert_publishes_no_endpoint(case, "a read", &read);
+            assert_publishes_no_endpoint(case, "a read", &read, row.cname_prefix.is_some());
         }
         launched.push(environment_id);
     }
@@ -271,10 +294,9 @@ async fn a_launch_publishes_no_endpoint_until_it_has_finished() {
 }
 
 /// RULE at the one-holder invariant: the prefix the launch took is HELD from that
-/// call onwards — although the launching call publishes no name for it yet — so
-/// `CheckDNSAvailability` reports it taken and a second launch asking for it is
-/// refused by the very name the check reported that prefix would reserve while it
-/// was still free.
+/// call onwards, so `CheckDNSAvailability` reports it taken and a second launch
+/// asking for it is refused by the very value the check reported for that prefix
+/// while it was still free.
 #[tokio::test]
 async fn the_prefix_a_launch_took_is_held_before_any_name_is_published() {
     let emulator = Emulator::new();
@@ -303,7 +325,23 @@ async fn the_prefix_a_launch_took_is_held_before_any_name_is_published() {
             &row.params(),
         )
         .await;
-        assert_publishes_no_endpoint(case, "the launching call's answer", &created);
+        assert_publishes_no_endpoint(
+            case,
+            "the launching call's answer",
+            &created,
+            row.cname_prefix.is_some(),
+        );
+        // A launch that stated its prefix answers with the very value the check
+        // reported for it: one prefix, one value, whichever path reports it.
+        if row.cname_prefix.is_some() {
+            assert_eq!(
+                created.value("CNAME"),
+                Some(reserved.as_str()),
+                "case {case:?}: the launch reports the value its prefix was reported to reserve, \
+                 got body {}",
+                created.body
+            );
+        }
         // The prefix the launch TOOK is the one the check reports on, and it is
         // taken from this call onwards — the launch is not waited for.
         let prefix = service_common::data_plane_addressing::dns_label(&row.held_prefix());

@@ -75,8 +75,9 @@ async fn availability_is_derived_from_the_prefix_and_the_live_environments() {
         held.status, held.body
     );
     assert!(
-        held.value("CNAME").is_none(),
-        "case \"setup\": a launching environment publishes no CNAME, got {:?} in body {}",
+        held.value("CNAME").is_some_and(|cname| !cname.is_empty()),
+        "case \"setup\": a launch that stated its prefix publishes the name it took, got {:?} in \
+         body {}",
         held.value("CNAME"),
         held.body
     );

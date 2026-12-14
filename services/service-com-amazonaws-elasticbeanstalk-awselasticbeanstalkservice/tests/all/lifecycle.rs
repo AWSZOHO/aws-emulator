@@ -50,11 +50,13 @@ const API_VERSION: &str = "2010-12-01";
 pub(crate) const TEST_REGION: &str = "us-west-2";
 
 /// The zone a CNAME prefix forms its fully qualified DNS NAME in — Elastic
-/// Beanstalk's own, which the name `CheckDNSAvailability` REPORTS for a prefix
-/// sits in ([`assert_reserved_cname`]). What the environment taking that prefix
-/// PUBLISHES is the address this emulator answers that name's traffic at
-/// ([`assert_published_cname`]), because a client here resolves no DNS; the plane
-/// serves a request stating the name too, whichever socket it arrived on.
+/// Beanstalk's own, which the name an environment's record CARRIES for the prefix
+/// it took sits in. What this service REPORTS for a prefix — the environment's
+/// published `CNAME` ([`assert_published_cname`]) and the value
+/// `CheckDNSAvailability` names for a free one ([`assert_reserved_cname`]) — is
+/// the address this emulator answers that name's traffic at, because a client here
+/// resolves no DNS; the plane serves a request stating the name too, whichever
+/// socket it arrived on.
 pub(crate) const CNAME_ZONE: &str = "elasticbeanstalk.com";
 
 /// A domain under this service's own label that a client of a test's emulator can
@@ -689,10 +691,9 @@ pub(crate) fn account() -> &'static str {
 /// emulator ANSWERS ([`assert_published_address`]) and that it reads back as that
 /// PREFIX in that Region, which is the reading a request to it is served by.
 ///
-/// The bare name `CheckDNSAvailability$FullyQualifiedCNAME` reports for a prefix
-/// is that prefix in that Region in the service's own zone
-/// ([`assert_reserved_cname`]), and `published_cname_agreement.rs` holds the two
-/// reads to naming one prefix.
+/// The value `CheckDNSAvailability$FullyQualifiedCNAME` reports for that prefix
+/// while it is free is the SAME string ([`assert_reserved_cname`]), and
+/// `published_cname_agreement.rs` holds the two reads to it.
 pub(crate) fn assert_published_cname(case: &str, cname: &str, region: &str, prefix: &str) {
     assert_published_address(case, "CNAME", cname);
     let label = service_common::data_plane_addressing::dns_label(prefix);
@@ -768,44 +769,24 @@ pub(crate) fn assert_published_address(case: &str, member: &str, value: &str) {
 }
 
 /// Hold `cname` to what `CheckDNSAvailability$FullyQualifiedCNAME` reports for a
-/// FREE prefix: the fully qualified DNS NAME that prefix forms in `region`.
+/// FREE prefix: the ONE value this service reports for the CNAME that prefix
+/// names in `region`.
 ///
 /// "The fully qualified CNAME to reserve when CreateEnvironment is called with the
-/// provided prefix" — a NAME, which is what a client does something with: it
-/// resolves it, writes it into a DNS record or a certificate, or recovers the
-/// prefix back off its leading label. So the value is that prefix as the FIRST
-/// label, the Region as the second and Elastic Beanstalk's own zone
-/// ([`CNAME_ZONE`]) behind them, carrying no scheme, no port and no path, none of
-/// which a name can. The prefix is folded through the workspace's own reading of a
-/// DNS label (`service_common::data_plane_addressing::dns_label`), since DNS
-/// compares labels case-insensitively.
+/// provided prefix" — so the member is, by definition, the value the environment
+/// created on that prefix then publishes as its `CNAME`, and this suite holds the
+/// two to being ONE string: the address this emulator answers that name's traffic
+/// at ([`assert_published_cname`] spells the form out), because a client of this
+/// emulator resolves no DNS and what it is handed for a CNAME it will dial, store
+/// or compare has to lead back to this process.
 ///
-/// The form is spelled out here rather than read off the crate, so every suite
-/// holds the service to the same one. What the environment TAKING that prefix
-/// publishes as its `CNAME` is the address this emulator answers that name's
-/// traffic at ([`assert_published_cname`]), because a client of this emulator
-/// resolves no DNS; that the two reads name one prefix in one Region is
-/// `published_cname_agreement.rs`, and that the plane serves a request stating the
-/// name is `environment_cname_dns_name.rs`.
+/// The form is spelled out in one place so every suite holds the service to the
+/// same one. That the plane also serves a request STATING the name that prefix
+/// forms in Elastic Beanstalk's own zone ([`CNAME_ZONE`]) is
+/// `environment_cname_dns_name.rs`'s subject, and that the report and the
+/// environment agree is `published_cname_agreement.rs`'s.
 pub(crate) fn assert_reserved_cname(case: &str, cname: &str, region: &str, prefix: &str) {
-    let label = service_common::data_plane_addressing::dns_label(prefix);
-    assert_eq!(
-        cname,
-        format!("{label}.{region}.{CNAME_ZONE}"),
-        "case {case:?}: the reserved CNAME is this prefix, then this Region, then the service's \
-         own zone, got {cname:?}"
-    );
-    assert!(
-        !cname.contains("://") && !cname.contains(':') && !cname.contains('/'),
-        "case {case:?}: the reserved CNAME is a name, so it carries no scheme, no port and no \
-         path, got {cname:?}"
-    );
-    assert_eq!(
-        eb::state::environment_address_parts(cname),
-        Some((region, label.as_str())),
-        "case {case:?}: the reserved CNAME reads back as this prefix in this Region, got \
-         {cname:?}"
-    );
+    assert_published_cname(case, cname, region, prefix);
 }
 
 /// A timestamp this service rendered, as the INSTANT it names.
@@ -1419,12 +1400,15 @@ async fn created_environments_are_derived_from_the_request_and_persisted() {
         );
 
         let environment_id = created.expect("EnvironmentId", name).to_string();
-        // Nothing is provisioned for the environment yet, so the launch publishes
-        // no address: the name its prefix forms is reported by the read below,
-        // once the launch has finished.
-        assert!(
-            created.value("CNAME").is_none(),
-            "case {name:?}: a launching environment publishes no CNAME, got {:?} in body {}",
+        // A launch that STATED its prefix knows the value that prefix names from
+        // this call onwards and reports it here; one that stated none has its
+        // prefix generated by the provisioning, so the value is reported by the
+        // read below, once the launch has finished.
+        assert_eq!(
+            created.value("CNAME").is_some(),
+            case.cname_prefix.is_some(),
+            "case {name:?}: a launch that stated its prefix publishes the value it names and one \
+             that stated none publishes nothing yet, got {:?} in body {}",
             created.value("CNAME"),
             created.body
         );

@@ -1000,9 +1000,9 @@ pub fn addressed_environment_path(path: &str) -> Option<(AddressedEnvironment<'_
 /// service.
 ///
 /// The leading LABELS of a name a client resolved here itself
-/// ([`environment_address_labels`], [`fully_qualified_cname`]), and the same two
-/// parts of a plane PATH ([`environment_plane_path`]) — so either form reads back
-/// as the same prefix in the same Region.
+/// ([`environment_address_labels`], [`published_environment_cname`]), and the same
+/// two parts of a plane PATH ([`environment_plane_path`]) — so either form reads
+/// back as the same prefix in the same Region.
 pub fn environment_address_parts(address: &str) -> Option<(&str, &str)> {
     match address.find('/') {
         Some(start) => match addressed_environment_path(&address[start..])? {
@@ -1024,7 +1024,7 @@ pub fn environment_address_parts(address: &str) -> Option<(&str, &str)> {
 ///
 /// The name half of [`published_host`], which is the one reading of the hosts this
 /// service publishes: a client RESOLVES the DNS name a CNAME prefix forms
-/// ([`fully_qualified_cname`]) and sends it as the request's `Host`, and its
+/// ([`published_environment_cname`]) and sends it as the request's `Host`, and its
 /// leading labels are what name the environment. A load balancer's host and an
 /// instance's address are the OTHER hosts Amazon Web Services names an environment
 /// by and are no CNAME, so neither is an answer here
@@ -2447,16 +2447,16 @@ pub struct Environment {
     pub template_name: Option<String>,
     pub description: Option<String>,
     /// The NAME this environment CARRIES: the one its CNAME prefix forms in its
-    /// Region ([`fully_qualified_cname`]), which a `SwapEnvironmentCNAMEs` then
-    /// moves between two environments.
+    /// Region ([`published_environment_cname`]), which a `SwapEnvironmentCNAMEs`
+    /// then moves between two environments.
     ///
     /// Carried from the launch onwards, and what a request to that name is served
     /// by ([`environment_serving_cname_prefix`]). It is the name AWS would publish
     /// and not an address on this machine, so no member carries it: what the
-    /// environment publishes as its `CNAME` is the address this emulator answers
-    /// that name's traffic at, composed over this value
-    /// ([`Environment::published_cname`]). EMPTY only for a record no launch
-    /// resolved a name for.
+    /// environment publishes as its `CNAME` is the one value this service reports
+    /// for the prefix of that name, read off this value
+    /// ([`Environment::published_cname`], [`fully_qualified_cname`]). EMPTY only
+    /// for a record no launch resolved a name for.
     pub cname: String,
     /// The CNAME PREFIX this environment RESERVES, which is what
     /// `CheckDNSAvailability` reports as unavailable and what a launch asking for
@@ -2468,6 +2468,11 @@ pub struct Environment {
     /// prefix of the name it now carries and neither prefix is free. `None` only
     /// for a record no launch resolved a name for.
     pub reserved_cname_prefix: Option<String>,
+    /// Whether the CALLER STATED that prefix rather than this service generating
+    /// it ([`EnvironmentLaunch::cname_prefix_stated`]), which is what decides
+    /// whether this environment publishes its CNAME while its initial deployment
+    /// is still running ([`Environment::published_cname`]).
+    pub cname_prefix_stated: bool,
     pub tier: Option<EnvironmentTier>,
     /// "A list of links to other environments in the same group", which an
     /// environment composed from a manifest declaring links carries and every

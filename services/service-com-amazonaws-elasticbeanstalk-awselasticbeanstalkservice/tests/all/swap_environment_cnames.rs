@@ -544,9 +544,9 @@ async fn an_environment_that_is_not_ready_cannot_be_swapped() {
     let launching_id = create_environment(&emulator, "launching-env", Some("launching")).await;
 
     let settled_before = stored_cname(&emulator, &settled_id, "launching").await;
-    // The still-launching environment has nothing provisioned for it yet, so it
-    // publishes no name — and what it cannot do is hand the name its launch took
-    // over while it is not Ready.
+    // The still-launching environment STATED its prefix, so the name its launch
+    // took is published from that call onwards — and what it cannot do is hand
+    // that name over while it is not Ready.
     let described = emulator
         .call(
             "DescribeEnvironments",
@@ -555,8 +555,11 @@ async fn an_environment_that_is_not_ready_cannot_be_swapped() {
         .await;
     if described.value("Environments/member/Status") == Some("Launching") {
         assert!(
-            described.value("Environments/member/CNAME").is_none(),
-            "case \"launching\": a launching environment publishes no CNAME, got {:?} in body {}",
+            described
+                .value("Environments/member/CNAME")
+                .is_some_and(|cname| !cname.is_empty()),
+            "case \"launching\": a launch that stated its prefix publishes the name it took, got \
+             {:?} in body {}",
             described.value("Environments/member/CNAME"),
             described.body
         );

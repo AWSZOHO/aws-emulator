@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The ONE name a CNAME prefix RESERVES: what `CheckDNSAvailability` reports for a
-//! free prefix is the same name a later launch stating that prefix is refused for.
+//! The ONE value a CNAME prefix names: what `CheckDNSAvailability` reports for a
+//! free prefix is what the environment taking that prefix publishes and what a later
+//! launch stating it is refused for.
 //!
-//! RULE: the value this service publishes for a CNAME PREFIX is the fully qualified
-//! DNS NAME that prefix forms in the Region it was asked about — that prefix as the
-//! first label, the Region as the second and Elastic Beanstalk's own zone behind
-//! them, with no scheme, no port and no path, since a name carries none. "The fully
-//! qualified CNAME to reserve when CreateEnvironment is called with the provided
-//! prefix" (`smithy_query(operation="CheckDNSAvailability")`) is what the report
-//! hands a caller, and "DNS name (…) is not available." is what a launch asking for
-//! a prefix another environment already holds is refused with: one prefix in one
-//! Region has ONE such name, so the report and the refusal quote the same string.
+//! RULE: a CNAME prefix in a Region names ONE fully qualified CNAME, minted in one
+//! place, so every path that reports a CNAME for that prefix reports the same
+//! string: "the fully qualified CNAME to reserve when CreateEnvironment is called
+//! with the provided prefix" (`smithy_query(operation="CheckDNSAvailability")`) is
+//! what the report hands a caller before the prefix is taken, the
+//! `EnvironmentDescription$CNAME` of the environment that then takes it is that same
+//! value — the member the model gives the same `DNSCname` shape — and "DNS name (…)
+//! is not available." quotes it, read off the environment holding the prefix, when a
+//! later launch asks for it.
 //!
 //! The rows span what the rule generalises over: the length of the prefix at both
 //! published bounds of `DNSCnamePrefix` (@length 4..63), its character classes and
@@ -20,9 +21,9 @@
 //!
 //! What this suite does NOT repeat: whether a prefix reports available at all
 //! (`dns_availability.rs`), the member's form on its own
-//! (`fully_qualified_cname_form.rs`) and what the environment taking the prefix then
-//! publishes (`published_cname_agreement.rs`). What it holds is that the one name is
-//! named the same way by both reads of it.
+//! (`fully_qualified_cname_form.rs`) and the reads of it across the environment's
+//! whole life (`published_cname_agreement.rs`). What it holds is that the one value
+//! is named the same way by all three reads of it.
 //!
 //! The HTTP harness is the one `all/lifecycle.rs` owns in this same test binary.
 
@@ -143,9 +144,9 @@ async fn launch(
         .await
 }
 
-/// RULE: the name a free prefix is reported to reserve is the DNS name it forms in
-/// that Region, and it is the name a launch asking for that prefix once it is held
-/// is refused for.
+/// RULE: the value a free prefix is reported to name is the value the environment
+/// taking that prefix publishes, and the value a launch asking for the prefix once
+/// it is held is refused for — one prefix, one string, three reads.
 #[tokio::test]
 async fn the_name_a_prefix_reserves_is_the_one_a_later_launch_is_refused_for() {
     let emulator = Emulator::new();
@@ -170,16 +171,40 @@ async fn the_name_a_prefix_reserves_is_the_one_a_later_launch_is_refused_for() {
         let reserved = reported_name(&emulator, row.case, row.region, &row.prefix).await;
         assert_reserved_cname(row.case, &reserved, row.region, &row.prefix);
 
-        // The launch that TAKES the prefix.
+        // The launch that TAKES the prefix, which publishes the value that prefix
+        // names — in its own answer, since the prefix it states is the one it takes
+        // — and reads back with it.
         let launched = launch(&emulator, row.region, row.environment, &row.prefix).await;
         assert_eq!(
             launched.status, 200,
             "case {:?}: expected 200 from CreateEnvironment, got {} and body {}",
             row.case, launched.status, launched.body
         );
+        assert_eq!(
+            launched.value("CNAME"),
+            Some(reserved.as_str()),
+            "case {:?}: the environment taking the prefix publishes the value it was reported to \
+             reserve, got body {}",
+            row.case,
+            launched.body
+        );
+        let described = emulator
+            .call_in_region(
+                row.region,
+                "DescribeEnvironments",
+                &[("EnvironmentNames.member.1", row.environment)],
+            )
+            .await;
+        assert_eq!(
+            described.value("Environments/member/CNAME"),
+            Some(reserved.as_str()),
+            "case {:?}: every read of the environment reports that one value, got body {}",
+            row.case,
+            described.body
+        );
 
-        // And the one that asks for it afterwards, refused for the name the report
-        // named: one prefix in one Region is one name, whoever is reading it.
+        // And the one that asks for it afterwards, refused for the value the report
+        // named: one prefix in one Region is one value, whoever is reading it.
         let refused = launch(&emulator, row.region, row.contender, &row.prefix).await;
         assert_eq!(
             refused.status, 400,

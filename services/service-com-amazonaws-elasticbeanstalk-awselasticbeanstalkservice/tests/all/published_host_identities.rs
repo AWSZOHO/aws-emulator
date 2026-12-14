@@ -332,17 +332,24 @@ async fn an_environment_publishes_two_own_addresses() {
         let case = row.case;
         let launched = launch(&emulator, &row).await;
         let environment_id = launched.expect("EnvironmentId", case).to_string();
-        // The launch resolves both values but provisions nothing while it is in
-        // flight, so the launching call publishes neither: the pair is reported
-        // once the environment is past its initial deployment.
-        for member in ["CNAME", "EndpointURL"] {
-            assert!(
-                launched.value(member).is_none(),
-                "case {case:?}: a launching environment publishes no {member}, got {:?} in body {}",
-                launched.value(member),
-                launched.body
-            );
-        }
+        // The launch resolves the name it takes and provisions what answers behind
+        // it: a launch that STATED its prefix publishes that name from this call
+        // onwards, while the `EndpointURL` is reported once the environment is past
+        // its initial deployment.
+        assert_eq!(
+            launched.value("CNAME").is_some(),
+            row.cname_prefix.is_some(),
+            "case {case:?}: a launch that stated its prefix publishes the name it took and one \
+             that stated none publishes nothing yet, got {:?} in body {}",
+            launched.value("CNAME"),
+            launched.body
+        );
+        assert!(
+            launched.value("EndpointURL").is_none(),
+            "case {case:?}: a launching environment publishes no EndpointURL, got {:?} in body {}",
+            launched.value("EndpointURL"),
+            launched.body
+        );
         // "Ready: Environment is available to have an action performed on it" —
         // waited for as the CONDITION the environment reaches, never as a fixed
         // time.

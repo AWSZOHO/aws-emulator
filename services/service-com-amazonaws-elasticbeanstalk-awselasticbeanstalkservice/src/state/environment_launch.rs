@@ -45,6 +45,19 @@ pub struct EnvironmentLaunch<'a> {
     /// ([`super::launch_cname_prefix`], which both launching calls resolve it
     /// through).
     pub cname_prefix: String,
+    /// Whether the CALLER STATED that prefix — through `CreateEnvironment`'s own
+    /// `CNAMEPrefix` parameter, or through the `CName` the environment manifest
+    /// declares — rather than this service generating it
+    /// ([`super::launch_cname_prefix`]).
+    ///
+    /// Which decides whether the LAUNCH already knows the CNAME it will answer at:
+    /// "If specified, the environment attempts to use this value as the prefix for
+    /// the CNAME... If not specified, the CNAME is generated automatically by
+    /// appending a random alphanumeric string to the environment name"
+    /// (`CreateEnvironmentMessage$CNAMEPrefix`), so a stated prefix names the
+    /// environment's CNAME from the accepted call onwards and a generated one is
+    /// resolved by the provisioning ([`Environment::published_cname`]).
+    pub cname_prefix_stated: bool,
     pub application_name: &'a str,
     pub version_label: Option<String>,
     pub solution_stack_name: Option<String>,
@@ -77,6 +90,7 @@ impl Environment {
             sequence,
             region,
             cname_prefix,
+            cname_prefix_stated,
             application_name,
             version_label,
             solution_stack_name,
@@ -118,6 +132,7 @@ impl Environment {
             // lives and carries the name it took.
             cname,
             reserved_cname_prefix: Some(cname_prefix),
+            cname_prefix_stated,
             tier,
             option_settings,
             // A launch deploys the configuration it was given, so there is no

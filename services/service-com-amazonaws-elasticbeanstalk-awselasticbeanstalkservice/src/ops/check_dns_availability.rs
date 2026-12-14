@@ -6,8 +6,10 @@
 //! prefix ([`crate::state::environment_holding_cname_prefix`]: the environment
 //! answering at the name it forms, whether its own launch took it or a swap handed
 //! it over), and the prefix can form a DNS
-//! label at all — and, for a prefix that is free, the fully qualified DNS NAME it
-//! would reserve ([`crate::state::fully_qualified_cname`]). Reserves nothing: this
+//! label at all — and, for a prefix that is free, the fully qualified CNAME it
+//! would reserve, off the ONE mint of that value
+//! ([`crate::state::fully_qualified_cname`], the same one the environment taking
+//! the prefix publishes and a refused launch is quoted). Reserves nothing: this
 //! is a report on the store, not a claim on the name. This is the ONLY file to
 //! touch for this operation.
 //!
@@ -139,6 +141,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "the Elastic Beanstalk store is unavailable",
             )
         })?;
+        // WHERE this emulator answers the traffic of the name this report is
+        // about, resolved through the one seam every launching call resolves it
+        // through ([`crate::state::published_addressing`]) and recorded on the
+        // store: the value reported here is the value the environment that takes
+        // this prefix publishes, so the two cannot be composed over two different
+        // addresses — a prefix read before any environment exists names what the
+        // environment created on it then names. It reaches the core and so cannot
+        // happen while the store is held, and it writes nothing a later caller
+        // reads differently.
+        let _resolved = crate::state::published_addressing(&*self.engine, ctx).await;
         let mut store = state.lock();
         // A CNAME held by an environment whose termination the clock has already
         // completed is free again, so settle the owed transitions before reading.
@@ -172,19 +184,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // name label can carry, reserves nothing, and the report carries no
             // name for it rather than one belonging to whoever holds it.
             //
-            // The value is the fully qualified DNS NAME that prefix forms in this
-            // Region ([`crate::state::fully_qualified_cname`]): the prefix as the
-            // first label, the Region as the second and this service's own zone
-            // behind them — a NAME, carrying no scheme, no port and no path,
-            // because what a client does with it is resolve it, write it into a
-            // DNS record or a certificate, or read the prefix back off its leading
-            // label. It is the same string a launch asking for a prefix already in
-            // use is refused for ([`crate::state::stated_cname_prefix_refusal`]),
-            // and the name the environment that takes the prefix then answers at,
-            // which it publishes under a label of its own
-            // ([`crate::state::published_environment_cname`]).
-            fully_qualified_cname: available
-                .then(|| crate::state::fully_qualified_cname(&region, &input.cname_prefix)),
+            // The value is the ONE fully qualified CNAME that prefix names in
+            // this Region ([`crate::state::fully_qualified_cname`]): the address
+            // this emulator answers that name's traffic at, which is what a client
+            // of this emulator can dial, compare and write into its own
+            // configuration — a name in Amazon Web Services' own zone resolves
+            // nowhere near this process. It is the same string the environment
+            // that takes the prefix then publishes as its `CNAME`
+            // ([`crate::state::Environment::published_cname`]) and the one a launch
+            // asking for a prefix already in use is refused for
+            // ([`crate::state::stated_cname_prefix_refusal`]), because all three
+            // are read off that one mint.
+            fully_qualified_cname: available.then(|| {
+                crate::state::fully_qualified_cname(
+                    store.plane_authority(),
+                    &region,
+                    &input.cname_prefix,
+                )
+            }),
         })
     }
 }

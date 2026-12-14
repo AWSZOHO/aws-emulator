@@ -45,11 +45,19 @@ pub const PUBLISHED_CNAME_PREFIX_LENGTH: ::std::ops::RangeInclusive<usize> = 4..
 /// verdict, so `CheckDNSAvailability` cannot report a name free that a launch is
 /// refused for.
 ///
-/// The refusal names the fully qualified DNS NAME the stated prefix forms in that
-/// Region ([`fully_qualified_cname`]) — the very value `CheckDNSAvailability`
-/// reported that prefix would reserve while it was still free, and the name the
-/// environment holding it now answers at, so the name a caller is refused for is
-/// the one it read off that report.
+/// The refusal names the fully qualified CNAME the stated prefix names in that
+/// Region, READ OFF THE ENVIRONMENT THAT HOLDS IT
+/// ([`Environment::published_cname`]) — the value every read of that environment
+/// reports, which is the value `CheckDNSAvailability` reported for the prefix
+/// while it was free ([`fully_qualified_cname`], the one mint of it) — so the name
+/// a caller is refused for is the one it reads back off the environment blocking
+/// it, and never a second composition of its own.
+///
+/// An environment whose own prefix was GENERATED publishes no value while its
+/// initial deployment is still running ([`Environment::published_cname`]), and the
+/// CNAME it HOLDS is the one its prefix names in its Region all the same, so that
+/// is what the refusal falls back to: the same mint, over the same prefix and
+/// Region.
 pub fn stated_cname_prefix_refusal(
     store: &ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
     region: &str,
@@ -64,11 +72,12 @@ pub fn stated_cname_prefix_refusal(
     // Two environments cannot answer at one name, so a name any live
     // environment holds cannot be taken — the one its own launch took, and the
     // one a swap may since have handed it.
-    environment_holding_cname_prefix(store, region, cname_prefix)?;
-    Some(cname_prefix_unavailable_message(&fully_qualified_cname(
-        region,
-        cname_prefix,
-    )))
+    let holder = environment_holding_cname_prefix(store, region, cname_prefix)?;
+    let plane_authority = store.plane_authority();
+    let held = holder
+        .published_cname(plane_authority)
+        .unwrap_or_else(|| fully_qualified_cname(plane_authority, region, cname_prefix));
+    Some(cname_prefix_unavailable_message(&held))
 }
 
 /// The message a launch is refused with for a prefix no host name label can

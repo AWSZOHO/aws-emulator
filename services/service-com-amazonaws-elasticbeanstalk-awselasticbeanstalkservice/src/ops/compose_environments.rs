@@ -564,6 +564,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ComposeEnvironmen
             sequence,
             region,
             cname_prefix,
+            // Whether the MANIFEST declared that prefix, which is the way a
+            // composition's caller states one
+            // ([`crate::state::Environment::published_cname`]).
+            cname_prefix_stated: stated_cname_prefix.is_some(),
             application_name,
             version_label: Some(component.version_label.clone()),
             solution_stack_name,

@@ -99,11 +99,13 @@ fn description(answer: &Answer, case: &str, row: &Row) -> Answer {
 }
 
 /// Hold one description to the rule, deciding by the STATUS it reports: an
-/// environment still in its initial deployment publishes neither address, and one
-/// past that deployment publishes both — each an address this emulator answers at,
-/// the `CNAME` naming the prefix the row's manifest declared where it declared
-/// one, and the two different values, the address of the NAME the environment
-/// holds and the address of the environment itself.
+/// environment still in its initial deployment publishes no `EndpointURL` —
+/// nothing is provisioned to answer at it yet — and publishes the value its CNAME
+/// prefix names where its manifest DECLARED that prefix; one past that deployment
+/// publishes both, each an address this emulator answers at, the `CNAME` naming
+/// the prefix the row's manifest declared where it declared one, and the two
+/// values different: the value of the NAME the environment holds and the address
+/// of the environment itself.
 ///
 /// Answers the pair where the description publishes one, so a caller can hold two
 /// descriptions of the same environment to the same pair.
@@ -112,11 +114,20 @@ fn holds_the_rule(case: &str, row: &Row, described: &Answer) -> Option<(String, 
     let cname = described.value("CNAME").map(str::to_string);
     let endpoint_url = described.value("EndpointURL").map(str::to_string);
     if status == eb::state::STATUS_LAUNCHING {
-        assert!(
-            cname.is_none() && endpoint_url.is_none(),
-            "case {case:?}: an environment still {status} has nothing provisioned to answer at, \
-             so it publishes neither address, got CNAME {cname:?} and EndpointURL {endpoint_url:?}"
+        assert_eq!(
+            cname.is_some(),
+            row.cname_prefix.is_some(),
+            "case {case:?}: an environment still {status} publishes the value a DECLARED prefix \
+             names and nothing for a generated one, got CNAME {cname:?}"
         );
+        assert!(
+            endpoint_url.is_none(),
+            "case {case:?}: an environment still {status} has nothing provisioned to answer at, \
+             so it publishes no EndpointURL, got {endpoint_url:?}"
+        );
+        if let (Some(cname), Some(prefix)) = (cname.as_deref(), row.cname_prefix) {
+            assert_published_cname(case, cname, TEST_REGION, prefix);
+        }
         return None;
     }
     let (Some(cname), Some(endpoint_url)) = (cname.clone(), endpoint_url.clone()) else {
@@ -197,7 +208,7 @@ async fn settled(emulator: &Emulator) {
 }
 
 /// RULE: the description a composition answers for an environment it LAUNCHED
-/// publishes neither address — nothing is provisioned for it yet — and once that
+/// publishes no `EndpointURL` — nothing is provisioned for it yet — and once that
 /// launch has finished the environment publishes the addresses this emulator
 /// answers it at, which is what the stored record reads back as.
 #[tokio::test]
@@ -218,7 +229,7 @@ async fn a_composed_launch_publishes_addresses_once_it_has_settled() {
         );
         assert!(
             holds_the_rule(row.case, row, &launched).is_none(),
-            "case {:?}: a launching environment publishes no address",
+            "case {:?}: a launching environment publishes no EndpointURL",
             row.case
         );
     }

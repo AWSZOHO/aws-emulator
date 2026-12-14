@@ -242,17 +242,23 @@ async fn deployed(emulator: &Emulator, case: &str, prefix: &str, bundle: Bundle)
     )
     .await;
     let address = published_address(emulator, prefix);
-    // Nothing is provisioned for the environment yet, so the launching call
-    // publishes neither address: what it answers at is reported once the launch
-    // has finished.
-    for member in ["CNAME", "EndpointURL"] {
-        assert!(
-            launched.value(member).is_none(),
-            "case {case:?}: a launching environment publishes no {member}, got {:?} in body {}",
-            launched.value(member),
-            launched.body
-        );
-    }
+    // The launch STATED its prefix, so it already knows the name it takes and its
+    // own response carries it; nothing is provisioned behind that name yet, so the
+    // address it answers at — the `EndpointURL` — is reported once the launch has
+    // finished.
+    assert!(
+        launched.value("CNAME").is_some_and(|cname| !cname.is_empty()),
+        "case {case:?}: a launch that stated its prefix publishes the name it took, got {:?} in \
+         body {}",
+        launched.value("CNAME"),
+        launched.body
+    );
+    assert!(
+        launched.value("EndpointURL").is_none(),
+        "case {case:?}: a launching environment publishes no EndpointURL, got {:?} in body {}",
+        launched.value("EndpointURL"),
+        launched.body
+    );
     // The launch the clock owes is waited for as the CONDITION the environment
     // reaches, never as a fixed time: the application behind the address is
     // deployed by it.

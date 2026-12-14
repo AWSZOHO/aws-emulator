@@ -231,17 +231,24 @@ async fn every_published_value_is_an_address_this_emulator_answers_for() {
         }
         let launched = ok_in(&emulator, case, row.region, "CreateEnvironment", &params).await;
         let environment_id = launched.expect("EnvironmentId", case).to_string();
-        // Nothing is provisioned for the environment yet, so the launch publishes
-        // no address at all: both of them are reported once it has finished,
-        // waited for as a CONDITION, never as a fixed time.
-        for member in ["CNAME", "EndpointURL"] {
-            assert!(
-                launched.value(member).is_none(),
-                "case {case:?}: a launching environment publishes no {member}, got {:?} in body {}",
-                launched.value(member),
-                launched.body
-            );
-        }
+        // A launch that STATED its prefix publishes the name it took straight
+        // away; what answers behind that name is provisioned by the launch, so the
+        // `EndpointURL` is reported once it has finished, waited for as a
+        // CONDITION, never as a fixed time.
+        assert_eq!(
+            launched.value("CNAME").is_some(),
+            row.cname_prefix.is_some(),
+            "case {case:?}: a launch that stated its prefix publishes the name it took and one \
+             that stated none publishes nothing yet, got {:?} in body {}",
+            launched.value("CNAME"),
+            launched.body
+        );
+        assert!(
+            launched.value("EndpointURL").is_none(),
+            "case {case:?}: a launching environment publishes no EndpointURL, got {:?} in body {}",
+            launched.value("EndpointURL"),
+            launched.body
+        );
         wait_for_status(&emulator, case, row.environment_name, eb::state::STATUS_READY).await;
         let settled = ok_in(
             &emulator,

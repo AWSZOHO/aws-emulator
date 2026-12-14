@@ -716,6 +716,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment
             sequence,
             region: &region,
             cname_prefix,
+            // Whether the CALLER named that prefix, which is what decides whether
+            // this launch's own response already carries the CNAME it takes
+            // ([`crate::state::Environment::published_cname`]).
+            cname_prefix_stated: stated_cname_prefix.is_some(),
             application_name: &input.application_name,
             version_label: input.version_label.clone(),
             solution_stack_name,
