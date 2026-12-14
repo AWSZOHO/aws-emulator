@@ -1543,8 +1543,24 @@ pub(super) const SQS_TARGET_PREFIX: &str = "AmazonSQS";
 
 /// The queue attribute naming the KMS key a queue is encrypted with. An EMPTY value is how
 /// a caller takes a queue off that key ("an empty value" of `KmsMasterKeyId`), which is the
-/// one reset of a dropped property Amazon SQS's own API expresses — see [`update_queue`].
+/// reset of a dropped property Amazon SQS's own API expresses — see [`update_queue`].
 pub(super) const SQS_KMS_MASTER_KEY_ID: &str = "KmsMasterKeyId";
+
+/// The queue attribute naming the period the queue's KMS key is used under:
+/// `KmsDataKeyReusePeriodSeconds`, "the length of time, in seconds, for which Amazon SQS can
+/// reuse a data key to encrypt or decrypt messages before calling KMS again". It is a
+/// parameter OF that key rather than a setting of its own, so it goes away with the key —
+/// see [`update_queue`].
+pub(super) const SQS_KMS_DATA_KEY_REUSE_PERIOD_SECONDS: &str = "KmsDataKeyReusePeriodSeconds";
+
+/// The queue attribute that puts a queue on the key Amazon SQS owns:
+/// `SqsManagedSseEnabled`, "enables server-side queue encryption using SQS owned encryption
+/// keys". "Only one server-side encryption option is supported per queue", so a request
+/// enabling it takes the queue off any KMS key it was on.
+pub(super) const SQS_MANAGED_SSE_ENABLED: &str = "SqsManagedSseEnabled";
+
+/// The value of a boolean queue attribute that asks for the thing it enables.
+const SQS_ATTRIBUTE_TRUE: &str = "true";
 
 /// The error code SQS answers for a queue url no queue answers to (`QueueDoesNotExist`,
 /// the modelled error of `DeleteQueue`).
@@ -1652,10 +1668,15 @@ pub(super) async fn create_queue(
 ///   defaults are Amazon SQS's own (restating them here would be a second copy of its
 ///   documentation), so the removal is answered with `NotImplemented` naming the property.
 ///
-/// [`SQS_KMS_MASTER_KEY_ID`] is the one dropped property that IS applied, because Amazon
-/// SQS's own API expresses that reset: an empty `KmsMasterKeyId` is how a caller takes a
-/// queue off its KMS key, so a declaration that no longer names a key reaches SQS as that
-/// empty value — which is what moves a queue back off SSE-KMS.
+/// A dropped property is NOT refused where the change this deployment is already making
+/// leaves the queue without it, because then the reset needs nothing asked of Amazon SQS
+/// beyond that change ([`dropped_attribute_is_applied`]). That covers the queue's
+/// server-side encryption, which is one setting rather than three independent attributes:
+/// an empty [`SQS_KMS_MASTER_KEY_ID`] is how a caller takes a queue off its KMS key, and
+/// [`SQS_KMS_DATA_KEY_REUSE_PERIOD_SECONDS`] is the period that key is used under, so a
+/// declaration that leaves the queue on no customer managed key — whether by no longer
+/// naming one or by enabling the Amazon SQS owned key — drops the period with the key and
+/// is applied rather than refused.
 pub(super) async fn update_queue(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -1666,12 +1687,14 @@ pub(super) async fn update_queue(
     let before = queue_attributes(&resource.properties);
     let after = queue_attributes(declared);
 
-    // A property the new declaration drops: nothing is called at all, so the queue is left
-    // exactly as it is and the deployment reports why.
+    // A property the new declaration drops that nothing this update does would reset:
+    // nothing is called at all, so the queue is left exactly as it is and the deployment
+    // reports why.
+    let off_the_kms_key = leaves_the_queue_off_its_kms_key(&before, &after);
     if let Some(dropped) = before
         .keys()
         .filter(|name| !after.contains_key(*name))
-        .find(|name| name.as_str() != SQS_KMS_MASTER_KEY_ID)
+        .find(|name| !dropped_attribute_is_applied(name, off_the_kms_key))
     {
         return Err(Refusal {
             code: NOT_IMPLEMENTED.to_string(),
@@ -1745,6 +1768,46 @@ pub(super) async fn update_queue(
     }
 
     Ok(Created::default())
+}
+
+/// Whether the declaration this update applies leaves the queue on NO customer managed key,
+/// by a change this same update asks Amazon SQS for.
+///
+/// Two calls do that, and they are the two Amazon SQS documents as taking a queue off its
+/// KMS key: the empty [`SQS_KMS_MASTER_KEY_ID`] a declaration that no longer names a key
+/// reaches SQS as, and the [`SQS_MANAGED_SSE_ENABLED`] this update turns on, which puts the
+/// queue on the key Amazon SQS owns ("only one server-side encryption option is supported
+/// per queue"). Enabling the SQS owned key counts only where this update really SENDS it —
+/// an attribute neither revision changed is not sent at all, so it asks nothing of SQS.
+fn leaves_the_queue_off_its_kms_key(
+    before: &Map<String, Value>,
+    after: &Map<String, Value>,
+) -> bool {
+    let clears_the_key =
+        before.contains_key(SQS_KMS_MASTER_KEY_ID) && !after.contains_key(SQS_KMS_MASTER_KEY_ID);
+    let enables_the_sqs_owned_key = after
+        .get(SQS_MANAGED_SSE_ENABLED)
+        .and_then(Value::as_str)
+        .is_some_and(|value| value == SQS_ATTRIBUTE_TRUE)
+        && before.get(SQS_MANAGED_SSE_ENABLED) != after.get(SQS_MANAGED_SSE_ENABLED);
+    clears_the_key || enables_the_sqs_owned_key
+}
+
+/// Whether the queue attribute `name`, which this update no longer declares, is reset by
+/// what the update is already asking Amazon SQS for — so that dropping it needs no further
+/// call and is not a reset this emulator has to refuse ([`update_queue`]).
+///
+/// * [`SQS_KMS_MASTER_KEY_ID`] always is: an empty value is how a caller takes a queue off
+///   its KMS key, and that empty value is what a declaration no longer naming a key sends.
+/// * [`SQS_KMS_DATA_KEY_REUSE_PERIOD_SECONDS`] is where this update leaves the queue on no
+///   customer managed key: the period is the period that key is used under, so it goes away
+///   with the key rather than being an independent value to reset.
+fn dropped_attribute_is_applied(name: &str, off_the_kms_key: bool) -> bool {
+    match name {
+        SQS_KMS_MASTER_KEY_ID => true,
+        SQS_KMS_DATA_KEY_REUSE_PERIOD_SECONDS => off_the_kms_key,
+        _ => false,
+    }
 }
 
 /// Bring the tags of the queue a resource record names to the ones this deployment gives it,
