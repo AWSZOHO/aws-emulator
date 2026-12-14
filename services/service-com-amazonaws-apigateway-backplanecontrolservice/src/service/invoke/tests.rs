@@ -535,3 +535,213 @@ fn a_default_gateway_response_body_is_the_rendered_document_and_nothing_after_it
         );
     }
 }
+
+/// One api's customization of `response_type`: the `application/json` template it answers that
+/// type's body with, and the status code it answers it under where it sets one of its own.
+fn customization(
+    response_type: &str,
+    template: &str,
+    status_code: Option<&str>,
+) -> GatewayResponses {
+    [(
+        response_type.to_string(),
+        crate::ops::types::GetGatewayResponseOutput {
+            response_type: Some(response_type.to_string()),
+            status_code: status_code.map(str::to_string),
+            response_parameters: None,
+            response_templates: Some(
+                [(JSON_CONTENT_TYPE.to_string(), template.to_string())]
+                    .into_iter()
+                    .collect(),
+            ),
+            default_response: false,
+        },
+    )]
+    .into_iter()
+    .collect()
+}
+
+/// RULE: the HTTP response a gateway-response refusal is SENT as carries the rendered document
+/// and nothing else — the body's bytes are that rendering exactly, with no line terminator
+/// appended to it and none the configured template itself states taken off it — and the
+/// `Content-Length` the answer announces is that body's own byte length.
+///
+/// Rows span what the rule generalises over: the refusal CLASS (4xx and 5xx, a class the
+/// gateway sets a sentence for and one it sets none for), both serializations of the default
+/// body (the response type's own compact template and the envelope the service serializes
+/// itself), both members a refusal carries its sentence under, the one refusal the endpoint
+/// states with a text media type, a developer's customization of the response type — including
+/// a template whose own last byte IS a line terminator, which has to reach the caller exactly
+/// as configured — the customization of the CLASS DEFAULT that stands in for the type, and a
+/// customization answering the type under another status code.
+#[test]
+fn a_served_refusal_is_the_rendered_document_under_the_length_it_announces() {
+    /// One row: what the refusal is, the customizations in force for the answer, the refusal
+    /// itself, and the status, media type and body bytes the caller is owed.
+    struct Sent {
+        case: &'static str,
+        customizations: Option<GatewayResponses>,
+        refusal: GatewayRefusal,
+        status: u16,
+        content_type: &'static str,
+        expected: String,
+    }
+    let cases = vec![
+        Sent {
+            case: "a call that authenticated nobody",
+            customizations: None,
+            refusal: UNAUTHORIZED,
+            status: 401,
+            content_type: JSON_CONTENT_TYPE,
+            expected: r#"{"message":"Unauthorized"}"#.to_string(),
+        },
+        Sent {
+            case: "a key-required method reached with no key",
+            customizations: None,
+            refusal: INVALID_API_KEY,
+            status: 403,
+            content_type: JSON_CONTENT_TYPE,
+            expected: r#"{"message":"Forbidden"}"#.to_string(),
+        },
+        Sent {
+            case: "a request the usage plan's rate admits no more of",
+            customizations: None,
+            refusal: THROTTLED,
+            status: 429,
+            content_type: JSON_CONTENT_TYPE,
+            expected: r#"{"message":"Too Many Requests"}"#.to_string(),
+        },
+        Sent {
+            // A class the gateway sets no error message for: its own default template renders
+            // the quoted value of nothing, which is the JSON literal.
+            case: "an authorizer whose decision could not be obtained",
+            customizations: None,
+            refusal: AUTHORIZER_CONFIGURATION_ERROR,
+            status: 500,
+            content_type: JSON_CONTENT_TYPE,
+            expected: r#"{"message":null}"#.to_string(),
+        },
+        Sent {
+            // The envelope the service serializes ITSELF, whose separator carries a space.
+            case: "a call the api's configuration cannot serve",
+            customizations: None,
+            refusal: API_CONFIGURATION_ERROR,
+            status: 500,
+            content_type: JSON_CONTENT_TYPE,
+            expected: r#"{"message": "Internal server error"}"#.to_string(),
+        },
+        Sent {
+            // The other member a refusal carries its sentence under.
+            case: "a call the api's own resource policy denied",
+            customizations: None,
+            refusal: access_denied("User is not authorized to access this resource".to_string()),
+            status: 403,
+            content_type: JSON_CONTENT_TYPE,
+            expected: r#"{"Message":"User is not authorized to access this resource"}"#
+                .to_string(),
+        },
+        Sent {
+            // The one refusal the endpoint states with a text media type: the body is the
+            // sentence itself, bounded the same way.
+            case: "a payload over the endpoint's own size limit",
+            customizations: None,
+            refusal: request_too_large(MAX_REQUEST_PAYLOAD_BYTES),
+            status: 413,
+            content_type: EDGE_REFUSAL_CONTENT_TYPE,
+            expected: ::service_common::front_door::content_length_exceeded_message(
+                MAX_REQUEST_PAYLOAD_BYTES,
+            ),
+        },
+        Sent {
+            case: "the api's own customization of the response type",
+            customizations: Some(customization(
+                "UNAUTHORIZED",
+                r#"{"error":"$context.error.message"}"#,
+                None,
+            )),
+            refusal: UNAUTHORIZED,
+            status: 401,
+            content_type: JSON_CONTENT_TYPE,
+            expected: r#"{"error":"Unauthorized"}"#.to_string(),
+        },
+        Sent {
+            // A configured template whose own last byte IS a line terminator: it reaches the
+            // caller exactly once, neither stripped nor doubled.
+            case: "a customization whose own template ends in a line terminator",
+            customizations: Some(customization(
+                "UNAUTHORIZED",
+                "{\"error\":\"$context.error.message\"}\n",
+                None,
+            )),
+            refusal: UNAUTHORIZED,
+            status: 401,
+            content_type: JSON_CONTENT_TYPE,
+            expected: "{\"error\":\"Unauthorized\"}\n".to_string(),
+        },
+        Sent {
+            case: "a customization answering the type under another status code",
+            customizations: Some(customization(
+                "UNAUTHORIZED",
+                r#"{"error":"$context.error.message"}"#,
+                Some("403"),
+            )),
+            refusal: UNAUTHORIZED,
+            status: 403,
+            content_type: JSON_CONTENT_TYPE,
+            expected: r#"{"error":"Unauthorized"}"#.to_string(),
+        },
+        Sent {
+            // The class default stands in for a type the developer customized individually.
+            case: "the customization of the class default standing in for the type",
+            customizations: Some(customization(
+                DEFAULT_4XX,
+                r#"{"denied":"$context.error.message"}"#,
+                None,
+            )),
+            refusal: UNAUTHORIZED,
+            status: 401,
+            content_type: JSON_CONTENT_TYPE,
+            expected: r#"{"denied":"Unauthorized"}"#.to_string(),
+        },
+    ];
+    for row in cases {
+        let sent = refusal_response(row.customizations.as_ref(), row.refusal.clone());
+        assert_eq!(
+            sent.status().as_u16(),
+            row.status,
+            "case {:?}: expected HTTP {}, got {}",
+            row.case,
+            row.status,
+            sent.status().as_u16()
+        );
+        assert_eq!(
+            sent.headers().get("content-type"),
+            Some(row.content_type),
+            "case {:?}: expected the media type {:?}, got {:?}",
+            row.case,
+            row.content_type,
+            sent.headers().get("content-type")
+        );
+        let body = sent
+            .body()
+            .bytes()
+            .unwrap_or_else(|| panic!("case {:?}: the refusal's body is in memory", row.case))
+            .to_vec();
+        let text = String::from_utf8(body.clone()).unwrap_or_else(|_| {
+            panic!("case {:?}: the body must be UTF-8, got {body:?}", row.case)
+        });
+        assert_eq!(
+            text, row.expected,
+            "case {:?}: expected the body {:?}, got {text:?}",
+            row.case, row.expected
+        );
+        assert_eq!(
+            sent.headers().get("content-length"),
+            Some(row.expected.len().to_string().as_str()),
+            "case {:?}: expected the announced length {}, got {:?}",
+            row.case,
+            row.expected.len(),
+            sent.headers().get("content-length")
+        );
+    }
+}
