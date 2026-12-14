@@ -82,7 +82,7 @@ use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse,
 use aws_smithy_types::body::SdkBody;
 use serde_json::Value;
 use service_common::sensitive_members::WithheldMembers;
-use service_common::validation::refusing_violations_with_echoes;
+use service_common::validation::{refusing_violations_with_echoes, SubmittedEcho};
 use service_common::validation_message::{
     aws_validation_refusal_withholding_violations_with, in_hashed_enum_order,
     quoting_the_submitted_collection, quoting_the_whole_submitted_value,
@@ -363,11 +363,25 @@ fn refusal<O: Operation>(protocol: &dyn ServerHttpProtocol, req: &RtRequest) -> 
 
 /// AWS's validation envelope over every modelled constraint `req` breaks, in the renderings
 /// this service chooses (see the module docs), or `None` when it breaks none.
+///
+/// Generic in the operation ONLY as far as the walk that reads the request: everything the
+/// renderings and the envelope do with what the walk found is [`stated_over`], one body for
+/// the whole service rather than one per operation. The same reason the shared walk expands
+/// its own forwarding at the call site (`service_common::validation`): this crate is linked
+/// into an unoptimised test binary that already carries one body per operation for the read
+/// itself, and nothing of the wording below is about the operation's type.
 fn constraint_refusal<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Option<String> {
-    let stated: Vec<Violation> = refusing_violations_with_echoes::<O>(protocol, req)
+    stated_over(refusing_violations_with_echoes::<O>(protocol, req))
+}
+
+/// The sentence the renderings this service chooses word `refusing` with, or `None` for a
+/// request that broke no constraint. The operation-independent half of
+/// [`constraint_refusal`].
+fn stated_over(refusing: Vec<(Violation, SubmittedEcho)>) -> Option<String> {
+    let stated: Vec<Violation> = refusing
         .into_iter()
         .map(|(violation, echo)| {
             // A member the model marks `@sensitive` keeps the clause the walk wrote, which

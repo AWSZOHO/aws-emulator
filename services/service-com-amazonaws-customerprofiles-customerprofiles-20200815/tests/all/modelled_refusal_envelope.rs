@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 
 use service_com_amazonaws_customerprofiles_customerprofiles_20200815::service::modelled_refusal::REFUSED_AS_MODELLED;
 
-use crate::domain_profile_lifecycle::{error_code, error_message, Emulator};
+use crate::domain_profile_lifecycle::{error_code, error_message, upload_job_fields, Emulator};
 
 /// The domain the refusals are asked for, inside the modelled `name` charset so the
 /// refusal under test is the only one.
@@ -177,6 +177,190 @@ async fn a_number_outside_its_modelled_range_is_refused_with_the_bound_it_broke(
     }
 
     refused(&emulator, rows).await;
+}
+
+/// RULE over the `@range` class, stated once more across the whole SURFACE that declares
+/// one: whichever member of whichever operation broke a modelled bound, the clause quotes
+/// the number the request carried, and the refused call writes nothing — the value the
+/// store held, and the instant it was last edited at, are exactly what they were before.
+///
+/// The rows differ along which bound was broken (a floor, a ceiling, a range declaring only
+/// a floor), the magnitude and sign of the rejected number (one past the bound, far past it,
+/// zero, negative), where it travels (an `@httpQuery` parameter, a body member) and which
+/// operation and member carry it: `UpdateDomain$DefaultExpirationDays` and
+/// `CreateUploadJob$DataExpiry` and `PutProfileObjectType$ExpirationDays`
+/// (`expirationDaysInteger`, 1..1098), `PutProfileObjectType$MaxProfileObjectCount`
+/// (`minSize1`, a floor of 1 and no ceiling), and `SearchProfiles$MaxResults` /
+/// `ListIdentityResolutionJobs$MaxResults` / `ListRuleBasedMatches$MaxResults`
+/// (`maxSize100`, 1..100) — per `smithy_query(query="operation",
+/// operation="UpdateDomain,CreateUploadJob,PutProfileObjectType,SearchProfiles,
+/// ListIdentityResolutionJobs,ListRuleBasedMatches")`.
+#[tokio::test]
+async fn every_modelled_range_bound_quotes_the_number_the_request_carried() {
+    const AT_MOST_1098: &str = "Member must have value less than or equal to 1098";
+    const AT_LEAST_1: &str = "Member must have value greater than or equal to 1";
+    const AT_MOST_100: &str = "Member must have value less than or equal to 100";
+
+    let emulator = Emulator::new();
+    emulator.create_domain(DOMAIN, 366).await;
+
+    // The control: the value AT the ceiling is accepted and echoed, so a refusal below can
+    // only be the bound and never the operation.
+    let (status, accepted) = emulator
+        .send(
+            "PUT",
+            &format!("/domains/{DOMAIN}"),
+            Some(json!({ "DefaultExpirationDays": 1098 })),
+        )
+        .await;
+    assert_eq!(
+        (status, accepted.get("DefaultExpirationDays")),
+        (200, Some(&json!(1098))),
+        "case \"the value at the ceiling\": expected it accepted and echoed, got {status} \
+         {accepted:?}"
+    );
+    let edited_at = accepted
+        .get("LastUpdatedAt")
+        .cloned()
+        .unwrap_or_else(|| panic!("the accepted update must report LastUpdatedAt, got {accepted:?}"));
+
+    // A `CreateUploadJob` and a `PutProfileObjectType` that break ONE bound and nothing
+    // else, so each message states exactly one clause.
+    let a_valid_job = |expiry: i64| {
+        json!({
+            "DisplayName": "rangeprobe.csv",
+            "Fields": upload_job_fields("email", "EMAIL_ADDRESS", "_profile.EmailAddress"),
+            "UniqueKey": "email",
+            "DataExpiry": expiry,
+        })
+    };
+
+    // (case, method, path, body, the rejected number, the member path, the requirement)
+    let rows: Vec<Row> = vec![
+        (
+            // Kept here as well as in `a_number_outside_its_modelled_range_is_refused_with_
+            // the_bound_it_broke` above: this is the case the behavioural check drives, and
+            // only here is it read together with the no-write invariant below.
+            "a domain retention one past the ceiling",
+            "PUT",
+            format!("/domains/{DOMAIN}"),
+            Some(json!({ "DefaultExpirationDays": 1099 })),
+            "1099",
+            "defaultExpirationDays",
+            AT_MOST_1098,
+        ),
+        (
+            "a domain retention far past the ceiling",
+            "PUT",
+            format!("/domains/{DOMAIN}"),
+            Some(json!({ "DefaultExpirationDays": 123_456 })),
+            "123456",
+            "defaultExpirationDays",
+            AT_MOST_1098,
+        ),
+        (
+            "a domain retention below the floor",
+            "PUT",
+            format!("/domains/{DOMAIN}"),
+            Some(json!({ "DefaultExpirationDays": -30 })),
+            "-30",
+            "defaultExpirationDays",
+            AT_LEAST_1,
+        ),
+        (
+            "an upload job's data expiry one past the ceiling",
+            "POST",
+            format!("/domains/{DOMAIN}/upload-jobs"),
+            Some(a_valid_job(1099)),
+            "1099",
+            "dataExpiry",
+            AT_MOST_1098,
+        ),
+        (
+            "an upload job's data expiry below the floor",
+            "POST",
+            format!("/domains/{DOMAIN}/upload-jobs"),
+            Some(a_valid_job(0)),
+            "0",
+            "dataExpiry",
+            AT_LEAST_1,
+        ),
+        (
+            "an object type's expiration one past the ceiling",
+            "PUT",
+            format!("/domains/{DOMAIN}/object-types/rangeProbe"),
+            Some(json!({ "Description": "a probe", "ExpirationDays": 1099 })),
+            "1099",
+            "expirationDays",
+            AT_MOST_1098,
+        ),
+        (
+            "an object type's profile-object cap below its floor, a range with no ceiling",
+            "PUT",
+            format!("/domains/{DOMAIN}/object-types/rangeProbe"),
+            Some(json!({ "Description": "a probe", "MaxProfileObjectCount": 0 })),
+            "0",
+            "maxProfileObjectCount",
+            AT_LEAST_1,
+        ),
+        (
+            "a search's page size below the floor",
+            "POST",
+            format!("/domains/{DOMAIN}/profiles/search?max-results=0"),
+            Some(json!({ "KeyName": "_email", "Values": ["probe@example.com"] })),
+            "0",
+            "maxResults",
+            AT_LEAST_1,
+        ),
+        (
+            "an identity-resolution listing's page size one past the ceiling",
+            "GET",
+            format!("/domains/{DOMAIN}/identity-resolution-jobs?max-results=101"),
+            None,
+            "101",
+            "maxResults",
+            AT_MOST_100,
+        ),
+        (
+            "a rule-based-match listing's page size far past the ceiling",
+            "GET",
+            format!("/domains/{DOMAIN}/profiles/ruleBasedMatches?max-results=4096"),
+            None,
+            "4096",
+            "maxResults",
+            AT_MOST_100,
+        ),
+    ]
+    .into_iter()
+    .map(
+        |(case, method, path, body, rejected, member, requirement)| Row {
+            case,
+            method,
+            path,
+            body,
+            message: one_error(&clause(rejected, member, requirement)),
+        },
+    )
+    .collect();
+
+    refused(&emulator, rows).await;
+
+    // Not one of those calls wrote anything: the domain still holds the value the control
+    // update stored, and the instant it was last edited at has not moved either.
+    let (status, read) = emulator
+        .send("GET", &format!("/domains/{DOMAIN}"), None)
+        .await;
+    assert_eq!(
+        (status, read.get("DefaultExpirationDays")),
+        (200, Some(&json!(1098))),
+        "expected the refused updates to persist nothing, got {status} {read:?}"
+    );
+    assert_eq!(
+        read.get("LastUpdatedAt"),
+        Some(&edited_at),
+        "expected LastUpdatedAt to stay at the accepted update's instant {edited_at:?}, got \
+         {read:?}"
+    );
 }
 
 /// RULE over the `@pattern` class: the clause names the submitted value, the member path
