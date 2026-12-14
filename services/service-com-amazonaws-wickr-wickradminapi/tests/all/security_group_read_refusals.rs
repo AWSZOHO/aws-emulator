@@ -19,9 +19,8 @@
 //!   member in the body, so a client classifies it by status. Everything else this service
 //!   refuses still names its shape — a network read of a deleted network is the typed
 //!   `ForbiddenError` this API states for a network that is gone, and a `networkId` it cannot
-//!   place at all is a typed `UnauthorizedError` carrying this API's denial sentence, which
-//!   travels at this same status and is told apart from this read's refusal by naming its
-//!   shape.
+//!   place at all is a typed `ForbiddenError` too, carrying this API's denial sentence and
+//!   told apart from this read's refusal by its status and by naming its shape.
 //! * The sentence is entirely fixed text: it names neither the `groupId` nor the `networkId`
 //!   the request carried, so the refusal discloses nothing about what the account holds or
 //!   used to hold.
@@ -445,7 +444,7 @@ async fn a_cascade_is_reported_at_the_resource_the_request_named() {
 
 /// The refusal body carries the sentence and nothing else, and another refusal of this API
 /// still names its shape: a `networkId` this store cannot place at all is refused with the
-/// typed `UnauthorizedError` this API states for it, so dropping the shape reaches the group
+/// typed `ForbiddenError` this API states for it, so dropping the shape reaches the group
 /// read alone.
 #[tokio::test]
 async fn the_refusal_body_carries_the_sentence_alone_and_no_other_refusal_loses_its_shape() {
@@ -470,13 +469,12 @@ async fn the_refusal_body_carries_the_sentence_alone_and_no_other_refusal_loses_
     );
 
     // The network read's own refusal of an id this store cannot place: that one a client
-    // resolves to a modelled shape, in both places the shape travels, so although it
-    // carries this same status the two are told apart by the shape this group read names
-    // nowhere.
+    // resolves to a modelled shape, in both places the shape travels, so the two are told
+    // apart both by the status and by the shape this group read names nowhere.
     let answer = call(&router, "GET", "/networks/99999999", None).await;
     assert_eq!(
-        answer.status, REFUSED_READ_STATUS,
-        "case \"an unplaceable networkId\": expected {REFUSED_READ_STATUS}, got {} with {}",
+        answer.status, FORBIDDEN_STATUS,
+        "case \"an unplaceable networkId\": expected {FORBIDDEN_STATUS}, got {} with {}",
         answer.status, answer.body
     );
     assert_eq!(
@@ -487,13 +485,13 @@ async fn the_refusal_body_carries_the_sentence_alone_and_no_other_refusal_loses_
     );
     assert_eq!(
         answer.body_shape(),
-        "UnauthorizedError",
+        "ForbiddenError",
         "case \"an unplaceable networkId\": expected the typed shape in the body, got {}",
         answer.body
     );
     assert_eq!(
-        answer.error_type, "UnauthorizedError",
-        "case \"an unplaceable networkId\": expected x-amzn-errortype UnauthorizedError, got {:?}",
+        answer.error_type, "ForbiddenError",
+        "case \"an unplaceable networkId\": expected x-amzn-errortype ForbiddenError, got {:?}",
         answer.error_type
     );
 }

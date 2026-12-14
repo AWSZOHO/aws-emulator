@@ -5,20 +5,22 @@
 //!
 //! The rule under test: a read of one network resolves the `networkId` against the
 //! caller's own account before it reads anything, so WHAT it answers follows from what the
-//! store can say about that id. An id it cannot PLACE as a network of this account resolves
-//! to no network these credentials reach and is the authentication class — the modelled
-//! `UnauthorizedError` (`@httpError(401)`, from
-//! `smithy_query(query="operation",operation="GetNetwork")`). An id this account owned and
-//! DELETED, and a label outside `NetworkId` altogether, are the permission class — the
-//! modelled `ForbiddenError` (`@httpError(403)`): the label either still places as a
-//! network of this account, or is one this API will not place at all. Every refusal states
-//! the fixed sentence for its outcome and discloses neither the id nor whether a network
-//! holds it.
+//! store can say about that id — and every id it cannot serve the caller a network for is
+//! refused in the PERMISSION class, the modelled `ForbiddenError` (`@httpError(403)`, from
+//! `smithy_query(query="operation",operation="GetNetwork")`): an id it cannot PLACE as a
+//! network of this account, an id this account owned and DELETED, and a label outside
+//! `NetworkId` altogether. What the store can say decides which fixed sentence the refusal
+//! states, not its status or its shape; the modelled `UnauthorizedError`
+//! (`@httpError(401)`) is left for a request whose credentials are the problem, which this
+//! read never decides. Every refusal discloses neither the id nor whether a network holds
+//! it.
 //!
 //! The rows span what the store can answer about an id: one it never minted (over the
 //! `NetworkId` digit space, both published bounds included), one it minted and deleted, and a
 //! label outside `NetworkId` altogether. A network the store does hold is the control: it is
-//! reported, so the rule is not "every read is refused".
+//! reported, so the rule is not "every read is refused". The second test states the rule as
+//! one proposition over those rows and over what the store HOLDS while the read is made: the
+//! (status, shape) pairs the refusals carry collapse to the single permission class.
 //!
 //! Every case goes through the real multi-service router — route resolution, restJson1
 //! deserialization, modelled-constraint validation, the handler and response serialization —
@@ -33,13 +35,13 @@ use service_com_amazonaws_wickr_wickradminapi::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The status the model declares for `ForbiddenError` (`@httpError(403)`) — the permission
-/// class, which a label this API rejects outright and a network of this account that is
-/// gone travel in.
+/// class, which every `networkId` this API cannot serve the caller a network for travels
+/// in.
 const FORBIDDEN_STATUS: u16 = 403;
 
 /// The status the model declares for `UnauthorizedError` (`@httpError(401)`) — the
-/// authentication class, which an id this store cannot place as a network of this account
-/// travels in.
+/// authentication class, which this read answers in for no id at all: it is a request's
+/// credentials that are refused there, not the network they may reach.
 const UNAUTHORIZED_STATUS: u16 = 401;
 
 /// One answer as a client sees it: the status, the `x-amzn-errortype` header restJson1
@@ -139,7 +141,7 @@ async fn create_network(router: &MultiServiceRouter, name: &str) -> String {
 }
 
 #[tokio::test]
-async fn each_network_read_refusal_travels_in_the_class_its_resolution_decides() {
+async fn every_network_read_refusal_travels_in_the_permission_class() {
     let router = emulator();
     // A network this store minted and then deleted, so the id can still be placed; and one it
     // keeps, as the control that a resolvable id is reported rather than refused.
@@ -158,42 +160,43 @@ async fn each_network_read_refusal_travels_in_the_class_its_resolution_decides()
     // The unplaceable rows walk the `NetworkId` space (`@length` 8, `@pattern ^[0-9]{8}$`):
     // both published bounds, a repeated digit, one just below the minted range and one in the
     // middle. The last two rows are the other things an id can be: owned-and-deleted, and a
-    // label outside the shape entirely.
+    // label outside the shape entirely. Every row is the permission class; only the sentence
+    // changes with what the store can say.
     let cases: Vec<(&str, String, &str, u16, &str)> = vec![
         (
             "the low bound of the id space",
             "00000000".to_string(),
             ACCESS_DENIED_MESSAGE,
-            UNAUTHORIZED_STATUS,
-            "UnauthorizedError",
+            FORBIDDEN_STATUS,
+            "ForbiddenError",
         ),
         (
             "the high bound of the id space",
             "99999999".to_string(),
             ACCESS_DENIED_MESSAGE,
-            UNAUTHORIZED_STATUS,
-            "UnauthorizedError",
+            FORBIDDEN_STATUS,
+            "ForbiddenError",
         ),
         (
             "one digit repeated",
             "77777777".to_string(),
             ACCESS_DENIED_MESSAGE,
-            UNAUTHORIZED_STATUS,
-            "UnauthorizedError",
+            FORBIDDEN_STATUS,
+            "ForbiddenError",
         ),
         (
             "just below the minted range",
             "09999999".to_string(),
             ACCESS_DENIED_MESSAGE,
-            UNAUTHORIZED_STATUS,
-            "UnauthorizedError",
+            FORBIDDEN_STATUS,
+            "ForbiddenError",
         ),
         (
             "the middle of the id space",
             "45678901".to_string(),
             ACCESS_DENIED_MESSAGE,
-            UNAUTHORIZED_STATUS,
-            "UnauthorizedError",
+            FORBIDDEN_STATUS,
+            "ForbiddenError",
         ),
         (
             "owned and deleted",
@@ -244,6 +247,14 @@ async fn each_network_read_refusal_travels_in_the_class_its_resolution_decides()
             "case {case:?}: the refusal must not disclose the id it was asked about, got {}",
             answer.body
         );
+        // The authentication class is for a request whose credentials are the problem, so
+        // this authenticated read reaches it for no id at all.
+        assert_ne!(
+            answer.status, UNAUTHORIZED_STATUS,
+            "case {case:?}: an authenticated read must not be refused in the authentication \
+             class, got {} with {}",
+            answer.status, answer.body
+        );
     }
 
     // The control: an id this store CAN place as a network of this account is reported.
@@ -259,4 +270,78 @@ async fn each_network_read_refusal_travels_in_the_class_its_resolution_decides()
         "case \"a network this store holds\": expected the network back, got {}",
         answer.body
     );
+}
+
+/// The rule as ONE statement: whatever the store can say about a `networkId` it cannot
+/// serve the caller a network for, the refusal travels in the same class.
+///
+/// The labels span the three resolutions — a well-formed id the store cannot place (both
+/// published bounds of the `NetworkId` digit space, from
+/// `smithy_query(query="shape",shape="NetworkId")`, and the middle of it), an id this
+/// account owned and deleted, and a label outside `NetworkId` — and the rows span what the
+/// store HOLDS while the read is made, so the class can be a function of neither. The set
+/// of (status, shape) pairs the refusals carry must therefore hold exactly one element:
+/// the permission class.
+#[tokio::test]
+async fn every_unservable_network_id_is_refused_in_one_class_whatever_the_store_holds() {
+    for held in [0_usize, 2] {
+        let router = emulator();
+        let mut kept = Vec::new();
+        for which in 0..held {
+            kept.push(create_network(&router, &format!("one-class-kept-{which}")).await);
+        }
+        let doomed = create_network(&router, "one-class-doomed").await;
+        let answer = call(&router, "DELETE", &format!("/networks/{doomed}"), None).await;
+        assert!(
+            (200..300).contains(&answer.status),
+            "{held} network(s) held: DeleteNetwork expected a success, got {} with {}",
+            answer.status,
+            answer.body
+        );
+
+        let labels: Vec<(&str, String)> = vec![
+            ("the low bound of the id space", "00000000".to_string()),
+            ("the high bound of the id space", "99999999".to_string()),
+            ("the middle of the id space", "45678901".to_string()),
+            ("owned and deleted", doomed.clone()),
+            ("outside the modelled shape", "12x".to_string()),
+        ];
+        let mut observed: std::collections::BTreeSet<(u16, String)> =
+            std::collections::BTreeSet::new();
+        for (case, label) in &labels {
+            assert!(
+                !kept.contains(label),
+                "case {case:?} with {held} network(s) held: the refused label must not be one \
+                 this store still holds"
+            );
+            let answer = call(&router, "GET", &format!("/networks/{label}"), None).await;
+            observed.insert((answer.status, answer.wire_code().to_string()));
+            assert_eq!(
+                answer.status, FORBIDDEN_STATUS,
+                "case {case:?} with {held} network(s) held: expected the permission class \
+                 ({FORBIDDEN_STATUS}), got {} with {}",
+                answer.status, answer.body
+            );
+        }
+        let one_class: std::collections::BTreeSet<(u16, String)> =
+            [(FORBIDDEN_STATUS, "ForbiddenError".to_string())]
+                .into_iter()
+                .collect();
+        assert_eq!(
+            observed, one_class,
+            "{held} network(s) held: every refusal of a networkId this API cannot serve must \
+             carry one status and one shape, got {observed:?}"
+        );
+
+        // The control, per row: a network this store holds is still reported, so the one
+        // class is not "every read is refused".
+        for id in &kept {
+            let answer = call(&router, "GET", &format!("/networks/{id}"), None).await;
+            assert_eq!(
+                answer.status, 200,
+                "{held} network(s) held: the network {id} must still be reported, got {} with {}",
+                answer.status, answer.body
+            );
+        }
+    }
 }

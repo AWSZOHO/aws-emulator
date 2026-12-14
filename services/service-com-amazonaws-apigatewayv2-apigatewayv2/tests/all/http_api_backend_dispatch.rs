@@ -51,6 +51,13 @@ const REGION: &str = "us-east-1";
 const HANDLER: &str = "lambda_function.lambda_handler";
 
 /// A well-formed execution role ARN, satisfying the model's `RoleArn` pattern.
+///
+/// AWS Lambda resolves a function's execution role against this account's IAM before it
+/// creates the function, and refuses a role IAM holds nothing for, so a suite that mounts IAM
+/// beside Lambda has to hold a role under this name and path — `lambda-exec` under
+/// `/service-role/` — with a trust policy admitting `lambda.amazonaws.com`
+/// (`http_api_authorizer_credentials_role::given_execution_role` writes it). A suite that
+/// mounts no IAM names a role nothing can be asked about, which Lambda does not refuse.
 const ROLE: &str = "arn:aws:iam::000000000000:role/service-role/lambda-exec";
 
 /// The `Timeout` every function below is configured with, in seconds: a run's own wall clock,

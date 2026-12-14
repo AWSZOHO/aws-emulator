@@ -16,15 +16,15 @@
 //! * a network this account owned and deleted — `ForbiddenError` (403) with the
 //!   service's "gone" sentence, which is the terminal answer a client polling for the
 //!   end of an initiated deletion waits for;
-//! * a well-formed label this store cannot PLACE as a network of this account — the
-//!   AUTHENTICATION class, `UnauthorizedError` (`@httpError(401)`), with this API's
-//!   denial sentence, disclosing nothing about whether such a network exists.
+//! * a well-formed label this store cannot PLACE as a network of this account —
+//!   `ForbiddenError` (403) too, with this API's denial sentence, disclosing nothing
+//!   about whether such a network exists.
 //!
-//! The first two are the PERMISSION class: the label either is one this API will not
-//! place at all, or still places as a network of this account whose resource is gone. The
-//! third resolves to no network these credentials reach, which is the authentication
-//! class — so which class a refusal travels in follows from how far the label resolves,
-//! and the three outcomes stay apart in status, shape and sentence.
+//! All three are the PERMISSION class: the request is authenticated, and what it is
+//! refused over is the network its credentials may reach — so how far the label resolves
+//! decides the SENTENCE each refusal states, never its status or its shape, and
+//! `UnauthorizedError` (`@httpError(401)`) is left for a request whose credentials are
+//! the problem.
 //!
 //! Every case goes through the real multi-service router — route resolution, restJson1
 //! deserialization, modelled-constraint validation, the handler and response
@@ -201,13 +201,14 @@ async fn a_network_id_outside_the_modelled_shape_is_denied() {
 }
 
 #[tokio::test]
-async fn a_well_formed_network_id_that_names_no_network_is_refused_as_unauthorized() {
+async fn a_well_formed_network_id_that_names_no_network_is_refused_in_the_permission_class() {
     let router = emulator();
     // Well formed per `NetworkId` and never minted by this store: the low end of the
     // 8-digit space, the high end, one just below the first id a store mints, and one
     // in the middle. A network this store DID mint is readable, so the refusal is not
-    // simply "every id is refused". An id the store cannot PLACE resolves to no network
-    // these credentials reach, so it is refused in the AUTHENTICATION class.
+    // simply "every id is refused". An id the store cannot PLACE is refused over what
+    // these credentials may reach rather than over the credentials themselves, so it is
+    // refused in the PERMISSION class.
     let owned = create_network(&router, "owned-net").await;
     let cases: &[(&str, &str)] = &[
         ("the low end of the id space", "00000001"),
@@ -225,8 +226,8 @@ async fn a_well_formed_network_id_that_names_no_network_is_refused_as_unauthoriz
         assert_denied(
             case,
             &answer,
-            401,
-            "UnauthorizedError",
+            403,
+            "ForbiddenError",
             ACCESS_DENIED_MESSAGE,
             network_id,
         );
@@ -304,7 +305,8 @@ async fn a_deleted_network_is_denied_as_gone_and_its_neighbours_are_not() {
 #[tokio::test]
 async fn the_three_refusal_outcomes_are_told_apart() {
     // One table over all three outcomes at once, so the statuses, shapes and sentences
-    // cannot drift apart: the answer depends only on what the store can say about the id.
+    // cannot drift apart: every outcome is the permission class, and what the store can
+    // say about the id decides only which fixed sentence it states.
     let router = emulator();
     let deleted = create_network(&router, "doomed-net").await;
     let answer = call(&router, "DELETE", &format!("/networks/{deleted}"), None).await;
@@ -333,8 +335,8 @@ async fn the_three_refusal_outcomes_are_told_apart() {
         (
             "well formed and unplaceable",
             "87654321".to_string(),
-            401,
-            "UnauthorizedError",
+            403,
+            "ForbiddenError",
             ACCESS_DENIED_MESSAGE,
         ),
     ];
@@ -351,6 +353,21 @@ async fn the_three_refusal_outcomes_are_told_apart() {
             answer.wire_code(),
             "ValidationError",
             "case {case:?}: a read this API denies is never a validation failure, got {}",
+            answer.body
+        );
+        // One class for every id this account cannot be shown a network for: the
+        // authentication class is reserved for a request whose credentials are the
+        // problem, which this authenticated read never decides.
+        assert_ne!(
+            answer.status, 401,
+            "case {case:?}: an authenticated read must not be refused in the authentication \
+             class, got {} with {}",
+            answer.status, answer.body
+        );
+        assert_ne!(
+            answer.wire_code(),
+            "UnauthorizedError",
+            "case {case:?}: an authenticated read must not name the authentication shape, got {}",
             answer.body
         );
     }

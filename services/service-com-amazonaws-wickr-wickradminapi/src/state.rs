@@ -262,11 +262,12 @@ const DEFAULT_REGION: &str = "us-east-1";
 ///
 /// It carries no variable part: the refusal names neither the member nor the
 /// value, so it says nothing about whether a network with that id exists. One
-/// sentence, two classes: a label this API will not place at all is refused in the
-/// permission class at the boundary in front of the read
-/// ([`crate::service::network_ownership`]), while a well-formed id that places as
-/// no network of this account is refused in the authentication class by the read
-/// itself ([`crate::ops::get_network`]).
+/// sentence, one class: whether the label is one this API will not place at all —
+/// refused at the boundary in front of the read
+/// ([`crate::service::network_ownership`]) — or a well-formed id that places as no
+/// network of this account, refused by the read itself
+/// ([`crate::ops::get_network`]), an authenticated request for a network its
+/// credentials cannot reach is refused in the permission class.
 pub const ACCESS_DENIED_MESSAGE: &str = "Access Denied";
 
 /// The fixed text this API answers for a request naming a network it cannot

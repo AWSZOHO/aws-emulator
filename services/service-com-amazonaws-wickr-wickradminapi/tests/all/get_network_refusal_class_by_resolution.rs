@@ -4,20 +4,23 @@
 //! emulator.
 //!
 //! The rule under test: a read of one network resolves the `networkId` path label against
-//! the caller's own account before it reports anything, and WHICH class it refuses in
-//! follows from how far that label resolves:
+//! the caller's own account before it reports anything, and every label it cannot serve the
+//! caller a network for is refused in the PERMISSION class — the modelled `ForbiddenError`
+//! (`@httpError(403)`, from `smithy_query(query="operation",operation="GetNetwork")`).
+//! How far the label resolves decides WHERE the refusal is taken and WHICH fixed sentence
+//! it states:
 //!
 //! * a well-formed `NetworkId` (`@length(8, 8)`, `@pattern ^[0-9]{8}$`, from
 //!   `smithy_query(query="shape",shape="NetworkId")`) this store cannot PLACE as a network
-//!   of this account resolves to no network these credentials reach, and is answered in the
-//!   AUTHENTICATION class — the modelled `UnauthorizedError` (`@httpError(401)`, from
-//!   `smithy_query(query="operation",operation="GetNetwork")`) — with this API's fixed
-//!   denial sentence;
+//!   of this account is refused by the read itself with this API's fixed denial sentence;
 //! * a label outside `NetworkId` altogether is denied in front of the operation, before
-//!   the model's own constraints are reached, in the PERMISSION class — the modelled
-//!   `ForbiddenError` (`@httpError(403)`) — with that same denial sentence;
-//! * an id that DOES place as a network of this account whose resource is gone is the
-//!   permission class too, `ForbiddenError` (403), with the service's "gone" sentence.
+//!   the model's own constraints are reached, with that same denial sentence;
+//! * an id that DOES place as a network of this account whose resource is gone is refused
+//!   by the read with the service's "gone" sentence.
+//!
+//! The modelled `UnauthorizedError` (`@httpError(401)`) is left for a request whose
+//! credentials are the problem, which this read never decides — so an authenticated read
+//! reaches the authentication class for no label at all.
 //!
 //! Every refusal states the fixed sentence for its outcome and names neither the member nor
 //! the id, so it discloses nothing about whether a network holds it. A network the store
@@ -25,9 +28,9 @@
 //! refused".
 //!
 //! The table below carries SEVERAL rows per outcome — over the published bounds of the id
-//! space and either side of the modelled length — so the three classes cannot drift into
-//! one another. The dimension the class must NOT depend on, what the store holds while the
-//! read is made, is the subject of `get_network_unplaceable_id_denial.rs`.
+//! space and either side of the modelled length — so the three outcomes cannot drift in
+//! what they state. The dimension the answer must NOT depend on, what the store holds while
+//! the read is made, is the subject of `get_network_unplaceable_id_denial.rs`.
 //!
 //! Every case goes through the real multi-service router — route resolution, restJson1
 //! deserialization, modelled-constraint validation, the handler and response serialization —
@@ -42,15 +45,16 @@ use service_com_amazonaws_wickr_wickradminapi::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The status the model declares for `UnauthorizedError` (`@httpError(401)`) — the
-/// authentication class, which a read of an id this store cannot place travels in.
+/// authentication class, which this read answers in for no label at all: what is refused
+/// there is a request's credentials, not the network they may reach.
 const UNAUTHORIZED_STATUS: u16 = 401;
 
 /// The status the model declares for `ForbiddenError` (`@httpError(403)`) — the permission
-/// class, which a label this API will not place and a network of this account that is gone
-/// travel in.
+/// class, which every label this API cannot serve the caller a network for travels in.
 const FORBIDDEN_STATUS: u16 = 403;
 
-/// The error shape the authentication class names on the wire.
+/// The error shape the authentication class names on the wire, which no refusal below
+/// carries.
 const UNAUTHORIZED_SHAPE: &str = "UnauthorizedError";
 
 /// The error shape the permission class names on the wire.
@@ -231,7 +235,7 @@ fn assert_refused(
 }
 
 #[tokio::test]
-async fn the_three_resolutions_are_refused_in_the_class_each_decides() {
+async fn the_three_resolutions_are_refused_in_the_one_permission_class() {
     let router = emulator();
     let case = "the three resolutions";
     // Two networks minted and deleted, so the "gone" rows are per id rather than per
@@ -245,7 +249,7 @@ async fn the_three_resolutions_are_refused_in_the_class_each_decides() {
     let kept = create_network(&router, case, "resolution-kept").await;
 
     // (case, the label asked for, and the status, shape and sentence its resolution
-    // decides)
+    // decides — one class, three sentences)
     let mut cases: Vec<(String, String, u16, &str, &str)> = Vec::new();
     for (which, id) in UNPLACEABLE_IDS {
         if *id == kept || deleted.iter().any(|minted| minted == id) {
@@ -256,8 +260,8 @@ async fn the_three_resolutions_are_refused_in_the_class_each_decides() {
         cases.push((
             format!("well formed and unplaceable: {which}"),
             (*id).to_string(),
-            UNAUTHORIZED_STATUS,
-            UNAUTHORIZED_SHAPE,
+            FORBIDDEN_STATUS,
+            FORBIDDEN_SHAPE,
             ACCESS_DENIED_MESSAGE,
         ));
     }
@@ -317,19 +321,50 @@ async fn the_three_resolutions_are_refused_in_the_class_each_decides() {
              sentence, got {members:?} in {}",
             answer.body
         );
+        // The authentication class refuses a request's credentials, so this authenticated
+        // read reaches neither its status nor its shape.
+        assert_ne!(
+            answer.status, UNAUTHORIZED_STATUS,
+            "case {case:?}: an authenticated read must not be refused in the authentication \
+             class, got {} with {}",
+            answer.status, answer.body
+        );
+        assert_ne!(
+            answer.wire_code(),
+            UNAUTHORIZED_SHAPE,
+            "case {case:?}: an authenticated read must not name {UNAUTHORIZED_SHAPE}, got {}",
+            answer.body
+        );
     }
 
-    // The table has to reach both classes, or it says nothing about telling them apart.
-    for (class, status) in [
-        ("the authentication class", UNAUTHORIZED_STATUS),
-        ("the permission class", FORBIDDEN_STATUS),
+    // The table has to reach every resolution, or it says nothing about the ones it
+    // missed — and every one of them is the permission class.
+    for (outcome, prefix, sentence) in [
+        (
+            "an id it cannot place as this account's",
+            "well formed and unplaceable",
+            ACCESS_DENIED_MESSAGE,
+        ),
+        (
+            "a label this API will not place",
+            "outside the modelled shape",
+            ACCESS_DENIED_MESSAGE,
+        ),
+        (
+            "a network of this account that is gone",
+            "owned and deleted",
+            NETWORK_GONE_MESSAGE,
+        ),
     ] {
         assert!(
-            cases.iter().any(|(_, _, row, _, _)| *row == status),
-            "the table must cover {class} ({status}), got {:?}",
+            cases.iter().any(|(case, _, status, _, row)| {
+                case.starts_with(prefix) && *row == sentence && *status == FORBIDDEN_STATUS
+            }),
+            "the table must cover {outcome} in the permission class ({FORBIDDEN_STATUS}), got \
+             {:?}",
             cases
                 .iter()
-                .map(|(case, _, row, _, _)| (case.clone(), *row))
+                .map(|(case, _, status, _, row)| (case.clone(), *status, *row))
                 .collect::<Vec<_>>()
         );
     }
