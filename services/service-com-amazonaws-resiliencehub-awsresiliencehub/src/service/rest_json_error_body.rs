@@ -1,59 +1,36 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What the BODY of a failure this service answers carries, and the two seams it is carried
-//! at.
+//! What the BODY of a failure this service answers carries.
 //!
-//! RULE: this service speaks `restJson1`
-//! (`smithy_query(query="service_info",model_path="services/service-com-amazonaws-resiliencehub-awsresiliencehub/smithy-model/com-amazonaws-resiliencehub-awsresiliencehub.json")`
-//! reports protocols `[restJson1]`), and that protocol names a failure's error SHAPE in the
-//! [`super::error_type_locator::ERROR_TYPE_HEADER`] response header, so the body of a failure
-//! carries the error shape's own modelled members and NOTHING else — no shape discriminator
-//! member beside them.
+//! RULE: a failure of this service names its error SHAPE in BOTH places a JSON failure can
+//! name it — the [`super::error_type_locator::ERROR_TYPE_HEADER`] response header a REST
+//! client resolves it from, AND the body's
+//! [`super::error_type_locator::SHAPE_DISCRIMINATOR`] member, written first, beside the error
+//! shape's own modelled members. Both carry the same token: the error shape's NAME, which is
+//! what a client matches the class on, with no request- or state-derived part in it.
 //!
-//! The consequence for THIS model: a 404 carries `ResourceNotFoundException`'s `message` and,
-//! where the refusal attributes one, its `resourceId` and `resourceType`
+//! That is what this service's recorded wire carries on a modelled failure, and it is what the
+//! framework's shared `restJson1` renderer
+//! (`vendor/smithy-schema-server/src/rest_json.rs`'s `serialize_error`) writes, so this crate
+//! holds no codec of its own and takes no
+//! [`smithy_server_runtime::Service::override_protocol`] seam: the generated definition and
+//! the model's own protocol answer every failure, the ones a HANDLER raises and the ones the
+//! definition's own renderers write (a request naming no modelled operation, a transport
+//! failure detected up front, a refusal the dispatch walk renders before a handler runs).
+//!
+//! The consequence for THIS model: a 404 carries the discriminator naming
+//! `ResourceNotFoundException` plus that shape's `message` and, where the refusal attributes
+//! one, its `resourceId` and `resourceType`
 //! (`smithy_query(query="shape",shape="ResourceNotFoundException")` declares exactly those
 //! three); a 409 carries `ConflictException`'s same three; a 400 carries
-//! `ValidationException`'s `message` alone.
+//! `ValidationException`'s `message`.
 //!
-//! WHY it matters: a client generated from this model resolves the shape from the header and
-//! cannot read an unmodelled member out of the body at all, so a discriminator there is a
-//! member the model declares nowhere — a strict decoder rejects it, and anything that compares
-//! or round-trips the error document against the modelled exception behaves differently here
-//! than against the service. It also teaches callers to read the error code out of a body this
-//! protocol does not carry it in.
-//!
-//! WHERE IT IS APPLIED. The framework's shared `restJson1` renderer writes the AWS JSON
-//! family's discriminator into every JSON error body it renders
-//! (`vendor/smithy-schema-server/src/rest_json.rs`), and that renderer is not this crate's to
-//! change, so the body is corrected at the two seams this service owns over the answers it
-//! writes — both of them the shared rule's, so this crate holds no codec of its own:
-//!
-//! * [`smithy_server_runtime::Service::override_protocol`] hands the dispatch walk
-//!   [`ServedErrorBodyRestJson`], which serializes every modelled failure a HANDLER answers —
-//!   every 404, 409 and 400 any of this service's operations raises;
-//! * the generated definition is held in a [`ServedErrorBodyDefinition`], so the responses its
-//!   own renderers write — a request naming no modelled operation, a transport failure
-//!   detected up front, an authentication denial — carry the same body.
-//!
-//! ONE class is left as the framework writes it and cannot be reached from any service seam: a
-//! refusal the dispatch walk renders BEFORE a handler runs (an absent `@required` member, a
-//! value outside a modelled bound). That walk renders it from the protocol's pre-dispatch
-//! ENVELOPE — a framework description of which protocol family states the failure, not a
-//! response this crate is handed — and `override_refusal` chooses only the code and the
-//! message inside it.
+//! WHY it matters: a client that resolves the error class from the body rather than from the
+//! header — an older SDK, a parser that falls back to the discriminator, anything that logs,
+//! compares or round-trips the raw error document — identifies the exception class by what the
+//! body names. A body that names none degrades a typed refusal to an unclassified error, so
+//! retry, branch and assertion logic keyed on the error class behaves differently here than
+//! against the service.
 //!
 //! Nothing else about an answer changes: the status, every header including the error-type
-//! header, request deserialization and the whole SUCCESS path stay with the framework renderer
-//! that owns them.
-
-/// This service's wire codec: the model's own `restJson1`, with the error body this protocol
-/// carries (see the module docs). Re-exported under the SHARED name, because there is no
-/// per-service codec here: the codec, and the rule it applies, are
-/// `service_common::rest_json_error_body`'s — the one place in the tree that owns them.
-pub use ::service_common::rest_json_error_body::ServedErrorBodyRestJson;
-
-/// The generated definition wrapper that carries the same error body on every response the
-/// definition's OWN renderers write.
-pub type ServedErrorBodyDefinition<D> =
-    ::service_common::error_type_locator::ServedErrorBodyDefinition<D>;
+//! header, request deserialization and the whole SUCCESS path are the framework renderer's.

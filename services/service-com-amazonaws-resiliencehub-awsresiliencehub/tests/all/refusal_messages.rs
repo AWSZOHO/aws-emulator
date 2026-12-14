@@ -20,11 +20,11 @@
 //! 4. a name or a template resource already taken is refused with the conflict
 //!    sentence for that kind of duplicate.
 //!
-//! A fifth rule is about the DOCUMENT those sentences travel in rather than their text:
-//! this model is `restJson1`, which names a failure's error shape in the `x-amzn-errortype`
-//! response header, so the BODY of a failure carries that error shape's own modelled members
-//! and NOTHING else — never the AWS JSON families' `__type` discriminator, which that family
-//! writes because it publishes no such header.
+//! A fifth rule is about the DOCUMENT those sentences travel in rather than their text: a
+//! failure this service answers names its error SHAPE in BOTH places a JSON failure can name
+//! it — the `x-amzn-errortype` response header a REST client resolves the class from, and the
+//! body's `__type` discriminator beside that error shape's own modelled members — and both
+//! carry the same token, the error shape's name.
 //!
 //! The harness (`emulator`, `post`, `Reply`, `create_a_policy`) is the one
 //! `application_lifecycle` drives every request of this crate's suites through: the
@@ -747,9 +747,9 @@ fn modelled_members(error_class: &str) -> &'static [&'static str] {
     }
 }
 
-/// A failure this service answers names its error class in the `x-amzn-errortype` header
-/// ALONE, and its body carries the error shape's own modelled members and NOTHING else — no
-/// `__type` discriminator beside them.
+/// A failure this service answers names its error class in the `x-amzn-errortype` header AND
+/// in the body's `__type` discriminator, beside the error shape's own modelled members and
+/// nothing else.
 ///
 /// The rows span what the rule generalises over: which operation answered, which error class
 /// it answered with (404 `ResourceNotFoundException`, 409 `ConflictException`, 400
@@ -757,7 +757,7 @@ fn modelled_members(error_class: &str) -> &'static [&'static str] {
 /// resiliency policy, a metrics export), and which member of the request did not (`appArn`,
 /// `policyArn`, `metricsExportId`, `name`, `appVersion`).
 #[tokio::test]
-async fn an_error_document_names_its_class_in_the_header_alone() {
+async fn an_error_document_names_its_class_in_the_header_and_in_the_body() {
     let router = emulator();
     let unknown_app = unknown_app_arn("88888888-8888-4888-8888-888888888888");
     let unknown_policy = unknown_policy_arn("99999999-9999-4999-8999-999999999999");
@@ -826,17 +826,19 @@ async fn an_error_document_names_its_class_in_the_header_alone() {
                 refused.body
             )
         });
-        assert!(
-            !document.contains_key(SHAPE_DISCRIMINATOR),
-            "case {case:?}: expected no {SHAPE_DISCRIMINATOR:?} member in the body, got {:?}",
+        assert_eq!(
+            document.get(SHAPE_DISCRIMINATOR).and_then(Value::as_str),
+            Some(class),
+            "case {case:?}: expected the body to name {class:?} in its {SHAPE_DISCRIMINATOR:?} \
+             member, got {:?}",
             refused.body
         );
         let modelled = modelled_members(class);
         for member in document.keys() {
             assert!(
-                modelled.contains(&member.as_str()),
-                "case {case:?}: expected only {class}'s modelled members {modelled:?}, got the \
-                 member {member:?} ({:?})",
+                modelled.contains(&member.as_str()) || member == SHAPE_DISCRIMINATOR,
+                "case {case:?}: expected the discriminator and only {class}'s modelled members \
+                 {modelled:?}, got the member {member:?} ({:?})",
                 refused.body
             );
         }
@@ -856,18 +858,17 @@ async fn an_error_document_names_its_class_in_the_header_alone() {
 }
 
 /// The same rule over a failure NO operation answered: a request this service claimed that
-/// names no modelled operation is rendered by the generated definition's own renderer, and
-/// its body carries no `__type` discriminator either — the rule is about this service's wire,
-/// not about which layer wrote the response.
+/// names no modelled operation is rendered by the generated definition's own renderer, and its
+/// body names its error shape in the discriminator too — the rule is about this service's
+/// wire, not about which layer wrote the response.
 ///
-/// The second half is the ONE class no service seam is handed: the refusal the dispatch walk
-/// renders BEFORE any handler runs, from the framework's pre-dispatch envelope. Its status,
-/// its class and its sentence ARE this service's and are asserted as such; the document that
-/// envelope writes is not this crate's to choose, so what it carries is pinned as the
-/// framework's — the sentence plus the discriminator that envelope writes, and nothing else —
-/// so a framework change that brings that body within reach of a seam is noticed here.
+/// The second half is the class no service seam chooses the document of: the refusal the
+/// dispatch walk renders BEFORE any handler runs, from the framework's pre-dispatch envelope.
+/// Its status, its class and its sentence ARE this service's and are asserted as such, and the
+/// document it carries is the same pair every other failure of this wire carries: the
+/// discriminator naming the class, and the sentence.
 #[tokio::test]
-async fn a_failure_no_operation_answered_names_its_class_in_the_header() {
+async fn a_failure_no_operation_answered_names_its_class_in_the_body_too() {
     let router = emulator();
 
     // A method this model binds no operation under, on a path of this service's own space
@@ -886,10 +887,21 @@ async fn a_failure_no_operation_answered_names_its_class_in_the_header() {
             unrouted.body
         )
     });
+    let named = document
+        .get(SHAPE_DISCRIMINATOR)
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     assert!(
-        !document.contains_key(SHAPE_DISCRIMINATOR),
-        "case {case:?}: expected no {SHAPE_DISCRIMINATOR:?} member in the body, got {:?}",
+        !named.is_empty(),
+        "case {case:?}: expected the body to name its error shape in {SHAPE_DISCRIMINATOR:?}, \
+         got {:?}",
         unrouted.body
+    );
+    assert_eq!(
+        named, unrouted.error_code,
+        "case {case:?}: expected the body and the header to name one shape, got {named:?} beside \
+         {:?}",
+        unrouted.error_code
     );
 
     let case = "DescribeApp leaving out the required appArn, refused before any handler ran";
@@ -907,11 +919,8 @@ async fn a_failure_no_operation_answered_names_its_class_in_the_header() {
          characters, got {}",
         stated.chars().count()
     );
-    // What that envelope carries, pinned as the FRAMEWORK's rather than as this service's:
-    // the sentence and the discriminator the pre-dispatch renderer writes, and nothing else.
-    // No seam is handed this response (`override_refusal` chooses only the code and the
-    // message inside it), so the day it carries something else is the day the framework
-    // changed and this service can take the body over.
+    // What that envelope carries is what every other failure of this wire carries: the
+    // discriminator naming the class the header names, and the sentence.
     let document = refused.body.as_object().unwrap_or_else(|| {
         panic!(
             "case {case:?}: expected a JSON error document, got {:?}",
@@ -923,7 +932,13 @@ async fn a_failure_no_operation_answered_names_its_class_in_the_header() {
     assert_eq!(
         members,
         [SHAPE_DISCRIMINATOR, "message"],
-        "case {case:?}: expected the framework's pre-dispatch envelope, got {:?}",
+        "case {case:?}: expected the discriminator beside the sentence, got {:?}",
+        refused.body
+    );
+    assert_eq!(
+        document.get(SHAPE_DISCRIMINATOR).and_then(Value::as_str),
+        Some(refused.error_code.as_str()),
+        "case {case:?}: expected the body and the header to name one shape, got {:?}",
         refused.body
     );
 }

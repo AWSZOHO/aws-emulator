@@ -130,6 +130,15 @@ pub const MAX_RESOURCES_PER_APP_VERSION: usize = 200;
 /// writer.
 pub const MAX_RESOLUTIONS_PER_APP_VERSION: usize = 50;
 
+/// How many characters the handle a resource resolution is addressed by carries:
+/// the 32 a 128-bit token is spelled in with no separators ([`mint_resolution_id`]).
+///
+/// RECORDED behaviour, not a modelled bound: the members that carry the handle
+/// target `String255` (`@length` 1..255) and the model states no format, while the
+/// service's recorded wire hands out a compact unhyphenated token rather than the
+/// hyphenated 8-4-4-4-12 form the ids inside this service's ARNs carry.
+pub const RESOLUTION_ID_CHARACTERS: usize = 32;
+
 /// How long a resource resolution started by `ResolveAppVersionResources` takes
 /// to finish.
 ///
@@ -1540,19 +1549,29 @@ fn mint_resource_id() -> String {
 /// it (`ResolveAppVersionResources`, `DescribeAppVersionResourcesResolutionStatus`
 /// and the resolution-scoped listings all target `String255`) by LENGTH alone,
 /// documenting it as the identifier for a specific resolution. So this is a
-/// HANDLE, and what it has to be is opaque: a fresh version-4 UUID from the
-/// operating system's random source, carrying nothing the request that started the
-/// resolution supplied, no minting instant and no ordering a client could read a
-/// neighbouring resolution's handle out of, and unique — 122 random bits — within
-/// a run and across a restart.
+/// HANDLE, and its FORM is the one the service's own wire hands out: a COMPACT
+/// unhyphenated token of [`RESOLUTION_ID_CHARACTERS`] lowercase hexadecimal
+/// characters — not the hyphenated 8-4-4-4-12 form the ids this service puts in an
+/// ARN carry ([`mint_resource_id`]), which is a different class of identifier a
+/// client sniffing an id's shape tells apart.
+///
+/// Opaque with it: the characters are the 128 random bits of a fresh version-4 UUID
+/// drawn from the operating system's random source, spelled without the separators,
+/// so the handle carries nothing the request that started the resolution supplied,
+/// no minting instant and no ordering a client could read a neighbouring
+/// resolution's handle out of, and is unique — 122 random bits — within a run and
+/// across a restart.
 ///
 /// Its own minter rather than [`mint_resource_id`]: that one mints the id SEGMENT
 /// of an ARN this service hands out (an application's, a policy's, an
 /// assessment's), which is a resource identity a client can address directly,
 /// while this one mints a handle that only [`ResourceResolution::started_at`] ever
-/// calls — so no read can mint one, and the two namespaces are free to differ.
+/// calls — so no read can mint one, and the two forms are free to differ.
 fn mint_resolution_id() -> String {
-    ::uuid::Uuid::new_v4().hyphenated().to_string()
+    // `simple` is the unhyphenated spelling: the 32 hexadecimal characters
+    // [`RESOLUTION_ID_CHARACTERS`] names, with none of the separators the
+    // hyphenated spelling carries.
+    ::uuid::Uuid::new_v4().simple().to_string()
 }
 
 /// The refusal message for an `additionalInfo` map whose `member` holds a value

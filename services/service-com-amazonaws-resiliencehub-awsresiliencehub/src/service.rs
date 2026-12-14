@@ -40,25 +40,20 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 //!
-//! A SIXTH seam, `override_protocol`, is one this service DOES take, for what the BODY of a
-//! failure carries ([`rest_json_error_body`]): this model is `restJson1`, which names a
-//! failure's error shape in the `x-amzn-errortype` response header
-//! ([`error_type_locator`]), so the body carries the error shape's own modelled members and
-//! nothing else. The framework's shared renderers also write the AWS JSON family's
-//! discriminator into every JSON error body they render, so the codec the modelled sequence
-//! answers in is the shared one that drops it, and the generated definition is held in the
-//! shared wrapper so the responses it renders itself — a routing failure, a transport failure
-//! detected up front, an authentication denial — carry the same body.
+//! A failure of this service names its error shape in BOTH places a JSON failure can name it:
+//! the `x-amzn-errortype` response header a REST client resolves it from, and the body's
+//! discriminator member beside the error shape's own modelled members ([`error_type_locator`]
+//! names the two places, [`rest_json_error_body`] states the rule). That is what the
+//! framework's shared `restJson1` renderer writes, so this service takes neither the
+//! `override_protocol` seam nor a codec of its own.
 
-/// Where a failure of this service names its error shape: the `x-amzn-errortype` header
-/// alone.
+/// Where a failure of this service names its error shape: the `x-amzn-errortype` header and
+/// the body's discriminator member.
 pub mod error_type_locator;
 
-/// What the body of a failure this service answers carries, and the two seams it is carried
-/// at.
+/// What the body of a failure this service answers carries.
 pub mod rest_json_error_body;
 
-use rest_json_error_body::{ServedErrorBodyDefinition, ServedErrorBodyRestJson};
 use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
 use std::sync::Arc;
 
@@ -100,16 +95,10 @@ fn claims_route_key_and_own_path(parts: &http::request::Parts) -> bool {
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    /// The generated entry, with the error body of every response its OWN renderers write — a
-    /// routing failure, a transport failure detected up front, an authentication denial —
-    /// carrying the error shape's modelled members and nothing else
-    /// ([`rest_json_error_body`]).
-    entry: ServedErrorBodyDefinition<crate::ServiceDefinition<Eng>>,
-    /// The codec the modelled sequence reads and answers in: this model's own `restJson1`,
-    /// with the error body this protocol carries ([`rest_json_error_body`]). Built ONCE here,
-    /// because [`Service::override_protocol`] hands back a borrow of it and must never build
-    /// one per request.
-    protocol: ServedErrorBodyRestJson,
+    /// The generated entry: this model's own `restJson1` identity, routing table and error
+    /// renderers, which name a failure's error shape in the header AND in the body
+    /// ([`error_type_locator`]).
+    entry: crate::ServiceDefinition<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -118,8 +107,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
-            entry: ServedErrorBodyDefinition::new(crate::ServiceDefinition::new(engine)),
-            protocol: ServedErrorBodyRestJson::new(),
+            entry: crate::ServiceDefinition::new(engine),
         }
     }
 }
@@ -163,16 +151,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 
     fn override_protocol(&self) -> Option<&dyn smithy_server_runtime::ServerHttpProtocol> {
-        // This model's own `restJson1` in every respect but ONE: what the BODY of a failure
-        // carries. `restJson1` names a failure's error shape in the `x-amzn-errortype`
-        // response header ([`error_type_locator`]), so the body carries that shape's own
-        // modelled members and nothing else; the framework's shared renderer also writes the
-        // AWS JSON family's discriminator into every JSON error body it renders, and that
-        // renderer is not this crate's to change. See [`rest_json_error_body`] for the rule,
-        // why it matters, and the one class no seam reaches. The request side, the status,
-        // every header and the whole success path stay with the framework codec that owns
-        // them.
-        Some(&self.protocol)
+        // `None`: the modelled sequence is read and answered by this model's own `restJson1`,
+        // whose failures name the error shape in the `x-amzn-errortype` header AND in the
+        // body's discriminator member — which is what this service's wire carries
+        // ([`rest_json_error_body`]).
+        None
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -212,9 +195,8 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // The router calls this when a request reached this service but named no
         // modeled operation — neither `override_operation` nor the generated
         // routing table resolved it. `None` keeps the protocol-correct default this
-        // service's envelope renders (rest -> 501), which is already handed back with the
-        // error body this `restJson1` wire carries, because the entry those renderers live
-        // on is held in the wrapper for exactly that ([`rest_json_error_body`]).
+        // service's envelope renders (rest -> 501), which already names its error shape the
+        // way this wire carries it ([`error_type_locator`]).
         let _ = req;
         None
     }

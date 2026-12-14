@@ -3,12 +3,19 @@
 //! The SHAPE of every identifier this service mints itself, end to end over HTTP.
 //!
 //! The rule under test: an identifier this service generates rather than taking from
-//! the request — the `resolutionId` of a resource resolution and the id segment of a
-//! minted `appArn` or `policyArn` — is an opaque, randomly generated version-4 UUID:
-//! canonical lowercase `8-4-4-4-12` text with the version and variant bits RFC 4122
-//! gives a random UUID, and no part of it encodes the minting instant, a sequence
-//! number or anything else a client could read an ordering or another resource's id
-//! out of.
+//! the request is an opaque, randomly generated 128-bit token, carrying the version
+//! and variant bits RFC 4122 gives a random UUID and no part that encodes the minting
+//! instant, a sequence number or anything else a client could read an ordering or
+//! another resource's id out of — and it is SPELLED in the form the wire of the member
+//! that carries it uses:
+//!
+//! * the id segment of a minted `appArn` or `policyArn` is the canonical lowercase
+//!   `8-4-4-4-12` text, the form an Amazon Resource Name's resource segment carries;
+//! * the `resolutionId` a resource resolution is addressed by is the COMPACT
+//!   unhyphenated spelling of such a token
+//!   (`state::RESOLUTION_ID_CHARACTERS` lowercase hexadecimal characters), which is a
+//!   different class of identifier from an ARN's id — a client that sniffs an id's
+//!   shape tells a resolution handle from a resource id by exactly this.
 //!
 //! The harness (`emulator`, `post`, `Reply`) is the one `application_lifecycle`
 //! drives every request of this crate's suites through: the real wire path,
@@ -17,7 +24,9 @@
 use std::collections::BTreeSet;
 
 use serde_json::json;
-use service_com_amazonaws_resiliencehub_awsresiliencehub::state::DRAFT_APP_VERSION;
+use service_com_amazonaws_resiliencehub_awsresiliencehub::state::{
+    DRAFT_APP_VERSION, RESOLUTION_ID_CHARACTERS,
+};
 use smithy_server_runtime::MultiServiceRouter;
 use uuid::{Uuid, Variant, Version};
 
@@ -27,6 +36,11 @@ use super::application_lifecycle::{create_a_policy, emulator, post, ACCOUNT, REG
 /// (`smithy_query query="operation" operation="ResolveAppVersionResources"`:
 /// `resolutionId` targets `String255`, length 1..255).
 const RESOLUTION_ID_LENGTH: std::ops::RangeInclusive<usize> = 1..=255;
+
+/// How many characters the canonical hyphenated spelling of a 128-bit token carries: the
+/// `8-4-4-4-12` groups and the three separators between them, which is the form the id
+/// segment of an Amazon Resource Name this service mints carries.
+const HYPHENATED_CHARACTERS: usize = 36;
 
 /// Which minting path an identifier came out of. The rows of the table below differ
 /// along this: every operation of this service that generates an identifier instead
@@ -41,6 +55,24 @@ enum Minted {
     DraftResolution,
     /// The `resolutionId` of a resolution of a PUBLISHED app version.
     PublishedResolution,
+}
+
+impl Minted {
+    /// Whether this kind of identifier is spelled as an ARN's id segment is — the
+    /// canonical hyphenated text — rather than as the compact unhyphenated handle a
+    /// resolution is addressed by.
+    fn is_hyphenated(self) -> bool {
+        matches!(self, Minted::AppArnId | Minted::PolicyArnId)
+    }
+
+    /// How many characters this kind of identifier carries on the wire.
+    fn characters(self) -> usize {
+        if self.is_hyphenated() {
+            HYPHENATED_CHARACTERS
+        } else {
+            RESOLUTION_ID_CHARACTERS
+        }
+    }
 }
 
 /// One minted identifier, with the case name every assertion about it reports.
@@ -148,25 +180,33 @@ async fn minted_identifiers(router: &MultiServiceRouter, rounds: usize) -> Vec<I
     minted
 }
 
-/// The last `12` hex digits of a canonical UUID, as a number — where the pre-fix
-/// implementation carried a process-wide mint counter, so two neighbours differing
-/// by one here is exactly the structure the rule forbids.
+/// The hexadecimal characters of a minted identifier, with the separators of the
+/// hyphenated spelling removed, so the two spellings are compared over the same bits.
+fn hex_digits(id: &str) -> String {
+    id.chars().filter(|c| *c != '-').collect()
+}
+
+/// The last `12` hexadecimal digits of a minted identifier, as a number — where the
+/// pre-fix implementation carried a process-wide mint counter, so two neighbours
+/// differing by one here is exactly the structure the rule forbids.
 fn trailing_group(id: &str) -> u64 {
-    let group = id.rsplit('-').next().expect("a hyphenated UUID");
+    let digits = hex_digits(id);
+    let group = &digits[digits.len().saturating_sub(12)..];
     u64::from_str_radix(group, 16).unwrap_or_else(|_| panic!("hex in the last group of {id:?}"))
 }
 
-/// The leading `8` hex digits of a canonical UUID — where the pre-fix
+/// The leading `8` hexadecimal digits of a minted identifier — where the pre-fix
 /// implementation carried the high bits of the minting instant, shared by every id
 /// minted within the same few seconds.
-fn leading_group(id: &str) -> &str {
-    id.split('-').next().expect("a hyphenated UUID")
+fn leading_group(id: &str) -> String {
+    hex_digits(id).chars().take(8).collect()
 }
 
-/// Every identifier the service mints is a canonically shaped, randomly generated
-/// version-4 UUID — whichever operation minted it.
+/// Every identifier the service mints is an opaque, randomly generated 128-bit token,
+/// spelled the way the member that carries it spells one — whichever operation minted
+/// it.
 #[tokio::test]
-async fn every_minted_identifier_is_a_canonical_version_4_uuid() {
+async fn every_minted_identifier_is_a_random_token_spelled_as_its_member_spells_one() {
     let router = emulator();
     let minted = minted_identifiers(&router, 4).await;
 
@@ -184,13 +224,13 @@ async fn every_minted_identifier_is_a_canonical_version_4_uuid() {
 
     for Identifier { case, kind, text } in &minted {
         let parsed = Uuid::parse_str(text).unwrap_or_else(|error| {
-            panic!("case {case:?}: expected a UUID, got {text:?} ({error})")
+            panic!("case {case:?}: expected a 128-bit token, got {text:?} ({error})")
         });
         assert_eq!(
             parsed.get_version(),
             Some(Version::Random),
             "case {case:?}: a server-generated {kind:?} must be a randomly generated \
-             (version-4) UUID, got {text:?} with version {:?}",
+             (version-4) token, got {text:?} with version {:?}",
             parsed.get_version_num()
         );
         assert_eq!(
@@ -200,13 +240,35 @@ async fn every_minted_identifier_is_a_canonical_version_4_uuid() {
              bits, got {text:?} with variant {:?}",
             parsed.get_variant()
         );
-        // The WIRE text is already the canonical form, so a client that parses and
-        // re-renders the value gets back exactly what it was handed.
+        // The WIRE text is already the canonical spelling for this member, so a client
+        // that parses and re-renders the value gets back exactly what it was handed.
+        let canonical = if kind.is_hyphenated() {
+            parsed.hyphenated().to_string()
+        } else {
+            parsed.simple().to_string()
+        };
         assert_eq!(
-            &parsed.hyphenated().to_string(),
-            text,
-            "case {case:?}: the minted {kind:?} must be canonical lowercase \
-             hyphenated text, got {text:?}"
+            &canonical, text,
+            "case {case:?}: the minted {kind:?} must be lowercase {} text, got {text:?}",
+            if kind.is_hyphenated() {
+                "hyphenated"
+            } else {
+                "unhyphenated"
+            }
+        );
+        assert_eq!(
+            text.chars().count(),
+            kind.characters(),
+            "case {case:?}: a minted {kind:?} must carry {} characters, got {} ({text:?})",
+            kind.characters(),
+            text.chars().count()
+        );
+        assert_eq!(
+            text.contains('-'),
+            kind.is_hyphenated(),
+            "case {case:?}: a minted {kind:?} must{} carry the separators of the hyphenated \
+             spelling, got {text:?}",
+            if kind.is_hyphenated() { "" } else { " not" }
         );
         assert!(
             RESOLUTION_ID_LENGTH.contains(&text.chars().count()),
@@ -245,9 +307,10 @@ async fn minted_identifiers_share_no_derivable_structure() {
         );
     }
 
-    let leading: BTreeSet<&str> = minted.iter().map(|id| leading_group(&id.text)).collect();
+    let leading: Vec<String> = minted.iter().map(|id| leading_group(&id.text)).collect();
+    let distinct_leading: BTreeSet<&str> = leading.iter().map(String::as_str).collect();
     assert_eq!(
-        leading.len(),
+        distinct_leading.len(),
         minted.len(),
         "no two minted ids may share a leading group — a shared prefix is a clock or a \
          namespace a client can read — got {:?}",
@@ -266,7 +329,7 @@ async fn minted_identifiers_share_no_derivable_structure() {
     );
 }
 
-/// A randomly shaped id is still the id that ADDRESSES the resolution: the value
+/// A compactly spelled handle is still the id that ADDRESSES the resolution: the value
 /// `ResolveAppVersionResources` hands back is what
 /// `DescribeAppVersionResourcesResolutionStatus` reads the resolution by.
 #[tokio::test]
