@@ -447,7 +447,26 @@ impl<D: InnerDeserializer> ShapeDeserializer for DateTimeReader<D> {
 
 /// One shape, serialized with each format-less timestamp this selection covers rendered as
 /// date-time text, at the service's own fractional-second precision.
-struct DateTimes<'a>(&'a dyn SerializableStruct, DateTimeMembers, Fraction<'a>);
+///
+/// Public because this walk is the tree's ONE rewrite of a timestamp leaf on the way out: a
+/// wrapper for another protocol family — the Query/XML one of
+/// [`crate::query_millisecond_timestamps`] — wears this same walk rather than copying it, so
+/// two wrappers cannot drift about which member is rewritten, at what width, and what is left
+/// to the codec. Build one with [`DateTimes::at`].
+pub struct DateTimes<'a>(&'a dyn SerializableStruct, DateTimeMembers, Fraction<'a>);
+
+impl<'a> DateTimes<'a> {
+    /// `value` serialized with every format-less timestamp `members` covers written as
+    /// date-time text at `fraction` — one width for every value this walk reaches.
+    #[must_use]
+    pub fn at(
+        value: &'a dyn SerializableStruct,
+        members: DateTimeMembers,
+        fraction: FractionalSeconds,
+    ) -> Self {
+        Self(value, members, Fraction::Fixed(fraction))
+    }
+}
 
 impl SerializableStruct for DateTimes<'_> {
     fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {

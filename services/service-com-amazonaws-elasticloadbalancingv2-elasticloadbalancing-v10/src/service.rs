@@ -170,6 +170,10 @@ pub mod target_group_authorization;
 /// The ORDER this service states an enum's value set in when it refuses a value outside
 /// it, which is the service's own rather than the model's declaration order.
 mod enum_value_sets;
+
+/// The PRECISION an instant leaves this service at: the fixed-width millisecond form every
+/// timestamp member of every response is rendered in.
+mod reported_timestamps;
 use service_common::audited_operation::AuditedDefinition;
 use service_common::query_error_envelope::{
     RequestIdEnvelopeDefinition, RequestIdEnvelopeOperation,

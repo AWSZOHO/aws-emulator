@@ -1053,6 +1053,10 @@ pub mod public_resource_policy;
 /// A floating-point member of a response rendered the way AWS renders one — with a
 /// fractional part — which the framework's XML writer drops for a whole value.
 pub mod query_decimal_floats;
+/// A TIMESTAMP member of a response rendered at the fractional-second width the service
+/// answering it reports an instant at — the fixed millisecond form — where the framework's
+/// XML writer prints whatever width the value happens to carry.
+pub mod query_millisecond_timestamps;
 /// The capability elements the shared `rds` Query front door publishes on a record of its
 /// engine-version and orderable-option catalogs that no view's model declares, read from
 /// the engine's own published catalog.
