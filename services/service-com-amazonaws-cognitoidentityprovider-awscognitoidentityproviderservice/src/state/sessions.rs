@@ -86,12 +86,13 @@ pub const SESSIONS_OF_AN_ASSOCIATION: &[SessionIssuer] =
 /// request
 /// ([`super::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::challenge_session`]).
 ///
-/// The two facts a caller is told apart here are a value this service never
-/// issued at all and a session it DID issue that this request may not answer
-/// with: the first says nothing resolves the value, the second says the session
-/// cannot be used by the client and user the request presents. The remaining two
-/// are states of a session this request may answer with — one its own earlier
-/// response already answered, and one whose validity window has closed.
+/// The facts a caller is told apart here: a value this service never issued at
+/// all, a session it DID issue that this request may not answer with (one bound
+/// to another app client or another user, and one whose user may no longer sign
+/// in), a session whose sign-in an earlier response already ended, one whose
+/// validity window has closed, and one whose user the pool no longer holds at
+/// all, which leaves the authentication state the answer would be checked
+/// against resolving to nobody.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChallengeSessionRefusal {
     /// This service never issued the presented value, so it resolves no
@@ -101,10 +102,18 @@ pub enum ChallengeSessionRefusal {
     /// for another user than the response names, so the session is bound to a
     /// sign-in this request is not part of.
     BoundElsewhere,
-    /// It was issued for a user that may no longer sign in at all — one the pool
-    /// has deactivated, and one it no longer holds at all — so the challenge it
+    /// It was issued for a user that may no longer sign in with it: one the pool
+    /// has DEACTIVATED, and one it no longer holds whose challenge is answered by
+    /// WRITING that user's own state ([`answered_by_writing_the_user`]), which
+    /// such an answer has nothing left to write onto. Either way the challenge it
     /// maintains the state of is answerable by nobody.
     UserCannotSignIn,
+    /// The pool no longer holds the user the session was started for and the
+    /// challenge it is waiting on is answered against a credential or a code this
+    /// service checks for that user, so the authentication state the response
+    /// would be checked against resolves to nobody at all — neither the challenge
+    /// nor the answer to it has anything left behind it.
+    AuthStateUnresolvable,
     /// The sign-in the session maintained the state of is already over: it was
     /// completed on this session, or continued on a session of its own.
     AlreadyAnswered,
@@ -114,18 +123,21 @@ pub enum ChallengeSessionRefusal {
 
 impl super::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// Resolve the `Session` a challenge response for the app client `client_id`
-    /// of the pool `user_pool_id` presents, as of `now`.
+    /// of the pool `user_pool_id` presents, as of `now`, where the response names
+    /// `named_username` as the user it answers for.
     ///
     /// The ONE rule both challenge-response operations resolve a session by, so
-    /// neither can word a refusal the other does not. Its steps are the
-    /// session's BINDING before the session's state: the value has to resolve to
-    /// a stored session at all ([`ChallengeSessionRefusal::NeverIssued`]), that
-    /// session has to have been issued for the app client the request names
-    /// ([`resolve_challenge_session`]) and for a user that may still sign in
-    /// ([`ChallengeSessionRefusal::UserCannotSignIn`]) — a deactivated user's
-    /// outstanding challenge is answerable by nobody, and so is the challenge of
-    /// a user the pool no longer holds, each told so without anything about the
-    /// user — and only then do the session's own states decide.
+    /// neither can word a refusal the other does not. Its steps are what the
+    /// REQUEST and the stored session say, and nothing about the user behind it:
+    /// the value has to resolve to a stored session at all
+    /// ([`ChallengeSessionRefusal::NeverIssued`]), that session has to have been
+    /// issued for the app client the request names and for the user the response
+    /// names ([`resolve_challenge_session`] and
+    /// [`ChallengeSessionRefusal::BoundElsewhere`]), and it has to be outstanding
+    /// inside its validity window. What the STORED user leaves of the sign-in is
+    /// asked afterwards, once the challenge the response names has been judged
+    /// against the one the session is waiting on
+    /// ([`Self::challenge_session_user`]).
     ///
     /// A REPORTING resolution: it moves nothing but the expiry sweep every read
     /// of the session store owes ([`Self::session`]), so no refusal spends the
@@ -135,17 +147,64 @@ impl super::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderservice
         token: &str,
         user_pool_id: &str,
         client_id: &str,
+        named_username: Option<&str>,
         now: SystemTime,
     ) -> Result<AuthSession, ChallengeSessionRefusal> {
         let session = resolve_challenge_session(self.session(token, now), user_pool_id, client_id)?;
-        let signs_in = self
-            .pool(user_pool_id)
-            .and_then(|pool| pool.user(&session.username))
-            .is_some_and(|user| user.enabled);
-        if !signs_in {
-            return Err(ChallengeSessionRefusal::UserCannotSignIn);
+        // A response names the user it answers for, and it answers only the
+        // challenge of the user ITS OWN session was started for: a session this
+        // pool issued for another user maintains the state of a sign-in this
+        // response is not part of, which is the refusal a session of another app
+        // client earns too. Judged on the two NAMES, so it is answered whether or
+        // not the pool still holds either of them.
+        let names_another_user = named_username.is_some_and(|named| {
+            self.pool(user_pool_id).is_some_and(|pool| {
+                pool.user_storage_key(named) != pool.user_storage_key(&session.username)
+            })
+        });
+        if names_another_user {
+            return Err(ChallengeSessionRefusal::BoundElsewhere);
         }
         Ok(session)
+    }
+
+    /// What the STORED user the session `session` was started for leaves of the
+    /// sign-in it maintains the state of, in the pool `user_pool_id`.
+    ///
+    /// Asked once the response's own halves have been judged — the session it
+    /// presents ([`Self::challenge_session`]) and the challenge it names — because
+    /// a response that answers no outstanding challenge of this sign-in is refused
+    /// on what it CARRIES, before anything behind it is read: the user may have
+    /// been deactivated or deleted while the challenge stood, and either leaves
+    /// nothing of the sign-in for a response that does name the outstanding
+    /// challenge.
+    ///
+    /// A user the pool still HOLDS and has deactivated leaves a challenge nobody
+    /// can answer ([`ChallengeSessionRefusal::UserCannotSignIn`]). One the pool no
+    /// longer holds leaves the authentication state the answer would be checked
+    /// against resolving to nobody
+    /// ([`ChallengeSessionRefusal::AuthStateUnresolvable`]) — except where the
+    /// challenge is answered by WRITING that user's own state
+    /// ([`answered_by_writing_the_user`]), which has nothing left to write onto
+    /// and so is the session the request cannot use. Neither says anything about
+    /// the user.
+    ///
+    /// A PURE read of the stored pool and user, which moves nothing.
+    pub fn challenge_session_user(
+        &self,
+        session: &AuthSession,
+        user_pool_id: &str,
+    ) -> Result<(), ChallengeSessionRefusal> {
+        let held = self
+            .pool(user_pool_id)
+            .and_then(|pool| pool.user(&session.username));
+        match held {
+            None if !answered_by_writing_the_user(&session.challenge_name) => {
+                Err(ChallengeSessionRefusal::AuthStateUnresolvable)
+            }
+            Some(user) if user.enabled => Ok(()),
+            _ => Err(ChallengeSessionRefusal::UserCannotSignIn),
+        }
     }
 
     /// Resolve the `Session` a confirmation of a registration presents: "the
@@ -216,6 +275,27 @@ impl super::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderservice
         stored.code = code;
         Some(stored.clone())
     }
+}
+
+/// Whether the challenge `challenge_name` is answered by WRITING the stored
+/// user's own state rather than by presenting a credential this service checks
+/// for it: the new password a user must choose (`NEW_PASSWORD_REQUIRED`) and the
+/// factor it must set up before it can sign in (`MFA_SETUP`, satisfied by the
+/// registration session a `VerifySoftwareToken` handed out).
+///
+/// It is what tells the two refusals of a user that may no longer sign in apart
+/// ([`super::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::challenge_session_user`]):
+/// such an answer has nothing to write once the pool no longer holds the user, so
+/// what the response cannot use is the SESSION, while a challenge answered
+/// against a credential or a code this service checks leaves the authentication
+/// state behind that answer resolving to nobody at all.
+///
+/// Both challenge-response operations read the rule here, so neither can word
+/// that refusal differently from the other.
+#[must_use]
+pub fn answered_by_writing_the_user(challenge_name: &str) -> bool {
+    challenge_name == super::NEW_PASSWORD_REQUIRED_CHALLENGE
+        || challenge_name == super::MFA_SETUP_CHALLENGE
 }
 
 /// Resolve the `Session` a challenge response for the app client `client_id` of

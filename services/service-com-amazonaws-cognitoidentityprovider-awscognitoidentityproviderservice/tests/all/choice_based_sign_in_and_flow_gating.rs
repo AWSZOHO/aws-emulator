@@ -693,45 +693,37 @@ async fn the_preferred_challenge_is_the_one_the_sign_in_serves() {
         "a claim that proves nothing is refused, got {status} with {payload}"
     );
 
-    // `PREFERRED_CHALLENGE=PASSWORD` asks for the password itself, which the
-    // response to that challenge carries.
-    let started = ok(
+    // `PREFERRED_CHALLENGE=PASSWORD` names the factor whose credential travels in the
+    // SAME request — "complete authentication in the `SELECT_CHALLENGE` response for
+    // `PASSWORD`, `PASSWORD_SRP`, and `WEB_AUTHN`"
+    // (`smithy_query(query="doc",shape="RespondToAuthChallengeRequest",member="ChallengeResponses")`)
+    // is how a response that NAMES a factor carries it, and a preference names one the
+    // same way — so the password is checked in the call that named the factor (the table
+    // above spans what that request can carry).
+    let answered = ok(
         &router,
         "InitiateAuth",
         &json!({
             "ClientId": client_id,
             "AuthFlow": "USER_AUTH",
-            "AuthParameters": { "USERNAME": USERNAME, "PREFERRED_CHALLENGE": "PASSWORD" },
-        }),
-    )
-    .await;
-    assert_eq!(
-        (
-            started["ChallengeName"].as_str(),
-            started["ChallengeParameters"]["USERNAME"].as_str()
-        ),
-        (Some("PASSWORD"), Some(USERNAME)),
-        "the password preference serves the password challenge, got {started}"
-    );
-    let answered = ok(
-        &router,
-        "RespondToAuthChallenge",
-        &json!({
-            "ClientId": client_id,
-            "ChallengeName": "PASSWORD",
-            "Session": started["Session"].as_str().unwrap_or_default(),
-            "ChallengeResponses": {
+            "AuthParameters": {
                 "USERNAME": USERNAME,
+                "PREFERRED_CHALLENGE": "PASSWORD",
                 "PASSWORD": GOOD_PASSWORD,
             },
         }),
     )
     .await;
-    assert!(
-        answered["AuthenticationResult"]["IdToken"]
-            .as_str()
-            .is_some_and(|token| !token.is_empty()),
-        "the stored password completes the sign-in, got {answered}"
+    assert_eq!(
+        (
+            answered["ChallengeName"].as_str(),
+            answered["AuthenticationResult"]["IdToken"]
+                .as_str()
+                .is_some_and(|token| !token.is_empty()),
+        ),
+        (None, true),
+        "the stored password completes the sign-in in the call that presented it, got \
+         {answered}"
     );
 
     // A factor this user and pool do not offer is no challenge of this sign-in.
@@ -975,8 +967,6 @@ struct PreferredRow {
 enum PreferredAnswer {
     /// A complete `AuthenticationResult`, with no challenge outstanding.
     Tokens,
-    /// The named challenge, which a later call answers.
-    Challenge(&'static str),
     /// A refusal: the wire error code and the sentence it carries.
     Refusal(&'static str, &'static str),
 }
@@ -992,10 +982,13 @@ const PREFERRED_ROWS: &[PreferredRow] = &[
         answers: PreferredAnswer::Tokens,
     },
     PreferredRow {
-        case: "no credential, so the factor's challenge is served",
+        case: "no credential, so the named factor is not presented at all",
         password: None,
         user_auth_enabled: true,
-        answers: PreferredAnswer::Challenge("PASSWORD"),
+        answers: PreferredAnswer::Refusal(
+            "InvalidParameterException",
+            "Missing required parameter PASSWORD",
+        ),
     },
     PreferredRow {
         case: "a credential that is not the stored one",
@@ -1096,18 +1089,6 @@ async fn the_choice_based_sign_in_completes_when_it_already_carries_the_credenti
                     read["Username"].as_str(),
                     Some(USERNAME),
                     "case {case:?}: the issued token must name the signing-in user, got {read}"
-                );
-            }
-            PreferredAnswer::Challenge(challenge) => {
-                assert_eq!(
-                    (status, payload["ChallengeName"].as_str()),
-                    (200, Some(challenge)),
-                    "case {case:?}: the factor's challenge must be served, got {status} with \
-                     {payload}"
-                );
-                assert!(
-                    payload.get("AuthenticationResult").is_none(),
-                    "case {case:?}: an outstanding challenge issues no tokens, got {payload}"
                 );
             }
             PreferredAnswer::Refusal(code, message) => {

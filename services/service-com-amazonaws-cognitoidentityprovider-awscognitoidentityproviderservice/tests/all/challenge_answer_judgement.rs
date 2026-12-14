@@ -492,10 +492,11 @@ async fn enrolled(emulator: &Emulator, name: &str) -> Enrolled {
     }
 }
 
-/// RULE: a challenge session whose user the pool no longer holds is answerable
-/// by nobody, so the response is refused as a session this request may not
-/// answer with — and the named challenge's own precondition is judged against
-/// that session all the same.
+/// RULE: a challenge session whose user the pool no longer holds leaves the
+/// authentication state the presented code would be checked against resolving to
+/// nobody, so the response is refused as the code/auth-state mismatch it is — and
+/// the named challenge's own precondition is judged against that session all the
+/// same.
 #[tokio::test]
 async fn a_challenge_session_of_a_deleted_user_is_refused_as_one_nobody_can_answer() {
     for surface in [Surface::Administrative, Surface::SelfService] {
@@ -540,12 +541,9 @@ async fn a_challenge_session_of_a_deleted_user_is_refused_as_one_nobody_can_answ
         .await;
         assert_eq!(
             (status, error_code(&payload), error_message(&payload)),
-            (
-                REFUSED,
-                "NotAuthorizedException",
-                SESSION_NOT_FOR_THIS_REQUEST
-            ),
-            "case {case:?}: expected the session nobody can answer, got {status} with {payload}"
+            (REFUSED, "CodeMismatchException", INVALID_CHALLENGE_STATE),
+            "case {case:?}: expected the auth state behind the session to resolve to \
+             nobody, got {status} with {payload}"
         );
     }
 }

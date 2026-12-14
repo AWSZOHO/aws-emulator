@@ -1567,7 +1567,9 @@ enum ChoiceServed {
 /// A challenge that DELIVERS a one-time password mints it here: the code lives on the
 /// challenge SESSION, so it is answerable exactly while that session lasts, and
 /// `RespondToAuthChallenge` is what accepts it. A factor whose credential the request
-/// ALREADY carries needs no challenge at all ([`ChoiceServed::PasswordPresented`]).
+/// ALREADY carries needs no challenge at all ([`ChoiceServed::PasswordPresented`]), and a
+/// factor that is NAMED without the credential it travels with is refused as the missing
+/// parameter it is ([`missing_auth_parameter`]) rather than asked for again.
 fn choice_sign_in(
     state: &mut State,
     client_id: &str,
@@ -1745,46 +1747,25 @@ fn choice_sign_in(
                 issued: None,
             })
         }
-        // The password challenge carries no code and needs nothing minted: the
-        // response to it is what presents the credential — "`PASSWORD`: Respond with
-        // the user's password as `PASSWORD`" (`ChallengeResponses`). A request that
-        // sent that very entry alongside its preference has presented the credential
-        // already, so there is nothing left for a challenge to ask for and the
-        // sign-in is completed in this call instead.
+        // "`PASSWORD`: Respond with the user's password as `PASSWORD`"
+        // (`ChallengeResponses` in this service's model): the credential of the
+        // factor a request NAMES travels in that same request — "complete
+        // authentication in the `SELECT_CHALLENGE` response for `PASSWORD`,
+        // `PASSWORD_SRP`, and `WEB_AUTHN`" is how a response that names a factor
+        // carries it, and a `PREFERRED_CHALLENGE` names one the same way. So the
+        // password is REQUIRED of this request and judged in it: a request carrying
+        // it has presented everything the factor asks for, so the sign-in completes
+        // here ([`ChoiceServed::PasswordPresented`]), and one carrying none — an
+        // entry with no text presents no credential either — is refused as the
+        // missing parameter it is rather than handed back the challenge it named.
         crate::state::PASSWORD_CHALLENGE => {
-            if auth_parameters.contains_key(PASSWORD) {
-                return Ok(ChoiceServed::PasswordPresented);
+            if auth_parameters
+                .get(PASSWORD)
+                .is_none_or(|password| password.is_empty())
+            {
+                return Err(missing_auth_parameter(PASSWORD));
             }
-            let mut challenge_parameters = ::std::collections::HashMap::new();
-            challenge_parameters.insert(
-                crate::state::CHALLENGE_USERNAME.to_string(),
-                stored_username.clone(),
-            );
-            let session = state.start_session(
-                now,
-                crate::state::AuthSession {
-                    user_pool_id,
-                    client_id: client_id.to_string(),
-                    username: stored_username,
-                    challenge_name: preferred.clone(),
-                    expires_at: now + session_validity,
-                    code: None,
-                    spent: false,
-                    issued_by: crate::state::SessionIssuer::SignIn,
-                },
-            );
-            Ok(ChoiceServed::Challenge {
-                answer: Box::new(InitiateAuthOutput {
-                    challenge_name: Some(preferred),
-                    session: Some(session),
-                    challenge_parameters: Some(challenge_parameters),
-                    authentication_result: None,
-                    // This request named the challenge it wanted, so there is no
-                    // selection to offer.
-                    available_challenges: None,
-                }),
-                issued: None,
-            })
+            Ok(ChoiceServed::PasswordPresented)
         }
         EMAIL_OTP => {
             // A one-time password is a message, so it needs an address: only a

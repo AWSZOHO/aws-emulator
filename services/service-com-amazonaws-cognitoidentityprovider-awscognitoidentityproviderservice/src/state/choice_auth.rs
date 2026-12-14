@@ -199,6 +199,40 @@ pub enum ChoiceRefusal {
     Unserved(String),
 }
 
+impl ChoiceRefusal {
+    /// Whether this refusal ENDS the sign-in attempt the response arrived on, so
+    /// the session it presented carries no further response.
+    ///
+    /// The sibling of [`ChallengeNameRefusal::spends_the_session`], and the same
+    /// question: what the response PRESENTED decides it. A response that named the
+    /// factor it answers for and did not satisfy it — its credential left out, one
+    /// that does not check out, or a factor the pool and user do not offer, the
+    /// user holds no verified address for, or this emulator does not serve —
+    /// presented that factor and failed it, and the sign-in is then not continued
+    /// by presenting another answer on the same session: it is started again, and a
+    /// further response on that session earns the refusal a spent one does
+    /// ([`SESSION_ALREADY_USED_MESSAGE`]).
+    ///
+    /// The one response that ends nothing is the one that named NO factor at all:
+    /// the choice between them is answered by naming one in [`ANSWER_RESPONSE`], so
+    /// a response carrying none made no choice and presented nothing, which leaves
+    /// that choice outstanding for a response that does make one while the session
+    /// lasts.
+    ///
+    /// A PURE classification: what it spends is done by the caller.
+    #[must_use]
+    pub fn spends_the_session(&self) -> bool {
+        match self {
+            Self::MissingResponse(entry) => *entry != ANSWER_RESPONSE,
+            Self::IncorrectCredentials
+            | Self::NotAnAvailableChallenge
+            | Self::InvalidPublicValue
+            | Self::NoVerifiedDestination(_)
+            | Self::Unserved(_) => true,
+        }
+    }
+}
+
 impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// Answer the challenge of the choice-based sign-in that `session` is waiting
     /// on, with `responses`, as of `now`.

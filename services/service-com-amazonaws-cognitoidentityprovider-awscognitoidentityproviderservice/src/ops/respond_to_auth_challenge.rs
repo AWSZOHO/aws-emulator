@@ -573,10 +573,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
             // ([`crate::state::UserSrpRefusal`]) over the password stored for the
             // user the challenge was served for. The exchange is the one whose
             // `SECRET_BLOCK` the response echoes — the continuation that challenge
-            // served — so no stored session decides this response.
+            // served — so a response presenting NO session names its challenge by that
+            // block alone.
             if srp_continuation {
+                // A response that DOES present a session is held to that session's own
+                // state first: `Session` "maintains the state of authentication
+                // requests and challenge responses" (this service's model), so a value
+                // whose sign-in is already over maintains the state of no challenge for
+                // this claim to answer — the one rule every presented session of this
+                // operation is resolved by
+                // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::challenge_session`]),
+                // so a session is no more reusable on this challenge than on any other.
+                // Read for its refusal, and for whether it is THIS challenge's session:
+                // which challenge the claim answers is the exchange's own, so a session
+                // the sign-in is waiting on elsewhere is left where it stands rather
+                // than spent by this leg.
+                let answered_session = match presented_session.as_deref() {
+                    Some(presented) => guard
+                        .challenge_session(
+                            presented,
+                            &user_pool_id,
+                            &input.client_id,
+                            responses.get(USERNAME).map(String::as_str),
+                            now,
+                        )
+                        .map_err(challenge_session_refused)?
+                        .challenge_name
+                        .eq(crate::state::PASSWORD_VERIFIER_CHALLENGE)
+                        .then(|| presented.to_string()),
+                    None => None,
+                };
                 // The claim is the credential this challenge checks, so it is checked
-                // FIRST: a response that does not prove the password is refused as the
+                // next: a response that does not prove the password is refused as the
                 // wrong password whatever state the stored user is in, which is what
                 // keeps that refusal from stating anything about the user.
                 let proved = guard
@@ -610,8 +638,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
                     )
                     .ok_or_else(internal_error)?;
                 // The challenge is answered either way, so its continuation is spent:
-                // the same claim cannot carry a second sign-in.
+                // the same claim cannot carry a second sign-in, and neither can the
+                // session of THIS challenge that the response presented it on.
                 guard.end_user_srp_exchange(&proved.secret_block);
+                if let Some(presented) = answered_session.as_deref() {
+                    guard.end_session(presented);
+                }
                 match owed {
                     // The pool requires a second factor it offers no method for,
                     // so no challenge would complete this sign-in.
@@ -706,17 +738,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
             // The STORED session says which challenge is outstanding and for whom, and
             // WHICH refusal the presented value earns is decided by the one rule both
             // response operations resolve a session by
-            // ([`crate::state::resolve_challenge_session`]): a value the pool the app
-            // client belongs to never handed out resolves no challenge at all, one it
-            // handed out for another app client is bound to a sign-in this request is
-            // not part of, and only a session of this request is refused on its own
-            // state — one an earlier response answered, and one whose validity window
-            // has closed, which is the app client's `AuthSessionValidity`, "the
-            // duration, in minutes, of that session token"
+            // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::challenge_session`]):
+            // a value the pool the app client belongs to never handed out resolves no
+            // challenge at all, one it handed out for another app client or for another
+            // user than this response names is bound to a sign-in this request is not
+            // part of, and only a session of this request is refused on its own state —
+            // one an earlier response answered, one whose validity window has closed,
+            // which is the app client's `AuthSessionValidity`, "the duration, in
+            // minutes, of that session token"
             // (`CreateUserPoolClient.AuthSessionValidity` in this service's model), so
-            // what has lapsed is the session rather than anything the response carries.
+            // what has lapsed is the session rather than anything the response carries,
+            // and one whose user the pool has deactivated or no longer holds.
             let session = guard
-                .challenge_session(&session_token, &user_pool_id, &input.client_id, now)
+                .challenge_session(
+                    &session_token,
+                    &user_pool_id,
+                    &input.client_id,
+                    responses.get(USERNAME).map(String::as_str),
+                    now,
+                )
                 .map_err(challenge_session_refused)?;
             // `ChallengeName` is "the name of the challenge that you are responding to",
             // so a response that names another challenge than its session is waiting on
@@ -737,6 +777,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
                 }
                 return Err(challenge_name_refused(refusal));
             }
+            // The response names the challenge its session really is waiting on, so
+            // what is behind that session decides from here: the user may have been
+            // deactivated or deleted while the challenge stood, and either leaves no
+            // sign-in for this answer to complete
+            // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::challenge_session_user`]).
+            guard
+                .challenge_session_user(&session, &user_pool_id)
+                .map_err(challenge_session_refused)?;
             // A response that names a DEVICE answers for that device, so the key has to
             // name one this pool registered to the session's own user: a key naming no
             // device of that user — one no sign-in minted, one minted for another user,
@@ -786,17 +834,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
                     device_key: None,
                 };
             }
-            // A response that names a user answers only the challenge of the user ITS OWN
-            // session was started for: a session this pool issued for another user is
-            // bound to a sign-in this response is not part of, which is the refusal a
-            // session of another app client earns too.
-            if let Some(named) = responses.get(USERNAME) {
-                let pool = guard.pool(&user_pool_id).ok_or_else(pair_not_found)?;
-                if pool.user_storage_key(named) != pool.user_storage_key(&session.username) {
-                    return Err(session_not_for_this_request());
-                }
-            }
-
             // A challenge the POOL's own functions served is judged by them and by
             // nothing here: "the parameters of the challenge are determined by your
             // Lambda function" (`ChallengeName` in this service's model), so whichever
@@ -1084,9 +1121,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
                 // refused on the stored user's own state just as the one that
                 // started it was.
                 let username = usable_session_user(guard, &session)?;
-                let answered = guard
-                    .answer_choice_challenge(&session, &responses, now)
-                    .map_err(choice_refused)?;
+                let answered = match guard.answer_choice_challenge(&session, &responses, now) {
+                    Ok(answered) => answered,
+                    Err(refusal) => {
+                        // A factor the response NAMED and did not satisfy ends the
+                        // attempt the session carried, by the one rule that decides it
+                        // ([`crate::state::ChoiceRefusal::spends_the_session`]), so the
+                        // sign-in is started again rather than continued on this value.
+                        if refusal.spends_the_session() {
+                            guard.end_session(&session_token);
+                        }
+                        return Err(choice_refused(refusal));
+                    }
+                };
                 let validity = guard
                     .pool(&user_pool_id)
                     .and_then(|pool| pool.clients.get(&input.client_id))
@@ -1155,13 +1202,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
                             };
                         }
                     },
-                    // The secure-remote-password exchange is served, and the
-                    // continuation of the challenge that asks for the claim is the
-                    // `SECRET_BLOCK` those parameters carry rather than a session —
-                    // so the session that carried the choice is spent here.
+                    // The secure-remote-password exchange is served, so the
+                    // `PASSWORD_VERIFIER` challenge that asks for the claim is
+                    // what this answer is served — and a response that leaves a
+                    // challenge outstanding hands the caller the session that
+                    // challenge is answered on: "if an InitiateAuth or
+                    // RespondToAuthChallenge API request results in a
+                    // determination that your application must pass another
+                    // challenge, Amazon Cognito returns a session with other
+                    // challenge parameters. Send this session identifier,
+                    // unmodified, to the next RespondToAuthChallenge request"
+                    // (`RespondToAuthChallenge.Session` in this service's model).
+                    // The claim itself is checked against the exchange the
+                    // `SECRET_BLOCK` in those parameters names, which is why the
+                    // sign-in that asks for the factor outright hands out this
+                    // same pair ([`crate::ops::initiate_auth`]); the session that
+                    // carried the choice is spent, since the sign-in continues on
+                    // the one minted here.
                     crate::state::AnsweredChoice::PasswordVerifier {
                         challenge_parameters,
                     } => {
+                        let next = guard.start_session(
+                            now,
+                            crate::state::AuthSession {
+                                user_pool_id: user_pool_id.clone(),
+                                client_id: input.client_id.clone(),
+                                username,
+                                challenge_name: crate::state::PASSWORD_VERIFIER_CHALLENGE
+                                    .to_string(),
+                                expires_at: validity,
+                                // Outstanding: this session has answered nothing
+                                // yet.
+                                spent: false,
+                                // This challenge is answered with a claim the
+                                // caller signs, not with a code anything
+                                // delivered.
+                                code: None,
+                                // A response to one of the sign-in's challenges is
+                                // what handed it out.
+                                issued_by: crate::state::SessionIssuer::SignIn,
+                            },
+                        );
                         guard.end_session(&session_token);
                         break 'answered Answered::Next {
                             user_pool_id,
@@ -1169,7 +1250,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
                                 challenge_name: Some(
                                     crate::state::PASSWORD_VERIFIER_CHALLENGE.to_string(),
                                 ),
-                                session: None,
+                                session: Some(next),
                                 challenge_parameters: Some(challenge_parameters),
                                 authentication_result: None,
                                 available_challenges: None,
@@ -1829,7 +1910,7 @@ fn invalid_session() -> RespondToAuthChallengeError {
     .into()
 }
 
-/// The refusal for a `Session` this service DID issue that this request may not answer
+/// The refusal for a `Session` this operation DID issue that this request may not answer
 /// with: one issued for another app client, one issued for another user than the response
 /// names, or one whose user may no longer sign in at all.
 ///
@@ -1845,6 +1926,16 @@ fn session_not_for_this_request() -> RespondToAuthChallengeError {
 /// How this operation reports the refusal resolving the presented `Session` decided
 /// ([`crate::state::ChallengeSessionRefusal`]): the modelled error each one amounts to,
 /// carrying the one sentence that refusal words.
+///
+/// A session waiting on a challenge the pool DELIVERED a code for, whose user the pool no
+/// longer holds, has neither a code nor an authentication state left for the answer to be
+/// checked against: that is what `CodeMismatchException` reports ("thrown if the provided
+/// code doesn't match what the server was expecting", this service's model), carrying the
+/// sentence that names the code and the auth state together
+/// ([`crate::state::INVALID_CHALLENGE_STATE_MESSAGE`]) — the same sentence a wrong
+/// delivered code earns ([`crate::state::mfa_code_mismatch_message`]). Every other
+/// session of a user that may no longer sign in is a session this request may not answer
+/// with. Neither discloses anything about the user.
 fn challenge_session_refused(
     refusal: crate::state::ChallengeSessionRefusal,
 ) -> RespondToAuthChallengeError {
@@ -1852,6 +1943,7 @@ fn challenge_session_refused(
     match refusal {
         Refusal::NeverIssued => invalid_session(),
         Refusal::BoundElsewhere | Refusal::UserCannotSignIn => session_not_for_this_request(),
+        Refusal::AuthStateUnresolvable => invalid_challenge_state(),
         Refusal::AlreadyAnswered => session_already_used(),
         Refusal::Expired => expired_session(),
     }
