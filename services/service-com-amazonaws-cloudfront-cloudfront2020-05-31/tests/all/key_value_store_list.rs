@@ -34,15 +34,18 @@
 //! lifecycle suite's, and the key value store request builders are the key value store
 //! lifecycle suite's, reused rather than copied.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::{
     KVS_PROVISIONING_DELAY, KVS_STATUS_PROVISIONING, KVS_STATUS_READY, MAX_ITEMS,
-    MAX_ITEMS_INVALID_MESSAGE, MAX_KEY_VALUE_STORE_NAME, PAGINATION_TOKEN_PATTERN,
+    MAX_ITEMS_INVALID_MESSAGE, MAX_KEY_VALUE_STORE_NAME, MIN_PAGE_SIZE, PAGE_SIZE_MEMBER,
+    PAGINATION_TOKEN_PATTERN,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::distribution_lifecycle::{call, emulator, is_minted_uuid, Answer, API_VERSION};
+use crate::distribution_lifecycle::{
+    call, emulator, is_minted_uuid, Answer, API_VERSION, POLL_INTERVAL, READY_DEADLINE,
+};
 use crate::key_value_store_lifecycle::{
     create_key_value_store, create_table, describe_key_value_store, Create,
 };
@@ -452,7 +455,8 @@ async fn a_marker_resumes_after_the_name_it_names() {
 
 /// `Status` narrows the answer to the stores carrying that status, read from the stored
 /// record: the two statuses a store can carry partition the unfiltered answer, the clock
-/// moves which side a store falls on, and a status no store carries selects nothing.
+/// moves which side a store falls on, and a value that is no status a store can be in is
+/// refused rather than answered with an empty page.
 #[tokio::test]
 async fn the_status_filter_serves_the_stores_in_that_status() {
     let router = emulator();
@@ -465,8 +469,9 @@ async fn the_status_filter_serves_the_stores_in_that_status() {
     assert_status_split(&router, &order, &[], "straight after the creates").await;
 
     // The clock — not a call — moves every store to the terminal status, so the filter
-    // moves with it.
-    tokio::time::sleep(KVS_PROVISIONING_DELAY + Duration::from_millis(250)).await;
+    // moves with it. Waited for as the CONDITION it is: look again until the terminal status
+    // is the one every store reports, so a loaded host only polls more times.
+    awaited_terminal_status(&router, &order).await;
     assert_status_split(&router, &[], &order, "past the provisioning span").await;
 
     // The filter composes with paging: the page is cut after the filter, so a walk under a
@@ -484,21 +489,52 @@ async fn the_status_filter_serves_the_stores_in_that_status() {
          {walked:?}"
     );
 
-    // A status a key value store cannot carry — and a status in the wrong case — names no
-    // store, so the page lists nothing rather than being refused.
+    // A value that is no status a key value store can be in — a status this API publishes for
+    // no store, the right status in the wrong case, and no status at all — names no selection
+    // this listing could ever serve, so it is refused as the unusable argument it is rather
+    // than answered with an empty page.
     for status in ["DELETING", "ready", ""] {
         let page = list_stores(&router, &format!("?Status={status}")).await;
         assert_eq!(
-            page.status, 200,
-            "case Status={status:?}: expected HTTP 200, got {} with {}",
+            page.status, 400,
+            "case Status={status:?}: expected HTTP 400, got {} with {}",
             page.status, page.raw
         );
         assert_eq!(
-            page_names(&page),
-            Vec::<String>::new(),
-            "case Status={status:?}: expected no store to carry it, got {}",
+            page.error_code(),
+            "InvalidArgument",
+            "case Status={status:?}: expected InvalidArgument, got {}",
             page.raw
         );
+        assert_eq!(
+            page.root().find_text("Message"),
+            Some("The request contains an invalid KeyValueStore marker."),
+            "case Status={status:?}: expected the unusable-argument sentence, got {}",
+            page.raw
+        );
+    }
+}
+
+/// Look again until the terminal status serves exactly `expected` — the transition the CLOCK
+/// owes each record, which the read materialises — or the crate's own generous deadline
+/// passes, which fails the case.
+///
+/// The CONDITION is what is waited for, never a span of the host's clock, so a loaded host
+/// only polls more times. The deadline and the interval are the crate's own
+/// ([`READY_DEADLINE`], [`POLL_INTERVAL`]), shared rather than copied.
+async fn awaited_terminal_status(router: &MultiServiceRouter, expected: &[String]) {
+    let deadline = Instant::now() + READY_DEADLINE;
+    loop {
+        let page = list_stores(router, &format!("?Status={KVS_STATUS_READY}")).await;
+        if page_names(&page) == expected.to_vec() {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the stores never reached {KVS_STATUS_READY}, last answer {}",
+            page.raw
+        );
+        ::tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
 
@@ -551,9 +587,11 @@ async fn assert_status_split(
     );
 }
 
-/// A page size that names no page is refused with `InvalidArgument` (400), and a `Marker`
-/// outside the pattern the API publishes for a pagination token with `MalformedXML` (400)
-/// — and a refusal leaves the listing answering
+/// A page size the listing cannot serve, and a `Marker` outside the pattern the API publishes
+/// for a pagination token, are refused as what each is: a count below the floor this listing
+/// publishes and a token outside that pattern are values this API cannot read (`MalformedXML`,
+/// 400, under the constraint each broke), while a value that is no count of items at all is
+/// the argument error (`InvalidArgument`, 400) — and a refusal leaves the listing answering
 /// exactly what it answered before.
 #[tokio::test]
 async fn an_unusable_page_size_or_marker_is_refused() {
@@ -562,7 +600,34 @@ async fn an_unusable_page_size_or_marker_is_refused() {
     create_stores(&router, &table).await;
     let order = expected_names(&table);
 
-    // Rows: negative page sizes of two magnitudes — every value no page can be taken from.
+    // The zero the published floor excludes — a count of items this API admits, below the
+    // smallest page this listing serves.
+    let size = MIN_PAGE_SIZE - 1;
+    let answer = list_stores(&router, &format!("?MaxItems={size}")).await;
+    assert_eq!(
+        answer.status, 400,
+        "case MaxItems={size}: expected HTTP 400, got {} with {}",
+        answer.status, answer.raw
+    );
+    assert_eq!(
+        answer.error_code(),
+        "MalformedXML",
+        "case MaxItems={size}: expected MalformedXML, got {}",
+        answer.raw
+    );
+    let expected = format!(
+        "1 validation error detected: Value '{size}' at '{PAGE_SIZE_MEMBER}' failed to satisfy \
+         constraint: Member must have value greater than or equal to {MIN_PAGE_SIZE}"
+    );
+    assert_eq!(
+        answer.root().find_text("Message"),
+        Some(expected.as_str()),
+        "case MaxItems={size}: expected the bound the page size broke, got {}",
+        answer.raw
+    );
+
+    // Rows: negative page sizes of two magnitudes — every value that is no count of items at
+    // all, which is the argument error rather than the bound above.
     for size in ["-1", "-100"] {
         let answer = list_stores(&router, &format!("?MaxItems={size}")).await;
         assert_eq!(
@@ -583,6 +648,16 @@ async fn an_unusable_page_size_or_marker_is_refused() {
             answer.raw
         );
     }
+
+    // The floor itself is a page this listing serves, so the refusals above are about the
+    // values under it rather than about the parameter being carried at all.
+    let smallest = list_stores(&router, &format!("?MaxItems={MIN_PAGE_SIZE}")).await;
+    assert_eq!(
+        smallest.status, 200,
+        "case MaxItems={MIN_PAGE_SIZE}: expected the smallest page this listing serves, got {} \
+         with {}",
+        smallest.status, smallest.raw
+    );
 
     // Rows: a marker carrying a character the published token pattern excludes — an
     // exclamation mark, a hash, a comma — and one carrying a letter outside the ASCII word

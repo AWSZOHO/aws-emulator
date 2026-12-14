@@ -41,12 +41,14 @@
 //! input-correction path. Four such refusals have a modelled CloudFront answer, and each
 //! is read off the REQUEST and the refusal rather than off the operation:
 //!
-//! * a `MaxItems` the parameter's integer type cannot take is `InvalidArgument` (400),
-//!   stating the constraint on the parameter — the same refusal, in the same words, a
-//!   list handler makes for a value that parses but names no page
-//!   ([`crate::state::MAX_ITEMS_INVALID_MESSAGE`]) — and only where the refusal shows
-//!   that value as the one it refused, so a request refused for something else keeps
-//!   the cause its caller has to fix;
+//! * a `MaxItems` the parameter's integer type cannot take is answered as the listing it was
+//!   sent to answers it: the listings of the CONNECTION surface report the READ failure, naming
+//!   the text nothing could read as an integer under `MalformedInput` (400,
+//!   [`crate::state::unreadable_integer_message`]), and every other listing reports the
+//!   page-size rule as `InvalidArgument` (400), in the same words a list handler refuses a
+//!   value that parses but names no page with ([`crate::state::MAX_ITEMS_INVALID_MESSAGE`]) —
+//!   and only where the refusal shows that value as the one it refused, so a request refused
+//!   for something else keeps the cause its caller has to fix;
 //! * a value outside the SET its member admits is no value of that member at all: the value
 //!   set is part of the schema this API publishes for the request, so a request naming a
 //!   value outside it is one this API cannot read, and the answer is `MalformedXML` (400)
@@ -201,6 +203,17 @@ const UNKNOWN_ACTION: u16 = 404;
 /// no body AND no content-type; what a client branches on here is the code the service
 /// sends, so the code the service sends is what this answers.
 const MALFORMED_XML: &str = "MalformedXML";
+
+/// The wire code CloudFront answers a request whose query string carries a value the
+/// parameter's own type cannot be read from — a protocol-level READ failure, raised before
+/// any operation sees the value.
+///
+/// The model declares no shape for it either (`smithy_query(query="shape",
+/// shape="MalformedInput")` finds none), and the service answers it: the recorded responses
+/// in this project's corpus carry `<Code>MalformedInput</Code>` under
+/// [`crate::state::unreadable_integer_message`] for a listing of the connection surface whose
+/// `MaxItems` is no integer.
+const MALFORMED_INPUT: &str = "MalformedInput";
 
 /// The wire code and status of the refusal the AUTHORIZATION layer answers an unauthorized
 /// request with, which is the shape this model declares for it on every operation that
@@ -564,25 +577,46 @@ fn coercion_markers(value: &str) -> [String; 2] {
     ]
 }
 
-/// Whether `refusal` is the boundary refusing the request OVER its `MaxItems`: the value
-/// is one the parameter cannot take, AND the refusal is the coercion failure of that
-/// value.
+/// The `MaxItems` the boundary refused the request OVER, or `None` when the refusal is
+/// about something else: the value is one the parameter cannot take, AND the refusal is the
+/// coercion failure of that value.
 ///
 /// The second half matters because a request can carry an unusable `MaxItems` and be
 /// refused for something else entirely (a value the boundary reads happily beside an
 /// absent member) — restating that refusal as an argument error would hide the cause the
 /// caller has to fix, and a value echoed into some other refusal's text cannot stand in
 /// for the coercion that never happened.
-fn refused_over_max_items(req: &RtRequest, refusal: &str) -> bool {
-    let Some(value) = requested_max_items(req) else {
-        return false;
-    };
+fn refused_over_max_items(req: &RtRequest, refusal: &str) -> Option<String> {
+    let value = requested_max_items(req)?;
     if is_usable_max_items(&value) {
-        return false;
+        return None;
     }
     coercion_markers(&value)
         .iter()
         .any(|marker| refusal.contains(marker))
+        .then_some(value)
+}
+
+/// The routes of the listings that report a `MaxItems` their integer parameter cannot take as
+/// the PARSE failure it is ([`MALFORMED_INPUT`]), rather than as the argument error the rest of
+/// this API's listings state ([`crate::state::MAX_ITEMS_INVALID_MESSAGE`]).
+///
+/// Which of the two a listing answers is recorded behaviour of that listing: the distribution
+/// listings of the CONNECTION surface report the read failure, naming the text they could not
+/// read, while the listings recorded before it report the page-size rule. Matched on the route
+/// because that is what names the listing in the request, and read as a PREFIX of the path so
+/// the path labels and the query a route carries do not have to be spelled here.
+const PARSE_REPORTING_LIST_ROUTES: [&str; 2] = [
+    "/2020-05-31/distributionsByConnectionMode",
+    "/2020-05-31/distributionsByConnectionFunction",
+];
+
+/// Whether `req` addresses one of [`PARSE_REPORTING_LIST_ROUTES`].
+fn reports_an_unreadable_page_size(req: &RtRequest) -> bool {
+    let path = req.uri().split('?').next().unwrap_or_default();
+    PARSE_REPORTING_LIST_ROUTES
+        .iter()
+        .any(|route| path == *route || path.starts_with(&format!("{route}/")))
 }
 
 /// Whether `refusal` is a refusal of the request over a value outside the set its member
@@ -1087,13 +1121,21 @@ fn restated(req: &RtRequest, resp: &RtResponse) -> Option<RtResponse> {
 
     let refusal = framework_refusal(resp)?;
 
-    // "An argument is invalid": the page size the request asks for is not one.
-    if refused_over_max_items(req, refusal) {
-        return Some(error_response(
-            REFUSED,
-            INVALID_ARGUMENT,
-            crate::state::MAX_ITEMS_INVALID_MESSAGE,
-        ));
+    // The page size the request asks for is not one the parameter can take. WHICH refusal
+    // that is depends on the listing: the ones that report the READ failure state the text
+    // they could not read as an integer, under the protocol-level code that names a request
+    // the service could not parse, while the rest state the rule the page size broke under
+    // "an argument is invalid" ([`PARSE_REPORTING_LIST_ROUTES`]).
+    if let Some(value) = refused_over_max_items(req, refusal) {
+        return Some(if reports_an_unreadable_page_size(req) {
+            error_response(
+                REFUSED,
+                MALFORMED_INPUT,
+                &crate::state::unreadable_integer_message(&value),
+            )
+        } else {
+            error_response(REFUSED, INVALID_ARGUMENT, crate::state::MAX_ITEMS_INVALID_MESSAGE)
+        });
     }
 
     // A value the model's enum does not admit is no value of that member at all: the value
@@ -1817,16 +1859,20 @@ mod tests {
             xml_escape(&missing_member_message("distributionConfig.callerReference"))
         );
         let cases = [
-            ("MaxItems=not-a-number", coercion.as_str(), true),
-            ("MaxItems=0", absent_member.as_str(), false),
-            ("MaxItems=10", coercion.as_str(), false),
+            (
+                "MaxItems=not-a-number",
+                coercion.as_str(),
+                Some("not-a-number"),
+            ),
+            ("MaxItems=0", absent_member.as_str(), None),
+            ("MaxItems=10", coercion.as_str(), None),
             // A value echoed into ANOTHER refusal's text is not a coercion of it: the
             // member path a null-member refusal names cannot make the page size the
             // cause.
             (
                 "MaxItems=distributionConfig.callerReference",
                 absent_member.as_str(),
-                false,
+                None,
             ),
         ];
         for (query, refusal, expected) in cases {
@@ -1835,8 +1881,58 @@ mod tests {
                 .expect("a valid uri");
             let actual = refused_over_max_items(&req, refusal);
             assert_eq!(
+                actual.as_deref(),
+                expected,
+                "case {query:?}: expected restated={expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_connection_surface_listings_report_an_unreadable_page_size() {
+        // (case, the request line) — a listing of the connection surface reached with a path
+        // label, one reached with a query parameter, the listings recorded before them, and a
+        // path that merely BEGINS like one of those routes.
+        let cases = [
+            (
+                "the connection mode listing",
+                "/2020-05-31/distributionsByConnectionMode/direct?MaxItems=abc",
+                true,
+            ),
+            (
+                "the connection function listing",
+                "/2020-05-31/distributionsByConnectionFunction?\
+                 ConnectionFunctionIdentifier=cf&MaxItems=five",
+                true,
+            ),
+            (
+                "the connection function listing with no query at all",
+                "/2020-05-31/distributionsByConnectionFunction",
+                true,
+            ),
+            (
+                "the unfiltered distribution listing",
+                "/2020-05-31/distribution?MaxItems=abc",
+                false,
+            ),
+            (
+                "a distribution listing scoped to a web ACL",
+                "/2020-05-31/distributionsByWebACLId/abc123?MaxItems=abc",
+                false,
+            ),
+            (
+                "a route that only begins like one of them",
+                "/2020-05-31/distributionsByConnectionModeless?MaxItems=abc",
+                false,
+            ),
+        ];
+        for (case, uri, expected) in cases {
+            let mut req = RtRequest::new(SdkBody::empty());
+            req.set_uri(uri.to_string()).expect("a valid uri");
+            let actual = reports_an_unreadable_page_size(&req);
+            assert_eq!(
                 actual, expected,
-                "case {query:?}: expected restated={expected}, got {actual}"
+                "case {case:?} ({uri:?}): expected {expected}, got {actual}"
             );
         }
     }

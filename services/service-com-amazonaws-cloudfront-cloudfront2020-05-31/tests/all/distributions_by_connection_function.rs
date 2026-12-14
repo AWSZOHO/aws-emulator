@@ -536,20 +536,38 @@ async fn an_identifier_naming_no_connection_function_is_not_found() {
     }
 }
 
-/// A page size that names no page, and a marker this service never issued, are refused as
-/// invalid arguments — the same constraint the unfiltered listing states.
+/// A page size that names no page, and a marker this service never issued, are refused —
+/// each under the code and the sentence this listing states for that defect: a page size the
+/// parameter's integer type cannot take is the READ failure it is, and the other two are
+/// arguments the listing cannot take.
 #[tokio::test]
 async fn an_unusable_page_size_or_marker_is_refused() {
     let router = emulator();
     let fixture = fixture(&router).await;
 
-    let refusals: &[(&str, &str)] = &[
-        ("&MaxItems=-7", "a negative page size"),
-        ("&MaxItems=not-a-number", "a page size that is no integer"),
-        ("&Marker=not-an-id", "a marker that is no distribution id"),
+    // (query, case, the code the refusal carries, the sentence it states)
+    let refusals: &[(&str, &str, &str, &str)] = &[
+        (
+            "&MaxItems=-7",
+            "a negative page size",
+            "InvalidArgument",
+            "MaxItems must be a non-zero positive integer.",
+        ),
+        (
+            "&MaxItems=not-a-number",
+            "a page size that is no integer",
+            "MalformedInput",
+            "'not-a-number' can not be converted to Integer",
+        ),
+        (
+            "&Marker=not-an-id",
+            "a marker that is no distribution id",
+            "InvalidArgument",
+            "Marker must be a valid distribution Id",
+        ),
     ];
     for function in &fixture.functions {
-        for (query, description) in refusals {
+        for (query, description, code, sentence) in refusals {
             let answer = list_by_function(&router, &function.id, query).await;
             assert_eq!(
                 answer.status, 400,
@@ -558,10 +576,17 @@ async fn an_unusable_page_size_or_marker_is_refused() {
             );
             assert_eq!(
                 answer.error_code(),
-                "InvalidArgument",
-                "case {} with {description}: expected InvalidArgument, got {:?}",
+                *code,
+                "case {} with {description}: expected {code}, got {:?}",
                 function.name,
                 answer.error_code()
+            );
+            let message = answer.root().find_text("Message").unwrap_or_default();
+            assert_eq!(
+                message, *sentence,
+                "case {} with {description}: expected the sentence {sentence:?}, got \
+                 {message:?}",
+                function.name
             );
         }
     }

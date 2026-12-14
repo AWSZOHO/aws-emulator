@@ -176,15 +176,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The response includes distribution IDs in the list that occur after the
         // marker" — the marker is the distribution id the previous page ended at, so a
         // value that is not a distribution id was never a resume point this service
-        // handed out.
+        // handed out, and this listing reports the value it was handed.
         if let Some(marker) = crate::state::resume_marker(input.marker.as_deref()) {
             if !crate::state::is_distribution_id(marker) {
                 return Err(
                     ListDistributionsByOriginRequestPolicyIdErrorModeled::InvalidArgument(
                         InvalidArgument {
-                            message: Some(crate::state::invalid_marker_message(
-                                crate::state::DISTRIBUTION_MARKER_KIND,
-                            )),
+                            message: Some(crate::state::supplied_marker_message(marker)),
                         },
                     )
                     .into(),

@@ -152,10 +152,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // "The maximum number of items in the key value stores list" — the member BOUNDS the
-        // page rather than demanding one, so only a negative size names no page at all. The
-        // size served is
-        // bounded above by this emulator's own page ceiling, the same one every listing of
-        // this service is bounded by, while the answer echoes the size ASKED FOR.
+        // page rather than demanding one, and this listing publishes a FLOOR for that bound: a
+        // request asking for a page of fewer items than the smallest one it serves names a
+        // count outside a constraint this API publishes, which the member it travels in does
+        // not declare, so this is where it is read. A value outside it is a value this API
+        // cannot read, which it answers under the code every such value is answered with
+        // (`crate::service::envelope`) — the same answer this listing's `Marker` gets outside
+        // its own published pattern. A size that is no COUNT of items at all is the argument
+        // error below instead, and above the floor the size served is bounded by this
+        // emulator's own page ceiling, while the answer echoes the size ASKED FOR.
+        if let Some(message) = crate::state::key_value_store_page_size_refusal(input.max_items) {
+            return Err(ListKeyValueStoresErrorModeled::InvalidArgument(InvalidArgument {
+                message: Some(message),
+            })
+            .into());
+        }
         let max_items = input.max_items.unwrap_or(crate::state::MAX_ITEMS);
         let Some(page_size) = crate::state::page_size(input.max_items) else {
             return Err(ListKeyValueStoresErrorModeled::InvalidArgument(
@@ -164,11 +175,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // "The status of the request for the key value stores list": a request that names a
-        // status is served the stores whose own STORED status is that one, and a request
-        // that names none is served every store. The comparison is against the record, so a
-        // status no store carries selects nothing rather than being refused — the model
-        // constrains this parameter to no value set at all.
+        // "The status of the request for the key value stores list": the parameter names the
+        // status the stores served must carry, so a value that is no status a key value store
+        // of this account can be in names no selection at all and is refused as the unusable
+        // ARGUMENT it is ([`crate::state::key_value_store_status_refusal`]). A value that IS one
+        // selects the stores whose own STORED status is that one — none of them, where no store
+        // is in it — and a request that names no status is served every store.
+        if let Some(message) = crate::state::key_value_store_status_refusal(input.status.as_deref())
+        {
+            return Err(ListKeyValueStoresErrorModeled::InvalidArgument(InvalidArgument {
+                message: Some(message),
+            })
+            .into());
+        }
         let wanted_status = input.status.as_deref();
 
         // "The marker associated with the key value stores list": this listing's resume point

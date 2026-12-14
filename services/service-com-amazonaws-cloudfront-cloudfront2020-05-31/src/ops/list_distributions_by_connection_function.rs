@@ -174,7 +174,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(ListDistributionsByConnectionFunctionErrorModeled::InvalidArgument(
                     InvalidArgument {
                         message: Some(crate::state::invalid_marker_message(
-                            crate::state::DISTRIBUTION_MARKER_KIND,
+                            crate::state::CONNECTION_SURFACE_DISTRIBUTION_MARKER_KIND,
                         )),
                     },
                 )

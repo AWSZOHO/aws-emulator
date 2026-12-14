@@ -4,7 +4,7 @@
 //! listing hands out.
 //!
 //! A `Marker` is where the previous page ended, so WHAT the service states about an unusable
-//! one decides which refusal it gets — three families of sentence, each the wire text recorded
+//! one decides which refusal it gets — four families of sentence, each the wire text recorded
 //! for the listings that state it:
 //!
 //! * the listing states the condition over the KIND of resource it pages rather than over the
@@ -20,13 +20,17 @@
 //! * the model offers neither: the refusal states the CONSTRAINT on the parameter — which kind
 //!   of identifier a marker of that listing has to be ([`invalid_marker_message`]) — under the
 //!   `InvalidArgument` its model does bind. Which of this family and the first one a listing
-//!   states is recorded behaviour of that listing, not something its model predicts.
+//!   states is recorded behaviour of that listing, not something its model predicts;
+//! * the listing states that the marker it was HANDED is no marker of this listing, echoing the
+//!   value it refused ([`supplied_marker_message`]) — the sentence recorded for the listings
+//!   that answer with the distribution IDs a referenced resource selects, under the same
+//!   `InvalidArgument`.
 //!
 //! Each sentence is a property of the LISTING rather than of the value submitted, so nothing
-//! read off the request (the marker itself) and nothing read off the service's own state (an
-//! identifier of a resource the listing is scoped to) belongs in it — the one exception being
-//! the constraint frame, which states the value it is about as every other statement of that
-//! frame does.
+//! read off the request and nothing read off the service's own state (an identifier of a
+//! resource the listing is scoped to) belongs in it — the two exceptions being the constraint
+//! frame and the supplied-marker sentence, which state the value they are about because the
+//! recorded text of each does.
 //!
 //! One renderer builds each family of sentence, so the listings that reach it cannot disagree
 //! about how this service states the same condition. The listings whose refusal already stated
@@ -48,6 +52,18 @@ const MARKER_CONSTRAINT: &str = "Marker must be a valid";
 /// and each listing that selects distributions by something they reference: the parameter and
 /// its constraint are the same in all of them.
 pub const DISTRIBUTION_MARKER_KIND: &str = "Distribution Id";
+
+/// The kind a distribution listing of the CONNECTION surface names — the listings that page
+/// the distributions of one connection mode and of one connection function.
+///
+/// The same parameter and the same constraint as [`DISTRIBUTION_MARKER_KIND`], with the
+/// resource spelled as THAT surface spells it: in lower case, the way the streaming
+/// distribution listing spells its own kind
+/// ([`crate::state::INVALID_STREAMING_DISTRIBUTION_MARKER_MESSAGE`]). Which spelling a listing
+/// states is recorded behaviour of that listing rather than something the model predicts,
+/// which is why it is a constant of its own beside the one the older distribution listings
+/// state.
+pub const CONNECTION_SURFACE_DISTRIBUTION_MARKER_KIND: &str = "distribution Id";
 
 /// The sentence a listing of INVALIDATIONS refuses an unusable `Marker` with — the id of the
 /// invalidation the previous page ended at, on either invalidation surface.
@@ -83,6 +99,27 @@ pub const VPC_ORIGIN_MARKER_KIND: &str = "CF vpc origin Id";
 /// read off a request or out of the store.
 pub fn invalid_marker_message(kind: &str) -> String {
     format!("{MARKER_CONSTRAINT} {kind}")
+}
+
+/// The prefix the supplied-marker sentence states the refused value after.
+///
+/// Read the pieces off [`supplied_marker_message`] rather than splicing this yourself.
+const SUPPLIED_MARKER_PREFIX: &str = "Invalid marker supplied: ";
+
+/// The sentence a listing that answers with the distribution IDs a referenced resource selects
+/// refuses a `Marker` that is no resume point with: fixed text saying the marker it was handed
+/// is not one of this listing's, and the value it was handed.
+///
+/// The value is part of the recorded text of THIS sentence — the listings that state it report
+/// back which marker was refused — so it is echoed as every clause of this service quotes one:
+/// through the workspace's one character-boundary-safe elision, held to this service's own
+/// ceiling ([`MAX_ECHOED_TOKEN`]), so a caller cannot amplify one request into an arbitrarily
+/// long response.
+pub fn supplied_marker_message(marker: &str) -> String {
+    format!(
+        "{SUPPLIED_MARKER_PREFIX}{}",
+        service_common::validation::quoted_echo_up_to(marker, MAX_ECHOED_TOKEN)
+    )
 }
 
 /// The pattern a listing's pagination TOKEN is written in, as the SERVICE publishes it in the
@@ -178,6 +215,17 @@ pub const KEY_GROUP_MARKER_RESOURCE: &str = "key group";
 /// name for the resource.
 pub const REALTIME_LOG_MARKER_RESOURCE: &str = "real-time log";
 
+/// The resource a KEY VALUE STORE listing pages, as the sentence that refuses an unusable
+/// ARGUMENT of that listing names it: the kind named as the MODEL names the shape, which is
+/// how that surface's own sentence spells it.
+///
+/// Recorded wire text for that listing, as the real-time log listing's shorter spelling of its
+/// own kind is — and recorded for an argument of the listing that is NOT the marker (a `Status`
+/// outside the set of statuses a store of this account can be in,
+/// [`crate::state::key_value_store_status_refusal`]), which is what the service states this
+/// sentence for.
+pub const KEY_VALUE_STORE_MARKER_RESOURCE: &str = "KeyValueStore";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -187,11 +235,16 @@ mod tests {
     #[test]
     fn an_invalid_marker_sentence_states_the_constraint_and_nothing_from_a_request() {
         // (case, the kind the listing's marker names, the sentence it is refused with)
-        let rows: [(&str, &str, &str); 6] = [
+        let rows: [(&str, &str, &str); 7] = [
             (
                 "a distribution listing",
                 DISTRIBUTION_MARKER_KIND,
                 "Marker must be a valid Distribution Id",
+            ),
+            (
+                "a distribution listing of the connection surface",
+                CONNECTION_SURFACE_DISTRIBUTION_MARKER_KIND,
+                "Marker must be a valid distribution Id",
             ),
             (
                 "an invalidation listing",
@@ -228,16 +281,67 @@ mod tests {
         }
     }
 
+    /// The sentence that ECHOES the refused marker: the fixed prefix followed by the value the
+    /// request submitted, elided where the value is long enough to amplify one request into a
+    /// long answer — one row per form a marker of those listings can take.
+    #[test]
+    fn a_supplied_marker_sentence_states_the_prefix_and_the_value_it_refused() {
+        let long = "m".repeat(MAX_ECHOED_TOKEN * 2);
+        // (case, the marker submitted) — the forms the recorded refusals cover and the ones
+        // around them: a word, an identifier of another resource kind, a bare number, the
+        // empty value and a value far longer than any identifier.
+        let rows: [(&str, &str); 5] = [
+            ("a word that is no identifier", "not-a-distribution-id"),
+            (
+                "an identifier of another resource kind",
+                "216adef6-5c7f-47e4-b989-5492eafa07d3",
+            ),
+            ("a bare number", "12345"),
+            ("the empty value", ""),
+            ("a value far longer than any identifier", long.as_str()),
+        ];
+        for (case, marker) in rows {
+            let actual = supplied_marker_message(marker);
+            assert!(
+                actual.starts_with("Invalid marker supplied: "),
+                "case {case:?}: expected the supplied-marker prefix, got {actual:?}"
+            );
+            if marker.len() <= MAX_ECHOED_TOKEN {
+                assert_eq!(
+                    actual,
+                    format!("Invalid marker supplied: {marker}"),
+                    "case {case:?}: expected the value echoed in full, got {actual:?}"
+                );
+            } else {
+                assert!(
+                    actual.len() < marker.len(),
+                    "case {case:?}: the echoed value must be elided, got {} bytes",
+                    actual.len()
+                );
+                assert!(
+                    actual.contains(&format!("[{} bytes]", marker.len())),
+                    "case {case:?}: the elision must state the length that was sent, got \
+                     {actual:?}"
+                );
+            }
+        }
+    }
+
     /// The sentence a listing whose model names the resource its marker identifies refuses an
     /// unresolvable one with: fixed text around that resource, and nothing else — one row per
     /// listing that states it.
     #[test]
     fn an_invalid_resource_marker_sentence_names_the_resource_and_nothing_else() {
-        let rows: [(&str, &str, &str); 5] = [
+        let rows: [(&str, &str, &str); 6] = [
             (
                 "a cache policy listing",
                 CACHE_POLICY_MARKER_RESOURCE,
                 "The request contains an invalid cache policy marker.",
+            ),
+            (
+                "a key value store listing",
+                KEY_VALUE_STORE_MARKER_RESOURCE,
+                "The request contains an invalid KeyValueStore marker.",
             ),
             (
                 "an origin request policy listing",

@@ -776,6 +776,30 @@ pub const KVS_STATUS_PROVISIONING: &str = "PROVISIONING";
 /// this terminal status) can serve a key.
 pub const KVS_STATUS_READY: &str = "READY";
 
+/// Every status a key value store of this account can be in, which is the set a listing's
+/// `Status` filter can name: the status a create answers and the terminal one the clock owes
+/// it. ONE place, so the statuses a store CARRIES and the statuses a filter ADMITS can never
+/// drift apart.
+pub const KEY_VALUE_STORE_STATUSES: [&str; 2] = [KVS_STATUS_PROVISIONING, KVS_STATUS_READY];
+
+/// The sentence `ListKeyValueStores` refuses a `Status` with that is no status a key value
+/// store can be in, or `None` for a value that is one — and for a request that names no status
+/// at all, which asks for every store rather than for a selection.
+///
+/// The parameter names the status the stores served have to carry, so a value outside that set
+/// selects nothing it could ever have selected: it is an unusable ARGUMENT of the listing
+/// rather than a filter that matches no record, and the service states it over the KIND of
+/// resource the listing pages ([`invalid_resource_marker_message`]) under the modelled
+/// `InvalidArgument`. Recorded behaviour, which is where the set comes from as well: the model
+/// constrains this parameter no further than `string`
+/// (`smithy_query(query="operation",operation="ListKeyValueStores")`), so what bounds it is the
+/// statuses this API publishes for the resource.
+pub fn key_value_store_status_refusal(status: Option<&str>) -> Option<String> {
+    let wanted = status?;
+    (!KEY_VALUE_STORE_STATUSES.contains(&wanted))
+        .then(|| invalid_resource_marker_message(KEY_VALUE_STORE_MARKER_RESOURCE))
+}
+
 /// How long after the call that creates it a key value store is owed
 /// [`KVS_STATUS_READY`].
 ///
@@ -4603,6 +4627,13 @@ pub use config_members::*;
 /// `pub use` keeps every name reachable as `crate::state::<name>`.
 mod pagination_markers;
 pub use pagination_markers::*;
+
+/// How every listing of this service refuses a PAGE SIZE it cannot serve: a value the
+/// parameter's integer type cannot take, and one the type takes but a published bound on the
+/// parameter excludes. A SUBMODULE for the same reason [`functions`] is one; `pub use` keeps
+/// every name reachable as `crate::state::<name>`.
+mod pagination_page_size;
+pub use pagination_page_size::*;
 
 /// How this service refuses a parameter whose value passes a bound the API publishes for that
 /// parameter — the one condition the rest of its parameter sentences do not word. A SUBMODULE
