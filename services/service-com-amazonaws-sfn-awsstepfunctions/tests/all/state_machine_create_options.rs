@@ -30,7 +30,8 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_sfn_awsstepfunctions::state::{
-    MAX_KMS_DATA_KEY_REUSE_PERIOD_SECONDS, MIN_KMS_DATA_KEY_REUSE_PERIOD_SECONDS,
+    DEFAULT_KMS_DATA_KEY_REUSE_PERIOD_SECONDS, MAX_KMS_DATA_KEY_REUSE_PERIOD_SECONDS,
+    MIN_KMS_DATA_KEY_REUSE_PERIOD_SECONDS,
 };
 
 use crate::state_machine_lifecycle::{
@@ -106,7 +107,9 @@ async fn create_state_machine_checks_the_encryption_configuration() {
     // documentation names — "an alias, alias ARN, key ID, or key ARN of a symmetric
     // encryption KMS key" — plus the `mrk-` id a multi-Region key carries; none of
     // them is the configuration the issue recorded. Each row states what the record
-    // must report back for it.
+    // must report back for it: a customer-managed configuration that states no reuse
+    // period is in force at the documented default.
+    let default_period = json!(DEFAULT_KMS_DATA_KEY_REUSE_PERIOD_SECONDS);
     let accepted: Vec<(&str, Value, Value)> = vec![
         (
             "no encryptionConfiguration at all",
@@ -121,7 +124,11 @@ async fn create_state_machine_checks_the_encryption_configuration() {
         (
             "a customer-managed key named by key ARN",
             json!({ "encryptionConfiguration": { "type": "CUSTOMER_MANAGED_KMS_KEY", "kmsKeyId": key } }),
-            json!({ "type": "CUSTOMER_MANAGED_KMS_KEY", "kmsKeyId": key }),
+            json!({
+                "type": "CUSTOMER_MANAGED_KMS_KEY",
+                "kmsKeyId": key,
+                "kmsDataKeyReusePeriodSeconds": default_period,
+            }),
         ),
         (
             "a customer-managed key named by key id",
@@ -129,7 +136,11 @@ async fn create_state_machine_checks_the_encryption_configuration() {
                 "type": "CUSTOMER_MANAGED_KMS_KEY",
                 "kmsKeyId": key_id,
             } }),
-            json!({ "type": "CUSTOMER_MANAGED_KMS_KEY", "kmsKeyId": key }),
+            json!({
+                "type": "CUSTOMER_MANAGED_KMS_KEY",
+                "kmsKeyId": key,
+                "kmsDataKeyReusePeriodSeconds": default_period,
+            }),
         ),
         (
             "a customer-managed multi-Region key id",
@@ -137,7 +148,11 @@ async fn create_state_machine_checks_the_encryption_configuration() {
                 "type": "CUSTOMER_MANAGED_KMS_KEY",
                 "kmsKeyId": multi_region_id,
             } }),
-            json!({ "type": "CUSTOMER_MANAGED_KMS_KEY", "kmsKeyId": multi_region }),
+            json!({
+                "type": "CUSTOMER_MANAGED_KMS_KEY",
+                "kmsKeyId": multi_region,
+                "kmsDataKeyReusePeriodSeconds": default_period,
+            }),
         ),
         (
             "a customer-managed key named by alias",
@@ -145,7 +160,11 @@ async fn create_state_machine_checks_the_encryption_configuration() {
                 "type": "CUSTOMER_MANAGED_KMS_KEY",
                 "kmsKeyId": "alias/sfn-probe",
             } }),
-            json!({ "type": "CUSTOMER_MANAGED_KMS_KEY", "kmsKeyId": key }),
+            json!({
+                "type": "CUSTOMER_MANAGED_KMS_KEY",
+                "kmsKeyId": key,
+                "kmsDataKeyReusePeriodSeconds": default_period,
+            }),
         ),
         (
             "a customer-managed key named by alias ARN",
@@ -153,7 +172,11 @@ async fn create_state_machine_checks_the_encryption_configuration() {
                 "type": "CUSTOMER_MANAGED_KMS_KEY",
                 "kmsKeyId": format!("arn:aws:kms:{REGION}:{ACCOUNT}:alias/sfn-probe"),
             } }),
-            json!({ "type": "CUSTOMER_MANAGED_KMS_KEY", "kmsKeyId": key }),
+            json!({
+                "type": "CUSTOMER_MANAGED_KMS_KEY",
+                "kmsKeyId": key,
+                "kmsDataKeyReusePeriodSeconds": default_period,
+            }),
         ),
         (
             "a customer-managed key with a reuse period inside the modelled range",

@@ -1239,6 +1239,81 @@ pub(super) async fn create_activity(
     Ok(Created::attributes(attributes))
 }
 
+/// Apply a CHANGED `AWS::StepFunctions::Activity` declaration to the activity the stack
+/// already has, by creating the activity the declaration now describes.
+///
+/// Step Functions publishes NO call that changes an existing activity: `CreateActivity` is the
+/// only call that sets an activity's `encryptionConfiguration`, and that operation's own
+/// `ActivityAlreadyExists` states what becomes of a second one under a name already in use —
+/// "Activity already exists. EncryptionConfiguration may not be updated." So a changed
+/// declaration is deployed the one way that service can deploy one: the create itself
+/// ([`create_activity`]), over the properties this deployment declares, under the name the
+/// replacement takes ([`replacement_activity_name`]) — the same shape the sibling type whose
+/// identity Step Functions cannot change in place is deployed by
+/// ([`crate::state::provisioning::step_functions_state_machine`]). The activity that create
+/// answers for is the one the stack then publishes, and the resource it replaced is taken down
+/// by the deployment.
+///
+/// What that create ANSWERS is that service's decision, not this arm's: a declaration whose
+/// name CloudFormation generated is created under a fresh one and really replaces the
+/// activity; one that restates the configuration the activity already has is answered with
+/// that activity's own ARN ("CreateActivity is an idempotent API … CreateActivity's idempotency
+/// check is based on the activity name") and nothing is changed; and one that asks for another
+/// configuration under a name that activity still holds is REFUSED — the refusal a client
+/// making the same change gets, which fails the resource rather than reporting a change nothing
+/// carried out.
+///
+/// A changed `Tags` set is reported as not applied: that service ignores the tags of a repeat
+/// create ("if a following request has different tags values, Step Functions will ignore these
+/// differences"), and an activity's tags are written by `TagResource`/`UntagResource`, which no
+/// arm here makes yet — so a success here would be one that dropped the caller's change.
+pub(super) async fn update_activity(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    declared: &Value,
+    propagated: &[(String, String)],
+) -> Result<Option<Created>, Refusal> {
+    if declared.get("Tags") != resource.properties.get("Tags") {
+        return Ok(None);
+    }
+    let mut replacement = resource.clone();
+    replacement.properties = declared.clone();
+    replacement.attributes.insert(
+        "Name".to_string(),
+        replacement_activity_name(resource, declared),
+    );
+    let mut created = create_activity(ctx, region, &replacement, propagated).await?;
+    // The activity the stack publishes is the one that create answered for: a replacement's
+    // own ARN, or — for an idempotent repeat — the ARN of the activity it already held.
+    created.physical_resource_id = created.attributes.get("Arn").cloned();
+    Ok(Some(created))
+}
+
+/// The NAME the replacement is created under: the one the declaration states, and otherwise
+/// the generated name the replaced activity carried with a fresh unique segment
+/// ([`crate::state::template::replacement_name`], the one place that name is computed, which
+/// fits it to this type's own `@length(min: 1, max: 80)` bound).
+///
+/// CloudFormation generates a name for a resource the template does not name, and a REPLACEMENT
+/// gets a new one — the old activity still holds the old name until the replacement has been
+/// created. A declaration that states the name itself has named the activity it asks for, so
+/// the create is made under that name whether or not the activity in force holds it.
+fn replacement_activity_name(resource: &StoredResource, declared: &Value) -> String {
+    if let Some(declared_name) = declared
+        .get("Name")
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
+    {
+        return declared_name.to_string();
+    }
+    crate::state::template::replacement_name(
+        &resource.resource_type,
+        &activity_name(resource),
+        declared,
+    )
+}
+
 /// Delete the activity a stack created, addressed by its ARN — this resource's physical id,
 /// which is what `Ref` returns for the type.
 ///

@@ -1612,6 +1612,13 @@ impl Provisioner {
             Self::AcmAcmeExternalAccountBinding => {
                 acm_resources::update_acme_external_account_binding(resource, declared).await
             }
+            // Step Functions publishes no call that changes an existing activity: its
+            // configuration is `CreateActivity`'s to set, so a changed declaration is deployed
+            // by creating the activity it describes and that service decides the outcome
+            // ([`network_and_delivery::update_activity`]).
+            Self::StepFunctionsActivity => {
+                Box::pin(update_activity(ctx, region, resource, declared, propagated)).await
+            }
             _ => Ok(None),
         }
     }

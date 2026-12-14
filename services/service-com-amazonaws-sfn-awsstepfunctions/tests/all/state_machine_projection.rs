@@ -26,8 +26,8 @@
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_sfn_awsstepfunctions::service::wire;
 use service_com_amazonaws_sfn_awsstepfunctions::state::{
-    ENCRYPTION_TYPE_AWS_OWNED_KEY, INCLUDED_DATA_ALL_DATA, INCLUDED_DATA_METADATA_ONLY,
-    LOG_LEVEL_OFF, METADATA_ONLY_DEFINITION,
+    DEFAULT_KMS_DATA_KEY_REUSE_PERIOD_SECONDS, ENCRYPTION_TYPE_AWS_OWNED_KEY,
+    INCLUDED_DATA_ALL_DATA, INCLUDED_DATA_METADATA_ONLY, LOG_LEVEL_OFF, METADATA_ONLY_DEFINITION,
 };
 
 use crate::state_machine_lifecycle::{
@@ -214,17 +214,27 @@ async fn describe_reports_every_configuration_structure_at_its_effective_value()
         ));
     }
     for encryption_type in ENCRYPTION_TYPES {
-        let encryption = if *encryption_type == ENCRYPTION_TYPE_AWS_OWNED_KEY {
-            json!({ "type": encryption_type })
+        // Only the customer-managed type carries a `kmsKeyId`, and a configuration on it
+        // that states no reuse period is in force at the documented default.
+        let (configured, reported) = if *encryption_type == ENCRYPTION_TYPE_AWS_OWNED_KEY {
+            let configuration = json!({ "type": encryption_type });
+            (configuration.clone(), configuration)
         } else {
-            json!({ "type": encryption_type, "kmsKeyId": key })
+            (
+                json!({ "type": encryption_type, "kmsKeyId": key }),
+                json!({
+                    "type": encryption_type,
+                    "kmsKeyId": key,
+                    "kmsDataKeyReusePeriodSeconds": DEFAULT_KMS_DATA_KEY_REUSE_PERIOD_SECONDS,
+                }),
+            )
         };
         cases.push((
             format!("the modelled encryption type {encryption_type}"),
-            json!({ "encryptionConfiguration": encryption.clone() }),
+            json!({ "encryptionConfiguration": configured }),
             default_logging.clone(),
             default_tracing.clone(),
-            encryption,
+            reported,
         ));
     }
 
@@ -606,7 +616,12 @@ async fn update_state_machine_persists_what_it_names_and_revises_the_record() {
                     "destinations": log_destinations(),
                 },
                 "tracingConfiguration": { "enabled": true },
-                "encryptionConfiguration": { "type": "CUSTOMER_MANAGED_KMS_KEY", "kmsKeyId": key },
+                // The update stated no reuse period, so the default is what is in force.
+                "encryptionConfiguration": {
+                    "type": "CUSTOMER_MANAGED_KMS_KEY",
+                    "kmsKeyId": key,
+                    "kmsDataKeyReusePeriodSeconds": DEFAULT_KMS_DATA_KEY_REUSE_PERIOD_SECONDS,
+                },
             }),
         ),
         (
@@ -621,7 +636,11 @@ async fn update_state_machine_persists_what_it_names_and_revises_the_record() {
                     "destinations": log_destinations(),
                 },
                 "tracingConfiguration": { "enabled": true },
-                "encryptionConfiguration": { "type": "CUSTOMER_MANAGED_KMS_KEY", "kmsKeyId": key },
+                "encryptionConfiguration": {
+                    "type": "CUSTOMER_MANAGED_KMS_KEY",
+                    "kmsKeyId": key,
+                    "kmsDataKeyReusePeriodSeconds": DEFAULT_KMS_DATA_KEY_REUSE_PERIOD_SECONDS,
+                },
                 "variableReferences": { "Compose": ["greeting", "target"], "Emit": ["message", "target"] },
             }),
         ),

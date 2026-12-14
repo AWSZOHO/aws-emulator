@@ -26,8 +26,9 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_sfn_awsstepfunctions::state::{
-    ENCRYPTION_TYPE_AWS_OWNED_KEY, ENCRYPTION_TYPE_CUSTOMER_MANAGED_KMS_KEY,
-    MAX_KMS_DATA_KEY_REUSE_PERIOD_SECONDS, MAX_TAGS, MIN_KMS_DATA_KEY_REUSE_PERIOD_SECONDS,
+    DEFAULT_KMS_DATA_KEY_REUSE_PERIOD_SECONDS, ENCRYPTION_TYPE_AWS_OWNED_KEY,
+    ENCRYPTION_TYPE_CUSTOMER_MANAGED_KMS_KEY, MAX_KMS_DATA_KEY_REUSE_PERIOD_SECONDS, MAX_TAGS,
+    MIN_KMS_DATA_KEY_REUSE_PERIOD_SECONDS,
 };
 
 use crate::state_machine_lifecycle::{discriminated, error_code, string, Emulator, ACCOUNT, REGION};
@@ -86,15 +87,16 @@ async fn create_activity_accepts_every_encryption_configuration_it_can_apply() {
     let key_id = key.rsplit('/').next().unwrap_or_default().to_string();
     emulator.kms_alias("alias/sfn", &key).await;
     let alias_arn = format!("arn:aws:kms:{REGION}:{ACCOUNT}:alias/sfn");
+    // A customer-managed configuration is in force at the period it states, and at the
+    // documented default where it states none — which is the period the record is read
+    // back at either way.
     let customer_managed = |period: Option<i32>| {
-        let mut expected = json!({
+        json!({
             "type": ENCRYPTION_TYPE_CUSTOMER_MANAGED_KMS_KEY,
             "kmsKeyId": key,
-        });
-        if let Some(period) = period {
-            expected["kmsDataKeyReusePeriodSeconds"] = json!(period);
-        }
-        expected
+            "kmsDataKeyReusePeriodSeconds":
+                period.unwrap_or(DEFAULT_KMS_DATA_KEY_REUSE_PERIOD_SECONDS),
+        })
     };
 
     // Rows vary along the FORM of the key the configuration names and along the

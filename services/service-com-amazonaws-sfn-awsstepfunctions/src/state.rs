@@ -4616,19 +4616,34 @@ pub fn reported_tracing_configuration(
     stored.cloned().unwrap_or_default()
 }
 
-/// The `encryptionConfiguration` a read REPORTS for a state machine.
+/// The `encryptionConfiguration` a read REPORTS for a resource encrypted under one.
 ///
 /// `EncryptionConfiguration.type` is REQUIRED (`AWS_OWNED_KEY` |
 /// `CUSTOMER_MANAGED_KMS_KEY`), and only the customer-managed type carries a
 /// `kmsKeyId` and a data-key reuse period ([`invalid_encryption_reason`] refuses
-/// them under the other), so a state machine created without an encryption
+/// them under the other), so a resource created without an encryption
 /// configuration is encrypted under [`ENCRYPTION_TYPE_AWS_OWNED_KEY`] with neither.
+///
+/// Under [`ENCRYPTION_TYPE_CUSTOMER_MANAGED_KMS_KEY`] a configuration that states no
+/// `kmsDataKeyReusePeriodSeconds` is in force at the documented default
+/// ([`DEFAULT_KMS_DATA_KEY_REUSE_PERIOD_SECONDS`]) — that is how long the data keys of
+/// that resource really serve before the next `GenerateDataKey` (the reuse period
+/// [`encryption`] decides a data key's mint from reads the same default), so the member is
+/// part of the configuration in force rather than one a read leaves out. Under the Amazon Web
+/// Services owned key it "only applies to customer managed keys" and is reported for
+/// nothing.
 pub fn reported_encryption_configuration(
     stored: Option<&EncryptionConfiguration>,
 ) -> EncryptionConfiguration {
     let mut effective = stored.cloned().unwrap_or_default();
     if effective.r#type.is_empty() {
         effective.r#type = ENCRYPTION_TYPE_AWS_OWNED_KEY.to_string();
+    }
+    if effective.r#type == ENCRYPTION_TYPE_CUSTOMER_MANAGED_KMS_KEY
+        && effective.kms_data_key_reuse_period_seconds.is_none()
+    {
+        effective.kms_data_key_reuse_period_seconds =
+            Some(DEFAULT_KMS_DATA_KEY_REUSE_PERIOD_SECONDS);
     }
     effective
 }

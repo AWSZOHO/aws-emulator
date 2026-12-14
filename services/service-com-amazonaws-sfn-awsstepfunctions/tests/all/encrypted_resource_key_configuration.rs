@@ -37,8 +37,9 @@ use serde_json::{json, Value};
 
 use service_com_amazonaws_sfn_awsstepfunctions::state::asl::RUNTIME_ERROR;
 use service_com_amazonaws_sfn_awsstepfunctions::state::{
-    ENCRYPTION_TYPE_AWS_OWNED_KEY, ENCRYPTION_TYPE_CUSTOMER_MANAGED_KMS_KEY,
-    MAX_KMS_DATA_KEY_REUSE_PERIOD_SECONDS, MIN_KMS_DATA_KEY_REUSE_PERIOD_SECONDS,
+    DEFAULT_KMS_DATA_KEY_REUSE_PERIOD_SECONDS, ENCRYPTION_TYPE_AWS_OWNED_KEY,
+    ENCRYPTION_TYPE_CUSTOMER_MANAGED_KMS_KEY, MAX_KMS_DATA_KEY_REUSE_PERIOD_SECONDS,
+    MIN_KMS_DATA_KEY_REUSE_PERIOD_SECONDS,
 };
 
 use crate::activity_tasks::activity_definition;
@@ -1245,13 +1246,21 @@ fn configuration(encryption_type: &str, key: Option<&str>, period: Option<i32>) 
     value
 }
 
-/// The same structure as a READ reports it: the members, plus the type discriminator
-/// every nested structure of this API carries on the wire (`crate::state_machine_lifecycle`
-/// holds that one spelling; `tests/all/nested_type_discriminator.rs` holds the rule).
+/// The same structure as a READ reports it: the members the configuration is in FORCE at —
+/// a customer managed key that states no `kmsDataKeyReusePeriodSeconds` is in force at the
+/// documented default, while the member applies to no Amazon Web Services owned key at all —
+/// plus the type discriminator every nested structure of this API carries on the wire
+/// (`crate::state_machine_lifecycle` holds that one spelling;
+/// `tests/all/nested_type_discriminator.rs` holds the rule).
 fn reported(encryption_type: &str, key: Option<&str>, period: Option<i32>) -> Value {
+    let in_force = if encryption_type == ENCRYPTION_TYPE_CUSTOMER_MANAGED_KMS_KEY {
+        Some(period.unwrap_or(DEFAULT_KMS_DATA_KEY_REUSE_PERIOD_SECONDS))
+    } else {
+        period
+    };
     discriminated(
         "EncryptionConfiguration",
-        configuration(encryption_type, key, period),
+        configuration(encryption_type, key, in_force),
     )
 }
 

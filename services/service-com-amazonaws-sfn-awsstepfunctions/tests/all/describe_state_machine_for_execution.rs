@@ -28,7 +28,8 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_sfn_awsstepfunctions::state::{
-    INCLUDED_DATA_ALL_DATA, INCLUDED_DATA_METADATA_ONLY, METADATA_ONLY_DEFINITION,
+    DEFAULT_KMS_DATA_KEY_REUSE_PERIOD_SECONDS, INCLUDED_DATA_ALL_DATA, INCLUDED_DATA_METADATA_ONLY,
+    METADATA_ONLY_DEFINITION,
 };
 
 use crate::state_machine_lifecycle::{
@@ -587,7 +588,13 @@ async fn reports_every_configuration_structure_at_its_effective_value() {
                 "destinations": log_destinations(),
             }),
             default_tracing.clone(),
-            json!({ "type": "CUSTOMER_MANAGED_KMS_KEY", "kmsKeyId": key }),
+            json!({
+                "type": "CUSTOMER_MANAGED_KMS_KEY",
+                "kmsKeyId": key,
+                // The create stated no reuse period, so the configuration in force
+                // carries the documented default.
+                "kmsDataKeyReusePeriodSeconds": DEFAULT_KMS_DATA_KEY_REUSE_PERIOD_SECONDS,
+            }),
             false,
         ),
     ];
