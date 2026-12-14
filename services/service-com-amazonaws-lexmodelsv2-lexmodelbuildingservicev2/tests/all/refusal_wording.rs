@@ -116,8 +116,11 @@ async fn a_constraint_refusal_states_the_member_and_the_requirement_and_no_value
             ),
             vec![clause(
                 "speechDetectionSensitivity",
-                "Member must satisfy enum value set: [Default, HighNoiseTolerance, \
-                 MaximumNoiseTolerance]",
+                // The set is listed in the order this front door's own table of the
+                // admissible values is walked (`crate::service`'s enum value set rule),
+                // which is neither the model's declaration order nor the sorted one.
+                "Member must satisfy enum value set: [Default, MaximumNoiseTolerance, \
+                 HighNoiseTolerance]",
             )],
         ),
         (

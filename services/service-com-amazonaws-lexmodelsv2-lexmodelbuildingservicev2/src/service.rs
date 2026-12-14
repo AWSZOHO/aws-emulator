@@ -96,31 +96,51 @@
 //! (`crate::state::import_upload_url`), the emulated Amazon S3 serves the `PUT` that writes
 //! it, and `StartImport` reads that object back
 //! (`crate::state::uploaded_import_archive`).
+//!
+//! ## The request-deserialization layer
+//!
+//! A body value whose JSON class the modelled member it is bound to cannot be read from never
+//! becomes a value at all, so it is refused in the protocol's own deserialization class ahead
+//! of every handler — and never as the modelled `ValidationException`, which reports a value
+//! that WAS read and then broke a rule the model declares. [`unreadable_values`] owns that
+//! layer, and [`Service::override_operation`] asks it of every routed request.
 
 use service_common::response_media_type::{ResponseMediaType, ResponseMediaTypeOperation};
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, Refusal, Refused, Service, Violation,
 };
 use std::sync::Arc;
 
 pub(crate) mod bot_recommendation_artifacts;
 pub(crate) mod download_plane;
+mod enum_value_sets;
 pub(crate) mod export_archive;
+mod unreadable_values;
 
-/// `refusal` with the clauses of each refused member in the order this service states
-/// them, or `None` when it is not a constraint refusal.
+/// `refusal` as this front door states it — each clause's enum value set listed in the order
+/// this front door lists one, and the clauses of each refused member in the order it states
+/// them — or `None` when it is not a constraint refusal.
 ///
-/// This front door reports the EXPRESSION a value has to match before that member's other
-/// requirements, where the framework's walk collects a member's violations in the order
-/// its constraints are checked (a length before a pattern). Both halves of that order —
-/// the members in the order the walk found them, and a member's pattern first — are
-/// [`service_common::validation_message::in_pattern_first_order`], the tree's one
-/// statement of it; only the owned `Refusal` the seam hands back is rebuilt here.
-fn in_pattern_first_order(refusal: &Refusal) -> Option<Refusal> {
+/// Two renderings, both applied to every constrained member of every operation alike:
+///
+/// * a refusal of a value outside an enumerated type lists that type's admissible values in
+///   the order the front door's own table of them is walked, rather than in the model's
+///   declaration order ([`enum_value_sets`]);
+/// * the EXPRESSION a value has to match is reported before that member's other
+///   requirements, where the framework's walk collects a member's violations in the order
+///   its constraints are checked (a length before a pattern). Both halves of that order —
+///   the members in the order the walk found them, and a member's pattern first — are
+///   [`service_common::validation_message::in_pattern_first_order`], the tree's one
+///   statement of it.
+///
+/// Only the owned `Refusal` the seam hands back is rebuilt here: every clause, its member
+/// path and its requirement stay the framework's and the shared renderer's.
+fn as_this_front_door_states_it(refusal: &Refusal) -> Option<Refusal> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
     };
-    let ordered = service_common::validation_message::in_pattern_first_order(violations)
+    let stated: Vec<Violation> = violations.iter().map(enum_value_sets::as_stated).collect();
+    let ordered = service_common::validation_message::in_pattern_first_order(&stated)
         .into_iter()
         .cloned()
         .collect();
@@ -245,6 +265,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         if self.bot_recommendation_artifacts.claims(req).is_some() {
             return Some(&self.bot_recommendation_artifacts as &dyn ErasedOperation);
         }
+        // A request whose BODY carries a value the modelled member it is bound to cannot be
+        // read from: that value never became a value, so it is refused in the protocol's own
+        // deserialization class before any handler runs, rather than as the modelled
+        // `ValidationException` a value that WAS read and then broke a rule earns
+        // ([`unreadable_values`]). Asked for every modelled operation, because the rule
+        // belongs to the wire protocol rather than to any one of them, and asked BEFORE the
+        // routed walk below, which is what words such a request as a constraint violation
+        // today.
+        if unreadable_values::refuses(self.definition(), req) {
+            return Some(&unreadable_values::UNREADABLE_VALUES as &dyn ErasedOperation);
+        }
         // Every request the generated routing table can serve is served through the
         // shared media-type wrapper, which delegates to that same table entry and then
         // announces what it answered the way this service announces it — reaching the
@@ -273,8 +304,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //   carried, so nothing is echoed back;
         // * a `@pattern` requirement quoted as the model declares it, anchors included
         //   ([`declared_pattern`]);
-        // * the order a member's clauses are stated in ([`in_pattern_first_order`]).
-        let ordered = in_pattern_first_order(refusal);
+        // * the order an enumerated type's value set is listed in, and the order a member's
+        //   clauses are stated in ([`as_this_front_door_states_it`]).
+        let ordered = as_this_front_door_states_it(refusal);
         service_common::validation_message::aws_validation_refusal_withholding_with(
             ordered.as_ref().unwrap_or(refusal),
             declared_pattern,
