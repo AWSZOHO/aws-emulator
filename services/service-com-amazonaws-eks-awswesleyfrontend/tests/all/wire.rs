@@ -88,6 +88,21 @@ pub fn encode_label(value: &str) -> String {
         .collect()
 }
 
+/// Whether `value` has the hyphenated `8-4-4-4-12` lowercase-hex form every
+/// identifier this service MINTS for a resource carries — the last segment of a
+/// node group's, an add-on's, a Fargate profile's and a capability's ARN.
+///
+/// Here rather than in each suite for the same reason the rest of this module is:
+/// a second copy is a second place the form can drift from what the service mints.
+pub fn is_uuid_shaped(value: &str) -> bool {
+    let groups: Vec<&str> = value.split('-').collect();
+    groups.len() == 5
+        && groups.iter().map(|group| group.len()).eq([8, 4, 4, 4, 12])
+        && groups
+            .iter()
+            .all(|group| group.chars().all(|digit| digit.is_ascii_hexdigit()))
+}
+
 /// The error code a client matches on, with the `shape#` prefix a restJson1
 /// envelope may carry stripped. Empty on a success answer, which carries no
 /// error type at all.

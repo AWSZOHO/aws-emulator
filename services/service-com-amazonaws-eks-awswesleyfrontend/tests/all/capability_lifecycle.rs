@@ -22,7 +22,7 @@ use smithy_server_runtime::MultiServiceRouter;
 // The harness every suite in this test binary shares, declared once in
 // `tests/all/wire.rs`: the router under test, one request, and the answer reduced
 // to what a client branches on.
-use crate::wire::{call, emulator, encode_label, read_until, Answer};
+use crate::wire::{call, emulator, encode_label, is_uuid_shaped, read_until, Answer};
 
 const REGION: &str = "us-west-2";
 
@@ -114,7 +114,8 @@ async fn describe_cluster(router: &MultiServiceRouter, cluster: &str) -> Answer 
 }
 
 /// Create every named cluster and wait out the one clock-owed `CREATING` -> `ACTIVE`
-/// move, because a capability can only be created on an `ACTIVE` cluster.
+/// move, because a capability can only be created on a cluster whose control plane
+/// is serving.
 async fn active_clusters(router: &MultiServiceRouter, names: &[&str]) {
     for name in names {
         let body = serde_json::json!({
@@ -309,13 +310,33 @@ async fn a_created_capability_reads_back_exactly_as_stored() {
             );
         }
 
-        // The server-generated members.
-        let expected_arn = format!("arn:aws:eks:{REGION}:000000000000:capability/{cluster}/{name}");
-        assert_eq!(
-            capability(&created)["arn"],
-            serde_json::json!(expected_arn),
-            "case {case:?}: expected arn {expected_arn:?}, got {:?}",
-            capability(&created)["arn"]
+        // The server-generated members. The ARN Amazon EKS publishes for a
+        // capability names the cluster, the capability's TYPE (lowercased) and its
+        // name, and ends in the identifier minted for this creation.
+        let capability_type = request["type"]
+            .as_str()
+            .expect("the case names its capability type");
+        let expected_prefix = format!(
+            "arn:aws:eks:{REGION}:000000000000:capability/{cluster}/{}/{name}/",
+            capability_type.to_ascii_lowercase()
+        );
+        let actual_arn = capability(&created)["arn"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(
+            actual_arn.starts_with(&expected_prefix),
+            "case {case:?}: expected an arn under {expected_prefix:?}, got {actual_arn:?}"
+        );
+        let minted_id = actual_arn
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(
+            is_uuid_shaped(&minted_id),
+            "case {case:?}: the arn must end in the minted 8-4-4-4-12 identifier, got \
+             {minted_id:?}"
         );
         assert_eq!(
             capability(&created)["status"],
@@ -524,18 +545,20 @@ async fn one_capability_of_each_type_and_name_per_cluster() {
 
     for capability_type in &types {
         // A SECOND capability of a type the cluster already holds, under a name it
-        // does not: refused on the type.
+        // does not: refused on the type, which is the per-cluster CEILING
+        // "you can only create one Capability of each type on a given Amazon EKS
+        // cluster" states.
         let name = format!("second-{}", capability_type.to_ascii_lowercase());
         let answer = create_capability(&router, "conflicts", &minimal_request(&name, capability_type)).await;
         assert_eq!(
-            answer.status, 409,
+            answer.status, 400,
             "case {capability_type:?}: a second capability of the same type is refused, \
              got {answer:?}"
         );
         assert_eq!(
             code(&answer),
-            "ResourceInUseException",
-            "case {capability_type:?}: expected ResourceInUseException, got {answer:?}"
+            "ResourceLimitExceededException",
+            "case {capability_type:?}: expected ResourceLimitExceededException, got {answer:?}"
         );
 
         // The SAME name again, with no idempotency token: refused on the name.
@@ -943,9 +966,11 @@ async fn a_new_capability_reports_creating_and_becomes_active_once_the_clock_owe
     );
 }
 
-/// A capability is provisioned for a live control plane, so a cluster that is not
-/// `ACTIVE` cannot take one: that is what `InvalidRequestException` ("invalid given
-/// the state of the cluster") reports.
+/// A capability is provisioned for a control plane that is already serving, so a
+/// cluster that is still being created cannot take one: that is what
+/// `InvalidRequestException` ("invalid given the state of the cluster") reports.
+/// A cluster merely taking a change of its own IS serving, which
+/// `tests/all/capability_reported_facts.rs` covers.
 #[tokio::test]
 async fn a_cluster_that_is_not_active_yet_cannot_take_a_capability() {
     let router = emulator();

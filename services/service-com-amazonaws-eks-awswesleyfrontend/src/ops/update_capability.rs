@@ -99,7 +99,7 @@ use crate::state::{
     self, PendingCapabilityUpdate, UpdateRecord, UpdateScope, CAPABILITY_ACTIVATION_DELAY,
     CAPABILITY_CONFIGURATION_MISMATCH_MESSAGE, CAPABILITY_ROLE_PRINCIPALS,
     CAPABILITY_STATUSES_AN_UPDATE_STARTS_FROM, CAPABILITY_STATUS_UPDATING, CAPABILITY_TYPE_ACK,
-    CAPABILITY_TYPE_ARGOCD, STATUS_ACTIVE, UPDATE_IN_PROGRESS,
+    CAPABILITY_TYPE_ARGOCD, CLUSTER_STATUSES_A_CAPABILITY_IS_MANAGED_IN, UPDATE_IN_PROGRESS,
     UPDATE_PARAM_DISABLED_SERVICES, UPDATE_PARAM_ENABLE_CROSS_NAMESPACE,
     UPDATE_PARAM_NETWORK_ACCESS, UPDATE_PARAM_ROLE_ARN,
     UPDATE_PARAM_ROLE_MAPPINGS_TO_ADD_OR_UPDATE, UPDATE_PARAM_ROLE_MAPPINGS_TO_REMOVE,
@@ -355,15 +355,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The state of the cluster and of the capability. A capability runs in a
-        // running control plane, and it can only take a change once it has SETTLED: one
-        // still being created, or being deleted, cannot.
-        if cluster_status != STATUS_ACTIVE {
-            return Err(invalid_parameter(format!(
-                "Cluster {} is in {cluster_status} status; it must be {STATUS_ACTIVE} to update \
-                 a capability.",
-                input.cluster_name
-            )));
+        // The state of the cluster and of the capability. A capability runs beside a
+        // RUNNING control plane and its own infrastructure is outside the cluster, so
+        // a cluster taking a change of its own still takes a change of its capability
+        // ([`CLUSTER_STATUSES_A_CAPABILITY_IS_MANAGED_IN`]); what cannot is a cluster
+        // whose control plane is not serving. The capability itself can only take a
+        // change once it has SETTLED: one still being created, or being deleted,
+        // cannot.
+        if !CLUSTER_STATUSES_A_CAPABILITY_IS_MANAGED_IN.contains(&cluster_status.as_str()) {
+            return Err(invalid_parameter(
+                state::cluster_cannot_manage_a_capability(
+                    &input.cluster_name,
+                    &cluster_status,
+                    "update a capability",
+                ),
+            ));
         }
         if !CAPABILITY_STATUSES_AN_UPDATE_STARTS_FROM.contains(&capability_status.as_str()) {
             return Err(invalid_parameter(format!(

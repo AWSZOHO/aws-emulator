@@ -25,7 +25,8 @@
 //! add-on the catalog publishes at once; this suite is about what the add-on the
 //! install left behind reports to the three calls a client makes on it.
 //!
-//! The request harness (`Answer`, `emulator`, `call`, `encode_label`) is the one
+//! The request harness (`Answer`, `emulator`, `call`, `encode_label`,
+//! `is_uuid_shaped`) is the one
 //! every suite in this crate shares, from `tests/all/wire.rs`; the add-on calls are
 //! the helpers `tests/all/addon_lifecycle.rs`, `tests/all/addon_deletion.rs`,
 //! `tests/all/addon_versions.rs` and `tests/all/addon_catalog_publication.rs`
@@ -44,7 +45,7 @@ use crate::addon_deletion::delete_addon;
 use crate::addon_lifecycle::{create_addon, describe_addon};
 use crate::addon_versions::{addons, describe_addon_versions, string_member, versions_of};
 use crate::marketplace_listing_reference_data::marketplace_product_page;
-use crate::wire::{call, emulator};
+use crate::wire::{call, emulator, is_uuid_shaped};
 
 /// The region every request in this suite is signed for — the one the shared
 /// add-on helpers use, and so the region of the ARNs they mint.
@@ -90,20 +91,6 @@ fn health_issues(addon: &serde_json::Value) -> Vec<(String, String)> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-/// Whether `value` has the shape of the UUID the ARN of an add-on ends in:
-/// `8-4-4-4-12` lowercase hexadecimal.
-fn is_uuid_shaped(value: &str) -> bool {
-    let groups: Vec<&str> = value.split('-').collect();
-    groups.len() == 5
-        && groups
-            .iter()
-            .map(|group| group.len())
-            .eq([8, 4, 4, 4, 12])
-        && groups
-            .iter()
-            .all(|group| group.chars().all(|digit| digit.is_ascii_hexdigit()))
 }
 
 /// The one `AddonInfo` the catalog publishes for `addon_name`.

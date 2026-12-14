@@ -12,13 +12,15 @@
 //! * a capability lives in a cluster, so an unknown `clusterName` is a
 //!   `ResourceNotFoundException` — the same 404 `DescribeCapability` and
 //!   `DeleteCapability` give, kept as ONE rule across the resource (see the
-//!   `extra_errors` widening below) — and a cluster that is not `ACTIVE` is an
+//!   `extra_errors` widening below) — and a cluster whose control plane is not
+//!   serving ([`crate::state::CLUSTER_STATUSES_A_CAPABILITY_IS_MANAGED_IN`]) is an
 //!   `InvalidRequestException` ("The request is invalid given the state of the
 //!   cluster");
-//! * "You can only create one Capability of each type on a given Amazon EKS cluster": a
-//!   second capability of a type the cluster already holds is `ResourceInUseException`,
-//!   and so is a second one with a name it already holds ("The name must be unique within
-//!   your cluster");
+//! * "You can only create one Capability of each type on a given Amazon EKS cluster":
+//!   a second capability of a type the cluster already holds has run into that
+//!   ceiling, so it is `ResourceLimitExceededException` (400); a second one with a
+//!   NAME the cluster already holds is the conflict `ResourceInUseException` reports
+//!   ("The name must be unique within your cluster");
 //! * `capabilityName` "can contain alphanumeric characters, hyphens, and underscores", a
 //!   rule the shape carries no `@pattern` for — anything else is
 //!   `InvalidParameterException`;
@@ -143,7 +145,8 @@ use super::types::*;
 use crate::state::{
     self, CapabilityRecord, CAPABILITY_ACTIVATION_DELAY, CAPABILITY_CONFIGURATION_MISMATCH_MESSAGE,
     CAPABILITY_ROLE_PRINCIPALS, CAPABILITY_STATUS_CREATING, CAPABILITY_TYPE_ACK,
-    CAPABILITY_TYPE_ARGOCD, INVALID_CAPABILITY_NAME_MESSAGE, STATUS_ACTIVE,
+    CAPABILITY_TYPE_ARGOCD, CLUSTER_STATUSES_A_CAPABILITY_IS_MANAGED_IN,
+    INVALID_CAPABILITY_NAME_MESSAGE,
 };
 use std::time::SystemTime;
 
@@ -226,6 +229,12 @@ impl<Eng> CreateCapability<Eng> {
 /// with this value set to `false`" (`AckConfigRequest$enableCrossNamespace`), which is why
 /// an `ACK` capability reports an `ack` configuration even when the request carried none.
 ///
+/// `KRO` takes no configuration of its own and a request may carry none at all,
+/// and the answer still reports the structure: "the configuration settings for the
+/// capability" with every per-type member of it unset, which is what lets a caller
+/// read `configuration.<type>` off the response at all. That is why this answers a
+/// `CapabilityConfigurationResponse` rather than an `Option` of one.
+///
 /// The two members a real Argo CD capability would have SERVER-generated — `serverUrl`
 /// ("the URL of the Argo CD server", for the web interface and API) and
 /// `awsIdc.idcManagedApplicationArn` (an application "created and managed by Amazon EKS"
@@ -236,7 +245,7 @@ impl<Eng> CreateCapability<Eng> {
 fn configuration_response(
     capability_type: &str,
     request: Option<&CapabilityConfigurationRequest>,
-) -> Option<CapabilityConfigurationResponse> {
+) -> CapabilityConfigurationResponse {
     let argo_cd = request
         .and_then(|request| request.argo_cd.as_ref())
         .map(|argo_cd| ArgoCdConfigResponse {
@@ -265,10 +274,7 @@ fn configuration_response(
         ),
         disabled_services: requested_ack.and_then(|ack| ack.disabled_services.clone()),
     });
-    (argo_cd.is_some() || ack.is_some()).then_some(CapabilityConfigurationResponse {
-        argo_cd,
-        ack,
-    })
+    CapabilityConfigurationResponse { argo_cd, ack }
 }
 
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
@@ -438,17 +444,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Amazon EKS "provisions and manages the infrastructure required to run the
-        // capability" for a live control plane, so a cluster that is still coming up
-        // or going away cannot take one — which is what `InvalidRequestException`
-        // ("invalid given the state of the cluster") reports.
-        if cluster_status != STATUS_ACTIVE {
+        // capability OUTSIDE of your cluster" for a RUNNING control plane, so a
+        // cluster that is still coming up or going away cannot take one — which is
+        // what `InvalidRequestException` ("invalid given the state of the cluster")
+        // reports. A cluster that is merely taking a change of its own is running
+        // throughout, so it takes a capability too
+        // ([`CLUSTER_STATUSES_A_CAPABILITY_IS_MANAGED_IN`]).
+        if !CLUSTER_STATUSES_A_CAPABILITY_IS_MANAGED_IN.contains(&cluster_status.as_str()) {
             return Err(CreateCapabilityErrorModeled::InvalidRequestException(
                 InvalidRequestException {
                     cluster_name: Some(input.cluster_name.clone()),
-                    message: Some(format!(
-                        "Cluster {} is in {cluster_status} status; a capability can only be \
-                         created on a cluster in {STATUS_ACTIVE} status.",
-                        input.cluster_name
+                    message: Some(state::cluster_cannot_manage_a_capability(
+                        &input.cluster_name,
+                        &cluster_status,
+                        "take a capability",
                     )),
                     ..Default::default()
                 },
@@ -484,27 +493,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "You can only create one Capability of each type on a given Amazon EKS
-        // cluster."
-        if let Some(conflicting) = guard
+        // cluster": the slot for this type is a CEILING on the cluster, so a second
+        // capability of a type it already holds is a service limit on that resource
+        // (`ResourceLimitExceededException`, 400) rather than a conflict with the
+        // capability holding the slot — a caller branching on the code is told to
+        // remove what is installed (or have the limit raised), not to retry. The
+        // refusal names the type the request asked for and nothing else
+        // ([`state::capability_type_limit_message`]), so the cluster appears neither
+        // in the sentence nor in the error's `clusterName` member.
+        if guard
             .capabilities_of(&region, &input.cluster_name)
-            .find(|record| record.r#type == input.r#type)
-            .map(|record| record.capability_name.clone())
+            .any(|record| record.r#type == input.r#type)
         {
-            return Err(in_use(format!(
-                "Cluster {} already has a capability of type {}: {conflicting}",
-                input.cluster_name, input.r#type
-            )));
+            return Err(
+                CreateCapabilityErrorModeled::ResourceLimitExceededException(
+                    ResourceLimitExceededException {
+                        message: Some(state::capability_type_limit_message(&input.r#type)),
+                        ..Default::default()
+                    },
+                )
+                .into(),
+            );
         }
 
         let record = CapabilityRecord {
             capability_name: input.capability_name.clone(),
             cluster_name: input.cluster_name.clone(),
-            arn: state::capability_arn(&region, &input.cluster_name, &input.capability_name),
+            // The ARN Amazon EKS publishes for a capability names the cluster, the
+            // capability's TYPE and its name, and ends in an identifier minted for
+            // this creation ([`state::capability_resource_arn`]).
+            arn: state::capability_resource_arn(
+                &region,
+                &input.cluster_name,
+                &input.r#type,
+                &input.capability_name,
+                &state::derive_capability_id(
+                    &region,
+                    &input.cluster_name,
+                    &input.capability_name,
+                    now,
+                ),
+            ),
             r#type: input.r#type.clone(),
             role_arn: input.role_arn.clone(),
             status: CAPABILITY_STATUS_CREATING.to_string(),
             active_at: Some(now + CAPABILITY_ACTIVATION_DELAY),
-            configuration: configuration_response(&input.r#type, input.configuration.as_ref()),
+            // Nothing is running yet, so there is no version of running software to
+            // report until the clock owes this capability its `ACTIVE`.
+            version: None,
+            configuration: Some(configuration_response(
+                &input.r#type,
+                input.configuration.as_ref(),
+            )),
             tags: input
                 .tags
                 .clone()

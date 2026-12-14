@@ -356,6 +356,19 @@ async fn after_the_create_the_same_update_is_served_and_read_back() {
             Some(table.as_str()),
             "case {case}: the create must answer the table it wrote, got {created_body}"
         );
+        for side in ["SourceTableConfig", "TargetTableConfig"] {
+            let Some(Value::Object(members)) = created.get(side) else {
+                continue;
+            };
+            for (member, value) in members {
+                assert_eq!(
+                    created_body.get(side).and_then(|config| config.get(member)),
+                    Some(value),
+                    "case {case}: the create must report {side}.{member} as it wrote it, \
+                     expected {value}, got {created_body}"
+                );
+            }
+        }
 
         // The identical update now lands, and answers with the record it left behind, as this
         // crate's overlay model declares `UpdateIntegrationTablePropertiesResponse` from the
@@ -368,10 +381,28 @@ async fn after_the_create_the_same_update_is_served_and_read_back() {
              {answered}"
         );
         assert_eq!(
+            answered.get("ResourceArn").and_then(Value::as_str),
+            Some(resource_arn.as_str()),
+            "case {case}: the update must answer the resource it wrote under, got {answered}"
+        );
+        assert_eq!(
             answered.get("TableName").and_then(Value::as_str),
             Some(table.as_str()),
             "case {case}: the update must answer the table it wrote, got {answered}"
         );
+        for side in ["SourceTableConfig", "TargetTableConfig"] {
+            let Some(Value::Object(members)) = override_sent.get(side) else {
+                continue;
+            };
+            for (member, value) in members {
+                assert_eq!(
+                    answered.get(side).and_then(|config| config.get(member)),
+                    Some(value),
+                    "case {case}: the update must report {side}.{member} as it wrote it, \
+                     expected {value}, got {answered}"
+                );
+            }
+        }
 
         let (status, read_back) = read(&router, &resource_arn, table).await;
         assert_eq!(

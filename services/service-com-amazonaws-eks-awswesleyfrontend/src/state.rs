@@ -3643,6 +3643,12 @@ pub struct CapabilityRecord {
     /// When set, the instant at which the clock owes this capability the move from
     /// `CREATING` to `ACTIVE`. Cleared once the move is materialised.
     pub active_at: Option<SystemTime>,
+    /// "The version of the capability software that is currently running"
+    /// (`Capability$version`) — `None` until there IS software running, which is
+    /// the instant the clock owes this capability its first `ACTIVE`. The value
+    /// is the one Amazon EKS publishes for the capability's type
+    /// ([`capability_software_version`]).
+    pub version: Option<String>,
     pub configuration: Option<CapabilityConfigurationResponse>,
     pub tags: BTreeMap<String, String>,
     /// The capability's open health issues. This emulator runs no capability
@@ -3681,6 +3687,13 @@ impl CapabilityRecord {
             pending.apply(self, due);
         }
         self.status = CAPABILITY_STATUS_ACTIVE.to_string();
+        // The capability's software is running from this instant, so it HAS a
+        // version to report from here on ([`capability_software_version`]); an
+        // update does not change it, because `UpdateCapability` carries no
+        // version member to change it with.
+        if self.version.is_none() {
+            self.version = Some(capability_software_version(&self.r#type).to_string());
+        }
     }
 
     /// This record as the modelled `Capability` shape.
@@ -3692,7 +3705,14 @@ impl CapabilityRecord {
             r#type: Some(self.r#type.clone()),
             role_arn: Some(self.role_arn.clone()),
             status: Some(self.status.clone()),
-            configuration: self.configuration.clone(),
+            // `configuration` is "the configuration settings for the capability",
+            // a structure that "varies depending on the capability type": a
+            // capability whose type takes no configuration, or whose request
+            // carried none, still HAS that structure — with every per-type member
+            // of it unset — so the object is reported rather than left absent, and
+            // a caller reading `configuration.<type>` finds the member it looked
+            // for.
+            configuration: Some(self.configuration.clone().unwrap_or_default()),
             tags: Some(
                 self.tags
                     .iter()
@@ -3705,12 +3725,11 @@ impl CapabilityRecord {
             created_at: Some(reported_instant(self.created_at)),
             modified_at: Some(reported_instant(self.modified_at)),
             delete_propagation_policy: Some(self.delete_propagation_policy.clone()),
-            // `version` is "the version of the capability software that is
-            // currently running" — software this emulator does not run and AWS
-            // publishes no version list for, so it is left unset rather than
-            // reporting a version nothing is running. [`to_summary`] omits it for
-            // the same reason.
-            version: None,
+            // "The version of the capability software that is currently running":
+            // the version the record was given when its software started, which is
+            // absent only while the capability is still being created. [`to_summary`]
+            // reports the same value.
+            version: self.version.clone(),
         }
     }
 
@@ -3723,7 +3742,7 @@ impl CapabilityRecord {
             arn: Some(self.arn.clone()),
             r#type: Some(self.r#type.clone()),
             status: Some(self.status.clone()),
-            version: None,
+            version: self.version.clone(),
             created_at: Some(reported_instant(self.created_at)),
             modified_at: Some(reported_instant(self.modified_at)),
         }
@@ -4646,11 +4665,15 @@ pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "nextToken is not valid or expired.
 pub const ACCESS_ENTRY_INVALID_NEXT_TOKEN_MESSAGE: &str =
     "The specified nextToken is invalid: unrecognized format.";
 
-/// The ARN of one managed capability of one cluster.
+/// The capability ARN built from the two NAMES a request carries, with no type
+/// segment and no identifier: the resource the authorization gate asks IAM about
+/// for a request addressed to one capability
+/// (`crate::service::authorization::judged_resource`), which is decided before
+/// anything is resolved and so knows neither.
 ///
-/// A capability is a child of its cluster, so the resource part names both, the
-/// way every nested EKS resource ARN does. It is computed once, when the
-/// capability is created, and stored on the record; no read recomputes it.
+/// The ARN a capability REPORTS is the five-part one Amazon EKS publishes,
+/// [`capability_resource_arn`], computed once when the capability is created and
+/// stored on the record; no read recomputes it.
 pub fn capability_arn(region: &str, cluster_name: &str, capability_name: &str) -> String {
     ::engine::emulator_arn(
         "eks",
@@ -4776,6 +4799,10 @@ mod access_entry_modes;
 mod access_entry_usernames;
 mod addon_catalog;
 mod addon_marketplace_listing;
+// The managed-capability facts that are not written per request: the cluster
+// statuses a capability is managed in, its identifier, its ARN, the version of
+// the software Amazon EKS runs for its type, and the per-type ceiling.
+mod capability_software;
 mod certificate_authority;
 mod certificate_material;
 mod cluster_creator_access;
@@ -4879,6 +4906,7 @@ pub use addon_catalog::*;
 pub use access_entry_modes::*;
 pub use access_entry_usernames::*;
 pub use addon_marketplace_listing::*;
+pub use capability_software::*;
 pub use certificate_authority::*;
 pub use certificate_material::*;
 pub use cluster_creator_access::*;
