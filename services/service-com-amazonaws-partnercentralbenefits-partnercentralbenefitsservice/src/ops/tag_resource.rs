@@ -21,6 +21,13 @@
 //! see [`crate::state::terminal_change_refusal`], the one construction `UntagResource`
 //! applies to its own removal.
 //!
+//! Because the merge changes that record, a merge that actually changed the stored tag set
+//! also ends the idempotency window a preceding `RecallBenefitApplication` opened on the
+//! application (see [`crate::state::BenefitApplication::end_recall_window`]): the record
+//! that recall left has moved on, whichever part of it moved. It is the only half of
+//! [`crate::state::BenefitApplication::revise`] a tag write owes, for the reason given at
+//! the merge itself.
+//!
 //! A key in the AWS-reserved `aws:` namespace is not the caller's to write: a request
 //! carrying one is refused with the modelled `ValidationException` (HTTP 400) and nothing
 //! is stored — see [`crate::state::reserved_tag_key_refusal`], which `UntagResource` and
@@ -266,7 +273,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // update operations move; a tag set is resource metadata the model binds on no
         // application output, so tagging leaves both as they were and is observed
         // through `ListTagsForResource`.
+        //
+        // The merge is still a change to the stored record, so one that DID change the tag
+        // set ends a recall's idempotency window — the half of
+        // [`crate::state::BenefitApplication::revise`] that every change to the record owes
+        // whichever part of it changed, here on its own because this write moves neither of
+        // the two members above. A merge that wrote the set the resource already carried
+        // changed nothing and leaves that window open, the rule the application write paths
+        // apply to their own requests that apply nothing.
+        let changed = merged != resource.tags;
         resource.tags = merged;
+        if changed {
+            resource.end_recall_window();
+        }
 
         Ok(TagResourceOutput {})
     }

@@ -21,6 +21,11 @@
 //! application is — the one construction [`crate::state::terminal_change_refusal`] that
 //! `TagResource` applies to its own merge.
 //!
+//! A removal that actually dropped a key also ends the idempotency window a preceding
+//! `RecallBenefitApplication` opened on the application, the rule `TagResource` applies to
+//! its own merge through the same
+//! [`crate::state::BenefitApplication::end_recall_window`].
+//!
 //! A key in the AWS-reserved `aws:` namespace is not the caller's to remove either: a
 //! request naming one is refused with the modelled `ValidationException` (HTTP 400) and
 //! no tag is removed — see [`crate::state::reserved_tag_key_refusal`], the one rule
@@ -234,8 +239,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // application output, so untagging leaves both as they were — the same rule
         // `crate::ops::tag_resource` applies — and is observed through
         // `ListTagsForResource`.
+        //
+        // The removal is still a change to the stored record, so one that DID drop a key
+        // ends a recall's idempotency window, exactly as the merge in
+        // `crate::ops::tag_resource` does and through the same
+        // [`crate::state::BenefitApplication::end_recall_window`]; a removal that named
+        // only keys the resource never carried changed nothing and leaves that window open.
+        let mut changed = false;
         for key in &input.tag_keys {
-            resource.tags.remove(key);
+            changed |= resource.tags.remove(key).is_some();
+        }
+        if changed {
+            resource.end_recall_window();
         }
 
         Ok(UntagResourceOutput {})

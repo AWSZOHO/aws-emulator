@@ -19,6 +19,13 @@
 //! and answers with the revision the record already carries, leaving every reported
 //! member and `UpdatedAt` exactly as they were.
 //!
+//! That "actually changed" test governs the recall's idempotency window over the WHOLE
+//! stored record, not only the part `Revision` reports: a write that changed any part of it
+//! — the application's own content, or the tag set beside it, which moves neither
+//! `Revision` nor `UpdatedAt` — ends the window a preceding `RecallBenefitApplication`
+//! opened, while a write that changed nothing leaves it open, whichever operation carried
+//! that write.
+//!
 //! The tests are tables whose rows differ along what the rule generalises over: which
 //! members the request names, whether each names the stored value or a new one, the
 //! COUNT of the entries in a list member and of the members of an entry, and which of the
@@ -28,6 +35,7 @@
 use serde_json::{json, Value};
 
 use crate::benefit_application_lifecycle::{error_code, instant, text, Harness, CATALOG};
+use crate::resource_tagging::{tag_payload, tags_of};
 
 /// The `Name` every application below is created with, so a request naming it is naming
 /// the value the record already holds.
@@ -506,4 +514,192 @@ async fn a_token_spent_on_a_write_that_changed_nothing_is_still_spent() {
         before,
         "case {case:?}: a refused update must change nothing"
     );
+}
+
+/// The write a row performs between a recall and its replay: the operation that carries it
+/// and the part of the stored record it names.
+enum WriteUnderTest {
+    /// `UpdateBenefitApplication` naming these members — a change to the application's own
+    /// content, which moves `Revision` and `UpdatedAt` with it.
+    Update(Value),
+    /// `TagResource` merging these key/value pairs onto the stored tag set.
+    Tag(Vec<(&'static str, &'static str)>),
+    /// `UntagResource` naming these keys for removal from the stored tag set.
+    Untag(Vec<&'static str>),
+}
+
+/// One row of the table below: the write under test, the tag set the record carries
+/// before it, and whether that write changes the stored record.
+struct WindowRow {
+    case: &'static str,
+    /// The tag set the application carries before the recall under test.
+    seeded_tags: Vec<(&'static str, &'static str)>,
+    write: WriteUnderTest,
+    /// Whether the write changes the stored record, which is what decides the window.
+    changes_the_record: bool,
+}
+
+/// Every write that CHANGED the stored record closes the idempotency window a preceding
+/// `RecallBenefitApplication` opened — whichever part of the record it changed and
+/// whichever operation carried it — so the replay of that recall is a new request against a
+/// draft application and is refused; a write that changed nothing leaves the window open
+/// and the replay is still recognised as a retry.
+///
+/// The rows differ along the operation that writes (`UpdateBenefitApplication`,
+/// `TagResource`, `UntagResource`), the part of the record it names (the application's own
+/// content versus the tag set, which moves neither `Revision` nor `UpdatedAt`), and whether
+/// the value it names is one the record already holds. Each row's "changed the record"
+/// column is checked against the record and the tag set read back, so the table pins the
+/// decision rather than a constant.
+#[tokio::test]
+async fn a_write_closes_the_recall_window_exactly_when_it_changed_the_record() {
+    let harness = Harness::new();
+
+    let rows: Vec<WindowRow> = vec![
+        WindowRow {
+            case: "a tag merge adding a key the record does not carry",
+            seeded_tags: vec![],
+            write: WriteUnderTest::Tag(vec![("env", "test")]),
+            changes_the_record: true,
+        },
+        WindowRow {
+            case: "a tag merge giving a stored key a new value",
+            seeded_tags: vec![("env", "test")],
+            write: WriteUnderTest::Tag(vec![("env", "prod")]),
+            changes_the_record: true,
+        },
+        WindowRow {
+            case: "a tag merge writing the value the record already carries",
+            seeded_tags: vec![("env", "test")],
+            write: WriteUnderTest::Tag(vec![("env", "test")]),
+            changes_the_record: false,
+        },
+        WindowRow {
+            case: "a tag removal dropping a key the record carries",
+            seeded_tags: vec![("env", "test"), ("team", "partner-ops")],
+            write: WriteUnderTest::Untag(vec!["env"]),
+            changes_the_record: true,
+        },
+        WindowRow {
+            case: "a tag removal naming only a key the record does not carry",
+            seeded_tags: vec![("env", "test")],
+            write: WriteUnderTest::Untag(vec!["absent"]),
+            changes_the_record: false,
+        },
+        WindowRow {
+            case: "an update naming a new name",
+            seeded_tags: vec![("env", "test")],
+            write: WriteUnderTest::Update(json!({ "Name": "reworked" })),
+            changes_the_record: true,
+        },
+        WindowRow {
+            case: "an update naming the name it already holds",
+            seeded_tags: vec![("env", "test")],
+            write: WriteUnderTest::Update(json!({ "Name": SEED_NAME })),
+            changes_the_record: false,
+        },
+    ];
+
+    for (
+        row,
+        WindowRow {
+            case,
+            seeded_tags,
+            write,
+            changes_the_record,
+        },
+    ) in rows.iter().enumerate()
+    {
+        let id = seed(&harness, case, &format!("tok-window-seed-{row}")).await;
+        let arn = text(case, &harness.get(case, &id).await, "Arn");
+        if !seeded_tags.is_empty() {
+            harness
+                .ok(
+                    case,
+                    "TagResource",
+                    &json!({ "resourceArn": arn, "tags": tag_payload(seeded_tags) }),
+                )
+                .await;
+        }
+
+        harness
+            .ok(
+                case,
+                "SubmitBenefitApplication",
+                &json!({ "Catalog": CATALOG, "Identifier": id }),
+            )
+            .await;
+
+        let recall = json!({
+            "Catalog": CATALOG,
+            "ClientToken": format!("tok-window-recall-{row}"),
+            "Identifier": id,
+            "Reason": "the partner is reworking the figures",
+        });
+        harness.ok(case, "RecallBenefitApplication", &recall).await;
+        let recalled = harness.get(case, &id).await;
+        let tags_before = tags_of(&harness, case, &arn).await;
+
+        let (operation, body) = match write {
+            WriteUnderTest::Update(change) => (
+                "UpdateBenefitApplication",
+                update_body(
+                    &id,
+                    &text(case, &recalled, "Revision"),
+                    &format!("tok-window-write-{row}"),
+                    change,
+                ),
+            ),
+            WriteUnderTest::Tag(tags) => (
+                "TagResource",
+                json!({ "resourceArn": arn, "tags": tag_payload(tags) }),
+            ),
+            WriteUnderTest::Untag(keys) => (
+                "UntagResource",
+                json!({ "resourceArn": arn, "tagKeys": keys }),
+            ),
+        };
+        harness.ok(case, operation, &body).await;
+
+        let written = harness.get(case, &id).await;
+        let tags_after = tags_of(&harness, case, &arn).await;
+        let record_moved = written != recalled || tags_after != tags_before;
+        assert_eq!(
+            record_moved, *changes_the_record,
+            "case {case:?}: expected the write to change the stored record: \
+             {changes_the_record}, got {record_moved} (record {recalled:?} -> {written:?}, \
+             tags {tags_before:?} -> {tags_after:?})"
+        );
+
+        let (status, out) = harness.call("RecallBenefitApplication", &recall).await;
+        if *changes_the_record {
+            assert_eq!(
+                status, 409,
+                "case {case:?}: once the record moved on the replay is a new recall of a \
+                 draft, got {status} {out:?}"
+            );
+            assert_eq!(
+                error_code(&out),
+                "ConflictException",
+                "case {case:?}: expected ConflictException, got {out:?}"
+            );
+        } else {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a write that changed nothing must leave the recall's \
+                 idempotency window open, got {status} {out:?}"
+            );
+        }
+
+        let replayed = harness.get(case, &id).await;
+        assert_eq!(
+            replayed, written,
+            "case {case:?}: the replayed recall must change nothing, got {replayed:?}"
+        );
+        assert_eq!(
+            tags_of(&harness, case, &arn).await,
+            tags_after,
+            "case {case:?}: the replayed recall must leave the tag set alone"
+        );
+    }
 }

@@ -1363,13 +1363,28 @@ impl BenefitApplication {
     /// transition the caller drove, because a caller holding the revision it read before
     /// that change no longer holds the current one.
     ///
-    /// Any such change also ENDS a recall's idempotency window: the record the recall
-    /// left has moved on, so replaying that recall must not answer as a retry of it. A
-    /// recall itself records its token after calling this.
+    /// Any such change also ENDS a recall's idempotency window, through
+    /// [`BenefitApplication::end_recall_window`]. A recall itself records its token after
+    /// calling this.
     pub fn revise(&mut self, now_millis: i64) {
-        self.recall_client_token = None;
+        self.end_recall_window();
         self.revision = self.revision.saturating_add(1);
         self.touch(now_millis);
+    }
+
+    /// End a recall's idempotency window: the record the recall left has moved on, so
+    /// replaying that recall must not answer as a retry of it (see
+    /// [`BenefitApplication::recall_retry`]).
+    ///
+    /// EVERY call that changes the stored record owes this, whichever PART of that record
+    /// it changed. A change to the application's own content pays it through
+    /// [`BenefitApplication::revise`], which moves the revision and `UpdatedAt` beside it;
+    /// a change the model binds on no application output — the tag set the tagging
+    /// operations write, read back through `ListTagsForResource` — moves neither of those
+    /// two and so pays it here, on its own. A call that changed nothing owes nothing: the
+    /// record is still the one the recall left, so its window stays open.
+    pub fn end_recall_window(&mut self) {
+        self.recall_client_token = None;
     }
 
     /// The write `operation` already applied to this application under `client_token`,
