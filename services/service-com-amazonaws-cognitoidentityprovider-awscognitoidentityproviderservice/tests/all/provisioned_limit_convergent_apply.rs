@@ -41,8 +41,8 @@ use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderserv
 
 use super::log_delivery_configuration::{error_code, error_message};
 use super::provisioned_limit_reapply::{
-    granted_increase, provision, rate_in_force, read_back, rendered, router_and_engine,
-    FAR_PAST_ANY_CEILING, GRANTED_INCREASE,
+    granted_increase, held_from_the_start, provision, rate_in_force, read_back, rendered,
+    router_and_engine, FAR_PAST_ANY_CEILING, GRANTED_INCREASE,
 };
 use super::provisioned_limits::{above_ceiling_message, SAME_AS_PROVISIONED_MESSAGE};
 
@@ -75,10 +75,12 @@ async fn an_apply_of_the_rate_a_read_reported_lands_once_and_the_quota_refusal_i
 
             let mut in_force = category.free_rate;
             // What the ACCOUNT holds for the limit, which is what an apply is
-            // measured against: nothing until an adjustment provisions a rate,
-            // so the first apply of any rate the range holds — the rate the
-            // limit includes among them — provisions it.
-            let mut held: Option<i32> = None;
+            // measured against: the rate it holds from the start, which is the
+            // rate the category includes for a limit this API provisions and
+            // nothing for a limit a Service Quotas increase moves instead — so
+            // the first apply of any rate the range holds provisions it where
+            // the account holds none.
+            let mut held: Option<i32> = held_from_the_start(category);
             for (position, target) in targets {
                 let case = format!(
                     "{} converging on {position} (ceiling {ceiling})",

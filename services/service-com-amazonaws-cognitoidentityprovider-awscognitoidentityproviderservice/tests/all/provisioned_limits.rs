@@ -62,6 +62,19 @@ use super::log_delivery_configuration::{call, error_code, error_message, ok};
 struct Limit {
     category: &'static str,
     included: i64,
+    /// Whether this account holds a PROVISIONED rate for the limit before any
+    /// adjustment of it, which is the state the no-adjustment refusal is decided
+    /// against: the catalogue's own `provisioned_on_the_account`, copied here so
+    /// a change to it has to be deliberate.
+    provisioned_on_the_account: bool,
+}
+
+/// The rate this account holds for `limit` as provisioned before any adjustment
+/// of it, or `None` while it holds none.
+fn held_from_the_start(limit: &Limit) -> Option<i64> {
+    limit
+        .provisioned_on_the_account
+        .then_some(limit.included)
 }
 
 /// Every limit this account holds, including categories no issue cited. Their
@@ -70,30 +83,37 @@ const LIMITS: &[Limit] = &[
     Limit {
         category: "UserAuthentication",
         included: 120,
+        provisioned_on_the_account: false,
     },
     Limit {
         category: "UserFederation",
         included: 25,
+        provisioned_on_the_account: false,
     },
     Limit {
         category: "UserCreation",
         included: 50,
+        provisioned_on_the_account: true,
     },
     Limit {
         category: "UserRead",
         included: 120,
+        provisioned_on_the_account: true,
     },
     Limit {
         category: "UserUpdate",
         included: 25,
+        provisioned_on_the_account: true,
     },
     Limit {
         category: "UserAccountRecovery",
         included: 30,
+        provisioned_on_the_account: true,
     },
     Limit {
         category: "UserResourceRead",
         included: 50,
+        provisioned_on_the_account: true,
     },
 ];
 
@@ -565,18 +585,22 @@ async fn an_account_with_no_increase_has_the_included_rate_as_its_ceiling() {
         }
 
         // The ceiling itself is not PAST the ceiling — but while no increase
-        // has been granted that ceiling IS the included rate, which the account
-        // has provisioned nothing at: the first request for it provisions it,
-        // and the one after that repeats the rate the account now holds and is
-        // refused as a no-op rather than stored.
+        // has been granted that ceiling IS the included rate: where the account
+        // holds no rate for the limit, the first request for it provisions it
+        // and the one after that repeats the rate the account now holds; where
+        // the account holds that rate from the start, the first request already
+        // repeats it. Either way every request for it from then on is refused as
+        // a no-op rather than stored.
         let case = format!("{} asked for its ceiling", limit.category);
-        let (status, answered) = provision(&router, limit.category, limit.included).await;
-        assert_eq!(
-            (status, answered.get("Limit")),
-            (200, Some(&unprovisioned(limit))),
-            "case {case:?}: the first request for the one rate such an account's range \
-             holds provisions it, got {status} with {answered}"
-        );
+        if held_from_the_start(limit) != Some(limit.included) {
+            let (status, answered) = provision(&router, limit.category, limit.included).await;
+            assert_eq!(
+                (status, answered.get("Limit")),
+                (200, Some(&unprovisioned(limit))),
+                "case {case:?}: the first request for the one rate such an account's range \
+                 holds provisions it, got {status} with {answered}"
+            );
+        }
         let (status, payload) = provision(&router, limit.category, limit.included).await;
         assert_eq!(
             (
@@ -702,12 +726,13 @@ async fn the_rate_a_read_reports_is_refused_whichever_state_put_it_in_force() {
             }
 
             // The rate the read reports goes back in. Once the account holds it
-            // — which a limit no adjustment has moved does not, so the first
-            // request for that rate provisions it, leaving the limit reporting
-            // exactly what the read reported — the write adjusts nothing and is
-            // refused, whether this caller's own provisioning put that rate
-            // there or an earlier step of the row did.
-            if !provisioned_first {
+            // — which a limit the account holds no rate for does not, so the
+            // first request for that rate provisions it, leaving the limit
+            // reporting exactly what the read reported — the write adjusts
+            // nothing and is refused, whether this caller's own provisioning put
+            // that rate there, the account has held it from the start, or an
+            // earlier step of the row did.
+            if !provisioned_first && held_from_the_start(limit) != Some(in_force) {
                 let (status, answered) = provision(&router, limit.category, in_force).await;
                 assert_eq!(
                     (status, answered.get("Limit")),
@@ -833,18 +858,25 @@ fn the_catalogue_and_this_suites_table_hold_the_same_limits() {
     // service's catalogue does not hold, or an entry of the catalogue no row
     // covers, means the two copies have drifted apart and the coverage below is
     // no longer the coverage it reads as.
-    let tabled: Vec<(&str, i64)> = LIMITS
+    let tabled: Vec<(&str, i64, bool)> = LIMITS
         .iter()
-        .map(|limit| (limit.category, limit.included))
+        .map(|limit| (limit.category, limit.included, limit.provisioned_on_the_account))
         .collect();
-    let catalogued: Vec<(&str, i64)> = cognito_idp::state::API_CATEGORIES
+    let catalogued: Vec<(&str, i64, bool)> = cognito_idp::state::API_CATEGORIES
         .iter()
-        .map(|category| (category.name, i64::from(category.free_rate)))
+        .map(|category| {
+            (
+                category.name,
+                i64::from(category.free_rate),
+                category.provisioned_on_the_account,
+            )
+        })
         .collect();
     assert_eq!(
         catalogued, tabled,
         "case \"the account's API rate limits\": the catalogue and this suite's table must hold \
-         the same categories with the same included rates, got {catalogued:?}"
+         the same categories with the same included rates and the same standing on the account, \
+         got {catalogued:?}"
     );
 }
 

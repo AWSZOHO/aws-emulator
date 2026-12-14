@@ -196,12 +196,59 @@ pub async fn assert_stored(
     );
 }
 
-/// Provision `category` at the rate it INCLUDES, which is the rate a read of a
-/// limit no adjustment has moved publishes: the first adjustment of such a limit
-/// provisions the rate it asks for, so this is the call that brings the account
-/// to holding that rate — the state a repeat of the rate a read reports is
-/// measured against — and it leaves the limit publishing exactly the rate it
-/// published before.
+/// The rate this account holds for `category`'s limit as provisioned before any
+/// adjustment of it, or `None` while it holds none.
+///
+/// Which it is comes from the service's own catalogue
+/// (`cognito_idp::state::initial_provisioned_api_rate`) rather than from a name
+/// written here: a limit this API provisions is provisioned on the account at
+/// the rate its category includes, so a request for that rate adjusts nothing,
+/// while a limit a Service Quotas increase moves instead holds no provisioned
+/// rate until an adjustment provisions one, so the first request for any rate of
+/// its range stores it.
+///
+/// Shared with every sibling suite that asserts what the account's FIRST request
+/// for a limit answers, so the distinction has one home in this test crate.
+pub fn held_from_the_start(category: &cognito_idp::state::ApiCategory) -> Option<i32> {
+    cognito_idp::state::initial_provisioned_api_rate(category)
+}
+
+/// Assert what this account's FIRST request for `requested` on `category`'s
+/// limit answers, and that the limit stands at `requested` afterwards: a rate
+/// the account holds no limit at is PROVISIONED by it and answered as the whole
+/// limit at that rate, while the rate the account holds from the start
+/// ([`held_from_the_start`]) adjusts nothing and is refused instead, leaving the
+/// limit standing exactly there.
+///
+/// Shared with every sibling suite whose rows begin with such a request, so the
+/// two answers have one home in this test crate.
+pub async fn assert_first_request_for(
+    router: &MultiServiceRouter,
+    case: &str,
+    category: &cognito_idp::state::ApiCategory,
+    requested: i32,
+) {
+    if held_from_the_start(category) == Some(requested) {
+        assert_refused_as_no_op(
+            router,
+            case,
+            category,
+            requested,
+            &rendered(category, requested),
+        )
+        .await;
+    } else {
+        assert_stored(router, case, category, requested).await;
+    }
+}
+
+/// Bring the account to HOLDING `category`'s limit at the rate it INCLUDES,
+/// which is the rate a read of a limit no adjustment has moved publishes: the
+/// first adjustment of a limit the account holds no rate for provisions the rate
+/// it asks for, and a limit the account holds at that rate already stands there
+/// and refuses the request — either way the limit publishes exactly the rate it
+/// published before, and the account holds it, which is the state a repeat of
+/// the rate a read reports is measured against.
 ///
 /// Shared with every sibling suite that measures a repeat against the rate a
 /// read reports, so the step has one home in this test crate.
@@ -210,13 +257,7 @@ pub async fn provisioned_at_its_included_rate(
     case: &str,
     category: &cognito_idp::state::ApiCategory,
 ) {
-    let (status, answered) = provision(router, category.name, category.free_rate).await;
-    assert_eq!(
-        (status, answered.get("Limit")),
-        (200, Some(&unprovisioned(category))),
-        "case {case:?}: the first adjustment of a limit the account has provisioned no rate for \
-         provisions the rate it asks for, got {status} with {answered}"
-    );
+    assert_first_request_for(router, case, category, category.free_rate).await;
 }
 
 /// Assert that asking `category` for `requested` — the rate the ACCOUNT has
@@ -287,11 +328,11 @@ async fn the_rate_the_account_has_provisioned_is_refused_from_the_very_first_wri
                  includes, got {requested}"
             );
 
-            // A limit no adjustment has moved holds no provisioned rate, so the
-            // rate the read reported is provisioned first — the one adjustment
-            // such a request makes, and it leaves the limit publishing exactly
-            // what the read above reported — so every row below measures a
-            // repeat against a rate the account holds.
+            // The account has to HOLD the rate the read reported before a
+            // repeat of it can be measured: a limit the account holds no rate
+            // for has it provisioned by that first request, and a limit it
+            // holds at that rate already stands there — either way the limit
+            // publishes exactly what the read above reported.
             provisioned_at_its_included_rate(&router, &case, category).await;
             let published = read_back(&router, &case, category.name).await;
             assert_eq!(

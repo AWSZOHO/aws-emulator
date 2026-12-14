@@ -47,8 +47,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::log_delivery_configuration::{error_code, error_message};
 use super::provisioned_limit_reapply::{
-    assert_refused_as_no_op, granted_increase, provision, rate_in_force, read_back, rendered,
-    router_and_engine, unprovisioned, FAR_PAST_ANY_CEILING, GRANTED_INCREASE,
+    assert_first_request_for, assert_refused_as_no_op, granted_increase, provision, rate_in_force,
+    read_back, router_and_engine, unprovisioned, FAR_PAST_ANY_CEILING, GRANTED_INCREASE,
 };
 use super::provisioned_limits::{above_ceiling_message, below_included_message};
 
@@ -138,14 +138,16 @@ async fn assert_refusals_provision_nothing(
 
     // The apply a reconciler makes: ask for exactly the rate the read published.
     // The refusals above provisioned nothing, so this is still the account's
-    // FIRST adjustment of the limit and provisions that rate.
-    let (status, answered) = provision(router, category.name, current).await;
-    assert_eq!(
-        (status, answered.get("Limit")),
-        (200, Some(&rendered(category, current))),
-        "case {case:?}: the first request for the rate the read published must provision it and \
-         answer the whole limit at it, got {status} with {answered}"
-    );
+    // FIRST adjustment of the limit — it provisions that rate where the account
+    // holds none for the limit, and adjusts nothing where the account holds it
+    // already.
+    assert_first_request_for(
+        router,
+        &format!("{case} (the apply of the published rate)"),
+        category,
+        current,
+    )
+    .await;
     let after = read_back(router, &format!("{case} (after the apply)"), category.name).await;
     assert_eq!(
         after, published,
@@ -153,7 +155,7 @@ async fn assert_refusals_provision_nothing(
          {after}"
     );
 
-    // And only now does the account hold that rate, so asking for it again
+    // And the account holds that rate, so asking for it again
     // adjusts nothing.
     assert_refused_as_no_op(
         router,

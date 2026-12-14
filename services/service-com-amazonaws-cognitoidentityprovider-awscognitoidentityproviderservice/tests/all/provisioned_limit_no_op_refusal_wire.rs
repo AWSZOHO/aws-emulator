@@ -45,7 +45,8 @@ use smithy_server_runtime::MultiServiceRouter;
 use super::error_wire::{call as call_reporting_errortype, error_code, Answered, ERRORTYPE, REFUSED};
 use super::log_delivery_configuration::error_message;
 use super::provisioned_limit_reapply::{
-    definition, granted_increase, read_back, rendered, router_and_engine, GRANTED_INCREASE,
+    definition, granted_increase, held_from_the_start, read_back, rendered, router_and_engine,
+    GRANTED_INCREASE,
 };
 use super::provisioned_limits::{
     above_ceiling_message, below_included_message, SAME_AS_PROVISIONED_MESSAGE,
@@ -163,16 +164,20 @@ async fn asking_for_the_rate_in_force_names_invalid_parameter_in_the_body_and_th
 
             // The write that brings the limit to the rate the refusal below is
             // measured against, so that standing is one this API itself
-            // produced. The floor of the range needs one too: a limit no
-            // adjustment has moved holds no rate of the account's, so the first
-            // request for the rate it includes provisions it.
-            let answered = update(&router, category.name, requested).await;
-            assert_accepted(
-                &format!("{case} (the write that provisions it)"),
-                &answered,
-                category,
-                requested,
-            );
+            // produced. The floor of the range needs one too wherever the
+            // account holds no rate of its own for the limit: the first request
+            // for the rate it includes provisions it. Where the account holds
+            // that rate from the start there is nothing to write — the limit
+            // already stands there, and the request below is the refusal itself.
+            if held_from_the_start(category) != Some(requested) {
+                let answered = update(&router, category.name, requested).await;
+                assert_accepted(
+                    &format!("{case} (the write that provisions it)"),
+                    &answered,
+                    category,
+                    requested,
+                );
+            }
 
             // The rule: sending the rate the account holds adjusts nothing and
             // is refused, with the class named in the body and in the header

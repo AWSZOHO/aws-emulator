@@ -46,8 +46,8 @@ use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderserv
 
 use super::log_delivery_configuration::{call, error_code, error_message};
 use super::provisioned_limit_reapply::{
-    definition, granted_increase, provision, read_back, rendered, router_and_engine, unprovisioned,
-    FAR_PAST_ANY_CEILING, GRANTED_INCREASE,
+    definition, granted_increase, held_from_the_start, provision, read_back, rendered,
+    router_and_engine, unprovisioned, FAR_PAST_ANY_CEILING, GRANTED_INCREASE,
 };
 use super::provisioned_limits::{
     above_ceiling_message, below_included_message, SAME_AS_PROVISIONED_MESSAGE,
@@ -90,9 +90,10 @@ async fn assert_refused(
 async fn the_rate_in_force_is_refused_and_every_other_rate_in_range_is_stored() {
     // Each cell brings the limit to one rate, then asks for it again: a rate
     // that moves the limit is stored, and a request for the rate the account
-    // already holds for it is refused — so the floor of the range, which the
-    // account has provisioned nothing at, is stored by the first write of it
-    // and refused by the second.
+    // already holds for it is refused — so the floor of the range is stored by
+    // the first write of it wherever the account holds no rate for the limit,
+    // and refused from the first write wherever it holds that rate already
+    // (the service's catalogue says which), and refused by every write after.
     // The cells differ along where the rate sits
     // in the account's range and how wide that range is — the narrow one holds
     // the included rate alone, so the refusal is asserted on an account with no
@@ -132,11 +133,31 @@ async fn the_rate_in_force_is_refused_and_every_other_rate_in_range_is_stored() 
                      rate it includes, got {before}"
                 );
 
-                // The write that brings the limit to that rate: the account has
-                // provisioned nothing for this limit yet, so every rate of the
-                // range — the rate the limit includes among them — is stored
-                // and answered as the limit.
-                let published = {
+                // The write that brings the limit to that rate: every rate of
+                // the range the account does not already hold — the rate the
+                // limit includes among them, wherever the account holds no rate
+                // for the limit — is stored and answered as the limit, while a
+                // request for the rate the account holds from the start adjusts
+                // nothing and is refused with the limit standing there all the
+                // same.
+                let published = if held_from_the_start(category) == Some(requested) {
+                    let published = assert_refused(
+                        &router,
+                        &case,
+                        category,
+                        requested,
+                        "InvalidParameterException",
+                        SAME_AS_PROVISIONED_MESSAGE,
+                    )
+                    .await;
+                    assert_eq!(
+                        published,
+                        rendered(category, requested),
+                        "case {case:?}: the read must publish the limit at the rate the account \
+                         holds, got {published}"
+                    );
+                    published
+                } else {
                     let (status, answered) = provision(&router, category.name, requested).await;
                     assert_eq!(
                         (status, answered.get("Limit")),

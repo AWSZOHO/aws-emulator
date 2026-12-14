@@ -39,8 +39,8 @@ use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderserv
 
 use super::log_delivery_configuration::{error_code, error_message};
 use super::provisioned_limit_reapply::{
-    granted_increase, provision, provisioned_at_its_included_rate, rate_in_force, read_back,
-    rendered, router_and_engine, unprovisioned, GRANTED_INCREASE,
+    granted_increase, held_from_the_start, provision, provisioned_at_its_included_rate,
+    rate_in_force, read_back, rendered, router_and_engine, unprovisioned, GRANTED_INCREASE,
 };
 use super::provisioned_limits::SAME_AS_PROVISIONED_MESSAGE;
 
@@ -97,16 +97,36 @@ async fn a_read_reports_the_rate_the_limit_is_enforced_at_in_either_state() {
             );
 
             // The account sets a rate — every rate the range holds, the rate the
-            // limit includes among them, since the account has provisioned none
-            // yet: that rate is the one the limit now reports, in the answer and
-            // in every read after it.
-            let (status, answered) = provision(&router, category.name, requested).await;
-            assert_eq!(
-                (status, answered.get("Limit")),
-                (200, Some(&rendered(category, requested))),
-                "case {case:?}: a rate inside the account's range is stored and answered, got \
-                 {status} with {answered}"
-            );
+            // limit includes among them, as long as the account does not hold
+            // that rate already: that rate is the one the limit now reports, in
+            // the answer and in every read after it. Where the account holds the
+            // included rate from the start, the request for it adjusts nothing
+            // and is refused, and the limit reports that same rate.
+            if held_from_the_start(category) == Some(requested) {
+                let (status, payload) = provision(&router, category.name, requested).await;
+                assert_eq!(
+                    (
+                        status,
+                        error_code(&payload),
+                        error_message(&payload).to_string()
+                    ),
+                    (
+                        400,
+                        "InvalidParameterException",
+                        SAME_AS_PROVISIONED_MESSAGE.to_string()
+                    ),
+                    "case {case:?}: the rate the account holds adjusts nothing, got {status} \
+                     with {payload}"
+                );
+            } else {
+                let (status, answered) = provision(&router, category.name, requested).await;
+                assert_eq!(
+                    (status, answered.get("Limit")),
+                    (200, Some(&rendered(category, requested))),
+                    "case {case:?}: a rate inside the account's range is stored and answered, \
+                     got {status} with {answered}"
+                );
+            }
             let after = read_back(&router, &case, category.name).await;
             assert_eq!(
                 carried_rate(&after),
@@ -134,10 +154,12 @@ async fn the_rate_the_read_reports_as_provisioned_is_the_rate_a_write_of_it_leav
         let (router, engine) = router_and_engine();
         let ceiling = category.free_rate + GRANTED_INCREASE;
         granted_increase(&engine, category, ceiling);
-        // The limit holds no rate of the account's yet, so it is provisioned at
-        // the rate it includes first — the one adjustment such a request makes,
-        // and it leaves the limit reporting exactly what a read of it reported —
-        // so every step below writes back a rate the account holds.
+        // The account has to HOLD the rate a read reports before a write-back of
+        // it can be measured: the first request for the rate the limit includes
+        // provisions it where the account holds no rate, and is refused where it
+        // holds that rate from the start — either way the limit reports exactly
+        // what a read of it reported, so every step below writes back a rate the
+        // account holds.
         provisioned_at_its_included_rate(&router, &format!("{} first", category.name), category)
             .await;
 

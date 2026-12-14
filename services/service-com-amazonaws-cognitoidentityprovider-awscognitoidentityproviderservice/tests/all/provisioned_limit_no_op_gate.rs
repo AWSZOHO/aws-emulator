@@ -35,8 +35,9 @@ use serde_json::Value;
 use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice as cognito_idp;
 
 use super::provisioned_limit_reapply::{
-    assert_refused_as_no_op, assert_stored, granted_increase, provisioned_at_its_included_rate,
-    read_back, rendered, router_and_engine, unprovisioned, GRANTED_INCREASE,
+    assert_refused_as_no_op, assert_stored, granted_increase, held_from_the_start,
+    provisioned_at_its_included_rate, read_back, rendered, router_and_engine, unprovisioned,
+    GRANTED_INCREASE,
 };
 
 /// What this account has put in force for a limit before the write runs.
@@ -60,14 +61,26 @@ impl Standing {
         }
     }
 
-    /// The rate this account itself set, if any — the write a row makes to bring
-    /// the limit into this state, and the rate the ACCOUNT then holds for the
-    /// limit: a limit no adjustment has moved holds none, standing at the rate
-    /// its category includes because that is what Amazon Cognito enforces until
-    /// the account provisions more.
-    fn provisioned(self) -> Option<i32> {
+    /// The rate a row WRITES to bring the limit into this state, if any: an
+    /// unadjusted limit is the state every account starts in, so no write
+    /// brings it about.
+    fn written(self) -> Option<i32> {
         match self {
             Self::Unadjusted => None,
+            Self::Provisioned(rate) => Some(rate),
+        }
+    }
+
+    /// The rate the ACCOUNT holds for the limit in this state: the rate an
+    /// adjustment of this account stored, and otherwise whatever the account
+    /// holds for the limit from the start — the rate its category includes for
+    /// a limit this API provisions, and nothing for a limit a Service Quotas
+    /// increase moves instead, which then stands at the rate its category
+    /// includes because that is what Amazon Cognito enforces until the account
+    /// provisions more.
+    fn held(self, category: &cognito_idp::state::ApiCategory) -> Option<i32> {
+        match self {
+            Self::Unadjusted => held_from_the_start(category),
             Self::Provisioned(rate) => Some(rate),
         }
     }
@@ -125,7 +138,7 @@ async fn a_request_is_refused_exactly_when_it_repeats_the_rate_the_limit_stands_
                 // Bring the limit into the state this row measures the write
                 // against: the account provisions that rate over the wire, so
                 // the state the write sees is one this API really produced.
-                if let Some(rate) = standing.provisioned() {
+                if let Some(rate) = standing.written() {
                     assert_stored(&router, &format!("{case} (standing set up)"), category, rate)
                         .await;
                 }
@@ -140,11 +153,11 @@ async fn a_request_is_refused_exactly_when_it_repeats_the_rate_the_limit_stands_
 
                 // The predicate itself: the write is refused when and only when
                 // the rate asked for is the rate the ACCOUNT holds for the limit
-                // — a rate an adjustment of this account stored. Every other
-                // rate of the range moves the limit and is stored, the rate a
-                // limit the account holds nothing for merely includes among
-                // them.
-                if standing.provisioned() == Some(*requested) {
+                // — a rate an adjustment of this account stored, or one the
+                // account has held from the start. Every other rate of the range
+                // moves the limit and is stored, the rate a limit the account
+                // holds nothing for merely includes among them.
+                if standing.held(category) == Some(*requested) {
                     assert_refused_as_no_op(
                         &router,
                         &format!("{case} (repeats the rate the account holds)"),
