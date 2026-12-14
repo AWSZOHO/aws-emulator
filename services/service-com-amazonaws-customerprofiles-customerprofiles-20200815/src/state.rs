@@ -109,7 +109,8 @@ pub use object_type_templates::{
 pub mod standard_calculated_attributes;
 
 pub use standard_calculated_attributes::{
-    is_standard_calculated_attribute, seeded_definitions, standard_calculated_attribute_names,
+    is_standard_calculated_attribute, seeded_definitions,
+    standard_calculated_attribute_metadata, standard_calculated_attribute_names,
 };
 
 /// The integrations a domain holds: the data source each one ingests from, and the

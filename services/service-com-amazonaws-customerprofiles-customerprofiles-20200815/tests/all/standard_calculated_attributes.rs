@@ -8,11 +8,10 @@
 //! map and no historical-data choice of its own — and `GetCalculatedAttributeDefinition`
 //! serves any one of them by name, beside whatever a caller created.
 //!
-//! The one entry an observation of the service states a label and a sentence for
-//! (`_asset_first_occurrence`) is asserted on those values exactly; every other entry is
-//! asserted on what the catalog really establishes — its name, that it is labelled by that
-//! name because the service's own label for it is not known, that it reports no
-//! description, and the attribute and aggregation its name states.
+//! Every entry is asserted on the service's OWN display metadata: the label and the
+//! sentence the service states for that definition, which a listing and a read both report
+//! and which is never the definition's internal `CalculatedAttributeName` and never
+//! absent — beside the attribute and aggregation its name states.
 //!
 //! Every case goes through the real router, so what is asserted is the wire behaviour a
 //! client sees. The HTTP plumbing lives in this crate's one test harness,
@@ -21,20 +20,21 @@
 
 use serde_json::{json, Value};
 
-use service_com_amazonaws_customerprofiles_customerprofiles_20200815::state::standard_calculated_attribute_names;
+use service_com_amazonaws_customerprofiles_customerprofiles_20200815::state::{
+    standard_calculated_attribute_metadata, standard_calculated_attribute_names,
+};
 
 use crate::calculated_attribute_definitions::{
     create, create_domain_with_object_type, definition, get, item_names, list,
 };
 use crate::domain_profile_lifecycle::Emulator;
 
-/// The one entry an observation of the service states a label and a sentence for, with
-/// those values.
-const OBSERVED: (&str, &str, &str) = (
-    "_asset_first_occurrence",
-    "First asset purchased date",
-    "Returns purchase date of the customer's first asset.",
-);
+/// The service's own label and sentence for every definition it provides, as the crate's
+/// catalog states them — the text the wire must report for each one.
+fn provided_metadata(name: &str) -> (&'static str, &'static str) {
+    standard_calculated_attribute_metadata(name)
+        .unwrap_or_else(|| panic!("case {name:?}: expected the service to provide it"))
+}
 
 /// Every item of a listing, keyed by the name it reports.
 fn items_by_name(body: &Value) -> Vec<(String, Value)> {
@@ -89,9 +89,10 @@ async fn list_every_item(
 }
 
 /// RULE: a domain nobody has created a definition in already holds the ones the service
-/// provides, and the listing reports each of them ready, with the empty tag map — the
-/// observed entry with the label and sentence it was observed with, and every other with
-/// its own name as its label and no sentence.
+/// provides, and the listing reports each of them ready, with the empty tag map, labelled
+/// with the service's own `DisplayName` for it and described by the service's own
+/// `Description` sentence — never with the definition's internal name as its label and
+/// never without a sentence.
 #[tokio::test]
 async fn a_new_domain_lists_the_definitions_the_service_provides() {
     let emulator = Emulator::new();
@@ -109,25 +110,23 @@ async fn a_new_domain_lists_the_definitions_the_service_provides() {
          order, got {listed:?}"
     );
 
-    let (observed_name, observed_label, observed_sentence) = OBSERVED;
     for (name, item) in &items {
         let case = name.as_str();
-        let (expected_label, expected_sentence) = if case == observed_name {
-            (observed_label, Some(observed_sentence))
-        } else {
-            // The service's own label for this definition is not known here, so the
-            // definition is labelled by its own name and describes itself with nothing —
-            // never with a sentence this emulator made up.
-            (case, None)
-        };
+        let (expected_label, expected_sentence) = provided_metadata(case);
         assert_eq!(
             item.get("DisplayName").and_then(Value::as_str),
             Some(expected_label),
             "case {case:?}: expected the label {expected_label:?}, got {item:?}"
         );
+        assert_ne!(
+            item.get("DisplayName").and_then(Value::as_str),
+            Some(case),
+            "case {case:?}: a provided definition is never labelled by its own name, \
+             got {item:?}"
+        );
         assert_eq!(
             item.get("Description").and_then(Value::as_str),
-            expected_sentence,
+            Some(expected_sentence),
             "case {case:?}: expected {expected_sentence:?} as the sentence, got {item:?}"
         );
         assert_eq!(
@@ -159,8 +158,9 @@ async fn each_provided_definition_is_readable_by_name() {
     emulator.create_domain("readdom", 90).await;
 
     // The attribute each name states and the aggregation it ends with. `_asset`'s own
-    // purchase date for the entries the observed sentence describes that way, and the
-    // asset's identifier for the one that counts the objects.
+    // purchase date for the entries whose sentence describes one that way, the asset's
+    // identifier for the one that counts the objects, and the contact record for the two
+    // whose sentence describes a voice call.
     let rows = [
         (
             "_asset_first_occurrence",
@@ -184,6 +184,9 @@ async fn each_provided_definition_is_readable_by_name() {
             "LAST_OCCURRENCE",
         ),
         ("_assets_price_average", "{_asset.Price}", "AVERAGE"),
+        ("_assets_price_sum", "{_asset.Price}", "SUM"),
+        ("_average_call_duration", "{CTR.CallDuration}", "AVERAGE"),
+        ("_average_hold_time", "{CTR.HoldTime}", "AVERAGE"),
     ];
     assert_eq!(
         rows.len(),
@@ -234,7 +237,7 @@ async fn each_provided_definition_is_readable_by_name() {
 
     // A name the catalog does not hold is not a provided definition, even when it carries
     // the same leading underscore: the reader refuses it as absent.
-    let (status, read) = get(&emulator, "readdom", "_assets_price_sum").await;
+    let (status, read) = get(&emulator, "readdom", "_my_own_total").await;
     assert_eq!(
         status, 404,
         "case \"a name the service does not provide\": expected 404, got {status} {read:?}"
@@ -302,4 +305,104 @@ async fn a_created_definition_is_listed_beside_the_provided_ones() {
         item_names(&other).contains(&"_assets_count".to_string()),
         "case \"another domain\": every domain holds the provided definitions, got {other:?}"
     );
+}
+
+/// RULE, the text itself: the label and the sentence of a definition the service provides
+/// are the service's OWN fixed text, so the listing and the reader report that text, the
+/// same for every domain. The rows below are that text, one per definition the catalog
+/// holds (its source is an observation of the service — the catalog in
+/// `src/state/standard_calculated_attributes.rs` records which); asserting them here pins
+/// the text on the wire rather than against the crate's own constant.
+#[tokio::test]
+async fn the_provided_definitions_report_the_display_metadata_of_the_service() {
+    let emulator = Emulator::new();
+    emulator.create_domain("labeldom", 90).await;
+
+    let rows = [
+        (
+            "_asset_first_occurrence",
+            "First asset purchased date",
+            "Returns purchase date of the customer's first asset.",
+        ),
+        (
+            "_asset_last_occurrence",
+            "Last asset purchased date",
+            "Returns purchase date of the customer's last asset.",
+        ),
+        (
+            "_assets_count",
+            "Count of assets",
+            "Returns the count of assets for a customer.",
+        ),
+        (
+            "_assets_name_first_occurrence",
+            "First asset name",
+            // The one sentence the service writes without a full stop.
+            "Returns name of the customer's first asset",
+        ),
+        (
+            "_assets_name_last_occurrence",
+            "Last asset name",
+            "Returns name of the customer's last asset.",
+        ),
+        (
+            "_assets_price_average",
+            "Average asset price",
+            "Returns customer's average asset price.",
+        ),
+        (
+            "_assets_price_sum",
+            "Total asset price",
+            "Returns customer's total asset price.",
+        ),
+        (
+            "_average_call_duration",
+            "Customer's average call duration",
+            "Returns customer's average call duration for voice calls.",
+        ),
+        (
+            "_average_hold_time",
+            "Customer's average hold time",
+            "Returns customer's average hold time for voice calls.",
+        ),
+    ];
+    assert_eq!(
+        rows.len(),
+        standard_calculated_attribute_names().len(),
+        "case \"the table\": every provided definition must have a row, got {:?}",
+        standard_calculated_attribute_names()
+    );
+
+    let listed = list_every_item(&emulator, "labeldom", 100).await;
+    for (name, label, sentence) in rows {
+        let case = name;
+        let item = listed
+            .iter()
+            .find(|(listed_name, _)| listed_name == name)
+            .map(|(_, item)| item.clone())
+            .unwrap_or_else(|| panic!("case {case:?}: expected the listing to report it"));
+        assert_eq!(
+            (
+                item.get("DisplayName").and_then(Value::as_str),
+                item.get("Description").and_then(Value::as_str)
+            ),
+            (Some(label), Some(sentence)),
+            "case {case:?}: expected the service's own label and sentence in the listing, \
+             got {item:?}"
+        );
+
+        let (status, read) = get(&emulator, "labeldom", name).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected a provided definition to be readable, got {status} {read:?}"
+        );
+        assert_eq!(
+            (
+                read.get("DisplayName").and_then(Value::as_str),
+                read.get("Description").and_then(Value::as_str)
+            ),
+            (Some(label), Some(sentence)),
+            "case {case:?}: expected the same label and sentence from the reader, got {read:?}"
+        );
+    }
 }
