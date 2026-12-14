@@ -5,22 +5,22 @@
 //!
 //! RULE under test: the `Item` member of an `ItemResponse`
 //! (`smithy_query(query="shape", shape="ItemResponse")` — one optional `Item` targeting
-//! `AttributeMap` and nothing else) holds what that read projected, and a slot carries it
-//! exactly where the read came to a PAIR — so a get that came to pairs reports exactly those
-//! pairs, while a get that came to none is the `ItemResponse` with no member in it, whether
+//! `AttributeMap` and nothing else) holds what that read projected, and a `TransactGetItems` slot
+//! carries it exactly where the read came to a PAIR — so a get that came to pairs reports exactly
+//! those pairs, while a get that came to none is the `ItemResponse` with no member in it, whether
 //! its key held no item or its projection named no location of the item it FOUND. Both
 //! clauses of "If a requested item could not be retrieved, the corresponding ItemResponse
 //! object is Null, or if the requested item has no projected attributes, the corresponding
 //! ItemResponse object is an empty Map" (`TransactGetItems$Responses`) are therefore one wire
-//! shape: the empty object. The PartiQL read transaction answers the same envelope on the
-//! same rule.
+//! shape: the empty object. The PartiQL read transaction answers the same envelope on ITS own
+//! rule, decided by the match rather than by the pairs: a statement that matched a row carries
+//! the member whatever its projection came to, so the member is an existence probe there.
 //!
-//! The single-item readers decide their own member differently — `GetItem` reports the item it
-//! found whatever the projection came to (`projected_item_member_absence`) — so this envelope
-//! is the one place the PAIRS decide the member.
+//! The single-item readers decide their own member differently again — `GetItem` reports the item
+//! it found whatever the projection came to (`projected_item_member_absence`).
 //!
-//! What is pinned here is the INVARIANT, over rows that differ along what the rule
-//! generalises over: why the read came to no pair (an attribute the item does not hold, a
+//! What is pinned here is the INVARIANT, over rows that differ along what the rules
+//! generalise over: why the read came to no pair (an attribute the item does not hold, a
 //! path into a map that holds nothing there, a path past the end of a stored list, a path
 //! through a scalar, several such paths at once, a key holding no item), how many gets the
 //! transaction carries and in which positions such a get sits (alone, two of them together,
@@ -94,12 +94,13 @@ fn item_at(responses: &Value, at: usize) -> Option<Value> {
 enum Slot {
     /// The pairs the read projected to.
     Pairs,
-    /// No member at all: the `ItemResponse` object with nothing in it — what either reader
-    /// reports for a read that came to no pair, a key that retrieved no item and a projection
-    /// that named no location of the item it found alike.
+    /// No member at all: the `ItemResponse` object with nothing in it — what a get reports for
+    /// a read that came to no pair, a key that retrieved no item and a projection that named no
+    /// location of the item it found alike, and what a statement reports for a key it did not
+    /// match.
     NoMember,
-    /// The member PRESENT and holding no pair — the shape this envelope never takes, kept as
-    /// its own case so a slot that takes it is named rather than read as "no member".
+    /// The member PRESENT and holding no pair — what a statement that MATCHED a row reports when
+    /// its projection named no location of that row, and a shape no `TransactGetItems` slot takes.
     EmptyMember,
 }
 
@@ -264,19 +265,20 @@ async fn every_slot_of_a_transaction_is_decided_by_its_own_read() {
 }
 
 #[tokio::test]
-async fn the_partiql_read_transaction_decides_the_member_the_same_way() {
+async fn the_partiql_read_transaction_decides_the_member_on_its_match() {
     let router = seeded().await;
 
-    // The other reader of this envelope answers on the same slot rule: a statement that
-    // selected a pair carries the member, and one that came to none — a projection naming
-    // nothing of the row it matched, or a key that holds no item — carries none.
+    // The other reader of this envelope answers on its own slot rule: a statement that MATCHED a
+    // row carries the member — holding the pairs it selected, and the map with nothing in it
+    // where its projection named no location of that row — and only a key that holds no item
+    // carries none.
     for (case, projection, partition, expected, shapes) in [
         (
             "an attribute the item does not hold",
             "absent",
             "seed",
-            json!([{}]),
-            &[Slot::NoMember][..],
+            json!([{"Item": {}}]),
+            &[Slot::EmptyMember][..],
         ),
         (
             "a key that holds no item",

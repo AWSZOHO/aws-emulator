@@ -35,11 +35,12 @@
 //! with and the type pairs the list mixes, with a single-type list as the control that does
 //! reach the operator rule.
 //!
-//! RULE E — the documented nesting quota is stated as its fixed sentence wherever it is
-//! raised, the per-statement `Error` of a PartiQL batch included: "Nesting Levels have
-//! exceeded supported limits: Attributes in the item have nested levels beyond supported
-//! limit", lead-in and detail clause together. The rows span the surface (a batch slot, a
-//! single statement, an item write) and how the value reached it.
+//! RULE E — the documented nesting quota is stated as the fixed sentence that quota takes on
+//! the surface raising it, the per-statement `Error` of a PartiQL batch included: "Nesting
+//! Levels have exceeded supported limits: Attributes in the item have nested levels beyond
+//! supported limit" there and on the item writers, and the lead-in alone — "Nesting Levels have
+//! exceeded supported limits" — on the single-statement surface. The rows span the surface (a
+//! batch slot, a single statement, an item write) and how the value reached it.
 //!
 //! Every call goes over the wire (`POST /` with
 //! `X-Amz-Target: DynamoDB_20120810.<Operation>`) through the same `MultiServiceRouter` the
@@ -478,7 +479,7 @@ async fn a_mixed_operand_list_is_diagnosed_before_the_comparison_it_names() {
 }
 
 // ===========================================================================
-// RULE E. The nesting quota states its detail clause on every surface
+// RULE E. The nesting quota states the sentence it takes on each surface
 // ===========================================================================
 
 /// The documented ceiling on attribute nesting: "DynamoDB supports nested attributes up to 32
@@ -491,6 +492,10 @@ const MAX_NESTING_LEVELS: usize = 32;
 const NESTING_EXCEEDED: &str = "Nesting Levels have exceeded supported limits: Attributes in \
                                the item have nested levels beyond supported limit";
 
+/// AWS's sentence for the same quota on the SINGLE-STATEMENT surface: the lead-in alone, the
+/// detail clause being surface-dependent.
+const NESTING_LEAD_IN: &str = "Nesting Levels have exceeded supported limits";
+
 /// A value nesting `levels` levels deep: `levels - 1` wrapping maps around one scalar leaf.
 fn nested(levels: usize) -> Value {
     let mut value = json!({"S": "leaf"});
@@ -501,7 +506,7 @@ fn nested(levels: usize) -> Value {
 }
 
 #[tokio::test]
-async fn the_nesting_quota_states_its_detail_clause_on_every_surface() {
+async fn the_nesting_quota_states_the_sentence_each_surface_takes() {
     let router = seeded().await;
     let past = MAX_NESTING_LEVELS + 1;
 
@@ -530,8 +535,8 @@ async fn the_nesting_quota_states_its_detail_clause_on_every_surface() {
         "case the slot at the quota: it is served beside the refused one, got {answered}"
     );
 
-    // The same quota on the single-statement surface, bare, and on the item API, inside the
-    // validation envelope.
+    // The same quota on the single-statement surface, which states the lead-in alone, and on
+    // the item API, inside the validation envelope.
     let rows: Vec<(&str, &str, Value, String)> = vec![
         (
             "a statement parameter past the quota",
@@ -539,7 +544,7 @@ async fn the_nesting_quota_states_its_detail_clause_on_every_surface() {
             json!({"Statement": format!(
                        "INSERT INTO \"{TABLE}\" VALUE {{'pk': ?, 'sk': ?, 'v': ?}}"),
                    "Parameters": [{"S": "deep"}, {"N": "4"}, nested(past)]}),
-            NESTING_EXCEEDED.to_string(),
+            NESTING_LEAD_IN.to_string(),
         ),
         (
             "an item write past the quota",

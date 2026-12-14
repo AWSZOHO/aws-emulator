@@ -61,6 +61,11 @@ const START_KEY_INVALID: &str = "The provided starting key is invalid";
 const NESTING_EXCEEDED: &str = "Nesting Levels have exceeded supported limits: Attributes in \
                                the item have nested levels beyond supported limit";
 
+/// AWS's sentence for the same quota on the SINGLE-STATEMENT surface: the quota lead-in alone,
+/// with neither the `: ` separator nor the detail clause behind it. The clause is
+/// surface-dependent, so this is the whole sentence that surface refuses with.
+const NESTING_LEAD_IN: &str = "Nesting Levels have exceeded supported limits";
+
 /// That documented depth, which is the last one every surface accepts.
 const MAX_ATTRIBUTE_DEPTH: usize = 32;
 
@@ -268,14 +273,16 @@ async fn the_nesting_quota_states_its_fixed_sentence_on_every_surface() {
     let admitted = nested(MAX_ATTRIBUTE_DEPTH);
 
     // Each row: the surface holding the value to the quota, the request carrying a value one
-    // level PAST the quota, and whether that surface counts the sentence in the envelope.
-    let rows: Vec<(&str, &str, Value, bool)> = vec![
+    // level PAST the quota, and the WHOLE sentence that surface refuses it with — the quota's
+    // sentence counted in the envelope, stated bare, or (the single-statement surface) the
+    // lead-in on its own.
+    let rows: Vec<(&str, &str, Value, String)> = vec![
         (
             "an item write",
             "PutItem",
             json!({"TableName": TABLE,
                    "Item": {"pk": {"S": "p"}, "sk": {"N": "9"}, "deep": deep.clone()}}),
-            true,
+            format!("{ENVELOPE}{NESTING_EXCEEDED}"),
         ),
         (
             "an update's substitution value",
@@ -283,7 +290,7 @@ async fn the_nesting_quota_states_its_fixed_sentence_on_every_surface() {
             json!({"TableName": TABLE, "Key": {"pk": {"S": "p"}, "sk": {"N": "1"}},
                    "UpdateExpression": "SET deep = :d",
                    "ExpressionAttributeValues": {":d": deep.clone()}}),
-            true,
+            format!("{ENVELOPE}{NESTING_EXCEEDED}"),
         ),
         (
             "a transactional write",
@@ -292,7 +299,7 @@ async fn the_nesting_quota_states_its_fixed_sentence_on_every_surface() {
                 "TableName": TABLE,
                 "Item": {"pk": {"S": "p"}, "sk": {"N": "9"}, "deep": deep.clone()},
             }}]}),
-            false,
+            NESTING_EXCEEDED.to_string(),
         ),
         (
             "a statement's bound parameter",
@@ -300,17 +307,12 @@ async fn the_nesting_quota_states_its_fixed_sentence_on_every_surface() {
             json!({"Statement": format!(
                 "INSERT INTO \"{TABLE}\" VALUE {{'pk': 'p', 'sk': 9, 'deep': ?}}"
             ), "Parameters": [deep.clone()]}),
-            false,
+            NESTING_LEAD_IN.to_string(),
         ),
     ];
 
-    for (case, operation, request, counted) in rows {
+    for (case, operation, request, expected) in rows {
         let stated = refused(&router, case, operation, request).await;
-        let expected = if counted {
-            format!("{ENVELOPE}{NESTING_EXCEEDED}")
-        } else {
-            NESTING_EXCEEDED.to_string()
-        };
         assert_eq!(
             stated, expected,
             "case {case:?} ({operation}): expected {expected:?}, got {stated:?}"

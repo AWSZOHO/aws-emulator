@@ -1247,9 +1247,36 @@ fn admit_write(
         })
 }
 
-/// Lift a store refusal into this operation's error channel.
-fn lift(error: crate::state::RequestError) -> ExecuteStatementError {
+/// The sentence a value nesting past the documented attribute-depth quota is refused with on THIS
+/// surface: the quota lead-in ALONE.
+///
+/// A single-statement PartiQL call states the lead-in and stops there, where every other surface
+/// that holds a value to the quota states it with the `: ` separator and the clause naming what
+/// about the request nested too deeply ([`crate::state::NESTING_LEVELS_EXCEEDED_MESSAGE`], which
+/// the item writers, the batched and transactional writes and the batched statement surface all
+/// answer with). The form is the SURFACE's, so it is stated here, beside the one reader that takes
+/// it, rather than taken off the shared sentence every other caller of that quota keeps.
+const NESTING_LEVELS_EXCEEDED_LEAD_IN: &str = "Nesting Levels have exceeded supported limits";
+
+/// A store refusal as THIS surface words it: the nesting-quota sentence is restated as this
+/// surface's lead-in-only form ([`NESTING_LEVELS_EXCEEDED_LEAD_IN`]), whichever value of the
+/// statement reached the quota — a bound `Parameters` entry or a literal the statement spells.
+/// Every other refusal is worded the same here as everywhere else and passes through untouched.
+fn stated_for_a_single_statement(error: crate::state::RequestError) -> crate::state::RequestError {
     match error {
+        crate::state::RequestError::Validation(message)
+            if message == crate::state::NESTING_LEVELS_EXCEEDED_MESSAGE =>
+        {
+            crate::state::RequestError::Validation(NESTING_LEVELS_EXCEEDED_LEAD_IN.to_string())
+        }
+        other => other,
+    }
+}
+
+/// Lift a store refusal into this operation's error channel, worded the way this surface
+/// states it ([`stated_for_a_single_statement`]).
+fn lift(error: crate::state::RequestError) -> ExecuteStatementError {
+    match stated_for_a_single_statement(error) {
         crate::state::RequestError::NotFound(message) => {
             ExecuteStatementErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
                 message: Some(message),

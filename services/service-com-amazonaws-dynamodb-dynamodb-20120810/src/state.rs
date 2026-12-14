@@ -170,8 +170,9 @@ pub const ITEM_SIZE_EXCEEDED_MESSAGE: &str = "Item size has exceeded the maximum
 /// rendered from the model: a wording is this emulator's own and a rendered file is
 /// rewritten by the next model update.
 ///
-/// Every surface that holds a value to that depth states it: the item writers, the batched
-/// and transactional writes, and the statement surface binding a `Parameters` entry.
+/// Every surface that holds a value to that depth states it: the item writers, the batched and
+/// transactional writes, and the batched statement surface reporting a slot. What the
+/// SINGLE-STATEMENT surface states is its own, shorter form, worded beside that surface's reader.
 pub const NESTING_LEVELS_EXCEEDED_MESSAGE: &str = "Nesting Levels have exceeded supported \
      limits: Attributes in the item have nested levels beyond supported limit";
 

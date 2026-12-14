@@ -1,29 +1,30 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The WHOLE sentence a value nesting past the documented attribute-depth quota is refused
-//! with, on every surface that holds a value to that quota.
+//! The sentence a value nesting past the documented attribute-depth quota is refused with, on
+//! every surface that holds a value to that quota.
 //!
 //! The quota itself is documented ("DynamoDB supports nested attributes up to 32 levels
 //! deep" — "Service, Account, and Table Quotas"); the refusal is the service-common
-//! `ValidationException`, and its message is ONE fixed sentence in two halves: the quota
-//! lead-in, a `: ` separator, and the detail clause that says WHAT about the request nested
-//! too deeply. The lead-in alone says only that some nesting limit was reached, so a client
-//! that branches on, logs or asserts the message needs the clause; it is therefore part of
-//! the sentence wherever the quota is raised and not an addition one surface makes.
+//! `ValidationException`, and its message is the quota lead-in followed, on every surface but
+//! one, by a `: ` separator and the detail clause that says WHAT about the request nested too
+//! deeply. The clause is what tells a caller which nested input to shrink, so it is stated
+//! wherever AWS states it and nowhere it does not: the one surface recorded without it is the
+//! single-statement PartiQL call, which answers the lead-in alone.
 //!
-//! What varies between surfaces is the ENVELOPE around that sentence, never the sentence:
-//! a single-item write states it as one counted member violation
-//! (`1 validation error detected: `), while the batched write, the transactional write and
-//! the statement surfaces state it bare, as a top-level validation of the call. The PartiQL
-//! batch answers 200 instead and reports it per statement, as `Code: ValidationError` with
-//! that same `Message`, leaving its sibling slots served.
+//! What varies between surfaces is the ENVELOPE around that sentence: a single-item write
+//! states it as one counted member violation (`1 validation error detected: `), while the
+//! batched write, the transactional write and the transactional statement surface state it bare,
+//! as a top-level validation of the call. The PartiQL batch answers 200 instead and reports it
+//! per statement, as `Code: ValidationError` with that same `Message`, leaving its sibling slots
+//! served. The SINGLE-STATEMENT surface is the one that states a different sentence: the quota
+//! lead-in on its own, with no detail clause behind it.
 //!
 //! Three rules, each driven over a TABLE of inputs rather than one request:
 //!
-//! RULE 1 — every surface states the whole sentence, in the envelope that surface uses. The
-//! rows span the nine surfaces a value reaches the quota through, the datatype that nests
-//! it (`L`, `M`, and the two alternating so both nesting members are walked), and how far
-//! past the quota it goes (one level, and nine).
+//! RULE 1 — every surface states the sentence the quota takes ON that surface, in the envelope
+//! that surface uses. The rows span the nine surfaces a value reaches the quota through, the
+//! datatype that nests it (`L`, `M`, and the two alternating so both nesting members are walked),
+//! and how far past the quota it goes (one level, and nine).
 //!
 //! RULE 2 — a transactional write refused for the quota answers exactly the two-member
 //! refusal document, `__type` and `message`, with that sentence and nothing else: no
@@ -55,6 +56,10 @@ const MAX_ATTRIBUTE_DEPTH: usize =
 /// the crate under test, so the WORDING is what these rows are held to.
 const NESTING_EXCEEDED: &str = "Nesting Levels have exceeded supported limits: Attributes in \
                                 the item have nested levels beyond supported limit";
+
+/// AWS's sentence for that quota on the SINGLE-STATEMENT surface: the quota lead-in alone. The
+/// detail clause is surface-dependent, and this is the one surface recorded without it.
+const NESTING_LEAD_IN: &str = "Nesting Levels have exceeded supported limits";
 
 /// The envelope AWS counts ONE violated member of an input in.
 const ONE_VIOLATION: &str = "1 validation error detected: ";
@@ -95,13 +100,13 @@ fn nested(levels: usize, how: Nesting) -> Value {
 }
 
 /// One surface that holds a value a request carries to the documented quota: how a request
-/// carrying `deep` reaches it, and whether that surface states the sentence inside the
-/// counting envelope.
+/// carrying `deep` reaches it, and the WHOLE sentence that surface refuses it with.
 struct Surface {
     case: &'static str,
     operation: &'static str,
     request: fn(&Value) -> Value,
-    enveloped: bool,
+    /// The message AWS states on this surface, envelope included.
+    expected: fn() -> String,
 }
 
 /// Every surface the rule covers: the single-item writers (in both the expression and the
@@ -115,7 +120,7 @@ fn surfaces() -> Vec<Surface> {
             request: |deep| {
                 json!({"TableName": TABLE, "Item": {"pk": {"S": "deep"}, "doc": deep}})
             },
-            enveloped: true,
+            expected: || format!("{ONE_VIOLATION}{NESTING_EXCEEDED}"),
         },
         Surface {
             case: "the value an UpdateItem's expression binds",
@@ -125,7 +130,7 @@ fn surfaces() -> Vec<Surface> {
                        "UpdateExpression": "SET doc = :v",
                        "ExpressionAttributeValues": {":v": deep}})
             },
-            enveloped: true,
+            expected: || format!("{ONE_VIOLATION}{NESTING_EXCEEDED}"),
         },
         Surface {
             case: "the Value of a legacy AttributeUpdates PUT",
@@ -134,7 +139,7 @@ fn surfaces() -> Vec<Surface> {
                 json!({"TableName": TABLE, "Key": {"pk": {"S": "seed"}},
                        "AttributeUpdates": {"doc": {"Action": "PUT", "Value": deep}}})
             },
-            enveloped: true,
+            expected: || format!("{ONE_VIOLATION}{NESTING_EXCEEDED}"),
         },
         Surface {
             case: "the operand a legacy Expected entry compares against",
@@ -143,7 +148,7 @@ fn surfaces() -> Vec<Surface> {
                 json!({"TableName": TABLE, "Key": {"pk": {"S": "seed"}},
                        "Expected": {"doc": {"Value": deep}}})
             },
-            enveloped: true,
+            expected: || format!("{ONE_VIOLATION}{NESTING_EXCEEDED}"),
         },
         Surface {
             case: "the item of a batched write's PutRequest",
@@ -153,7 +158,7 @@ fn surfaces() -> Vec<Surface> {
                     {"PutRequest": {"Item": {"pk": {"S": "deep"}, "doc": deep}}}
                 ]}})
             },
-            enveloped: false,
+            expected: || NESTING_EXCEEDED.to_string(),
         },
         Surface {
             case: "the item of a transaction's Put",
@@ -164,7 +169,7 @@ fn surfaces() -> Vec<Surface> {
                     "Item": {"pk": {"S": "deep"}, "doc": deep},
                 }}]})
             },
-            enveloped: false,
+            expected: || NESTING_EXCEEDED.to_string(),
         },
         Surface {
             case: "the value a transaction's ConditionCheck compares",
@@ -177,7 +182,7 @@ fn surfaces() -> Vec<Surface> {
                     "ExpressionAttributeValues": {":v": deep},
                 }}]})
             },
-            enveloped: false,
+            expected: || NESTING_EXCEEDED.to_string(),
         },
         Surface {
             case: "a parameter of ExecuteStatement",
@@ -187,7 +192,7 @@ fn surfaces() -> Vec<Surface> {
                            "INSERT INTO \"{TABLE}\" VALUE {{'pk': 'deep', 'doc': ?}}"),
                        "Parameters": [deep]})
             },
-            enveloped: false,
+            expected: || NESTING_LEAD_IN.to_string(),
         },
         Surface {
             case: "a parameter of ExecuteTransaction",
@@ -199,7 +204,7 @@ fn surfaces() -> Vec<Surface> {
                     "Parameters": [deep],
                 }]})
             },
-            enveloped: false,
+            expected: || NESTING_EXCEEDED.to_string(),
         },
     ]
 }
@@ -230,12 +235,13 @@ async fn seeded() -> MultiServiceRouter {
 }
 
 #[tokio::test]
-async fn every_surface_states_the_whole_nesting_sentence_detail_clause_included() {
+async fn every_surface_states_the_sentence_the_quota_takes_on_it() {
     let router = seeded().await;
 
     // The rows vary the surface, the datatype that nests the value, and how far past the
-    // quota it goes: the sentence is the same for all of them, and only the envelope the
-    // surface states it in differs.
+    // quota it goes: how far past the quota a value goes never changes the sentence, and what
+    // the surface changes is the envelope around it — and, on the single-statement surface,
+    // whether the detail clause is stated at all.
     for surface in surfaces() {
         for how in [Nesting::Lists, Nesting::Maps, Nesting::Alternating] {
             for past in [1, 9] {
@@ -251,11 +257,7 @@ async fn every_surface_states_the_whole_nesting_sentence_detail_clause_included(
                      {answered}",
                     surface.operation
                 );
-                let expected = if surface.enveloped {
-                    format!("{ONE_VIOLATION}{NESTING_EXCEEDED}")
-                } else {
-                    NESTING_EXCEEDED.to_string()
-                };
+                let expected = (surface.expected)();
                 let stated = message(&answered);
                 assert_eq!(
                     stated, expected,

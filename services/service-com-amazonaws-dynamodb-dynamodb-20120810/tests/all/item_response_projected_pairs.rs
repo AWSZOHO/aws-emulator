@@ -5,16 +5,17 @@
 //!
 //! RULE under test: an `ItemResponse` carries "a Map of the name-value pairs that are the
 //! projected attributes of the requested item" in its one optional `Item` member, and a PartiQL
-//! read transaction carries that member wherever its statement came to a PAIR. That is a
+//! read transaction carries that member wherever its statement MATCHED a row. That is a
 //! fact of the `ItemResponse` SHAPE (`smithy_query(query="shape", shape="ItemResponse")` — one
 //! OPTIONAL `Item` member and nothing else) read under THIS reader's slot rule:
 //! `ExecuteTransaction` reports its `SELECT`s in the same list `TransactGetItems` reports its
-//! `Get`s in, so a statement that selected pairs reports the map it projected to, and a
-//! statement that selected none — a row it matched whose projection named nothing of it, or a
-//! key that held no item — is the slot with nothing in it. (`TransactGetItems` answers that
-//! same envelope on that same slot rule.)
+//! `Get`s in, so a statement that selected pairs reports the map it projected to, a statement
+//! whose projection named nothing of the row it matched reports that member holding the empty
+//! map, and only a statement that matched no item at all is the slot with nothing in it. (A
+//! `TransactGetItems` get answers the same envelope on its own rule, the PAIRS deciding the
+//! member there, so an item it found and projected nothing of is the empty slot.)
 //!
-//! The transactional GET surface of the same rule — every reason a get comes to no pair, and
+//! The transactional GET surface of its rule — every reason a get comes to no pair, and
 //! the position of such a get among its neighbours — is `transactional_item_response_presence`;
 //! this suite is the PartiQL half, whose rows differ along what the statement came to (an
 //! attribute the item does not hold, several at once, a key that holds no item),
@@ -52,21 +53,21 @@ fn projected_pair() -> Value {
 }
 
 #[tokio::test]
-async fn a_statement_reports_the_map_it_projected_and_no_member_wherever_it_came_to_no_pair() {
+async fn a_statement_reports_the_map_it_projected_and_no_member_only_where_it_matched_nothing() {
     let router = seeded().await;
 
     for (case, statements, expected) in [
         (
             "an attribute the item does not hold",
             vec![format!("SELECT absent FROM {TABLE} WHERE pk = 'seed'")],
-            json!([{}]),
+            json!([{"Item": {}}]),
         ),
         (
             "two such attributes at once",
             vec![format!(
                 "SELECT absent, vanished FROM {TABLE} WHERE pk = 'seed'"
             )],
-            json!([{}]),
+            json!([{"Item": {}}]),
         ),
         (
             "a key that holds no item",
@@ -79,7 +80,7 @@ async fn a_statement_reports_the_map_it_projected_and_no_member_wherever_it_came
                 format!("SELECT absent FROM {TABLE} WHERE pk = 'seed'"),
                 format!("SELECT note FROM {TABLE} WHERE pk = 'other'"),
             ],
-            json!([{}, {"Item": {"note": {"S": "hello"}}}]),
+            json!([{"Item": {}}, {"Item": {"note": {"S": "hello"}}}]),
         ),
         (
             "such a statement after one that selects a stored attribute",
@@ -87,7 +88,7 @@ async fn a_statement_reports_the_map_it_projected_and_no_member_wherever_it_came
                 format!("SELECT note FROM {TABLE} WHERE pk = 'other'"),
                 format!("SELECT absent FROM {TABLE} WHERE pk = 'seed'"),
             ],
-            json!([{"Item": {"note": {"S": "hello"}}}, {}]),
+            json!([{"Item": {"note": {"S": "hello"}}}, {"Item": {}}]),
         ),
         (
             "a missed projection and a missing key beside a statement with a pair",
@@ -96,7 +97,7 @@ async fn a_statement_reports_the_map_it_projected_and_no_member_wherever_it_came
                 format!("SELECT note FROM {TABLE} WHERE pk = 'absent'"),
                 format!("SELECT note FROM {TABLE} WHERE pk = 'other'"),
             ],
-            json!([{}, {}, {"Item": {"note": {"S": "hello"}}}]),
+            json!([{"Item": {}}, {}, {"Item": {"note": {"S": "hello"}}}]),
         ),
         (
             "a statement that selects a stored attribute",

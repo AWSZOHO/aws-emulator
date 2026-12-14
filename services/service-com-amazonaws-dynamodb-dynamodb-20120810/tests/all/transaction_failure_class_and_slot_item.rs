@@ -18,11 +18,13 @@
 //! asserted is the rule and not one request.
 //!
 //! RULE 2 — the `Item` member of the `ItemResponse` a transactional read reports per slot is
-//! the MAP that slot's read projected to, and it is there wherever that read came to a PAIR and
-//! absent wherever it came to none — a key that retrieved no item and a projection that named no
-//! location of the item it found alike: one rule for both readers that answer in that envelope.
-//! The rows span the slot outcome, the form of a projection that comes to nothing, the
-//! position of such a slot, and both readers that answer in that envelope
+//! the MAP that slot's read projected to, and WHICH slots carry it is the answering operation's
+//! own rule: a transactional get carries it wherever its read came to a PAIR and leaves it out
+//! wherever it came to none — a key that retrieved no item and a projection that named no
+//! location of the item it found alike — while the PartiQL read transaction carries it wherever
+//! its statement MATCHED a row, the empty map included, and leaves it out only for a key that
+//! matched nothing. The rows span the slot outcome, the form of a projection that comes to
+//! nothing, the position of such a slot, and both readers that answer in that envelope
 //! (`TransactGetItems` and the PartiQL read transaction), each read beside the single-item
 //! `GetItem`, whose own `Item` member is the map every slot's contents are held to.
 
@@ -256,10 +258,11 @@ impl Slot {
             .filter(|map| map.as_object().is_some_and(|pairs| !pairs.is_empty()))
     }
 
-    /// The `Item` member the PartiQL read transaction reports for this slot: the same member, since
-    /// both readers of this envelope decide it on the same fact.
+    /// The `Item` member the PartiQL read transaction reports for this slot: the member wherever
+    /// its statement MATCHED a row — the map it projected to, the empty map included — and none
+    /// only where it matched nothing, which is the single-item reader's own member unchanged.
     fn in_selected_envelope(&self) -> Option<Value> {
-        self.in_envelope()
+        self.reported.clone()
     }
 }
 

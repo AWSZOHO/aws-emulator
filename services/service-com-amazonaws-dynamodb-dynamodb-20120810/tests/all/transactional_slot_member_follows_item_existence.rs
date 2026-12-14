@@ -4,10 +4,12 @@
 //! wire — and what it does NOT say: that the slot's key holds an item.
 //!
 //! RULE under test: an `ItemResponse` carries one optional `Item` and nothing else
-//! (`smithy_query(query="shape", shape="ItemResponse")`), and both readers that answer in that
-//! envelope leave it out on the same fact: it is there exactly where the slot's read came to a
-//! PAIR — holding the pairs it projected — and absent wherever it came to none, a key that holds
-//! no item and a projection that named no location of the item it found alike.
+//! (`smithy_query(query="shape", shape="ItemResponse")`), and WHICH reads leave it out is the
+//! answering operation's own fact: a `TransactGetItems` get carries it exactly where the slot's
+//! read came to a PAIR — holding the pairs it projected — and leaves it out wherever it came to
+//! none, a key that holds no item and a projection that named no location of the item it found
+//! alike; a PartiQL read transaction carries it exactly where the key HOLDS an item, so a
+//! projection that named nothing of a stored row still answers the member, holding no pair.
 //!
 //! What this suite pins is each of those facts — asserted against the store itself rather
 //! than against a table of expected bodies: each row's key is read with `GetItem` first, both
@@ -300,12 +302,11 @@ async fn a_slot_carries_its_item_member_exactly_where_the_rule_calls_for_it() {
     };
 
     for row in rows() {
-        // What the rule is keyed on, read off the single-item reader rather than assumed: whether
-        // the read came to a PAIR. Whether the key HELD an item is read beside it, because a key
-        // that holds none can come to no pair.
+        // What each rule is keyed on, read off the single-item reader rather than assumed:
+        // whether the read came to a PAIR, which is what a get's member follows, and whether the
+        // key HELD an item, which is what a statement's member follows.
         let held = holds_an_item(&router, row.partition).await;
         let productive = comes_to_a_pair(&router, &row).await;
-        let carries = productive;
         assert!(
             held || !productive,
             "case {:?}: a key that holds no item can come to no pair",
@@ -341,12 +342,12 @@ async fn a_slot_carries_its_item_member_exactly_where_the_rule_calls_for_it() {
                 (
                     "TransactGetItems",
                     transacted(&router, elements).await,
-                    carries,
+                    productive,
                 ),
                 (
                     "ExecuteTransaction",
                     selected(&router, statements).await,
-                    productive,
+                    held,
                 ),
             ] {
                 let case = format!("{} ({position}, {reader})", row.case);

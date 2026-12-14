@@ -5,14 +5,16 @@
 //!
 //! RULE under test: an `ItemResponse` carries one optional `Item` member and nothing else
 //! (`smithy_query(query="shape", shape="ItemResponse")`), holding the pairs that slot's read
-//! projected to, and which reads leave it out is ONE rule for both readers of that envelope: it is
-//! left out wherever the read came to no PAIR — a key that holds no item, a statement that matched
-//! no row, and an item that WAS retrieved whose projection named nothing of it alike ("If a
+//! projected to, and which reads leave it out is the answering operation's rule. A
+//! `TransactGetItems` get leaves it out wherever its read came to no PAIR — a key that holds no
+//! item and an item that WAS retrieved whose projection named nothing of it alike ("If a
 //! requested item could not be retrieved, the corresponding ItemResponse object is Null, or if the
 //! requested item has no projected attributes, the corresponding ItemResponse object is an empty
-//! Map", `TransactGetItems$Responses`: both clauses are the object with no member in it).
+//! Map", `TransactGetItems$Responses`: both clauses are the object with no member in it). The
+//! PartiQL read transaction leaves it out only where its statement MATCHED no row, and answers an
+//! unprojected match with the member holding the map with nothing in it.
 //!
-//! The rows differ along what the rule generalises over: why the read came to no pair (a key that
+//! The rows differ along what the rules generalise over: why the read came to no pair (a key that
 //! holds no item, an attribute the item does not hold, that attribute behind an alias, a path
 //! into a map that holds nothing there, a path past the end of a stored list, a path through a
 //! scalar, several such paths at once), each read beside a projection that DOES come to a pair,
@@ -64,6 +66,9 @@ struct Row {
     projection: &'static str,
     /// The aliases the projection is stated through, where it is stated through any.
     names: Option<Value>,
+    /// Whether the key this row addresses HOLDS an item — which is what the PartiQL reader
+    /// decides its member by, where the get decides it by the pairs.
+    held: bool,
 }
 
 impl Row {
@@ -73,10 +78,15 @@ impl Row {
         json!({})
     }
 
-    /// The whole `ItemResponse` this row's read earns from the PartiQL read transaction: the same
-    /// slot, both readers deciding the member on the same fact.
+    /// The whole `ItemResponse` this row's read earns from the PartiQL read transaction: the
+    /// member holding the map with nothing in it wherever the statement matched a row, and no
+    /// member at all only where it matched none.
     fn selected_envelope(&self) -> Value {
-        self.envelope()
+        if self.held {
+            json!({"Item": {}})
+        } else {
+            json!({})
+        }
     }
 }
 
@@ -88,48 +98,56 @@ fn rows() -> Vec<Row> {
             partition: "nothing",
             projection: "note",
             names: None,
+            held: false,
         },
         Row {
             case: "a key that holds no item, projected on an attribute no item holds",
             partition: "nothing",
             projection: "absent",
             names: None,
+            held: false,
         },
         Row {
             case: "an attribute the item does not hold",
             partition: "seed",
             projection: "absent",
             names: None,
+            held: true,
         },
         Row {
             case: "that attribute behind an alias",
             partition: "seed",
             projection: "#a",
             names: Some(json!({"#a": "absent"})),
+            held: true,
         },
         Row {
             case: "a path into a map that holds nothing there",
             partition: "seed",
             projection: "doc.gap",
             names: None,
+            held: true,
         },
         Row {
             case: "a path past the end of a stored list",
             partition: "seed",
             projection: "parts[9]",
             names: None,
+            held: true,
         },
         Row {
             case: "a path through a scalar, which holds no member",
             partition: "seed",
             projection: "note.gap",
             names: None,
+            held: true,
         },
         Row {
             case: "several paths that all come to nothing",
             partition: "seed",
             projection: "absent, doc.gap, parts[9]",
             names: None,
+            held: true,
         },
     ]
 }
@@ -225,11 +243,12 @@ async fn such_a_slot_leaves_its_neighbour_its_own_pairs() {
 }
 
 #[tokio::test]
-async fn the_partiql_read_transaction_reports_the_same_slot() {
+async fn the_partiql_read_transaction_reports_the_slot_its_match_decides() {
     let router = seeded().await;
 
-    // The other reader of this envelope answers the same reads the same way: no member at all
-    // wherever the statement came to no pair, whether it matched a row or none.
+    // The other reader of this envelope answers the same reads on its own rule: the member
+    // holding nothing wherever the statement matched a row, and no member at all wherever it
+    // matched none.
     for row in rows() {
         // The aliases a `Get` states are spelled into the statement, which names attributes
         // directly; the projection itself is the same one.
