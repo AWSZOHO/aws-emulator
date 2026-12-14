@@ -7,13 +7,13 @@
 //! THE RULE UNDER TEST: **a request to a deployed method whose `authorizationType` is `CUSTOM`
 //! that the policy its authorizer returned does not admit is refused through the `ACCESS_DENIED`
 //! gateway response with the GATEWAY's own sentence for the class — `User is not authorized to
-//! access this resource`, closed by the explicit-deny clause naming the IDENTITY-BASED class of
-//! the document when a `Deny` statement of that policy matched the method addressed and by
-//! nothing when no statement of it allows the invoke — whatever the authorizer's `type` and
-//! however the statement is written. The sentence names no principal and no action, because
-//! neither is available to it: the caller is whoever the authorizer's `principalId` says, and the
-//! policy evaluated is that function's return value, which carries no `Principal` of its own and
-//! is therefore an identity-based document.**
+//! access this resource`, closed by the clause naming the OUTCOME that policy's evaluation
+//! reached: the IDENTITY-BASED class of the document when a `Deny` statement of that policy
+//! matched the method addressed, and the action nothing granted when no statement of it allows
+//! the invoke — whatever the authorizer's `type` and however the statement is written. The
+//! sentence names no principal, because none is available to it: the caller is whoever the
+//! authorizer's `principalId` says, and the policy evaluated is that function's return value,
+//! which carries no `Principal` of its own and is therefore an identity-based document.**
 //!
 //! `Authorizer$authorizerUri` is "the authorizer's Uniform Resource Identifier (URI) … For
 //! `TOKEN` or `REQUEST` authorizers, this must be a well-formed Lambda function URI", and
@@ -91,21 +91,22 @@ const EXPLICIT_DENY: &str = "User is not authorized to access this resource with
                             in an identity-based policy";
 
 /// The sentence a call no statement of the returned policy allows is refused with: the same
-/// sentence with nothing after it.
-const NOT_AUTHORIZED: &str = "User is not authorized to access this resource";
+/// sentence, closed by the clause naming the action nothing in the document granted.
+const NOT_AUTHORIZED: &str = "User is not authorized to access this resource because no \
+                              identity-based policy allows the execute-api:Invoke action";
 
 /// Fragments of the OTHER class's sentence — the request-authorization refusal of a method
-/// authorized by `AWS_IAM` or by the api's resource policy, which names the principal, the action
-/// and the OTHER documents in force. None of them belongs to an authorizer's refusal, so every
-/// refused row asserts their absence. The identity-based class is not among them: the document an
-/// authorizer returns IS one, so its explicit deny names that class.
+/// authorized by `AWS_IAM` or by the api's resource policy, which names the principal and the
+/// OTHER documents in force. None of them belongs to an authorizer's refusal, so every refused
+/// row asserts their absence. Neither the identity-based class nor the action is among them:
+/// the document an authorizer returns IS an identity-based one, so its explicit deny names that
+/// class and a document that allows the invoke nowhere names the action nothing granted.
 const FOREIGN_FRAGMENTS: &[&str] = &[
     "is not authorized to perform",
     "on resource:",
     "resource-based policy",
     "session policy",
     "permissions boundary",
-    "execute-api:Invoke",
 ];
 
 /// The two kinds of `Authorizer` that ARE a Lambda function, as `Authorizer$type` spells them.
@@ -621,7 +622,8 @@ async fn deployed(router: &MultiServiceRouter) -> String {
 
 /// RULE: whichever type of Lambda authorizer took the decision, a call its returned policy does
 /// not admit is answered `403` with the gateway's own sentence — closed by the explicit-deny
-/// clause exactly when a `Deny` matched — and with no fragment of the request-authorization
+/// clause exactly when a `Deny` matched, and by the clause naming the action nothing granted
+/// otherwise — and with no fragment of the request-authorization
 /// sentence of the `AWS_IAM` class; a policy that allows the method runs the integration.
 #[tokio::test]
 async fn an_authorizers_refusal_states_the_gateways_own_sentence() {

@@ -5,8 +5,9 @@
 //!
 //! THE RULE UNDER TEST: **the refusal of a call an authorizer's returned policy does not admit
 //! states the gateway's own sentence for the outcome the evaluation of that policy reached —
-//! "User is not authorized to access this resource" alone where no statement allowed the invoke,
-//! and that same sentence closed by `with an explicit deny in an identity-based policy` where a
+//! "User is not authorized to access this resource" closed by `because no identity-based policy
+//! allows the execute-api:Invoke action` where no statement allowed the invoke,
+//! and closed by `with an explicit deny in an identity-based policy` where a
 //! `Deny` statement matched —
 //! so the closing clause is what tells the two apart.** An `Authorizer` of type `TOKEN` or
 //! `REQUEST` "returns an IAM policy" and the data plane asks it about `execute-api:Invoke` on
@@ -69,10 +70,12 @@ const IDENTITY_HEADER: &str = "authorization";
 const ADMITTED_BODY: &str = r#"{"report":"ready"}"#;
 
 /// The sentence a call NO statement of the returned policy allows is refused with: the
-/// gateway's own, with nothing after it — the evaluation matched no deny to report, and the
-/// refusal of a caller an authorizer identified names neither the action it asked about nor any
-/// document.
-const NO_MATCHING_ALLOW: &str = "User is not authorized to access this resource";
+/// gateway's own, closed by the clause naming the ACTION the evaluation asked about and nothing
+/// in the document granted — the evaluation matched no deny to report a document class for, and
+/// the action is the one the data plane evaluates every call for rather than anything the
+/// request carried.
+const NO_MATCHING_ALLOW: &str = "User is not authorized to access this resource because no \
+                                identity-based policy allows the execute-api:Invoke action";
 
 /// The sentence a call an explicit `Deny` in the returned policy refuses is worded with: the
 /// same sentence, closed by the clause reporting that a deny was stated in a document of the
@@ -583,10 +586,11 @@ async fn deployed(router: &MultiServiceRouter) -> String {
 }
 
 /// RULE: every document that fails to ALLOW the invoked method earns the same `403` sentence —
-/// the gateway's own, with no clause after it — while a `Deny` naming that method earns the
-/// clause reporting the deny and an `Allow` naming it runs the integration.
+/// the gateway's own, closed by the clause naming the action nothing granted — while a `Deny`
+/// naming that method earns the clause reporting the deny and an `Allow` naming it runs the
+/// integration.
 #[tokio::test]
-async fn a_policy_that_allows_nothing_here_is_refused_with_the_gateways_bare_sentence() {
+async fn a_policy_that_allows_nothing_here_is_refused_with_the_no_allowing_policy_sentence() {
     let router = emulator();
     let api = deployed(&router).await;
 

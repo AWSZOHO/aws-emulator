@@ -261,16 +261,20 @@ pub(super) enum Judged {
     Refused(String),
 }
 
-/// The WHOLE sentence an authorizer's refusal of a call carries, and the opening of the one
-/// outcome that closes it with a clause ([`EXPLICIT_DENY_CLAUSE`]).
+/// The sentence every authorizer's refusal of a call OPENS with, and the whole of it where
+/// nothing evaluated a policy at all.
 ///
 /// This is the gateway's OWN wording for the class, not IAM's request-authorization sentence: a
 /// caller an authorizer identified is named by the `principalId` that authorizer returned rather
 /// than by a principal ARN, and the document evaluated is the authorizer's return value rather
-/// than anything the account holds, so the refusal names neither a principal, nor the action,
-/// nor the document a decision came from — all of which IAM's own sentence carries, and which is
-/// what a request authorized by `AWS_IAM` or by the api's resource policy is refused with
-/// instead ([`super::execute_api_authorization`], [`super::super::resource_policy`]).
+/// than anything the account holds, so the refusal names neither a principal nor the document a
+/// decision came from — both of which IAM's own sentence carries, and which is what a request
+/// authorized by `AWS_IAM` or by the api's resource policy is refused with instead
+/// ([`super::execute_api_authorization`], [`super::super::resource_policy`]).
+///
+/// A refusal that DID come out of evaluating a policy closes it with the clause naming the
+/// outcome that evaluation reached ([`EXPLICIT_DENY_CLAUSE`], [`no_allow_clause`]); the bare
+/// sentence stands alone only where there was no document to evaluate.
 ///
 /// `pub(super)` because it is the sentence an AUTHORIZER's refusal of a call carries whichever
 /// kind of authorizer took the decision: a `COGNITO_USER_POOLS` authorizer that evaluated the
@@ -278,9 +282,8 @@ pub(super) enum Judged {
 /// ([`super::cognito_refusal`]) rather than holding a second copy of it.
 pub(super) const NOT_AUTHORIZED_MESSAGE: &str = "User is not authorized to access this resource";
 
-/// The clause [`NOT_AUTHORIZED_MESSAGE`] is closed by for the ONE outcome the gateway words
-/// beyond that bare sentence: a `Deny` statement of the returned document matched the method
-/// addressed.
+/// The clause [`NOT_AUTHORIZED_MESSAGE`] is closed by when a `Deny` statement of the returned
+/// document matched the method addressed.
 ///
 /// An authorizer "returns an IAM policy" with no `Principal` element, so the document is
 /// evaluated as an IDENTITY-BASED one ([`decided`]) and a deny matched in it is an explicit deny
@@ -290,8 +293,24 @@ pub(super) const NOT_AUTHORIZED_MESSAGE: &str = "User is not authorized to acces
 /// [`super::execute_api_authorization`]) — the resource-based half of the same decision names
 /// its own class instead ([`super::super::resource_policy::RESOURCE_EXPLICIT_DENY`]). Only the
 /// FACT of the class is stated, never which document held it, which is what tells this refusal
-/// from the one a document that merely fails to allow the invoke earns.
+/// from the one a document that merely fails to allow the invoke earns
+/// ([`no_allow_clause`]).
 const EXPLICIT_DENY_CLAUSE: &str = iam::IDENTITY_POLICY_EXPLICIT_DENY;
+
+/// The clause [`NOT_AUTHORIZED_MESSAGE`] is closed by for the OTHER outcome an evaluation of
+/// the returned document reaches: no statement of it allows the invoke, so the default deny
+/// decided the call.
+///
+/// Where the explicit-deny clause names the CLASS of document a deciding statement stood in,
+/// this one names the ACTION nothing granted — there is no deciding statement to report a class
+/// for, and the action is what a returned policy would have had to allow
+/// ([`iam::no_identity_policy_allows`], the same clause every other default-deny refusal of
+/// this tree words, [`super::execute_api_authorization`] included). The action is the one the
+/// data plane evaluates every call for ([`INVOKE_ACTION`]) rather than anything the request
+/// carried, so the clause has no request-derived part.
+fn no_allow_clause() -> String {
+    iam::no_identity_policy_allows(INVOKE_ACTION)
+}
 
 /// [`NOT_AUTHORIZED_MESSAGE`] closed by `clause`.
 fn refused_with(clause: &str) -> String {
@@ -310,11 +329,12 @@ pub(super) fn decided(held: &CachedAuthorizerResult, method_arn: &str) -> Judged
     let documents = [held.policy_document.clone()];
     match iam::identity_decision(&documents, &request) {
         Decision::Allowed => Judged::Published(published(held)),
-        // A `Deny` the evaluation matched is the one outcome the refusal says more about than
-        // that the call was not authorized; a document that merely names other methods allows
-        // the invoke nowhere, and carries the bare sentence.
+        // Each refusal names the outcome the evaluation reached: a `Deny` the evaluation
+        // matched reports the class of document that deny stood in, and a document that merely
+        // names other methods, stages, apis or actions allows the invoke nowhere, so its
+        // refusal names the action nothing granted instead.
         Decision::Denied => Judged::Refused(refused_with(EXPLICIT_DENY_CLAUSE)),
-        Decision::NotStated => Judged::Refused(NOT_AUTHORIZED_MESSAGE.to_string()),
+        Decision::NotStated => Judged::Refused(refused_with(&no_allow_clause())),
     }
 }
 
@@ -676,7 +696,7 @@ mod tests {
             )
         };
         // Rows differ along what the returned document states about this method.
-        let no_allow = NOT_AUTHORIZED_MESSAGE.to_string();
+        let no_allow = refused_with(&no_allow_clause());
         let explicit_deny = refused_with(EXPLICIT_DENY_CLAUSE);
         let rows: &[(&str, String, Option<&str>)] = &[
             ("the method itself", statement("Allow", arn), None),
@@ -731,7 +751,7 @@ mod tests {
     /// naming the CLASS of document that deny was stated in — the identity-based class, which is
     /// what a policy carrying no `Principal` of its own belongs to — whatever shape the denying
     /// statement takes; a document that merely fails to allow the invoke matched no deny and
-    /// carries the opening sentence alone.
+    /// closes instead with the clause naming the action nothing granted.
     ///
     /// The whole sentence is spelled out here rather than taken from the constants the
     /// implementation words it from, so the TEXT a client reads is pinned and not merely the
@@ -742,8 +762,12 @@ mod tests {
         /// with, written out in full.
         const EXPLICIT_DENY: &str = "User is not authorized to access this resource with an \
                                      explicit deny in an identity-based policy";
-        /// The sentence a call no statement of the returned document allows is refused with.
-        const NO_MATCHING_ALLOW: &str = "User is not authorized to access this resource";
+        /// The sentence a call no statement of the returned document allows is refused with,
+        /// written out in full: the same opening, closed by the clause naming the action the
+        /// evaluation asked about and nothing allowed.
+        const NO_MATCHING_ALLOW: &str = "User is not authorized to access this resource because \
+                                         no identity-based policy allows the execute-api:Invoke \
+                                         action";
         let arn = "arn:aws:execute-api:eu-west-1:000000000000:9ab7650000/prod/POST/orders";
         let statement = |effect: &str, action: &str, resource: &str| {
             format!(
@@ -812,6 +836,72 @@ mod tests {
                 Judged::Refused(sentence) => assert_eq!(
                     sentence, *expected,
                     "case {case:?}: expected {expected:?}, got {sentence:?}"
+                ),
+                judged => panic!("case {case:?}: expected a refusal, got {judged:?}"),
+            }
+        }
+    }
+
+    /// RULE: the refusal of a call the returned document allows NOWHERE names the action the
+    /// evaluation asked about and nothing else — the action the data plane evaluates every
+    /// call for — so the sentence is the same text whatever method the request addressed and
+    /// whatever the document happens to say about other methods.
+    ///
+    /// The rows differ along the method ARN evaluated (its Region, account, api, stage, verb
+    /// and path) and along what the non-allowing document names, which together are everything
+    /// a request-derived part of the sentence could have come from: the one sentence below has
+    /// to be the answer to all of them.
+    #[test]
+    fn a_document_that_allows_the_invoke_nowhere_names_the_action_nothing_granted() {
+        /// The sentence, written out in full rather than taken from the constants the
+        /// implementation words it from, so the TEXT a client reads is pinned.
+        const NO_MATCHING_ALLOW: &str = "User is not authorized to access this resource because \
+                                         no identity-based policy allows the execute-api:Invoke \
+                                         action";
+        // Rows: the method ARN the request addressed, and the document the authorizer returned
+        // for it — none of which allows `execute-api:Invoke` on that ARN.
+        let rows: &[(&str, &str, &str)] = &[
+            (
+                "a document stating nothing at all",
+                "arn:aws:execute-api:us-east-1:000000000000:abc1230000/live/GET/reports",
+                "{\"Version\":\"2012-10-17\",\"Statement\":[]}",
+            ),
+            (
+                "an allow of another path of the same stage",
+                "arn:aws:execute-api:eu-central-1:111122223333:9kz0987654/prod/POST/orders",
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\
+                 \"Action\":\"execute-api:Invoke\",\
+                 \"Resource\":\"arn:aws:execute-api:eu-central-1:111122223333:9kz0987654/prod/\
+                 POST/elsewhere\"}]}",
+            ),
+            (
+                "an allow of the same method on another stage",
+                "arn:aws:execute-api:ap-southeast-2:444455556666:q1w2e3r4t5/beta/PUT/a/b/c",
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\
+                 \"Action\":\"execute-api:Invoke\",\
+                 \"Resource\":\"arn:aws:execute-api:ap-southeast-2:444455556666:q1w2e3r4t5/\
+                 live/PUT/a/b/c\"}]}",
+            ),
+            (
+                "an allow of another execute-api action on this very method",
+                "arn:aws:execute-api:us-west-2:000000000000:zzz9999999/v1/DELETE/items/7",
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\
+                 \"Action\":\"execute-api:InvalidateCache\",\"Resource\":\"*\"}]}",
+            ),
+            (
+                "a deny aimed at another api, which says nothing about this one",
+                "arn:aws:execute-api:eu-west-1:000000000000:9ab7650000/prod/GET/health",
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\
+                 \"Action\":\"execute-api:Invoke\",\
+                 \"Resource\":\"arn:aws:execute-api:eu-west-1:000000000000:other12345/prod/*/*\"\
+                 }]}",
+            ),
+        ];
+        for (case, method_arn, policy) in rows {
+            match decided(&held(policy), method_arn) {
+                Judged::Refused(sentence) => assert_eq!(
+                    sentence, NO_MATCHING_ALLOW,
+                    "case {case:?}: expected {NO_MATCHING_ALLOW:?}, got {sentence:?}"
                 ),
                 judged => panic!("case {case:?}: expected a refusal, got {judged:?}"),
             }

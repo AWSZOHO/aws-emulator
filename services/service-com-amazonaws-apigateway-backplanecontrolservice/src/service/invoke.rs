@@ -3187,11 +3187,11 @@ fn authorization_refusal<Eng: Send + Sync + 'static>(
 /// does not verify against that pool's published key set is refused as the authorizer DENYING
 /// the call — the same `403` [`access_denied`] a `CUSTOM` authorizer's refusal earns, carrying
 /// the sentence every refusal of this class states
-/// ([`custom_authorizer::NOT_AUTHORIZED_MESSAGE`]) and nothing after it: nothing evaluated a
-/// policy here, so there is no stated deny for a closing clause to report, where a `CUSTOM`
-/// authorizer's refusal closes with that clause when the policy it evaluated stated one. A
-/// developer's customization of an authorization failure (`ACCESS_DENIED`) reaches both kinds
-/// of authorizer.
+/// ([`custom_authorizer::NOT_AUTHORIZED_MESSAGE`]) and nothing after it: no policy was evaluated
+/// here, so there is no evaluation outcome for a closing clause to name, where a `CUSTOM`
+/// authorizer's refusal closes with the clause naming the outcome the returned document's
+/// evaluation reached ([`custom_authorizer::decided`]). A developer's customization of an
+/// authorization failure (`ACCESS_DENIED`) reaches both kinds of authorizer.
 fn cognito_refusal(refusal: cognito_user_pools::Refusal) -> GatewayRefusal {
     match refusal {
         cognito_user_pools::Refusal::Unauthorized => UNAUTHORIZED,
