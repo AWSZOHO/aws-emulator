@@ -185,6 +185,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::Instant::now();
 
+        // `ResourceId` is the ID of the resource this configuration belongs to,
+        // so a value that names that resource by its Amazon Resource Name
+        // instead is no id at all and is refused as the bad ARGUMENT it is
+        // (`crate::state::resource_id_named_by_arn`) — before the resource is
+        // resolved against the account's inventory, and writing nothing, so a
+        // later read of the bare id still reports the setting it had.
+        if let Some(refusal) = crate::state::resource_id_named_by_arn(
+            &input.resource_id,
+            &crate::state::request_trace_root(&ctx.parts().headers),
+        ) {
+            return Err(
+                UpdateResolverDnssecConfigErrorModeled::InvalidParameterException(refusal).into(),
+            );
+        }
+
         // A `ResourceId` the caller cannot reach — no VPC of the account
         // carries it (`crate::state::vpc_configuration_resource_is_unknown`) —
         // is answered with the `AccessDenied` this operation models and NOTHING

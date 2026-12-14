@@ -19,8 +19,21 @@
 use serde_json::{json, Value};
 
 use super::harness::{
-    call, emulator, expect_error, ok, parse_time, string_member, without_status, Emulator, ACCOUNT,
+    call, emulator, error_type, expect_error, ok, parse_time, string_member, without_status,
+    Emulator, ACCOUNT,
 };
+
+/// The whole body this listing refuses a `NextToken` it never issued with, from
+/// the recorded `InvalidParameterException` of `ListResolverQueryLogConfigs`: the
+/// service error code this listing reports that fault under, and fixed text that
+/// states the parameter at fault and nothing of the value that was sent.
+const UNISSUED_NEXT_TOKEN: &str = "[RSLVR-00301] The value of NextToken is invalid.";
+
+/// The whole body a listing refuses a `SortBy` outside the elements it orders by
+/// with, from the recorded `InvalidParameterException` of that refusal: wholly
+/// fixed text behind the service error code for the fault, with the element that
+/// was asked for deliberately not echoed.
+const UNKNOWN_SORT_KEY: &str = "[RSLVR-01016] The value of the sort key is invalid.";
 
 /// One seeded query logging configuration: what was asked for, and the `Id` the
 /// create minted for it.
@@ -635,7 +648,9 @@ async fn sorting_orders_the_page_by_the_element_sortby_names() {
 
     // An element outside the documented catalog is refused, not ignored — among
     // them `Destination`, which this operation can be FILTERED on but not
-    // sorted by, and a sort order outside the modelled enum.
+    // sorted by, and a sort order outside the modelled enum. The refusal states
+    // the fault alone, under the service error code for an invalid sort key, and
+    // echoes no part of the element that was asked for.
     for (case, request) in [
         (
             "SortBy Destination, a filter-only member",
@@ -650,14 +665,21 @@ async fn sorting_orders_the_page_by_the_element_sortby_names() {
             json!({ "SortBy": "ResolverQueryLogConfigs" }),
         ),
     ] {
-        expect_error(
-            &router,
-            "ListResolverQueryLogConfigs",
-            request,
-            case,
-            "InvalidParameterException",
-        )
-        .await;
+        let (status, refused) = call(&router, "ListResolverQueryLogConfigs", request).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: an element outside the catalog must be refused, got {status}: {refused}"
+        );
+        assert!(
+            error_type(&refused).contains("InvalidParameterException"),
+            "case {case:?}: the refusal must name InvalidParameterException, got {refused}"
+        );
+        assert_eq!(
+            string_member(&refused, "Message"),
+            UNKNOWN_SORT_KEY,
+            "case {case:?}: the refusal must state {UNKNOWN_SORT_KEY:?} and nothing of the \
+             element asked for, got {refused}"
+        );
     }
 
     // `SortOrder` is a modelled enum and `Filter$Name` is length 1..64, so a
@@ -839,14 +861,24 @@ async fn paging_walks_every_config_exactly_once() {
             json!({ "NextToken": "6e6f742d612d746f6b656e" }),
         ),
     ] {
-        expect_error(
-            &router,
-            "ListResolverQueryLogConfigs",
-            request,
-            case,
-            "InvalidNextTokenException",
-        )
-        .await;
+        // A cursor this query did not mint is refused as the bad REQUEST
+        // PARAMETER it is, under this listing's own service error code, with a
+        // body that echoes no part of the token that was sent.
+        let (status, body) = call(&router, "ListResolverQueryLogConfigs", request).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a cursor this query did not mint must be refused, got {status}: {body}"
+        );
+        assert!(
+            error_type(&body).contains("InvalidParameterException"),
+            "case {case:?}: the refusal must name InvalidParameterException, got {body}"
+        );
+        let expected = UNISSUED_NEXT_TOKEN;
+        assert_eq!(
+            string_member(&body, "Message"),
+            expected,
+            "case {case:?}: the refusal must state {expected:?} and nothing of the token, got {body}"
+        );
     }
 
     // The same cursor under the query that minted it resumes that query.

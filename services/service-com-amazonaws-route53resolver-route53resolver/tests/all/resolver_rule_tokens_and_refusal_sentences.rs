@@ -60,13 +60,19 @@ const ASSOCIATION_GONE_SENTENCE: &str =
     "[RSLVR-01602] The specified query logging configuration association doesn't exist.";
 
 /// The code a listing reports for a `NextToken` it never issued, from the
-/// recorded `InvalidNextTokenException` bodies of the paginated listings.
+/// recorded `InvalidNextTokenException` bodies of the paginated listings whose
+/// refusal of one quotes the token.
 const CODE_INVALID_NEXT_TOKEN: &str = "RSLVR-00302";
 
-/// The code a listing reports for a `Filters[].Name` outside its catalog, from
-/// the recorded `InvalidParameterException` bodies of the listings that accept
-/// `Filters`.
+/// The code most listings report for a `Filters[].Name` outside their catalog,
+/// from the recorded `InvalidParameterException` bodies of the listings that
+/// accept `Filters`.
 const CODE_INVALID_FILTER_KEY: &str = "RSLVR-01004";
+
+/// The code `ListResolverDnssecConfigs` reports for the same fault, from its own
+/// recorded body: the code is the LISTING's, so two listings handed the same
+/// unknown key answer the one sentence under two codes.
+const CODE_DNSSEC_INVALID_FILTER_KEY: &str = "RSLVR-01809";
 
 /// Assert one refusal: HTTP 400, the modelled shape and the exact message.
 fn assert_refusal(case: &str, operation: &str, status: u16, parsed: &Value, shape: &str, expected: &str) {
@@ -715,14 +721,51 @@ async fn a_missing_rule_association_is_refused_with_the_service_sentence() {
     }
 }
 
-/// Every paginated listing that models `InvalidNextTokenException` refuses a
-/// cursor it never issued with the one coded sentence, which quotes the token
-/// that was sent — and the same request without a token is still served.
+/// One row of the unissued-cursor table: the listing, the members it needs
+/// beside `NextToken`, and the refusal ITS recorded body carries.
+struct TokenRefusal {
+    operation: &'static str,
+    /// The members the request carries beside `NextToken`.
+    base: Value,
+    /// The modelled shape the refusal travels as.
+    shape: &'static str,
+    /// The sentence the refusal states, built from the token the request sent.
+    message: fn(&str) -> String,
+    /// Whether that sentence is closed with the trace clause of the request,
+    /// which the refusals of the configurations-for-DNSSEC slice carry.
+    traced: bool,
+}
+
+/// The coded sentence a listing whose recorded refusal QUOTES the token answers:
+/// the service error code for the fault and the token that was sent.
+fn quoted_token_sentence(token: &str) -> String {
+    format!(r#"[{CODE_INVALID_NEXT_TOKEN}] Invalid next token: "{token}", invalid version."#)
+}
+
+/// The sentence `ListResolverDnssecConfigs` answers instead, from its own
+/// recorded body: fixed text behind that listing's own service error code,
+/// stating the parameter at fault and nothing of the value that was sent.
+fn dnssec_unissued_token_sentence(_token: &str) -> String {
+    "[RSLVR-01801] The value of NextToken is invalid.".to_string()
+}
+
+/// The same for `ListResolverQueryLogConfigs`, under the service error code its
+/// own recorded body carries.
+fn query_log_unissued_token_sentence(_token: &str) -> String {
+    "[RSLVR-00301] The value of NextToken is invalid.".to_string()
+}
+
+/// Every paginated listing refuses a cursor it never issued with the refusal its
+/// own recorded body carries: the modelled shape, the service error code, and a
+/// sentence that quotes the token only where that listing's refusal does — and
+/// the same request without a token is still served.
 ///
-/// The table spans what the rule generalises over: the operation (six listings,
-/// one of them scoped to a resource and one to a tagged resource), and the form
-/// of the token (text that is no cursor at all, an empty token, hex that decodes
-/// to nothing, and a cursor this service really did mint for ANOTHER query).
+/// The table spans what the rule generalises over: the operation (seven
+/// listings, one of them scoped to a resource and one to a tagged resource, and
+/// two whose recorded refusal is the PARAMETER fault under their own code), and
+/// the form of the token (text that is no cursor at all, an empty token, hex
+/// that decodes to nothing, and a cursor this service really did mint for
+/// ANOTHER query).
 #[tokio::test]
 async fn an_unissued_next_token_is_refused_with_the_coded_sentence() {
     let router = emulator();
@@ -753,20 +796,56 @@ async fn an_unissued_next_token_is_refused_with_the_coded_sentence() {
         string_member(&first_page, "NextToken")
     };
 
-    let listings: Vec<(&str, Value)> = vec![
-        ("ListResolverEndpoints", json!({})),
-        ("ListResolverRules", json!({})),
-        ("ListResolverRuleAssociations", json!({})),
-        ("ListResolverQueryLogConfigs", json!({})),
-        ("ListResolverDnssecConfigs", json!({})),
-        (
-            "ListResolverEndpointIpAddresses",
-            json!({ "ResolverEndpointId": endpoint.clone() }),
-        ),
-        (
-            "ListTagsForResource",
-            json!({ "ResourceArn": rule_arn.clone() }),
-        ),
+    let listings: Vec<TokenRefusal> = vec![
+        TokenRefusal {
+            operation: "ListResolverEndpoints",
+            base: json!({}),
+            shape: "InvalidNextTokenException",
+            message: quoted_token_sentence,
+            traced: false,
+        },
+        TokenRefusal {
+            operation: "ListResolverRules",
+            base: json!({}),
+            shape: "InvalidNextTokenException",
+            message: quoted_token_sentence,
+            traced: false,
+        },
+        TokenRefusal {
+            operation: "ListResolverRuleAssociations",
+            base: json!({}),
+            shape: "InvalidNextTokenException",
+            message: quoted_token_sentence,
+            traced: false,
+        },
+        TokenRefusal {
+            operation: "ListResolverQueryLogConfigs",
+            base: json!({}),
+            shape: "InvalidParameterException",
+            message: query_log_unissued_token_sentence,
+            traced: false,
+        },
+        TokenRefusal {
+            operation: "ListResolverDnssecConfigs",
+            base: json!({}),
+            shape: "InvalidParameterException",
+            message: dnssec_unissued_token_sentence,
+            traced: true,
+        },
+        TokenRefusal {
+            operation: "ListResolverEndpointIpAddresses",
+            base: json!({ "ResolverEndpointId": endpoint.clone() }),
+            shape: "InvalidNextTokenException",
+            message: quoted_token_sentence,
+            traced: false,
+        },
+        TokenRefusal {
+            operation: "ListTagsForResource",
+            base: json!({ "ResourceArn": rule_arn.clone() }),
+            shape: "InvalidNextTokenException",
+            message: quoted_token_sentence,
+            traced: false,
+        },
     ];
     let tokens: Vec<(&str, String)> = vec![
         ("text that is no cursor at all", "not-a-real-next-token-!!!".to_string()),
@@ -775,46 +854,50 @@ async fn an_unissued_next_token_is_refused_with_the_coded_sentence() {
         ("a cursor minted for another query", minted),
     ];
 
-    for (operation, base) in &listings {
+    for listing in &listings {
         for (case, token) in &tokens {
-            let mut body = base.clone();
+            let mut body = listing.base.clone();
             body.as_object_mut()
                 .expect("the request is an object")
                 .insert("NextToken".to_string(), json!(token));
-            let (status, parsed) = call(&router, operation, body).await;
-            let expected = format!(
-                r#"[{CODE_INVALID_NEXT_TOKEN}] Invalid next token: "{token}", invalid version."#
-            );
-            assert_refusal(
+            let (status, parsed) = call(&router, listing.operation, body).await;
+            let expected = (listing.message)(token);
+            let assert_one = if listing.traced {
+                assert_traced_refusal
+            } else {
+                assert_refusal
+            };
+            assert_one(
                 case,
-                operation,
+                listing.operation,
                 status,
                 &parsed,
-                "InvalidNextTokenException",
+                listing.shape,
                 &expected,
             );
         }
 
         // The refusal is about the token: the same query without one, and with
         // a page size, is served.
-        let mut sized = base.clone();
+        let mut sized = listing.base.clone();
         sized
             .as_object_mut()
             .expect("the request is an object")
             .insert("MaxResults".to_string(), json!(1));
-        ok(&router, operation, sized).await;
+        ok(&router, listing.operation, sized).await;
     }
 }
 
 /// Every listing that accepts `Filters` refuses a `Filters[].Name` outside its
 /// catalog with the one coded sentence, which quotes the name that was sent and
-/// names no operation — and a valid name on the same call is still served.
+/// names no operation — under the service error code THAT listing reports the
+/// fault with — and a valid name on the same call is still served.
 ///
 /// The table spans what the rule generalises over: the operation (six listings,
-/// each with its own catalog), and the form of the name (a plausible-looking
-/// Resolver member, a name valid for ANOTHER listing's catalog, one that differs
-/// from a valid name by a single character, and both published bounds of
-/// `FilterName`'s length 1..64).
+/// each with its own catalog and its own code), and the form of the name (a
+/// plausible-looking Resolver member, a name valid for ANOTHER listing's
+/// catalog, one that differs from a valid name by a single character, and both
+/// published bounds of `FilterName`'s length 1..64).
 #[tokio::test]
 async fn an_unknown_filter_key_is_refused_with_the_coded_sentence() {
     let router = emulator();
@@ -830,21 +913,56 @@ async fn an_unknown_filter_key_is_refused_with_the_coded_sentence() {
     )
     .await;
 
-    // Each listing with a name its own catalog carries, and one a DIFFERENT
+    // Each listing with a name its own catalog carries, one a DIFFERENT
     // listing's catalog carries but this one does not — from the catalogs the
     // model documents for `Filter$Name`
-    // (`smithy_query(query="doc",shape="Filter",member="Name")`).
-    let listings: Vec<(&str, &str, &str)> = vec![
-        ("ListResolverEndpoints", "Direction", "ValidationStatus"),
-        ("ListResolverRules", "CreatorRequestId", "Direction"),
-        ("ListResolverRuleAssociations", "ResolverRuleId", "Direction"),
-        ("ListResolverQueryLogConfigs", "Name", "Direction"),
+    // (`smithy_query(query="doc",shape="Filter",member="Name")`) — and the
+    // service error code that listing's own recorded refusal carries.
+    let listings: Vec<(&str, &str, &str, &str, bool)> = vec![
+        (
+            "ListResolverEndpoints",
+            "Direction",
+            "ValidationStatus",
+            CODE_INVALID_FILTER_KEY,
+            false,
+        ),
+        (
+            "ListResolverRules",
+            "CreatorRequestId",
+            "Direction",
+            CODE_INVALID_FILTER_KEY,
+            false,
+        ),
+        (
+            "ListResolverRuleAssociations",
+            "ResolverRuleId",
+            "Direction",
+            CODE_INVALID_FILTER_KEY,
+            false,
+        ),
+        (
+            "ListResolverQueryLogConfigs",
+            "Name",
+            "Direction",
+            CODE_INVALID_FILTER_KEY,
+            false,
+        ),
         (
             "ListResolverQueryLogConfigAssociations",
             "ResolverQueryLogConfigId",
             "Direction",
+            CODE_INVALID_FILTER_KEY,
+            false,
         ),
-        ("ListResolverDnssecConfigs", "ResourceId", "Direction"),
+        (
+            // The refusals of the configurations-for-DNSSEC slice close with
+            // the trace clause of the request.
+            "ListResolverDnssecConfigs",
+            "ResourceId",
+            "Direction",
+            CODE_DNSSEC_INVALID_FILTER_KEY,
+            true,
+        ),
     ];
     let names: Vec<(&str, String)> = vec![
         (
@@ -856,7 +974,7 @@ async fn an_unknown_filter_key_is_refused_with_the_coded_sentence() {
         ("the longest FilterName (length 64)", "f".repeat(64)),
     ];
 
-    for (operation, valid_name, foreign_name) in &listings {
+    for (operation, valid_name, foreign_name, code, traced) in &listings {
         let mut rows = names.clone();
         rows.push((
             "a name valid only for another listing's catalog",
@@ -874,9 +992,13 @@ async fn an_unknown_filter_key_is_refused_with_the_coded_sentence() {
                 json!({ "Filters": [{ "Name": name, "Values": ["whatever"] }] }),
             )
             .await;
-            let expected =
-                format!(r#"[{CODE_INVALID_FILTER_KEY}] The filter key "{name}" is invalid."#);
-            assert_refusal(
+            let expected = format!(r#"[{code}] The filter key "{name}" is invalid."#);
+            let assert_one = if *traced {
+                assert_traced_refusal
+            } else {
+                assert_refusal
+            };
+            assert_one(
                 case,
                 operation,
                 status,

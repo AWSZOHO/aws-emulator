@@ -83,6 +83,42 @@ pub fn vpc_configuration_resource_is_unknown<Eng: Send + Sync + 'static>(
     unresolvable_vpc_id(engine, [resource_id]).is_some()
 }
 
+/// The sentence a per-VPC configuration operation refuses a `ResourceId` that is
+/// no resource ID with.
+///
+/// It carries no service error code and no part of the request: the fault is the
+/// FORM of the value, which the caller already holds, so the service states only
+/// that the id is not one. Written once so the operations that take a
+/// `ResourceId` cannot word it two ways.
+const INVALID_RESOURCE_ID_SENTENCE: &str = "The ID of the resource is invalid.";
+
+/// The `InvalidParameterException` an operation whose member names a resource by
+/// its ID answers for a value that names it by its Amazon Resource Name instead,
+/// or `None` when the value is not an ARN.
+///
+/// A `ResourceId` is "the ID of" the resource (`smithy_query(query="shape",
+/// shape="ResolverDnssecConfig")`), and an ARN is not an ID: it names the
+/// resource in the six-field form every AWS service writes
+/// ([`::service_common::arn::parse`], the one reading of that form), which no id
+/// takes. So this is a fault in the ARGUMENT, answered before the resource is
+/// resolved against the account's inventory at all — a value that is an ARN
+/// never addresses a configuration, whether or not the account holds the
+/// resource the ARN names, so the refusal is the same either way and nothing is
+/// written.
+pub fn resource_id_named_by_arn(
+    resource_id: &str,
+    trace_root: &str,
+) -> Option<InvalidParameterException> {
+    ::service_common::arn::parse(resource_id).map(|_| InvalidParameterException {
+        // The sentence names the resource's ID, so no `FieldName` is added
+        // beside it, exactly as for [`vpc_not_found`]; it closes with the trace
+        // clause of the request, as every other refusal of this slice does
+        // ([`resolver_access_denied`]).
+        message: traced_message(INVALID_RESOURCE_ID_SENTENCE.to_string(), trace_root),
+        field_name: None,
+    })
+}
+
 /// Whether the account holds NO VPC and NO Route 53 Profile under
 /// `resource_id`.
 ///
@@ -178,7 +214,7 @@ pub fn dnssec_config_id(resource_id: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"route53resolver/dnssec-config/v1");
     feed_field(&mut hasher, resource_id.as_bytes());
-    format!("rdsc-{}", hex::encode(&hasher.finalize()[..8]))
+    format!("rdsc-{}", derived_id_hex(hasher))
 }
 
 /// One configuration for DNSSEC validation, as stored.

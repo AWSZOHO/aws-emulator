@@ -163,9 +163,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); this
-        // operation mints no ARN, so it takes nothing from `ctx`.
-        let _ = ctx;
+        // `ctx` carries the request's tracing header, which the refusals below
+        // close with.
+        let trace_root = crate::state::request_trace_root(&ctx.parts().headers);
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
                 ListResolverDnssecConfigsErrorModeled::InternalServiceErrorException(
@@ -222,9 +222,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for filter in input.filters.iter().flatten() {
             let name = filter.name.clone().unwrap_or_default();
             let Some(key) = crate::state::DnssecConfigFilterKey::parse(&name) else {
+                // Under THIS listing's own service error code, and closed with
+                // the trace clause of the request: the code of an unknown
+                // filter key is the listing's, and the refusals of this slice
+                // carry that clause.
                 return Err(
                     ListResolverDnssecConfigsErrorModeled::InvalidParameterException(
-                        crate::state::invalid_filter_name(&name),
+                        crate::state::traced_invalid_filter_name(
+                            crate::state::RSLVR_CODE_DNSSEC_CONFIG_FILTER_KEY,
+                            &name,
+                            &trace_root,
+                        ),
                     )
                     .into(),
                 );
@@ -276,10 +284,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let Some(page) = page else {
+            // A cursor this service did not mint for this query is refused
+            // rather than read as "start from the beginning". This listing
+            // models both token refusals, and the one its recorded refusal
+            // carries is the PARAMETER fault under its own service error code,
+            // stating no part of the token that was sent.
             return Err(
-                ListResolverDnssecConfigsErrorModeled::InvalidNextTokenException(
-                    crate::state::invalid_next_token(
-                        input.next_token.as_deref().unwrap_or_default(),
+                ListResolverDnssecConfigsErrorModeled::InvalidParameterException(
+                    crate::state::traced_unissued_next_token_parameter(
+                        crate::state::RSLVR_CODE_DNSSEC_CONFIG_NEXT_TOKEN,
+                        &trace_root,
                     ),
                 )
                 .into(),

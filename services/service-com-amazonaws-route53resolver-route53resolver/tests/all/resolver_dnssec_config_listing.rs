@@ -21,13 +21,22 @@ use service_com_amazonaws_route53resolver_route53resolver::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::harness::{call, emulator, error_type, ok, string_member, Emulator, ACCOUNT};
+use super::harness::{
+    call, emulator, error_type, ok, string_member, traced_message, Emulator, ACCOUNT,
+};
 
 /// Wait out the span the clock owes a configuration whose validation status is
 /// still in flight, so the next call sees the settled status.
 async fn settle() {
     tokio::time::sleep(PROVISIONING_DELAY + Duration::from_millis(250)).await;
 }
+
+/// The sentence this listing refuses a `NextToken` it never issued with, before
+/// the trace clause it closes with, from the recorded `InvalidParameterException`
+/// of `ListResolverDnssecConfigs`: the service error code this listing reports
+/// that fault under, and fixed text that states the parameter at fault and
+/// nothing of the value that was sent.
+const UNISSUED_NEXT_TOKEN: &str = "[RSLVR-01801] The value of NextToken is invalid.";
 
 /// The `ResolverDnssecConfigs` of one page.
 fn page_items(body: &Value) -> Vec<Value> {
@@ -409,9 +418,11 @@ async fn a_max_results_outside_the_modelled_range_is_refused() {
     }
 }
 
-/// A `NextToken` this service did not mint for this query is refused with the
-/// `InvalidNextTokenException` the operation models, rather than silently read as
-/// "start over" and answering page one again.
+/// A `NextToken` this service did not mint for this query is refused as the bad
+/// REQUEST PARAMETER it is, rather than silently read as "start over" and
+/// answering page one again — under this listing's own service error code, with a
+/// body that states the fault alone and echoes no part of the token that was
+/// sent.
 #[tokio::test]
 async fn a_next_token_this_query_did_not_mint_is_refused() {
     let router = emulator();
@@ -482,8 +493,21 @@ async fn a_next_token_this_query_did_not_mint_is_refused() {
             "case {case:?}: a cursor this query did not mint must be refused, got {status}: {body}"
         );
         assert!(
-            error_type(&body).contains("InvalidNextTokenException"),
-            "case {case:?}: the refusal must name InvalidNextTokenException, got {body}"
+            error_type(&body).contains("InvalidParameterException"),
+            "case {case:?}: the refusal must name InvalidParameterException, got {body}"
+        );
+        let message = string_member(&body, "Message");
+        let (stated, trace) = traced_message(&message).unwrap_or_else(|| {
+            panic!("case {case:?}: the refusal must close with its trace clause, got {body}")
+        });
+        assert_eq!(
+            stated, UNISSUED_NEXT_TOKEN,
+            "case {case:?}: the refusal must state {UNISSUED_NEXT_TOKEN:?} and nothing of the \
+             token, got {body}"
+        );
+        assert!(
+            !trace.is_empty(),
+            "case {case:?}: the clause must carry this request's trace id, got {body}"
         );
     }
 

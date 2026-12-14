@@ -253,7 +253,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let Some(key) = crate::state::QueryLogConfigAssociationFilterKey::parse(&name) else {
                 return Err(
                     ListResolverQueryLogConfigAssociationsErrorModeled::InvalidParameterException(
-                        crate::state::invalid_filter_name(&name),
+                        crate::state::invalid_filter_name(
+                            crate::state::RSLVR_CODE_INVALID_FILTER_KEY,
+                            &name,
+                        ),
                     )
                     .into(),
                 );
@@ -265,7 +268,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `SortBy` is "the element that you want Resolver to sort query logging
         // associations by", and the model bounds its length only, so an element
         // outside the documented catalog is refused here rather than silently
-        // leaving the page in association order.
+        // leaving the page in association order. The refusal states the fault
+        // alone (`crate::state::invalid_sort_key`), as it does for the
+        // configuration listing: the service keeps that body fixed and does not
+        // report the element that was asked for.
         let sort_by = match input.sort_by.as_deref() {
             None => None,
             Some(requested) => {
@@ -274,13 +280,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     None => {
                         return Err(
                             ListResolverQueryLogConfigAssociationsErrorModeled::InvalidParameterException(
-                                InvalidParameterException {
-                                    message: format!(
-                                        "'{requested}' is not a valid SortBy for \
-                                         ListResolverQueryLogConfigAssociations"
-                                    ),
-                                    field_name: Some("SortBy".to_string()),
-                                },
+                                crate::state::invalid_sort_key(),
                             )
                             .into(),
                         );

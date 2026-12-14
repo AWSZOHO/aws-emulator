@@ -251,7 +251,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let Some(key) = crate::state::QueryLogConfigFilterKey::parse(&name) else {
                 return Err(
                     ListResolverQueryLogConfigsErrorModeled::InvalidParameterException(
-                        crate::state::invalid_filter_name(&name),
+                        crate::state::invalid_filter_name(
+                            crate::state::RSLVR_CODE_INVALID_FILTER_KEY,
+                            &name,
+                        ),
                     )
                     .into(),
                 );
@@ -263,7 +266,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `SortBy` is "the element that you want Resolver to sort query logging
         // configurations by", and the model bounds its length only, so an
         // element outside the documented catalog is refused here rather than
-        // silently leaving the page in creation order.
+        // silently leaving the page in creation order. The refusal states the
+        // fault alone (`crate::state::invalid_sort_key`): the service keeps that
+        // body fixed and does not report the element that was asked for.
         let sort_by = match input.sort_by.as_deref() {
             None => None,
             Some(requested) => match crate::state::QueryLogConfigSortKey::parse(requested) {
@@ -271,12 +276,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 None => {
                     return Err(
                         ListResolverQueryLogConfigsErrorModeled::InvalidParameterException(
-                            InvalidParameterException {
-                                message: format!(
-                                    "'{requested}' is not a valid SortBy for ListResolverQueryLogConfigs"
-                                ),
-                                field_name: Some("SortBy".to_string()),
-                            },
+                            crate::state::invalid_sort_key(),
                         )
                         .into(),
                     );
@@ -356,10 +356,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let Some(page) = page else {
+            // A cursor this service did not mint for this query is refused
+            // rather than read as "start from the beginning". This listing
+            // models both token refusals, and the one its recorded refusal
+            // carries is the PARAMETER fault under its own service error code,
+            // stating no part of the token that was sent.
             return Err(
-                ListResolverQueryLogConfigsErrorModeled::InvalidNextTokenException(
-                    crate::state::invalid_next_token(
-                        input.next_token.as_deref().unwrap_or_default(),
+                ListResolverQueryLogConfigsErrorModeled::InvalidParameterException(
+                    crate::state::unissued_next_token_parameter(
+                        crate::state::RSLVR_CODE_QUERY_LOG_CONFIG_NEXT_TOKEN,
                     ),
                 )
                 .into(),

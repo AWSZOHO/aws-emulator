@@ -20,7 +20,7 @@ use service_com_amazonaws_route53resolver_route53resolver::ops::types::{
 use service_com_amazonaws_route53resolver_route53resolver::state::{
     DNSSEC_STATUS_DISABLED, DNSSEC_STATUS_DISABLING, DNSSEC_STATUS_ENABLED, DNSSEC_STATUS_ENABLING,
     DNSSEC_STATUS_UPDATING_TO_USE_LOCAL_RESOURCE_SETTING, DNSSEC_STATUS_USE_LOCAL_RESOURCE_SETTING,
-    PROVISIONING_DELAY, VALIDATION_DISABLE, VALIDATION_ENABLE,
+    MINTED_ID_HEX_DIGITS, PROVISIONING_DELAY, VALIDATION_DISABLE, VALIDATION_ENABLE,
     VALIDATION_USE_LOCAL_RESOURCE_SETTING,
 };
 
@@ -88,8 +88,9 @@ fn assert_config(case: &str, reported: &Value, resource_id: &str, validation_sta
         panic!("case {case:?}: Id must be minted as rdsc-<hex>, got {id:?}")
     });
     assert!(
-        hex.len() == 16 && hex.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
-        "case {case:?}: Id must carry 16 lower-case hex characters, got {id:?}"
+        hex.len() == MINTED_ID_HEX_DIGITS
+            && hex.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+        "case {case:?}: Id must carry {MINTED_ID_HEX_DIGITS} lower-case hex characters, got {id:?}"
     );
     // `ResolverDnssecConfig$Id` targets `ResourceId`, length 1..64.
     assert!(

@@ -220,7 +220,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let Some(key) = crate::state::RuleAssociationFilterKey::parse(&name) else {
                 return Err(
                     ListResolverRuleAssociationsErrorModeled::InvalidParameterException(
-                        crate::state::invalid_filter_name(&name),
+                        crate::state::invalid_filter_name(
+                            crate::state::RSLVR_CODE_INVALID_FILTER_KEY,
+                            &name,
+                        ),
                     )
                     .into(),
                 );

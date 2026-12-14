@@ -211,7 +211,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let name = filter.name.clone().unwrap_or_default();
             let Some(key) = crate::state::RuleFilterKey::parse(&name) else {
                 return Err(ListResolverRulesErrorModeled::InvalidParameterException(
-                    crate::state::invalid_filter_name(&name),
+                    crate::state::invalid_filter_name(
+                        crate::state::RSLVR_CODE_INVALID_FILTER_KEY,
+                        &name,
+                    ),
                 )
                 .into());
             };

@@ -69,6 +69,53 @@ pub fn coded_next_token_message(next_token: &str) -> String {
     )
 }
 
+/// The service error code `ListResolverDnssecConfigs` reports a `NextToken` it
+/// never issued under.
+///
+/// Which of its two modelled token refusals a listing answers, and under which
+/// code, is the LISTING's and not uniform across the service: the recorded
+/// refusals show this listing answering the PARAMETER fault under this code where
+/// the endpoint-IP listing answers `InvalidNextTokenException` under
+/// [`RSLVR_CODE_INVALID_NEXT_TOKEN`]. See [`unissued_next_token_parameter`].
+pub const RSLVR_CODE_DNSSEC_CONFIG_NEXT_TOKEN: &str = "RSLVR-01801";
+
+/// The service error code `ListResolverQueryLogConfigs` reports a `NextToken` it
+/// never issued under, carried for the same reason as
+/// [`RSLVR_CODE_DNSSEC_CONFIG_NEXT_TOKEN`].
+pub const RSLVR_CODE_QUERY_LOG_CONFIG_NEXT_TOKEN: &str = "RSLVR-00301";
+
+/// The `InvalidParameterException` a listing answers for a `NextToken` it never
+/// issued, where the refusal that listing records is the PARAMETER fault under
+/// its own service error code.
+///
+/// The body is ENTIRELY fixed text behind `code`: the rejected token is NOT
+/// echoed — unlike [`coded_next_token_message`], whose sentence quotes it — so a
+/// caller resuming a stale cursor is told which parameter is at fault without the
+/// value it sent being reflected back into the error body. The parameter is named
+/// in the sentence, so no `FieldName` is added beside it, as for
+/// [`invalid_next_token_parameter`], which words the same fault the way the
+/// listings whose recorded refusal comes from the VPC inventory state it.
+pub fn unissued_next_token_parameter(code: &str) -> InvalidParameterException {
+    InvalidParameterException {
+        message: rslvr_message(code, "The value of NextToken is invalid"),
+        field_name: None,
+    }
+}
+
+/// [`unissued_next_token_parameter`] closed with the trace clause of the request,
+/// for the listing whose slice reports every refusal with it
+/// ([`traced_invalid_filter_name`] states why).
+pub fn traced_unissued_next_token_parameter(
+    code: &str,
+    trace_root: &str,
+) -> InvalidParameterException {
+    let stated = unissued_next_token_parameter(code);
+    InvalidParameterException {
+        message: traced_message(stated.message, trace_root),
+        ..stated
+    }
+}
+
 /// The `ValidationException` a listing over this service's own records answers for a
 /// cursor it never issued.
 ///

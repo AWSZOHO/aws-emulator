@@ -61,6 +61,10 @@ mod domain_imports;
 mod endpoint_ip_addresses;
 mod firewall_associations;
 mod firewall_rules;
+/// How a listing refuses a KEY it does not define — a `Filters[].Name` outside the
+/// vocabulary it selects on, a `SortBy` outside the elements it orders by — and the
+/// per-listing service error code each refusal carries.
+mod listing_keys;
 mod page_token_refusals;
 mod query_log;
 /// What a Resolver query logging configuration associated with a VPC delivers for a query
@@ -90,6 +94,7 @@ pub use domain_imports::*;
 pub use endpoint_ip_addresses::*;
 pub use firewall_associations::*;
 pub use firewall_rules::*;
+pub use listing_keys::*;
 pub use page_token_refusals::*;
 pub use query_log::*;
 pub use query_log_destinations::*;
@@ -383,8 +388,12 @@ pub const RSLVR_CODE_INVALID_NEXT_TOKEN: &str = "RSLVR-00302";
 ///
 /// Carried for the same reason as [`RSLVR_CODE_ENDPOINT_NOT_FOUND`]: the
 /// listings raise `InvalidParameterException` for several distinct faults, so
-/// the code is what tells a bad filter key from the rest. See
-/// [`invalid_filter_name`].
+/// the code is what tells a bad filter key from the rest. It is the code the
+/// recorded refusals of the listings over the Resolver endpoints, rules, rule
+/// associations and query logging configurations and associations carry; the
+/// configurations-for-DNSSEC listing records its own
+/// ([`RSLVR_CODE_DNSSEC_CONFIG_FILTER_KEY`]), which is why the code is an
+/// argument of [`invalid_filter_name`] rather than fixed inside it.
 pub const RSLVR_CODE_INVALID_FILTER_KEY: &str = "RSLVR-01004";
 
 /// The Route 53 Resolver service error code reported when a delete names a
@@ -1981,17 +1990,17 @@ pub fn invalid_next_token(next_token: &str) -> InvalidNextTokenException {
 /// The `InvalidParameterException` a listing answers for a `Filters[].Name`
 /// outside the vocabulary it selects on.
 ///
-/// Built here so every listing that accepts `Filters` reports the one body: the
-/// sentence the service words this fault with, behind the service error code
-/// for it ([`RSLVR_CODE_INVALID_FILTER_KEY`]), with the filter name the request
-/// sent double-quoted inside it as its ONE variable part — the operation is not
-/// named, so two listings handed the same unknown key answer the same sentence.
-pub fn invalid_filter_name(name: &str) -> InvalidParameterException {
+/// Built here so every listing that accepts `Filters` reports the one SENTENCE:
+/// the wording the service states this fault with, with the filter name the
+/// request sent double-quoted inside it as its one variable part. The operation
+/// is not named in the sentence; it is named by `code`, the service error code
+/// THAT listing reports this fault under — [`RSLVR_CODE_INVALID_FILTER_KEY`] for
+/// the listings whose recorded refusal carries it, and
+/// [`RSLVR_CODE_DNSSEC_CONFIG_FILTER_KEY`] for the configurations-for-DNSSEC
+/// listing, whose own recorded refusal carries that one instead.
+pub fn invalid_filter_name(code: &str, name: &str) -> InvalidParameterException {
     InvalidParameterException {
-        message: rslvr_message(
-            RSLVR_CODE_INVALID_FILTER_KEY,
-            &format!(r#"The filter key "{name}" is invalid"#),
-        ),
+        message: rslvr_message(code, &format!(r#"The filter key "{name}" is invalid"#)),
         field_name: Some(FILTER_NAME_MEMBER.to_string()),
     }
 }
@@ -3238,7 +3247,7 @@ impl FirewallConfigRecord {
 /// One IP address of a Resolver endpoint, as stored.
 #[derive(Debug, Clone)]
 pub struct IpAddressRecord {
-    /// The emulator-minted `IpId` (`rni-<16 hex>`).
+    /// The emulator-minted `IpId` (`rni-<hex>`).
     pub ip_id: String,
     pub subnet_id: String,
     pub ip: Option<String>,
@@ -3578,14 +3587,14 @@ fn rfc3339_unix_seconds(raw: &str) -> String {
 /// Mint the `Id` of a query logging configuration from the id sequence. AWS names
 /// one `rqlc-<hex>`. Every result fits `ResourceId` (length 1..64).
 pub fn mint_query_log_config_id(seq: u64) -> String {
-    format!("rqlc-{:016x}", scramble(seq))
+    format!("rqlc-{}", minted_id_hex(seq))
 }
 
 /// Mint the `Id` of one VPC-to-configuration association from the id sequence.
 /// AWS names one `rqlca-<hex>`, the association form of the configuration's own
 /// `rqlc-` prefix. Every result fits `ResourceId` (length 1..64).
 pub fn mint_query_log_config_association_id(seq: u64) -> String {
-    format!("rqlca-{:016x}", scramble(seq))
+    format!("rqlca-{}", minted_id_hex(seq))
 }
 
 /// Per-service state for com-amazonaws-route53resolver-route53resolver. A handler reaches it through [`service_state`].
@@ -4366,6 +4375,42 @@ fn scramble(seq: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+/// How many lowercase hex digits every id this service mints carries after its
+/// `<kind>-` prefix.
+///
+/// The ONE width, so no two resource kinds mint ids a client reads differently.
+/// The models put no pattern on `ResourceId`, but they do state this width for
+/// the one AWS id they constrain — the Outpost id inside `OutpostArn`'s pattern,
+/// `op-[a-f0-9]{17}`
+/// (`smithy_query(query="operation",operation="CreateResolverEndpoint")`) — and
+/// it is the width the recorded Resolver ids carry, so an id minted here is one a
+/// client that validates AWS's id shape accepts. Every result still fits
+/// `ResourceId` (length 1..64).
+pub const MINTED_ID_HEX_DIGITS: usize = 17;
+
+/// The hex digits of an id minted from the id sequence:
+/// [`MINTED_ID_HEX_DIGITS`] of them, a pure function of the counter.
+///
+/// That many digits is 68 bits, more than one counter value spread over
+/// [`scramble`] carries, so the leading digit comes from a SECOND pass over the
+/// first. `scramble` is a bijection on `u64`, so two counter values that differ
+/// still give two ids.
+fn minted_id_hex(seq: u64) -> String {
+    let low = scramble(seq);
+    let lead = scramble(low) >> (u64::BITS - 4);
+    format!("{lead:x}{low:016x}")
+}
+
+/// The hex digits of an id DERIVED from the identity of the resource it belongs
+/// to, rather than taken from the id sequence: the leading
+/// [`MINTED_ID_HEX_DIGITS`] digits of `hasher`'s digest, so a derived id is the
+/// same width as a minted one.
+pub(crate) fn derived_id_hex(hasher: Sha256) -> String {
+    let mut hex = hex::encode(hasher.finalize());
+    hex.truncate(MINTED_ID_HEX_DIGITS);
+    hex
+}
+
 /// Mint the `Id` of a Resolver endpoint from the id sequence.
 ///
 /// AWS names an inbound endpoint `rslvr-in-<hex>` and an outbound one
@@ -4377,13 +4422,13 @@ pub fn mint_endpoint_id(direction: &str, seq: u64) -> String {
     } else {
         "in"
     };
-    format!("rslvr-{infix}-{:016x}", scramble(seq))
+    format!("rslvr-{infix}-{}", minted_id_hex(seq))
 }
 
 /// Mint the `IpId` of one endpoint IP address from the id sequence. AWS names a
 /// Resolver network interface `rni-<hex>`.
 pub fn mint_ip_id(seq: u64) -> String {
-    format!("rni-{:016x}", scramble(seq))
+    format!("rni-{}", minted_id_hex(seq))
 }
 
 /// Mint the `Id` of a Resolver on an Outpost from the id sequence.
@@ -4393,40 +4438,40 @@ pub fn mint_ip_id(seq: u64) -> String {
 /// infix: an id is therefore recognisable as this resource's and fits
 /// `ResourceId`.
 pub fn mint_outpost_resolver_id(seq: u64) -> String {
-    format!("rslvr-op-{:016x}", scramble(seq))
+    format!("rslvr-op-{}", minted_id_hex(seq))
 }
 
 /// Mint the `Id` of a Resolver rule from the id sequence. AWS names a Resolver
 /// rule `rslvr-rr-<hex>`. Every result fits `ResourceId` (length 1..64).
 pub fn mint_rule_id(seq: u64) -> String {
-    format!("rslvr-rr-{:016x}", scramble(seq))
+    format!("rslvr-rr-{}", minted_id_hex(seq))
 }
 
 /// Mint the `Id` of a rule-to-VPC association from the id sequence. AWS names a
 /// Resolver rule association `rslvr-rrassoc-<hex>`.
 pub fn mint_rule_association_id(seq: u64) -> String {
-    format!("rslvr-rrassoc-{:016x}", scramble(seq))
+    format!("rslvr-rrassoc-{}", minted_id_hex(seq))
 }
 
 /// Mint the `Id` of a firewall domain list from the id sequence. AWS names a
 /// DNS Firewall domain list `rslvr-fdl-<hex>`. Every result fits `ResourceId`
 /// (length 1..64).
 pub fn mint_firewall_domain_list_id(seq: u64) -> String {
-    format!("rslvr-fdl-{:016x}", scramble(seq))
+    format!("rslvr-fdl-{}", minted_id_hex(seq))
 }
 
 /// Mint the `Id` of a firewall rule group from the id sequence. AWS names a DNS
 /// Firewall rule group `rslvr-frg-<hex>`. Every result fits `ResourceId`
 /// (length 1..64).
 pub fn mint_firewall_rule_group_id(seq: u64) -> String {
-    format!("rslvr-frg-{:016x}", scramble(seq))
+    format!("rslvr-frg-{}", minted_id_hex(seq))
 }
 
 /// Mint the `Id` of a rule-group-to-VPC association from the id sequence. AWS
 /// names a DNS Firewall rule group association `rslvr-frgassoc-<hex>`. Every
 /// result fits `ResourceId` (length 1..64).
 pub fn mint_firewall_rule_group_association_id(seq: u64) -> String {
-    format!("rslvr-frgassoc-{:016x}", scramble(seq))
+    format!("rslvr-frgassoc-{}", minted_id_hex(seq))
 }
 
 /// Mint the `FirewallThreatProtectionId` of a DNS Firewall Advanced rule from
@@ -4439,7 +4484,7 @@ pub fn mint_firewall_rule_group_association_id(seq: u64) -> String {
 /// collides with no other, since every infix is distinct and the counter is
 /// shared.
 pub fn mint_firewall_threat_protection_id(seq: u64) -> String {
-    format!("rslvr-ftp-{:016x}", scramble(seq))
+    format!("rslvr-ftp-{}", minted_id_hex(seq))
 }
 
 /// The `Id` of a VPC's DNS Firewall configuration. AWS names one
@@ -4454,7 +4499,7 @@ pub fn firewall_config_id(resource_id: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"route53resolver/firewall-config/v1");
     feed_field(&mut hasher, resource_id.as_bytes());
-    format!("rslvr-fc-{}", hex::encode(&hasher.finalize()[..8]))
+    format!("rslvr-fc-{}", derived_id_hex(hasher))
 }
 
 /// The `Id` of a VPC's Resolver behavior configuration. AWS names one
@@ -4470,7 +4515,7 @@ pub fn resolver_config_id(resource_id: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"route53resolver/resolver-config/v1");
     feed_field(&mut hasher, resource_id.as_bytes());
-    format!("rslvr-rc-{}", hex::encode(&hasher.finalize()[..8]))
+    format!("rslvr-rc-{}", derived_id_hex(hasher))
 }
 
 /// Feed a length-prefixed field into a digest, so two different sequences of
