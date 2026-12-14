@@ -13,7 +13,10 @@
 //! a map is checked on the member itself, before the walk descends into the elements, and
 //! what it stores on the violation is a SUMMARY of the size — `<n> items` for a list,
 //! `<n> entries` for a map — which is not a value any caller sent. AWS states the collection
-//! there: a list as `[<element>, …]`, a map as `{<key>=<value>, …}`.
+//! there: a list as `[<element>, …]`, a map as `{<key>=<value>, …}`. A map whose VALUES are
+//! modelled STRUCTURES is stated the same way, over the keys the request sent and the form
+//! the layer in front of this service prints such a value in
+//! ([`super::map_length_clause`]), because no walk renders a value of that kind at all.
 //!
 //! A constraint the collection's ELEMENTS broke is stated at the collection too: the
 //! framework reports one clause per offending element, at
@@ -79,6 +82,7 @@ use smithy_server_runtime::{
 };
 
 use super::error_type_header::with_error_type_header;
+use super::map_length_clause::quoting_printed_map_entries;
 
 /// The error code a constraint refusal of this service carries.
 ///
@@ -197,6 +201,12 @@ where
             // anything else is left for the echo below, which is what carries a LIST.
             let quoted_maps =
                 quoting_submitted_maps(reported_violations, req, in_hashed_entry_order);
+            // The one map neither of those two states: a map whose VALUES are modelled
+            // structures, which the shared restating reads as no map at all (a structure is
+            // not a value it renders) and whose entries are stated in
+            // [`super::map_length_clause`] — the keys the request sent, each against the
+            // value the layer in front of this service prints such a structure as.
+            let quoted_maps = quoting_printed_map_entries(quoted_maps, req);
             let refused: Vec<Violation> = quoted_maps
                 .into_iter()
                 .zip(echoes)

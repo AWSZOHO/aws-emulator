@@ -79,7 +79,9 @@
 //!
 //! A clause about a COLLECTION member states the collection the request carried, which the
 //! framework's constraint walk has no rendering for and `override_refusal` cannot reach:
-//! [`validation`] owns that, in the per-operation wrapper this file hands the router.
+//! [`validation`] owns that, in the per-operation wrapper this file hands the router, with
+//! the one collection whose values no walk renders — a map of modelled STRUCTURES — stated in
+//! [`map_length_clause`].
 //!
 //! ## Answering a request that presented no credential
 //!
@@ -90,6 +92,7 @@
 //! layer's verdict and the request it refused.
 
 pub mod error_type_header;
+mod map_length_clause;
 pub mod unsigned_request;
 pub mod validation;
 

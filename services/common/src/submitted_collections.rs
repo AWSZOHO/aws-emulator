@@ -1058,7 +1058,28 @@ pub fn submitted_scalar_map_entries_at(
     read_member_entries(body, path, AdmittedValues::Scalars)
 }
 
-/// The one reading both entry points above go through: `path`'s member, read as the map of
+/// The KEYS the map at `path` holds, in the order the request wrote them, whatever KIND of
+/// value each entry carries.
+///
+/// For a clause about a map whose VALUE SHAPE is a STRUCTURE — the third map a `@length`
+/// reaches, which both readers above answer `None` for because neither renders a value of
+/// that kind. The entries of such a map are still the caller's own: each is a key the
+/// request chose, and what the printed VALUE beside it is belongs to the service stating
+/// the clause, because that form is a property of the layer that prints it rather than of
+/// the value. Everything else is those readers': the same parser seam keeping the
+/// document's order, the same case-insensitive matching of a member, the same single parse
+/// per question, and the same `None` for a member the body carries no map at.
+#[must_use]
+pub fn submitted_map_keys_at(body: &[u8], path: &[&str]) -> Option<Vec<String>> {
+    Some(
+        read_member_entries(body, path, AdmittedValues::KeysOnly)?
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect(),
+    )
+}
+
+/// The one reading every entry point above goes through: `path`'s member, read as the map of
 /// `admitted` values it holds.
 ///
 /// Both wire forms a request's body can arrive in are read, because a service's model may
@@ -1173,7 +1194,16 @@ fn cbor_map_of(
             return Some(entries);
         }
         let key = decoder.string().ok()?;
-        entries.push((key, cbor_scalar(decoder, admitted)?));
+        let value = match admitted {
+            // The value is skipped rather than read: a map read back for its keys alone
+            // admits a value of any kind, the composite ones included.
+            AdmittedValues::KeysOnly => {
+                decoder.skip().ok()?;
+                String::new()
+            }
+            _ => cbor_scalar(decoder, admitted)?,
+        };
+        entries.push((key, value));
     }
 }
 
@@ -1210,6 +1240,10 @@ enum AdmittedValues {
     StringsOnly,
     /// Any scalar — a string, a number or a boolean — each as the document wrote it.
     Scalars,
+    /// A value of ANY kind, read as nothing: the entry's key is kept and its value is
+    /// skipped without being built, which is what lets a map of composites be read back for
+    /// its keys alone ([`submitted_map_keys_at`]).
+    KeysOnly,
 }
 
 /// Reads the member a PATH names as the map of [`AdmittedValues`] it holds, keeping the order
@@ -1260,6 +1294,9 @@ impl<'de> ::serde::de::Visitor<'de> for MemberEntries<'_> {
                         }
                         AdmittedValues::Scalars => {
                             Some(members.next_value::<OrderedScalarMap>()?.0)
+                        }
+                        AdmittedValues::KeysOnly => {
+                            Some(members.next_value::<OrderedKeyMap>()?.0)
                         }
                     }
                 } else {
@@ -1333,6 +1370,39 @@ impl<'de> ::serde::Deserialize<'de> for OrderedScalarMap {
                     held.push((key, value.0));
                 }
                 Ok(OrderedScalarMap(held))
+            }
+        }
+
+        deserializer.deserialize_map(Entries)
+    }
+}
+
+/// A JSON object as the KEYS it holds, in document order, each paired with no value at all:
+/// the value is skipped without being built, so an object of composites is read too.
+struct OrderedKeyMap(Vec<(String, String)>);
+
+impl<'de> ::serde::Deserialize<'de> for OrderedKeyMap {
+    fn deserialize<D: ::serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Entries;
+
+        impl<'de> ::serde::de::Visitor<'de> for Entries {
+            type Value = OrderedKeyMap;
+
+            fn expecting(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<A: ::serde::de::MapAccess<'de>>(
+                self,
+                mut entries: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut held: Vec<(String, String)> = Vec::new();
+                while let Some((key, _)) =
+                    entries.next_entry::<String, ::serde::de::IgnoredAny>()?
+                {
+                    held.push((key, String::new()));
+                }
+                Ok(OrderedKeyMap(held))
             }
         }
 
@@ -1494,6 +1564,62 @@ mod tests {
         ] {
             assert!(
                 submitted_map_entries(body, member).is_none(),
+                "case {case:?}: expected nothing to be read"
+            );
+        }
+    }
+
+    /// RULE: a map read back for its KEYS alone answers them in document order whatever kind
+    /// of value its entries carry — the composite values no clause renders included — and
+    /// reads nothing where the body carries no map at all.
+    ///
+    /// The rows differ along the value KIND the entries hold, which is what the two readers
+    /// above bound and this one does not: structures, a list, a scalar, and a mixture.
+    #[test]
+    fn a_maps_keys_are_read_back_whatever_its_values_are() {
+        // (case, body, the keys the member holds)
+        for (case, body, expected) in [
+            (
+                "values that are structures",
+                &br#"{"RoleMappings":{"z":{"Type":"Token"},"a":{"Type":"Rules"}},"Other":1}"#[..],
+                vec!["z", "a"],
+            ),
+            (
+                "values of mixed kinds",
+                &br#"{"RoleMappings":{"z":{"Type":"Token"},"a":[1,2],"m":"x","n":null}}"#[..],
+                vec!["z", "a", "m", "n"],
+            ),
+            (
+                "values that are scalars",
+                &br#"{"RoleMappings":{"a":1,"b":true}}"#[..],
+                vec!["a", "b"],
+            ),
+            ("no entry at all", &br#"{"RoleMappings":{}}"#[..], vec![]),
+        ] {
+            let keys = submitted_map_keys_at(body, &["roleMappings"])
+                .unwrap_or_else(|| panic!("case {case:?}: the member is a map"));
+            assert_eq!(
+                keys, expected,
+                "case {case:?}: expected the keys in document order, got {keys:?}"
+            );
+        }
+
+        // (case, body, path)
+        for (case, body, path) in [
+            (
+                "no such member",
+                &br#"{"Other":{"a":{}}}"#[..],
+                &["roleMappings"][..],
+            ),
+            (
+                "a member that is not a map",
+                &br#"{"RoleMappings":[1,2]}"#[..],
+                &["roleMappings"][..],
+            ),
+            ("not JSON at all", &b"<Error/>"[..], &["roleMappings"][..]),
+        ] {
+            assert!(
+                submitted_map_keys_at(body, path).is_none(),
                 "case {case:?}: expected nothing to be read"
             );
         }
