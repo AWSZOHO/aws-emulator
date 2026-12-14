@@ -20,9 +20,10 @@
 //!    rule 6;
 //! 2. an enumerated type's value set is listed in the order the set's own hash table
 //!    is walked, which is NOT the order the model declares its values in;
-//! 3. a member that broke several of its requirements states them ALL, the length
-//!    FLOOR it fell under first and the expression it had to match next, and the
-//!    envelope counts them;
+//! 3. a member that broke several of its requirements states them ALL, in the order
+//!    its own SHAPE states them — a reference id states the expression it had to
+//!    match ahead of the length bound it broke, every other shape states the bound
+//!    first — whatever binding carried the value, and the envelope counts them;
 //! 4. an expression written with look-around — every `CustomID` reference's is,
 //!    to exclude the nil UUID — is applied like any other, so it is stated beside
 //!    the member's other requirements rather than passed over;
@@ -73,6 +74,11 @@ const VERSION_FILTER_PATTERN: &str = "^(LATEST|ACTIVE)$";
 /// the pair of anchors that wraps it, which is how this service publishes that
 /// expression.
 const CLIENT_TOKEN_PATTERN: &str = r"\S{36,64}";
+
+/// The `@pattern` the model declares on `PropertyAlias`, verbatim
+/// (`smithy_query(query="shape", shape="PropertyAlias")`): one character or more,
+/// none of them a control character.
+const PROPERTY_ALIAS_PATTERN: &str = r"^[^\u0000-\u001F\u007F]+$";
 
 /// The `@pattern` the model declares on `Description`, verbatim
 /// (`smithy_query(query="shape", shape="Description")`): one character or more,
@@ -537,6 +543,130 @@ async fn a_request_breaking_two_members_is_reported_over_both() {
         stated, expected,
         "expected {expected:?}, got {stated:?}"
     );
+}
+
+/// Rule 3 wherever the value came FROM and whatever operation read it: which order
+/// one member's clauses take is decided by that member's SHAPE, not by the binding
+/// the value arrived in nor by the operation that read it.
+///
+/// Rows span the three bindings a constrained member of this model can arrive in (a
+/// URI label, a query parameter, a body member), three operations the `rows()` table
+/// above reaches none of, both published ends of the same shape's `@length` (the
+/// floor and the ceiling), and both FORMS a reference id may take (a bare token and
+/// an `externalId:` reference) — each paired against a contrast row on a shape whose
+/// clauses state the bound first, in the same binding.
+#[tokio::test]
+async fn each_shapes_clause_order_holds_in_every_binding() {
+    let router = router();
+    // One character past `CustomID`'s published ceiling of 139, and no reference
+    // form either, so the member broke both of its requirements.
+    let over_long = "N".repeat(140);
+    // A body `DisassociateAssets` accepts but for the member a row is about.
+    let well_formed_pair = json!({
+        "hierarchyId": WELL_FORMED_ID,
+        "childAssetId": WELL_FORMED_ID,
+    });
+    let rows: Vec<Row> = vec![
+        Row {
+            case: "an assetId URI label under its length and outside its reference form",
+            method: "POST",
+            uri: "/assets/Turbines/disassociate".to_string(),
+            body: Some(well_formed_pair.clone()),
+            message: report(&[
+                clause("assetId", &must_match(CUSTOM_ID_PATTERN)),
+                clause("assetId", &at_least(13)),
+            ]),
+        },
+        Row {
+            case: "an assetId URI label over its length and outside its reference form",
+            method: "POST",
+            uri: format!("/assets/{over_long}/disassociate"),
+            body: Some(well_formed_pair.clone()),
+            message: report(&[
+                clause("assetId", &must_match(CUSTOM_ID_PATTERN)),
+                clause("assetId", &at_most(139)),
+            ]),
+        },
+        Row {
+            case: "a hierarchyId query parameter under its length and outside its reference form",
+            method: "GET",
+            uri: format!("/assets/{WELL_FORMED_ID}/hierarchies?hierarchyId=Turbines"),
+            body: None,
+            message: report(&[
+                clause("hierarchyId", &must_match(CUSTOM_ID_PATTERN)),
+                clause("hierarchyId", &at_least(13)),
+            ]),
+        },
+        Row {
+            // The other form a reference id may take: an `externalId:` reference one
+            // character short of the shortest the expression admits.
+            case: "an assetId query parameter whose externalId reference is too short",
+            method: "POST",
+            uri: format!(
+                "/timeseries/associate?alias=/company/windfarm/temperature\
+                 &assetId=externalId:a&propertyId={WELL_FORMED_ID}"
+            ),
+            body: None,
+            message: report(&[
+                clause("assetId", &must_match(CUSTOM_ID_PATTERN)),
+                clause("assetId", &at_least(13)),
+            ]),
+        },
+        Row {
+            // The contrast in the same binding: an alias is no reference id, so its
+            // clauses state the bound it broke first and its expression next.
+            case: "an alias query parameter under its length and outside its expression",
+            method: "POST",
+            uri: format!(
+                "/timeseries/associate?alias=&assetId={WELL_FORMED_ID}\
+                 &propertyId={WELL_FORMED_ID}"
+            ),
+            body: None,
+            message: report(&[
+                clause("alias", &at_least(1)),
+                clause("alias", &must_match(PROPERTY_ALIAS_PATTERN)),
+            ]),
+        },
+        Row {
+            // And the contrast in the body binding, on a third operation.
+            case: "a clientToken body member under its length and outside its expression",
+            method: "POST",
+            uri: format!("/assets/{WELL_FORMED_ID}/disassociate"),
+            body: Some(json!({
+                "hierarchyId": WELL_FORMED_ID,
+                "childAssetId": WELL_FORMED_ID,
+                "clientToken": "a b",
+            })),
+            message: report(&[
+                clause("clientToken", &at_least(36)),
+                clause("clientToken", &must_match(CLIENT_TOKEN_PATTERN)),
+            ]),
+        },
+    ];
+    for Row {
+        case,
+        method,
+        uri,
+        body,
+        message: expected,
+    } in rows
+    {
+        let (status, answered) = call(&router, method, &uri, body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status} {answered}"
+        );
+        assert_eq!(
+            error_code(&answered),
+            INVALID_REQUEST,
+            "case {case:?}: unexpected error code in {answered}"
+        );
+        let stated = answered["message"].as_str().unwrap_or("");
+        assert_eq!(
+            stated, expected,
+            "case {case:?}: expected {expected:?}, got {stated:?}"
+        );
+    }
 }
 
 /// A value that satisfies every requirement of its member is not reported at all:
