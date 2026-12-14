@@ -96,12 +96,14 @@
 //! only where the submitted position already lies on a road the travel mode may use. A
 //! pass-through waypoint's place reports the same pair, under the same rule.
 //!
-//! The leg GEOMETRY still begins and ends at the submitted positions, which is where the
-//! traveller is before the route reaches a road: the line runs from the submitted position
-//! onto the network and back off it, and its length is the leg's distance. In between it is
-//! the SHAPE of the roads travelled rather than the corners of the way: each road carries
-//! the crossings it passes as vertices ([`crate::state::road_shape_points`]), so a client
-//! that draws the line drives the road.
+//! The leg GEOMETRY begins and ends at those MATCHED points and not at the submitted ones:
+//! nothing travels the hop from a submitted coordinate to the road it was matched onto, so
+//! that coordinate is reported as the place's echo of the request and never as a vertex of
+//! the travelled line. A marker a client draws at a place therefore sits on the line it
+//! draws beside it. In between, the line is the SHAPE of the roads travelled rather than the
+//! corners of the way: each road carries the crossings it passes as vertices
+//! ([`crate::state::road_shape_points`]), so a client that draws the line drives the road,
+//! and the line's length is the leg's distance.
 //!
 //! ## Leg summary
 //!

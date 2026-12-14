@@ -45,12 +45,12 @@ const SNAP_AGREEMENT_EPSILON_DEG: f64 = GRID_EPSILON_DEG + PUBLISHED_SNAP_SLACK_
 /// Whether `position` lies on a road of the network: a meridian road fixes its longitude and
 /// a parallel road its latitude, so one of its two coordinates is a coordinate of that
 /// road's carriageway (`road_coordinate` and `carriageway_at` in `src/state.rs`).
-fn lies_on_the_grid(position: [f64; 2]) -> bool {
+pub(crate) fn lies_on_the_grid(position: [f64; 2]) -> bool {
     position.iter().copied().any(on_a_carriageway_line)
 }
 
 /// The leg details of whichever leg type `leg` is.
-fn leg_details(leg: &Value, case: &str) -> Value {
+pub(crate) fn leg_details(leg: &Value, case: &str) -> Value {
     for member in ["VehicleLegDetails", "PedestrianLegDetails"] {
         if leg[member].is_object() {
             return leg[member].clone();
@@ -69,7 +69,7 @@ fn route_request(origin: [f64; 2], destination: [f64; 2], travel_mode: &str) -> 
 }
 
 /// The leg geometry's own line, which the places of a leg terminate.
-fn leg_line(leg: &Value, case: &str) -> Vec<[f64; 2]> {
+pub(crate) fn leg_line(leg: &Value, case: &str) -> Vec<[f64; 2]> {
     leg["Geometry"]["LineString"]
         .as_array()
         .unwrap_or_else(|| panic!("case {case:?}: the leg's line string is required, got {:?}", leg["Geometry"]))

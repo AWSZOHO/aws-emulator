@@ -63,3 +63,45 @@ Reading (requirement vs recording values): the REQUIREMENT is value-independent 
 5. Compare each Position with the request coordinate and with the returned leg geometry: the emulator's Position is the request coordinate plus a small per-component delta (a few 1e-5 degrees) and is off the road network, whereas AWS returns the access point on a routable segment — here ~6e-3 degrees of longitude from the requested arrival coordinate — which lies on the returned leg polyline and agrees with SideOfStreet/AccessPointDetails.
 6. Replay geo-routes-calculate-routes-zero-max-alternatives-returns-single-route#task#1 (MaxAlternatives 0) and observe the same two symptoms in the same members — the fault is in the shared Place builder, not in the truck options path.
 7. The fix is confirmed when, for both fixtures, every Place.OriginalPosition equals the request coordinate bit-for-bit, every Place.Position is the road-graph snapper's projection of that coordinate (equal to OriginalPosition when it is already on a road) and lies on the returned leg geometry, and both steps replay clean.
+
+## Resolution: cause 1 DECLINED — both contracts hold; the report's two hypotheses are pinned false
+
+No behaviour change. Both RULES this report derives are what the handler already implements, and
+both are now also asserted over a DRAWN class of requests rather than only over tables of fixed
+positions.
+
+* `OriginalPosition` is the coordinate the request supplied, carried out untouched:
+  `src/ops/calculate_routes.rs` (`SequencePoint::submitted_position` → `state::echoed_position`,
+  which applies nothing to the parsed double), used by `vehicle_place`, `pedestrian_place` and the
+  pass-through place alike. Nothing quantizes it.
+* `Position` is the point of the road network travel departs from or arrives at:
+  `SequencePoint::reported_position` reports `ComAmazonawsGeoroutesRoutesserviceState::snap`'s
+  projection onto the nearest carriageway, which is the same `SnappedPosition` the leg's geometry
+  begins and ends at and that the leg's distance, duration, travel steps and major-road labels are
+  traversed from. Nothing offsets the echo.
+
+What the report reads as "quantized" is arithmetic in the other direction. The emulator echoes what
+it receives, so the request's own coordinates are the values the emulator returned: `-122.341`,
+`-122.3088` and `47.4502`. Each recorded value is one of those moved by a single unit of the
+seventh decimal of a degree (~1 cm) — `-122.3410001`, `-122.3088001`, `47.4501999` — and the fourth
+coordinate is unmoved, so the RECORDING is what departs from "Position provided in the request",
+by AWS's internal fixed-point representation of a coordinate, below the precision this API
+publishes. Reproducing it would mean contradicting the member's own documentation and
+re-deriving that conversion from three numbers.
+
+The recorded `Position` is the access point on AWS's own road data (~470 m from the submitted
+coordinate for this fixture's arrival, ~3 m for its departure). The emulator's is the access point
+on its own network, which carries a road every ~55 m of mapped territory, so an access point here
+is never hundreds of metres out. That coordinate is a datum of AWS's road graph rather than a rule.
+
+Added by this change:
+
+* `tests/all/leg_place_coordinate_invariants.rs` — 24 drawn requests (eight anchors of mapped
+  territory in both hemispheres, four travel modes, written precisions from three to nine decimal
+  places): the echo equals the submitted double by `f64::to_bits`, `Position` lies on a carriageway
+  and is the leg geometry's own terminus, the match moves no further than the network's roads are
+  apart, and the echo-to-match distance takes many distinct values — which no offset added to the
+  echo can produce.
+* the "Places" header of `src/ops/calculate_routes.rs` said the leg geometry begins and ends at the
+  SUBMITTED positions; it begins and ends at the matched ones, as `state::leg_between` states and
+  as the code does. Corrected.
