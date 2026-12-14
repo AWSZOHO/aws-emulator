@@ -30,7 +30,10 @@ const VPC: &str = "vpc-0123456789abcdef0";
 
 /// The Route 53 client every assertion here reads the zone through: the emulator's own
 /// Route 53, reached in process, addressed as the global service it is.
-fn route53(router: &MultiServiceRouter) -> ::aws_sdk_route53::Client {
+///
+/// `pub(crate)` so a sibling suite reads the zone of a namespace through the SAME client
+/// rather than growing a second copy of this configuration.
+pub(crate) fn route53(router: &MultiServiceRouter) -> ::aws_sdk_route53::Client {
     let callback = EmbeddedEmulator::from_router(router.clone());
     let config = ::aws_sdk_route53::Config::builder()
         .behavior_version(::aws_sdk_route53::config::BehaviorVersion::latest())

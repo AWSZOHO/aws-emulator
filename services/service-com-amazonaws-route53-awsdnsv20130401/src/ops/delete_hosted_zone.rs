@@ -183,6 +183,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             DeleteHostedZoneErrorModeled::NoSuchHostedZone(no_such_hosted_zone(&input.id))
         })?;
 
+        // A zone another Amazon Web Services service created and MANAGES is that service's
+        // to delete: "If the hosted zone was created by another service, such as Cloud Map,
+        // see Deleting Public Hosted Zones That Were Created by Another Service … for
+        // information about how to delete it." So a direct delete is refused naming that
+        // service and the resource the zone belongs to, which is what sends the caller to
+        // the API that CAN delete it (`crate::state::managed_zone`, the one home of that
+        // sentence). Ahead of the contents check below: what blocks the delete is the
+        // ownership, so emptying the zone — records the managing service publishes — would
+        // not make this delete succeed.
+        if let Some(message) = crate::state::managed_zone::managed_elsewhere_refusal(&id, zone) {
+            return Err(crate::scaffolded::Scaffolded::access_denied_managed_elsewhere(
+                message,
+            ));
+        }
+
         // "You can delete a hosted zone only if it contains only the default SOA
         // and NS records."
         if zone.holds_user_records() {

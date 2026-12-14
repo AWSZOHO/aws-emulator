@@ -207,18 +207,40 @@ pub static ACCESS_DENIED_SCHEMA: Schema = Schema::new_struct(
     &[&ACCESS_DENIED_MESSAGE],
 );
 
+/// The status a denial about the CALLER — the request names a resource of another account,
+/// which this one does not hold — is answered under.
+const ACCESS_DENIED_CALLER_STATUS: u16 = 403;
+
+/// The status a denial about the RESOURCE — the request names a resource whose management
+/// belongs to another Amazon Web Services service — is answered under: the request was
+/// refused for what it named rather than for who sent it, which Route 53 states as a 400
+/// carrying the same `AccessDenied` code.
+const ACCESS_DENIED_RESOURCE_STATUS: u16 = 400;
+
 /// The payload of an `AccessDenied`: why the request names something this caller does
 /// not hold.
 #[derive(Debug, Clone)]
 pub struct AccessDenied {
     pub message: String,
+    /// The HTTP status this denial is answered under, which is a property of WHICH denial
+    /// it is (see the two constants above); the `AccessDenied` code is the same for both.
+    pub http_status: u16,
 }
 
 impl AccessDenied {
-    /// An `AccessDenied` carrying `message`.
+    /// An `AccessDenied` carrying `message`, about the caller.
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            http_status: ACCESS_DENIED_CALLER_STATUS,
+        }
+    }
+
+    /// An `AccessDenied` carrying `message`, about a resource another service manages.
+    pub fn managed_elsewhere(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            http_status: ACCESS_DENIED_RESOURCE_STATUS,
         }
     }
 }
@@ -257,10 +279,11 @@ pub enum Scaffolded<E> {
     /// `MalformedQueryString` rather than `ValidationException`, so a client
     /// matching on the error code there sees two codes for one logical failure.
     ValidationException(ValidationException),
-    /// The request named a resource the calling account does not hold. Renders as HTTP
-    /// 403 with the error code `AccessDenied`, which is what Route 53 answers for a
-    /// request about another account's resource — a refusal its model declares for no
-    /// operation, so there is no modeled shape to carry it.
+    /// The request named a resource the calling account does not hold, or one whose
+    /// management belongs to another Amazon Web Services service. Renders with the error
+    /// code `AccessDenied`, which is what Route 53 answers for both — a refusal its model
+    /// declares for no operation, so there is no modeled shape to carry it — at the status
+    /// the denial itself carries ([`AccessDenied::http_status`]).
     AccessDenied(AccessDenied),
 }
 
@@ -295,6 +318,17 @@ impl<E> Scaffolded<E> {
     /// for an input fault, which is this service's modelled `InvalidInput`.
     pub fn access_denied(message: impl Into<String>) -> Self {
         Self::AccessDenied(AccessDenied::new(message))
+    }
+
+    /// Refuse the request as naming a resource whose lifecycle belongs to another Amazon
+    /// Web Services service, which manages it on this account's behalf, with HTTP 400
+    /// `AccessDenied`.
+    ///
+    /// The caller is not at fault for WHO it is — it holds the resource — but for asking
+    /// Route 53 to do what only the managing service may do, so the sentence has to send it
+    /// to that service's own API.
+    pub fn access_denied_managed_elsewhere(message: impl Into<String>) -> Self {
+        Self::AccessDenied(AccessDenied::managed_elsewhere(message))
     }
 }
 
@@ -367,10 +401,11 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::NotImplemented(_) => 501,
             Self::Modeled(e) => e.http_status(),
             Self::ValidationException(_) => 400,
-            // An authorization decision, which is a 403 whatever the operation: the
-            // `Error/Type` the restXml envelope renders beside it stays `Sender`,
-            // because the refusal is about the caller rather than the service.
-            Self::AccessDenied(_) => 403,
+            // An authorization decision, whose status says WHICH denial it is — the
+            // caller holds no such resource, or the resource is another service's to
+            // manage. The `Error/Type` the restXml envelope renders beside it stays
+            // `Sender` either way, because neither refusal is the service's fault.
+            Self::AccessDenied(denied) => denied.http_status,
         }
     }
 

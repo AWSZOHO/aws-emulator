@@ -481,7 +481,22 @@ const SERVICE_PRINCIPAL: &str = "servicediscovery.amazonaws.com";
 
 /// Delete the hosted zone a namespace held, so the zone goes away with the namespace it
 /// belonged to.
-pub async fn delete_namespace_zone(callback: &EmbeddedEmulator, zone_id: &str) {
+///
+/// The zone's lifecycle is this service's, which is what its `LinkedService` records — so
+/// Route 53 refuses a DIRECT delete of it and points the caller here. This is that lifecycle
+/// ENDING: the management marker this service recorded when it created the zone is released
+/// first, and the delete then goes through Route 53's own operation like any other, so the
+/// zone, its records and its change history are removed by the service that owns them.
+pub async fn delete_namespace_zone<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    callback: &EmbeddedEmulator,
+    zone_id: &str,
+) {
+    ::service_com_amazonaws_route53_awsdnsv20130401::state::managed_zone::release_zone_from_service(
+        engine,
+        zone_id,
+        SERVICE_PRINCIPAL,
+    );
     if let Err(error) = route53_client(callback)
         .delete_hosted_zone()
         .id(zone_id)

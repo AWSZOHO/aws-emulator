@@ -239,7 +239,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // goes when the operation settles, and keeps reporting the zone it was created with
         // until then, as a client reading a namespace mid-delete sees.
         if let Some(hosted_zone_id) = hosted_zone_id.as_deref() {
-            crate::state::route53_zone::delete_namespace_zone(ctx.callback(), hosted_zone_id).await;
+            crate::state::route53_zone::delete_namespace_zone(
+                &*self.engine,
+                ctx.callback(),
+                hosted_zone_id,
+            )
+            .await;
         }
 
         Ok(DeleteNamespaceOutput {
