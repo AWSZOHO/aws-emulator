@@ -163,20 +163,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // non-empty one cannot have come from it. A stream carries at most
         // `MAX_TAGS_PER_RESOURCE` tags and the modeled `Tags` map holds exactly that
         // many, so every tag fits in one response and `NextToken` is always absent
-        // from it. An EMPTY token is the modeled "start from the beginning" value
-        // (`NextToken` has a minimum length of 0) and is accepted as such.
-        if input.next_token.as_deref().is_some_and(|token| !token.is_empty()) {
-            return Err(ListTagsForStreamErrorModeled::InvalidArgumentException(
-                InvalidArgumentException {
-                    message: Some(
-                        "The NextToken provided is not valid: a stream's tags are returned \
-                         in a single, untruncated page."
-                            .to_string(),
-                    ),
-                },
-            )
-            .into());
-        }
+        // from it. Which token names a point in such a listing is the shared rule's to
+        // answer ([`crate::state::untruncated_listing_start`]), so all that is left
+        // here is wording its single failure as this operation's own error.
+        crate::state::untruncated_listing_start(input.next_token.as_deref()).map_err(|_| {
+            ListTagsForStreamErrorModeled::InvalidArgumentException(InvalidArgumentException {
+                message: Some(
+                    "The NextToken provided is not valid: a stream's tags are returned \
+                     in a single, untruncated page."
+                        .to_string(),
+                ),
+            })
+        })?;
 
         let mut store = state.lock();
         store.settle_clock();

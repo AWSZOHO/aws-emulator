@@ -169,20 +169,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or(1)
             .max(1);
 
-        // An empty token is the modeled "start from the beginning" value (`NextToken`
-        // has a minimum length of 0); anything else must decode.
-        let resume_after = match input.next_token.as_deref() {
-            None | Some("") => None,
-            Some(token) => Some(PAGE_TOKENS.decode(token).ok_or_else(|| {
-                ListEdgeAgentConfigurationsError::from(
-                    ListEdgeAgentConfigurationsErrorModeled::InvalidArgumentException(
-                        InvalidArgumentException {
-                            message: Some("The NextToken provided is not valid.".to_string()),
-                        },
-                    ),
+        // Where this listing resumes, read under the ONE token rule every listing of
+        // this service shares ([`crate::state::PageTokenCodec::resume_after`]); the only
+        // thing left here is wording its single failure as this operation's own error.
+        let resume_after = PAGE_TOKENS
+            .resume_after(input.next_token.as_deref())
+            .map_err(|_| {
+                ListEdgeAgentConfigurationsErrorModeled::InvalidArgumentException(
+                    InvalidArgumentException {
+                        message: Some("The NextToken provided is not valid.".to_string()),
+                    },
                 )
-            })?),
-        };
+            })?;
 
         let mut store = state.lock();
         store.settle_clock();

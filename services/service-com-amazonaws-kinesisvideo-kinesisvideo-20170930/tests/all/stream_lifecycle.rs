@@ -2548,3 +2548,168 @@ async fn a_create_past_the_region_ceiling_is_refused_by_both_creates() {
     }
 }
 
+/// One listing of this service, as the shared `NextToken` decision sees it: where it is
+/// called, the request that carries no token, and the sentence it states for a token it
+/// never issued.
+struct TokenRuleListing {
+    /// What the row is, named in every assertion.
+    case: &'static str,
+    /// The request path the listing is called at.
+    path: &'static str,
+    /// The request as sent, carrying no token.
+    request: serde_json::Value,
+    /// The `Message` this listing's own `InvalidArgumentException` carries.
+    refusal: &'static str,
+}
+
+/// The row of [`listings_read_a_next_token_by_one_shared_decision`] that CAN truncate a
+/// page, so it is the one whose own minted token resumes it instead of being refused.
+const TOKEN_RULE_MINTING_LISTING: &str = "the stream listing";
+
+/// RULE: every listing of this service reads its `NextToken` by ONE decision — an absent
+/// or empty token starts the listing from the beginning, a token the listing itself
+/// minted resumes it after the key that token carries, and any other token is not one it
+/// issued, so the call is refused as an invalid argument (HTTP 400) — and all a listing
+/// adds to that decision is the wording of its own modeled refusal.
+///
+/// The rows are every listing of this service that reads a `NextToken` at all: the four
+/// that paginate (the streams, the signaling channels, the edge-agent configurations and
+/// a stream's mapped resources) and the two tag listings, which are never truncated. Each
+/// is fed both "from the beginning" values and three tokens none of them ever minted.
+#[tokio::test]
+async fn listings_read_a_next_token_by_one_shared_decision() {
+    let router = harness();
+
+    // Two streams, so the stream listing can truncate a page and mint a token at all,
+    // and one signaling channel, so the ARN-keyed tag listing addresses a record.
+    let stream_arn = create_stream(&router, "token-rule-alpha").await;
+    let _ = create_stream(&router, "token-rule-bravo").await;
+    let (status, body) = call(
+        &router,
+        "/createSignalingChannel",
+        serde_json::json!({ "ChannelName": "token-rule-channel" }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "CreateSignalingChannel gave {status} with {body:?}"
+    );
+    let channel_arn = body
+        .get("ChannelARN")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_else(|| panic!("CreateSignalingChannel returned no ChannelARN: {body:?}"))
+        .to_string();
+
+    let (minted, first_page) = mint_page_token(
+        &router,
+        TOKEN_RULE_MINTING_LISTING,
+        "/listStreams",
+        &serde_json::json!({}),
+        "StreamInfoList",
+        "StreamName",
+    )
+    .await;
+    assert_eq!(
+        first_page,
+        vec!["token-rule-alpha".to_string()],
+        "the minted token has to resume after the first stream for this case to mean \
+         anything, got {first_page:?}"
+    );
+
+    let listings = [
+        TokenRuleListing {
+            case: TOKEN_RULE_MINTING_LISTING,
+            path: "/listStreams",
+            request: serde_json::json!({}),
+            refusal: "The NextToken provided is not valid.",
+        },
+        TokenRuleListing {
+            case: "the signaling-channel listing",
+            path: "/listSignalingChannels",
+            request: serde_json::json!({}),
+            refusal: "The NextToken provided is not valid.",
+        },
+        TokenRuleListing {
+            case: "the edge-agent listing",
+            path: "/listEdgeAgentConfigurations",
+            request: serde_json::json!({ "HubDeviceArn": PAGE_TOKEN_HUB_DEVICE_ARN }),
+            refusal: "The NextToken provided is not valid.",
+        },
+        TokenRuleListing {
+            case: "the mapped-resource listing",
+            path: "/describeMappedResourceConfiguration",
+            request: serde_json::json!({ "StreamARN": stream_arn.clone() }),
+            refusal: "The NextToken provided is not valid.",
+        },
+        TokenRuleListing {
+            case: "a stream's tag listing",
+            path: "/listTagsForStream",
+            request: serde_json::json!({ "StreamARN": stream_arn }),
+            refusal: "The NextToken provided is not valid: a stream's tags are returned in a \
+                      single, untruncated page.",
+        },
+        TokenRuleListing {
+            case: "the ARN-keyed tag listing",
+            path: "/ListTagsForResource",
+            request: serde_json::json!({ "ResourceARN": channel_arn }),
+            refusal: "The NextToken provided is not valid.",
+        },
+    ];
+
+    // The token shapes a listing that minted none of them has to tell apart: one a
+    // SIBLING listing minted, base64 that decodes but carries no marker, and a string
+    // that is not base64 at all. All three satisfy `NextToken`'s modeled
+    // `^[a-zA-Z0-9+/=]*$`, so the boundary validator passes them to the handler.
+    let no_marker = ::aws_smithy_types::base64::encode("token-rule-alpha");
+    let not_a_token: [(&str, &str); 3] = [
+        ("a token the stream listing minted", minted.as_str()),
+        ("base64 carrying no marker", no_marker.as_str()),
+        ("a token that is not base64", "a"),
+    ];
+
+    for listing in &listings {
+        let TokenRuleListing {
+            case,
+            path,
+            request,
+            refusal,
+        } = listing;
+
+        // Both spellings of "start from the beginning" are served by every listing.
+        for (token_case, sent) in [
+            ("no token at all", request.clone()),
+            ("the modeled empty token", with_next_token(request, "")),
+        ] {
+            let (status, body) = call(&router, path, sent).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}, {token_case}: expected HTTP 200, got {status} with {body:?}"
+            );
+        }
+
+        for (token_case, token) in &not_a_token {
+            let (status, body) = call(&router, path, with_next_token(request, token)).await;
+
+            // The one listing that minted a token resumes on it; every other listing is
+            // being fed a token it never issued.
+            if *case == TOKEN_RULE_MINTING_LISTING && *token == minted.as_str() {
+                assert_eq!(
+                    (status, page_keys(&body, "StreamInfoList", "StreamName")),
+                    (200, vec!["token-rule-bravo".to_string()]),
+                    "case {case:?}, {token_case}: expected the page after the first, got \
+                     {status} with {body:?}"
+                );
+                continue;
+            }
+
+            let (code, stated) = (error_code(&body), message(&body));
+            assert_eq!(
+                (status, code.as_str(), stated.as_str()),
+                (400, "InvalidArgumentException", *refusal),
+                "case {case:?}, {token_case}: expected this listing's own refusal, got \
+                 {status} with {body:?}"
+            );
+        }
+    }
+}
+

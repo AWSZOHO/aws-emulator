@@ -167,20 +167,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `ResourceTags` is bounded at 50 entries, which is also the most tags a
         // resource can carry, so every tag of a resource fits in ONE page and this
-        // listing mints no `NextToken`. An empty token is the modeled "start from the
-        // beginning" value (`NextToken` has a minimum length of 0); any other token is
-        // one this listing never issued, so it names no resume point.
-        match input.next_token.as_deref() {
-            None | Some("") => {}
-            Some(_) => {
-                return Err(ListTagsForResourceErrorModeled::InvalidArgumentException(
-                    InvalidArgumentException {
-                        message: Some("The NextToken provided is not valid.".to_string()),
-                    },
-                )
-                .into())
-            }
-        }
+        // listing mints no `NextToken`. Which token names a point in such a listing is
+        // the shared rule's to answer ([`crate::state::untruncated_listing_start`]), so
+        // all that is left here is wording its single failure as this operation's own
+        // error.
+        crate::state::untruncated_listing_start(input.next_token.as_deref()).map_err(|_| {
+            ListTagsForResourceErrorModeled::InvalidArgumentException(InvalidArgumentException {
+                message: Some("The NextToken provided is not valid.".to_string()),
+            })
+        })?;
 
         let mut store = state.lock();
         store.settle_clock();
