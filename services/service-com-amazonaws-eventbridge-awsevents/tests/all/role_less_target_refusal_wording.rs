@@ -27,11 +27,19 @@
 //! RULE the target was submitted for with the FORM of the foreign ARN, so the one
 //! sentence it owes is pinned against the rule name AWS's wording omits.
 //!
+//! The Systems Manager AUTOMATION DEFINITION class gets a table of its own for the
+//! same reason, crossing the rule with the form of the runbook ARN (the document
+//! name, the document version qualifier after it, the Region, the account and the
+//! partition), and reading back that the refused target reached no rule — then the
+//! same runbook accepted once it names a role and read back off
+//! `ListTargetsByRule`.
+//!
 //! WHICH targets require a role at all is `tests/all/submitted_value_refusals.rs`'s
 //! table; this one is about the sentence each is refused with. The harness (the
 //! router over one engine and the `awsJson1_1` call) is that suite's.
 
 use serde_json::json;
+use smithy_server_runtime::MultiServiceRouter;
 
 use crate::submitted_value_refusals::{call, emulator, error_code, given_rule, message};
 
@@ -260,6 +268,189 @@ async fn the_cross_account_refusal_never_names_the_rule_it_was_submitted_for() {
                 "case {case:?}: expected {expected:?}, got {actual:?}"
             );
         }
+    }
+}
+
+/// The forms the ARN of a Systems Manager automation-definition target takes, as
+/// the caller addresses the runbook: the document name, the document version
+/// qualifier that follows it (`$DEFAULT`, `$LATEST` or a version number), and the
+/// Region, the account and the partition the runbook belongs to. None of them
+/// reaches the sentence — the refusal states the missing member and copies the ARN
+/// the request gave.
+fn automation_definitions(account: &str) -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "the default version of a runbook",
+            format!("arn:aws:ssm:{REGION}:{account}:automation-definition/patch-now:$DEFAULT"),
+        ),
+        (
+            "the latest version of a runbook",
+            format!("arn:aws:ssm:{REGION}:{account}:automation-definition/patch-now:$LATEST"),
+        ),
+        (
+            "a numbered version of a runbook",
+            format!("arn:aws:ssm:{REGION}:{account}:automation-definition/patch-now:3"),
+        ),
+        (
+            "a runbook named with no version",
+            format!("arn:aws:ssm:{REGION}:{account}:automation-definition/patch-now"),
+        ),
+        (
+            "a punctuated runbook name",
+            format!(
+                "arn:aws:ssm:{REGION}:{account}:automation-definition/\
+                 Restart-Instance_v2.1:$DEFAULT"
+            ),
+        ),
+        (
+            "a runbook in another Region",
+            format!("arn:aws:ssm:us-east-1:{account}:automation-definition/patch-now:$DEFAULT"),
+        ),
+        (
+            "a runbook of another account",
+            format!(
+                "arn:aws:ssm:{REGION}:{FOREIGN_ACCOUNT}:automation-definition/patch-now:$DEFAULT"
+            ),
+        ),
+        (
+            "a runbook in another partition",
+            format!("arn:aws-cn:ssm:cn-north-1:{account}:automation-definition/patch-now:$DEFAULT"),
+        ),
+    ]
+}
+
+/// The ARNs the rule currently carries, as `ListTargetsByRule` reports them.
+async fn stored_target_arns(router: &MultiServiceRouter, rule: &str) -> Vec<String> {
+    let (status, body) = call(router, "ListTargetsByRule", &json!({ "Rule": rule })).await;
+    assert_eq!(
+        status, 200,
+        "ListTargetsByRule on {rule} answered {status} {body}"
+    );
+    body["Targets"]
+        .as_array()
+        .map(|targets| {
+            targets
+                .iter()
+                .map(|target| target["Arn"].as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A role-less automation-definition target is refused with the sentence its class
+/// owes whatever runbook it names and whatever rule it was submitted for, and the
+/// refused target reaches the rule nowhere.
+///
+/// The rows cross the FORM of the runbook ARN ([`automation_definitions`]) with the
+/// RULE the target is submitted for (`RuleName`, `@length` 1..64, `@pattern`
+/// `^[\.\-_A-Za-z0-9]+$`, read off the `PutTargets` input: the shortest name it
+/// admits and the longest), so neither the runbook's own shape nor the rule's name
+/// changes the one string a client matches.
+#[tokio::test]
+async fn a_role_less_automation_definition_is_refused_whatever_runbook_it_names() {
+    let router = emulator();
+    let account = engine::emulator_account_id();
+    let rules = [
+        ("the shortest rule name", "a".to_string()),
+        ("the longest rule name", "r".repeat(64)),
+    ];
+    for (rule_case, rule) in &rules {
+        given_rule(&router, rule, PATTERN).await;
+        for (target_case, arn) in &automation_definitions(account) {
+            let (status, body) = call(
+                &router,
+                "PutTargets",
+                &json!({ "Rule": rule, "Targets": [{ "Id": "runbook", "Arn": arn }] }),
+            )
+            .await;
+            let case = format!("{rule_case} with {target_case}");
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected the role-less runbook target to be refused, got \
+                 {status} {body}"
+            );
+            let code = error_code(&body);
+            assert_eq!(
+                code, "ValidationException",
+                "case {case:?}: expected ValidationException, got {code:?} in {body}"
+            );
+            let expected = member_refusal(arn).expect("the refusal this class owes");
+            let actual = message(&body);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+            let stored = stored_target_arns(&router, rule).await;
+            assert!(
+                stored.is_empty(),
+                "case {case:?}: expected the refused target to reach the rule nowhere, got \
+                 {stored:?}"
+            );
+        }
+    }
+}
+
+/// The same runbook targets, each accepted once it names a role and read back off
+/// `ListTargetsByRule` carrying the ARN and the role the request gave: what the
+/// refusal above is about is the missing member and nothing else about the target.
+///
+/// The rows are the runbook forms of this account and Region
+/// ([`automation_definitions`]); where a runbook lives is the refusal table's axis,
+/// not this one's.
+#[tokio::test]
+async fn a_runbook_target_naming_a_role_is_stored_as_the_request_gave_it() {
+    let router = emulator();
+    let account = engine::emulator_account_id();
+    let rule = "runbook-role-named";
+    given_rule(&router, rule, PATTERN).await;
+    let role = format!("arn:aws:iam::{account}:role/events-run-automation");
+    let runbooks: Vec<(&'static str, String)> = automation_definitions(account)
+        .into_iter()
+        .filter(|(_, arn)| arn.contains(&format!(":ssm:{REGION}:{account}:")))
+        .collect();
+    assert!(
+        runbooks.len() >= 4,
+        "expected the runbook table to hold the forms of this account and Region, got {}",
+        runbooks.len()
+    );
+    for (case, arn) in &runbooks {
+        let (status, body) = call(
+            &router,
+            "PutTargets",
+            &json!({
+                "Rule": rule,
+                "Targets": [{ "Id": "runbook", "Arn": arn, "RoleArn": role }],
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the runbook naming a role to be accepted, got {status} \
+             {body}"
+        );
+        let failed = body["FailedEntryCount"].as_i64().unwrap_or_default();
+        assert_eq!(
+            failed, 0,
+            "case {case:?}: expected no failed entry, got {failed} in {body}"
+        );
+        let stored = stored_target_arns(&router, rule).await;
+        assert_eq!(
+            stored,
+            vec![arn.clone()],
+            "case {case:?}: expected the rule to carry the runbook the request named, got \
+             {stored:?}"
+        );
+        let (status, listed) = call(&router, "ListTargetsByRule", &json!({ "Rule": rule })).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: ListTargetsByRule answered {status} {listed}"
+        );
+        let stored_role = listed["Targets"][0]["RoleArn"].as_str().unwrap_or_default();
+        assert_eq!(
+            stored_role, role,
+            "case {case:?}: expected the stored target to carry the role the request named, got \
+             {stored_role:?} in {listed}"
+        );
     }
 }
 
