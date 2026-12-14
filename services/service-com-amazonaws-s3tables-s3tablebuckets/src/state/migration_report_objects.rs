@@ -444,6 +444,9 @@ mod tests {
                 scanned: objects.len() as u64,
                 planned: objects.iter().filter(|(_, planned)| *planned).count() as u64,
                 partitions: 0,
+                // The reports below carry a row per object and per column, not
+                // the records those objects hold, so no case here counts any.
+                records: 0,
             },
             objects: objects
                 .iter()

@@ -205,10 +205,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // A pure read: whichever way the request addresses the table, the
-        // answer is the ONE record the create persisted, and nothing in the
-        // store is touched.
-        let store = state.lock();
+        // A read of the ONE record the create persisted, whichever way the
+        // request addresses the table. The states and the data commits the CLOCK
+        // has already made due are materialised first: a migration that reached
+        // success committed its data into the table it created at that instant,
+        // whether or not anybody asked, and this read is one of the two that
+        // report where that commit left the table.
+        let mut store = state.lock();
+        store.advance_migrations_due(::std::time::SystemTime::now());
         // The two addressing modes the model offers: a table's own ARN, which
         // names it on its own, or the bucket, namespace and name that locate it
         // together. Exactly ONE whole mode is an address: the ARN beside any

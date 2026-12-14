@@ -57,10 +57,30 @@ pub const MAX_SOURCE_OBJECTS: usize = 10_000;
 
 /// How much of the Data Catalog's answer about one table a scan reads.
 ///
-/// An EMULATOR ceiling, for the same reason: the two members read out of that
-/// answer are a location and a list of partition keys, so the bytes a read of it
-/// costs are fixed here rather than by whatever the catalog answers.
+/// An EMULATOR ceiling, for the same reason: the members read out of that answer
+/// are a location, a list of partition keys, the table's columns and how its
+/// objects are written, so the bytes a read of it costs are fixed here rather
+/// than by whatever the catalog answers.
 const MAX_CATALOG_ANSWER_BYTES: usize = 256 * 1024;
+
+/// The most objects of one source whose RECORDS a scan reads, and the most bytes
+/// it reads in doing so — over all of them, and of any single one.
+///
+/// EMULATOR ceilings, for the reason [`MAX_SOURCE_OBJECTS`] states: counting the
+/// records of an object means READING it, and how much a source holds is the
+/// account's choice, so the reading has a declared end. A source holding more
+/// than this is counted as far as the scan reached.
+const MAX_RECORD_COUNTED_OBJECTS: usize = 1_000;
+/// See [`MAX_RECORD_COUNTED_OBJECTS`].
+const MAX_RECORD_COUNTED_BYTES: u64 = 256 * 1024 * 1024;
+/// See [`MAX_RECORD_COUNTED_OBJECTS`].
+const MAX_SOURCE_OBJECT_BYTES: u64 = 32 * 1024 * 1024;
+
+/// The most records one delimited-text object of a source is counted as holding,
+/// bounded for the same reason: the rows of such an object are decoded to count
+/// them, so how many are held at once is this reader's choice and not the
+/// object's.
+const MAX_TEXT_OBJECT_RECORDS: usize = 1_000_000;
 
 /// The signing name the Data Catalog serves under, which is also its endpoint
 /// prefix (`smithy_query(query="service_info")` of the Glue model:
@@ -71,6 +91,16 @@ const CATALOG_SIGNING_NAME: &str = "glue";
 /// addresses one: the service shape's name and the operation's
 /// (`AWSGlue`/`GetTable` in that same model).
 const CATALOG_GET_TABLE_TARGET: &str = "AWSGlue.GetTable";
+
+/// The table property a crawler or a client records the data format of a catalog
+/// table in (`Table$Parameters`), which is one of the three places the format of
+/// the objects at its location is named ([`declared_record_format`]).
+const CLASSIFICATION_PROPERTY: &str = "classification";
+
+/// The format names whose records this emulator does not read, so an object of a
+/// table declaring one of them is counted as holding none rather than decoded as
+/// something it is not ([`SourceRecordFormat::Opaque`]).
+const OPAQUE_FORMAT_NAMES: [&str; 3] = ["orc", "avro", "json"];
 
 /// One object a scan of a migration's source found standing under the source
 /// table's location, and whether the migration's plan covers it.
@@ -87,6 +117,65 @@ pub struct ScannedSourceObject {
     /// Whether the migration's plan covers the object, by the same reading
     /// [`SourceObjects::planned`] counts it under.
     pub planned: bool,
+}
+
+/// How the objects at a source table's location hold their RECORDS, as the Data
+/// Catalog describes the table.
+///
+/// A Data Catalog table says how to read its data — `StorageDescriptor$SerdeInfo`
+/// and `StorageDescriptor$InputFormat`, beside the `classification` a crawler or
+/// a client records on the table — so how many records an object at that
+/// location holds is read out of the object in the format the catalog recorded,
+/// never guessed from the request or from the object's name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceRecordFormat {
+    /// Apache Parquet: every object STATES how many records it holds, in the
+    /// footer the format's own reader reads.
+    Parquet,
+    /// Delimited text, decoded by the table's own SerDe parameters
+    /// ([`::service_common::catalog_table_rows`], the workspace's one reading of
+    /// what the objects at a catalog table's location hold).
+    Text(::service_common::catalog_table_rows::TextFormat),
+    /// A format whose records this emulator does not read (the columnar ORC
+    /// layout, Avro containers, JSON documents): an object of such a table is
+    /// counted as holding no records, rather than decoded as something it is not.
+    Opaque,
+}
+
+impl SourceRecordFormat {
+    /// How many records `body` holds, read as this format.
+    ///
+    /// Zero for an object this format cannot read at all — a Parquet object
+    /// whose footer does not parse, text that does not decode — because what
+    /// such an object holds was not established, which is the same answer a
+    /// source the scan could not read gives.
+    #[must_use]
+    pub fn records_of(&self, body: &[u8]) -> u64 {
+        match self {
+            Self::Parquet => parquet_records(body),
+            Self::Text(format) => ::service_common::catalog_table_rows::object_rows(
+                body,
+                format,
+                &[],
+                MAX_TEXT_OBJECT_RECORDS,
+            )
+            .map_or(0, |rows| u64::try_from(rows.len()).unwrap_or(u64::MAX)),
+            Self::Opaque => 0,
+        }
+    }
+}
+
+/// How many records the Apache Parquet file `body` holds, as its own footer
+/// states: the count is read by the format's maintained implementation rather
+/// than by a reader written here, and a file that is not one holds none.
+fn parquet_records(body: &[u8]) -> u64 {
+    use ::parquet::file::reader::FileReader;
+
+    ::parquet::file::reader::SerializedFileReader::new(::bytes::Bytes::copy_from_slice(body))
+        .ok()
+        .map_or(0, |reader| {
+            u64::try_from(reader.metadata().file_metadata().num_rows()).unwrap_or(0)
+        })
 }
 
 /// One column of the table a migration reads from, as the Data Catalog declares
@@ -136,6 +225,15 @@ pub struct SourceObjects {
     /// Amazon Web Services Glue table's partitions, or under the table's location
     /// if the table isn't partitioned" (`PlanningStats$objectsPlanned`).
     pub planned: u64,
+    /// How many RECORDS those planned objects hold, read out of the objects
+    /// themselves in the format the catalog records for the table
+    /// ([`SourceRecordFormat`]).
+    ///
+    /// Not one of the modelled statistics: it is what the migration COMMITS into
+    /// the destination table, whose current snapshot summarises the records the
+    /// migrated objects held. Counted as far as the scan read
+    /// ([`MAX_RECORD_COUNTED_OBJECTS`]).
+    pub records: u64,
     /// "The number of partitions in the destination table after this migration,
     /// or 0 if the source table isn't partitioned"
     /// (`PlanningStats$partitionCount`) — the distinct partitions the planned
@@ -144,8 +242,8 @@ pub struct SourceObjects {
 }
 
 /// The table a migration reads from, as far as a scan of it needs: where its data
-/// stands, how many partition keys it is partitioned by, and the columns it
-/// declares.
+/// stands, how many partition keys it is partitioned by, the columns it declares
+/// and how the objects at its location hold their records.
 #[derive(Debug, Clone)]
 struct SourceTable {
     /// `StorageDescriptor$Location` — "the physical location of the table".
@@ -155,6 +253,9 @@ struct SourceTable {
     partition_keys: usize,
     /// The columns the table declares (`StorageDescriptor$Columns`).
     columns: Vec<SourceTableColumn>,
+    /// How the objects at its location are written, which is how many records
+    /// each of them is read as holding.
+    record_format: SourceRecordFormat,
 }
 
 /// What the source `source` holds, as a scan of it counts: `None` when the source
@@ -179,8 +280,15 @@ pub async fn scanned_source(
         MigrationSource::GlueTable(named) => catalog_source_table(ctx, region, named).await?,
     };
     let (bucket, prefix) = ::service_common::s3_uri::bucket_and_prefix(&table.location)?;
-    let (counts, objects) =
-        counted_objects(ctx, region, &bucket, &prefix, table.partition_keys).await?;
+    let (counts, objects) = counted_objects(
+        ctx,
+        region,
+        &bucket,
+        &prefix,
+        table.partition_keys,
+        &table.record_format,
+    )
+    .await?;
     Some(SourceScan {
         counts,
         objects,
@@ -286,23 +394,88 @@ async fn catalog_source_table(
                 .collect()
         })
         .unwrap_or_default();
+    let record_format = declared_record_format(table);
     (!location.is_empty()).then_some(SourceTable {
         location,
         partition_keys,
         columns,
+        record_format,
     })
+}
+
+/// How the objects at the location of the catalog table `table` hold their
+/// records, read off the table's own description of its data.
+///
+/// The format is named three ways and a table may carry any of them: the SerDe
+/// the catalog recorded for the table (`SerdeInfo$SerializationLibrary`), the
+/// input format its splits are read through (`StorageDescriptor$InputFormat`),
+/// and the `classification` property a crawler or a client records the data
+/// format in — so all three are read, and a table naming none of them holds the
+/// delimited text Hive's own default SerDe reads.
+fn declared_record_format(table: &Value) -> SourceRecordFormat {
+    let storage = table.get("StorageDescriptor");
+    let serde = storage.and_then(|storage| storage.get("SerdeInfo"));
+    let parameters = |owner: Option<&Value>| -> ::std::collections::HashMap<String, String> {
+        owner
+            .and_then(|owner| owner.get("Parameters"))
+            .and_then(Value::as_object)
+            .map(|held| {
+                held.iter()
+                    .filter_map(|(key, value)| {
+                        Some((key.clone(), value.as_str()?.to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let named: String = [
+        serde
+            .and_then(|serde| serde.get("SerializationLibrary"))
+            .and_then(Value::as_str),
+        storage
+            .and_then(|storage| storage.get("InputFormat"))
+            .and_then(Value::as_str),
+        table
+            .get("Parameters")
+            .and_then(|held| held.get(CLASSIFICATION_PROPERTY))
+            .and_then(Value::as_str),
+    ]
+    .iter()
+    .flatten()
+    .map(|named| named.to_ascii_lowercase())
+    .collect::<Vec<String>>()
+    .join(" ");
+    if named.contains("parquet") {
+        return SourceRecordFormat::Parquet;
+    }
+    if OPAQUE_FORMAT_NAMES
+        .iter()
+        .any(|opaque| named.contains(opaque))
+    {
+        return SourceRecordFormat::Opaque;
+    }
+    SourceRecordFormat::Text(::service_common::catalog_table_rows::text_format(
+        &parameters(serde),
+        &parameters(Some(table)),
+    ))
 }
 
 /// The objects the bucket `bucket` holds under the table location `prefix`,
 /// counted as the statistics of a migration report them and listed as its
 /// reports carry a row for each, or `None` when the object store did not answer
 /// the listing.
+///
+/// The RECORDS the planned objects hold are read where those objects stand, in
+/// the format `record_format` says the table's data is written in: a migration
+/// commits those records into its destination table, so how many there are is a
+/// fact about the source and is read off it rather than claimed.
 async fn counted_objects(
     ctx: &OperationContext<'_>,
     region: &str,
     bucket: &str,
     prefix: &str,
     partition_keys: usize,
+    record_format: &SourceRecordFormat,
 ) -> Option<(SourceObjects, Vec<ScannedSourceObject>)> {
     // A table's location names a PLACE, so what stands UNDER it are the keys
     // below that path — the path followed by the layout's own separator, however
@@ -317,6 +490,10 @@ async fn counted_objects(
     let mut walked: Vec<ScannedSourceObject> = Vec::new();
     let mut partitions: BTreeSet<String> = BTreeSet::new();
     let mut continuation: Option<String> = None;
+    // How much of the source this scan has already READ to count its records,
+    // which is what [`MAX_RECORD_COUNTED_OBJECTS`] bounds.
+    let mut objects_read: usize = 0;
+    let mut bytes_read: u64 = 0;
     // BOUNDED: at most [`MAX_SOURCE_OBJECTS`] keys are walked, whatever the
     // listing still holds after them.
     for _ in 0..MAX_SOURCE_LISTING_PAGES {
@@ -364,6 +541,24 @@ async fn counted_objects(
             if !partition.is_empty() {
                 partitions.insert(partition);
             }
+            // What the object HOLDS: the records the migration would commit for
+            // it, read out of the object itself. The object is fetched only
+            // while this scan's reading allowance lasts, and an object larger
+            // than one read takes is left uncounted rather than read whole.
+            let size = u64::try_from(object.size().unwrap_or_default()).unwrap_or(u64::MAX);
+            if objects_read >= MAX_RECORD_COUNTED_OBJECTS
+                || size > MAX_SOURCE_OBJECT_BYTES
+                || bytes_read.saturating_add(size) > MAX_RECORD_COUNTED_BYTES
+            {
+                continue;
+            }
+            if let Some(body) = fetched_object(&client, bucket, key).await {
+                objects_read = objects_read.saturating_add(1);
+                bytes_read = bytes_read.saturating_add(size);
+                counted.records = counted
+                    .records
+                    .saturating_add(record_format.records_of(&body));
+            }
         }
         match page.next_continuation_token() {
             Some(token) => continuation = Some(token.to_string()),
@@ -372,6 +567,24 @@ async fn counted_objects(
     }
     counted.partitions = u64::try_from(partitions.len()).unwrap_or(u64::MAX);
     Some((counted, walked))
+}
+
+/// The bytes the object `key` of `bucket` holds, or `None` when the object store
+/// did not answer for it — an object a scan could not read states nothing about
+/// what it holds, which is the same answer a source that could not be read gives.
+async fn fetched_object(
+    client: &::aws_sdk_s3::Client,
+    bucket: &str,
+    key: &str,
+) -> Option<::bytes::Bytes> {
+    let answered = client
+        .get_object()
+        .bucket(bucket)
+        .key(key)
+        .send()
+        .await
+        .ok()?;
+    Some(answered.body.collect().await.ok()?.into_bytes())
 }
 
 /// The partition the object at the relative path `relative` stands in, or `None`
@@ -402,6 +615,213 @@ fn partition_of(relative: &str, partition_keys: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bytes of an Apache Parquet file holding `records` rows of one
+    /// `item_id` column, written by the format's own implementation so the
+    /// footer the reading below counts is one a Parquet writer wrote.
+    fn parquet_object(records: u64) -> Vec<u8> {
+        use ::parquet::basic::{Repetition, Type as PhysicalType};
+        use ::parquet::data_type::Int64Type;
+        use ::parquet::file::properties::WriterProperties;
+        use ::parquet::file::writer::SerializedFileWriter;
+        use ::parquet::schema::types::Type as SchemaType;
+
+        let field = ::std::sync::Arc::new(
+            SchemaType::primitive_type_builder("item_id", PhysicalType::INT64)
+                .with_repetition(Repetition::OPTIONAL)
+                .build()
+                .expect("a well-formed column"),
+        );
+        let schema = SchemaType::group_type_builder("source_object")
+            .with_fields(vec![field])
+            .build()
+            .expect("a well-formed schema");
+        let mut writer = SerializedFileWriter::new(
+            Vec::new(),
+            ::std::sync::Arc::new(schema),
+            ::std::sync::Arc::new(WriterProperties::builder().build()),
+        )
+        .expect("a writer over memory");
+        if records > 0 {
+            let values: Vec<i64> = (0..records)
+                .map(|row| i64::try_from(row).unwrap_or(i64::MAX))
+                .collect();
+            let levels: Vec<i16> = values.iter().map(|_| 1).collect();
+            let mut row_group = writer.next_row_group().expect("a row group");
+            while let Some(mut column) = row_group.next_column().expect("a column writer") {
+                column
+                    .typed::<Int64Type>()
+                    .write_batch(&values, Some(&levels), None)
+                    .expect("the column's values");
+                column.close().expect("the column closes");
+            }
+            row_group.close().expect("the row group closes");
+        }
+        writer.into_inner().expect("the file closes")
+    }
+
+    /// RULE: how many records an object at a source table's location holds is
+    /// read out of the object itself, in the format the catalog records for the
+    /// table, and an object of a format whose records this emulator does not
+    /// read is counted as holding none.
+    ///
+    /// The rows differ along the format, along how many records the object
+    /// holds, and — for delimited text — along whether the table declares a
+    /// header line its reader skips.
+    #[test]
+    fn an_objects_records_are_read_out_of_the_object() {
+        let comma = ::service_common::catalog_table_rows::TextFormat {
+            delimiter: b',',
+            quote: Some(b'"'),
+            null_text: "\\N".to_string(),
+            skip_header_lines: 0,
+        };
+        let headed = ::service_common::catalog_table_rows::TextFormat {
+            skip_header_lines: 1,
+            ..comma.clone()
+        };
+        /// (case, the format the catalog records, the object's bytes, the
+        /// records it holds)
+        type Row = (&'static str, SourceRecordFormat, Vec<u8>, u64);
+        let rows: Vec<Row> = vec![
+            (
+                "a Parquet object of three rows",
+                SourceRecordFormat::Parquet,
+                parquet_object(3),
+                3,
+            ),
+            (
+                "a Parquet object of a single row",
+                SourceRecordFormat::Parquet,
+                parquet_object(1),
+                1,
+            ),
+            (
+                "a Parquet object holding no row at all",
+                SourceRecordFormat::Parquet,
+                parquet_object(0),
+                0,
+            ),
+            (
+                "bytes that are no Parquet file",
+                SourceRecordFormat::Parquet,
+                b"not a parquet file".to_vec(),
+                0,
+            ),
+            (
+                "a comma-separated object of two records",
+                SourceRecordFormat::Text(comma.clone()),
+                b"1,first\n2,second\n".to_vec(),
+                2,
+            ),
+            (
+                "a comma-separated object whose table declares a header line",
+                SourceRecordFormat::Text(headed),
+                b"item_id,label\n1,first\n2,second\n".to_vec(),
+                2,
+            ),
+            (
+                "an empty text object",
+                SourceRecordFormat::Text(comma),
+                Vec::new(),
+                0,
+            ),
+            (
+                "an object of a format whose records are not read here",
+                SourceRecordFormat::Opaque,
+                parquet_object(3),
+                0,
+            ),
+        ];
+        for (case, format, body, expected) in rows {
+            let counted = format.records_of(&body);
+            assert_eq!(
+                counted, expected,
+                "case {case:?}: expected {expected} records, got {counted}"
+            );
+        }
+    }
+
+    /// RULE: how the objects at a table's location are written is read off the
+    /// table's own description of its data — the SerDe recorded for it, the
+    /// input format its splits are read through, or the `classification`
+    /// property — and a table naming none of them holds the delimited text
+    /// Hive's own default SerDe reads.
+    #[test]
+    fn a_tables_record_format_is_read_off_its_catalog_entry() {
+        // (case, the table as the catalog answers it, the format it declares)
+        let rows: Vec<(&str, ::serde_json::Value, SourceRecordFormat)> = vec![
+            (
+                "a table whose SerDe is the Parquet one",
+                ::serde_json::json!({
+                    "StorageDescriptor": {
+                        "SerdeInfo": {
+                            "SerializationLibrary":
+                                "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe"
+                        }
+                    }
+                }),
+                SourceRecordFormat::Parquet,
+            ),
+            (
+                "a table whose input format is the Parquet one",
+                ::serde_json::json!({
+                    "StorageDescriptor": {
+                        "InputFormat":
+                            "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat"
+                    }
+                }),
+                SourceRecordFormat::Parquet,
+            ),
+            (
+                "a table a crawler classified as Parquet",
+                ::serde_json::json!({ "Parameters": { "classification": "parquet" } }),
+                SourceRecordFormat::Parquet,
+            ),
+            (
+                "a table a crawler classified as ORC",
+                ::serde_json::json!({ "Parameters": { "classification": "orc" } }),
+                SourceRecordFormat::Opaque,
+            ),
+            (
+                "a table a crawler classified as Avro",
+                ::serde_json::json!({ "Parameters": { "classification": "avro" } }),
+                SourceRecordFormat::Opaque,
+            ),
+            (
+                "a table a crawler classified as comma-separated values",
+                ::serde_json::json!({
+                    "StorageDescriptor": {
+                        "SerdeInfo": { "Parameters": { "field.delim": "," } }
+                    },
+                    "Parameters": { "classification": "csv", "skip.header.line.count": "1" }
+                }),
+                SourceRecordFormat::Text(::service_common::catalog_table_rows::TextFormat {
+                    delimiter: b',',
+                    quote: None,
+                    null_text: "\\N".to_string(),
+                    skip_header_lines: 1,
+                }),
+            ),
+            (
+                "a table that names no format at all",
+                ::serde_json::json!({ "StorageDescriptor": {} }),
+                SourceRecordFormat::Text(::service_common::catalog_table_rows::TextFormat {
+                    delimiter: 1,
+                    quote: None,
+                    null_text: "\\N".to_string(),
+                    skip_header_lines: 0,
+                }),
+            ),
+        ];
+        for (case, table, expected) in rows {
+            let declared = declared_record_format(&table);
+            assert_eq!(
+                declared, expected,
+                "case {case:?}: expected {expected:?}, got {declared:?}"
+            );
+        }
+    }
 
     /// RULE: an object of a table's data stands under one directory per partition
     /// key the table declares, each spelled `<key>=<value>`; a table that

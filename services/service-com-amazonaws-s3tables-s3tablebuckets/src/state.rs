@@ -66,6 +66,12 @@ pub use tagging::*;
 mod migrations;
 pub use migrations::*;
 
+/// The DATA a migration commits into its destination table: the Iceberg metadata
+/// document the commit writes and the snapshot summarising the records the
+/// migrated source objects held.
+mod migration_commit;
+pub use migration_commit::*;
+
 /// What the SOURCE of a migration holds: the Data Catalog table it reads and the
 /// objects standing under that table's location, counted where they live.
 mod migration_source;
@@ -1531,6 +1537,27 @@ impl ComAmazonawsS3tablesS3tablebucketsState {
             .get_mut(&location.namespace)?
             .tables
             .get_mut(&location.name)
+    }
+
+    /// The table whose files stand under the warehouse location
+    /// `warehouse_location` — the value `GetTable` and `GetTableMetadataLocation`
+    /// report as the table's `warehouseLocation`.
+    ///
+    /// A table's warehouse location is named for the table's own id
+    /// ([`warehouse_location`]), so the location resolves to one table of this
+    /// store and to no other: it is the address a reader of the table's FILES
+    /// holds, which is how a caller that followed a `metadataLocation` reaches
+    /// the table those files belong to.
+    pub fn table_by_warehouse_location(&self, warehouse_location: &str) -> Option<&Table> {
+        let table_arn = self
+            .tables_by_arn
+            .keys()
+            .find(|table_arn| {
+                self.table_by_arn(table_arn)
+                    .is_some_and(|table| table.warehouse_location == warehouse_location)
+            })?
+            .clone();
+        self.table_by_arn(&table_arn)
     }
 
     /// Whether the store already holds [`TABLE_BUCKETS_PER_ACCOUNT`] table

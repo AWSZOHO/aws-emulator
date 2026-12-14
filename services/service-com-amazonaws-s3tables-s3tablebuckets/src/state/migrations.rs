@@ -39,6 +39,13 @@
 //! nor the object store answers for reports none either rather than counts
 //! nothing scanned.
 //!
+//! What a migration COMMITS is the data those objects hold: "the migration
+//! creates the table during planning and commits data to it as it runs", so a
+//! migration that reaches `succeeded` has put the records its plan covered into
+//! the destination table ([`super::migration_commit`]) — the table carries the
+//! Iceberg metadata document that describes its data from that instant, and each
+//! later sync commits a further snapshot of the source as it then stands.
+//!
 //! A migration's report OBJECTS are the reports it really WROTE
 //! ([`super::migration_report_objects`]): a read reports the key and the
 //! checksum of each report object standing in the bucket the migration named,
@@ -445,6 +452,15 @@ pub struct Migration {
     /// be read at all — which is a migration whose planning produced no counts to
     /// report rather than one whose source holds nothing.
     pub source_objects: Option<SourceObjects>,
+    /// The columns the source table declared, in the order it declared them:
+    /// what the migration infers the destination table's schema from, and empty
+    /// for a migration whose source could not be read.
+    pub source_columns: Vec<SourceTableColumn>,
+    /// When the data this migration migrated was COMMITTED into the destination
+    /// table ([`super::migration_commit`]), and `None` until it was: the commit
+    /// is the work a migration that ends in success owes, materialised once, at
+    /// the instant the migration reached that state.
+    pub committed_at: Option<SystemTime>,
     /// The report OBJECTS this migration has written
     /// ([`super::migration_report_objects`]): one slot per report, filled for a
     /// report whose object really stands in the bucket the migration names,
@@ -606,6 +622,17 @@ impl Migration {
     pub fn listing_key(&self) -> String {
         format!("{:020}", u64::MAX - self.sequence)
     }
+
+    /// Whether this migration still owes its destination table the data it
+    /// migrated: it ended in success and nothing has committed that data yet.
+    ///
+    /// The commit is owed at the instant the migration reached `succeeded`
+    /// (`Self::state_updated_at`), whether or not anybody asked, which is why the
+    /// store materialises it where it materialises the states themselves
+    /// ([`ComAmazonawsS3tablesS3tablebucketsState::advance_migrations_due`]).
+    pub fn owes_a_data_commit(&self) -> bool {
+        self.state == MigrationState::Succeeded && self.committed_at.is_none()
+    }
 }
 
 impl ComAmazonawsS3tablesS3tablebucketsState {
@@ -681,14 +708,26 @@ impl ComAmazonawsS3tablesS3tablebucketsState {
     }
 
     /// Carry out the state changes of every resident migration that the CLOCK has
-    /// already made due, as of `at`.
+    /// already made due, as of `at`, and the data commit each migration that has
+    /// reached success owes its destination table.
     ///
     /// The materialisation each migration operation takes before it reads or
     /// writes anything, for the reason [`Migration::advance_due`] states: the
-    /// transitions were owed at the same instant whether or not anybody asked.
+    /// transitions were owed at the same instant whether or not anybody asked,
+    /// and so was the commit the migration's success stands for
+    /// ([`Migration::owes_a_data_commit`]). IDEMPOTENT: a commit is made once,
+    /// at the instant the migration reached success, so two reads of a migration
+    /// nobody updated answer the same.
     pub fn advance_migrations_due(&mut self, at: SystemTime) {
+        let mut owed: Vec<String> = Vec::new();
         for migration in self.migrations.values_mut() {
             migration.advance_due(at);
+            if migration.owes_a_data_commit() {
+                owed.push(migration.id.clone());
+            }
+        }
+        for migration_id in owed {
+            self.commit_migrated_data(&migration_id);
         }
     }
 
@@ -703,12 +742,12 @@ impl ComAmazonawsS3tablesS3tablebucketsState {
     /// table protected and stored the way its bucket is — the same thing a create
     /// that names neither settles.
     ///
-    /// The table carries no metadata file: the document that describes a table's
-    /// data is written by the commit that puts data in it, which is the
-    /// migration's own work and is not something this emulator runs. So a
-    /// freshly migrated table reads exactly as a table created with no
-    /// `metadata` does, and the Iceberg catalog is where a metadata document for
-    /// it comes from.
+    /// The table carries no metadata file YET: the document that describes a
+    /// table's data is written by the commit that puts data in it, which is the
+    /// migration's own work and lands when the migration reaches success
+    /// ([`super::migration_commit`]). So a table whose migration is still
+    /// planning or running reads exactly as a table created with no `metadata`
+    /// does.
     ///
     /// The refusals are the ones a create meets, reported as facts about this
     /// store ([`ServiceManagedTableRefusal`]) for the operation that asked to

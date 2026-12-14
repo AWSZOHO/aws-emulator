@@ -323,11 +323,22 @@ impl<Eng: Send + Sync + 'static> IcebergCatalog<Eng> {
     ///
     /// A REPORT — it reads the stored record and writes nothing — so two loads
     /// in a row answer the same document.
+    /// Serve `GET`: the table's metadata document and the location of the file
+    /// it is written to.
+    ///
+    /// A REPORT — it reads the stored record and writes nothing of its own — so
+    /// two loads in a row answer the same document. What it DOES materialise
+    /// first is what the CLOCK already owed: a migration that reached success
+    /// committed its data into the table it created at that instant, whether or
+    /// not anybody asked
+    /// ([`crate::state::ComAmazonawsS3tablesS3tablebucketsState::advance_migrations_due`]),
+    /// and this is the endpoint a data-plane consumer reads that commit through.
     fn load_table(&self, request: &CatalogRequest) -> RtResponse {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return error(503, "ServiceUnavailableException", STORE_UNAVAILABLE);
         };
-        let store = state.lock();
+        let mut store = state.lock();
+        store.advance_migrations_due(::std::time::SystemTime::now());
         let loaded = match resolve(&store, request) {
             Err(refusal) => return *refusal,
             Ok(table) => match &table.iceberg {
@@ -362,7 +373,8 @@ impl<Eng: Send + Sync + 'static> IcebergCatalog<Eng> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return error(503, "ServiceUnavailableException", STORE_UNAVAILABLE);
         };
-        let store = state.lock();
+        let mut store = state.lock();
+        store.advance_migrations_due(::std::time::SystemTime::now());
         let found = resolve(&store, request).is_ok_and(|table| table.iceberg.is_some());
         drop(store);
         if found {

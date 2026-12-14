@@ -469,6 +469,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // The FILES of an S3 Tables table stand in the table bucket's own storage and are
+        // read through this API: a client that followed the location of a table's Iceberg
+        // metadata document ("the location of the table metadata",
+        // `GetTableMetadataLocation$metadataLocation`) reads the object that location names
+        // here. Such an address resolves through the store that owns the tables rather than
+        // through this service's bucket map ([`crate::state::table_bucket_files`]), so it is
+        // answered before this service's own guard is taken — the lock order that module
+        // states. WHO is asking is decided there, before any byte is answered: a table
+        // bucket's storage is never public, so a request presenting no credential is
+        // refused, and one that presents a credential is authorized against the permission a
+        // read of that table's data takes. The refusal is S3's authorization code, the same
+        // channel a refused read of this service's own object answers on.
+        match crate::state::table_bucket_files::read_table_file(
+            &*self.engine,
+            ctx,
+            &input.bucket,
+            &input.key,
+        ) {
+            Some(Err(message)) => {
+                return Err(crate::scaffolded::Scaffolded::unmodeled(
+                    crate::state::ACCESS_DENIED_CODE,
+                    crate::state::ACCESS_DENIED_STATUS,
+                    message,
+                ))
+            }
+            Some(Ok(file)) => {
+                return Ok(GetObjectOutput {
+                    content_length: Some(i64::try_from(file.body.len()).unwrap_or(i64::MAX)),
+                    e_tag: Some(file.etag),
+                    last_modified: Some(::aws_smithy_types::DateTime::from(file.last_modified)),
+                    accept_ranges: Some(crate::state::ACCEPT_RANGES_BYTES.to_string()),
+                    content_type: input.response_content_type.or(Some(file.content_type)),
+                    body: file.body,
+                    ..GetObjectOutput::default()
+                })
+            }
+            None => {}
+        }
+
         // Read-only: the guard is taken, the object is copied out, and nothing is
         // written — a later caller sees exactly what this one saw.
         //

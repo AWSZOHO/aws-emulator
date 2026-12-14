@@ -168,10 +168,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        // A pure read of the one record the table's writes left: where its
-        // metadata file is, where its files live, and the token that guards
-        // both. Nothing in the store is touched.
-        let store = state.lock();
+        // A read of the one record the table's writes left: where its metadata
+        // file is, where its files live, and the token that guards both. The
+        // states and the data commits the CLOCK has already made due are
+        // materialised first — a migration that reached success committed its
+        // data into the table at that instant, whether or not anybody asked
+        // ([`crate::state::ComAmazonawsS3tablesS3tablebucketsState::advance_migrations_due`]),
+        // and this operation is what reports where that commit left the table.
+        let mut store = state.lock();
+        store.advance_migrations_due(::std::time::SystemTime::now());
         let table = store
             .table_buckets
             .get(&input.table_bucket_arn)

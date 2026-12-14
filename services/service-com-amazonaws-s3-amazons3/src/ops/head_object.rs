@@ -450,6 +450,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::not_implemented("HeadObject"));
         };
 
+        // The FILES of an S3 Tables table stand in the table bucket's own storage and are
+        // read through this API, exactly as a GET of the same address reads them
+        // ([`super::get_object`]), so a HEAD of one answers the same facts about it and is
+        // decided by the same authorization: such an address resolves through the store that
+        // owns the tables ([`crate::state::table_bucket_files`]), which refuses a request
+        // presenting no credential and authorizes one that does against the permission a
+        // read of that table's data takes, before anything about the file is answered.
+        match crate::state::table_bucket_files::read_table_file(
+            &*self.engine,
+            ctx,
+            &input.bucket,
+            &input.key,
+        ) {
+            Some(Err(message)) => {
+                return Err(crate::scaffolded::Scaffolded::unmodeled(
+                    crate::state::ACCESS_DENIED_CODE,
+                    crate::state::ACCESS_DENIED_STATUS,
+                    message,
+                ))
+            }
+            Some(Ok(file)) => {
+                return Ok(HeadObjectOutput {
+                    content_length: Some(i64::try_from(file.body.len()).unwrap_or(i64::MAX)),
+                    e_tag: Some(file.etag),
+                    last_modified: Some(::aws_smithy_types::DateTime::from(file.last_modified)),
+                    accept_ranges: Some(crate::state::ACCEPT_RANGES_BYTES.to_string()),
+                    content_type: input
+                        .response_content_type
+                        .clone()
+                        .or(Some(file.content_type)),
+                    ..HeadObjectOutput::default()
+                })
+            }
+            None => {}
+        }
+
         // Read-only: the guard is taken, the object's metadata is copied out, and
         // nothing is written — a later caller sees exactly what this one saw.
         //

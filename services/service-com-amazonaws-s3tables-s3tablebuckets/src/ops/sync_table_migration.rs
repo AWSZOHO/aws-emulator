@@ -358,6 +358,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // migrated" (`MigrationStats`), which is what counting the
                 // objects the source holds NOW answers.
                 source_objects,
+                // The columns the source table declares now, read the same way.
+                source_columns: scan
+                    .as_ref()
+                    .map(|scan| scan.columns.clone())
+                    .unwrap_or_default(),
+                // This sync has committed nothing into the table yet: its commit
+                // lands when it reaches success, as a start's does.
+                committed_at: None,
                 // The reports this sync has written: none yet — its planning
                 // stores them just below, as a start's does.
                 report_objects: crate::state::WrittenReports::default(),

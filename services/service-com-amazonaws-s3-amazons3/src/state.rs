@@ -4566,6 +4566,9 @@ mod stored_bytes;
 // The customer-provided key an SSE-C write supplies, and what a read of such an object must
 // present.
 pub mod sse_customer;
+// The FILES of an S3 Tables table, which stand in the table bucket's own storage and are read
+// through this API — answered out of the store that owns the tables.
+pub mod table_bucket_files;
 // The `Referer` the request being served states, which is the one fact about a REQUEST that
 // the decision a bucket policy is taken by may be written over.
 pub mod stated_referer;

@@ -740,6 +740,12 @@ fn stored_metadata(
         metadata_log: Vec::new(),
         // The file this document is written to is the table's first.
         metadata_version: 0,
+        // A create describes the table; it commits no data to it, so the table
+        // holds no snapshot until a commit puts data in it.
+        snapshots: Vec::new(),
+        current_snapshot_id: None,
+        snapshot_log: Vec::new(),
+        last_sequence_number: 0,
     })
 }
 

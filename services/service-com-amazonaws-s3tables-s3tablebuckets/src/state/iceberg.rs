@@ -92,6 +92,118 @@ pub struct IcebergMetadataLogEntry {
     pub metadata_file: String,
 }
 
+/// The reference a table's CURRENT snapshot is reached through: the main
+/// branch, which is the reference a commit that names no other one moves.
+pub const ICEBERG_MAIN_BRANCH: &str = "main";
+
+/// The `current-snapshot-id` of a table that holds no snapshot at all: the
+/// Iceberg table specification's own "no current snapshot" value.
+pub const NO_CURRENT_SNAPSHOT: i64 = -1;
+
+/// The `type` a reference that is a BRANCH carries, as against a tag.
+const BRANCH_REFERENCE: &str = "branch";
+
+/// The `operation` a commit that only ADDED data files states in its summary,
+/// and the one a commit that only REMOVED them states: the Iceberg
+/// specification's own operation vocabulary.
+pub const SNAPSHOT_APPEND_OPERATION: &str = "append";
+/// See [`SNAPSHOT_APPEND_OPERATION`].
+pub const SNAPSHOT_DELETE_OPERATION: &str = "delete";
+
+/// The summary keys the Iceberg table specification names for what a commit did
+/// and for what the table holds after it. `total-records` is the one a reader
+/// asks how many records the table holds.
+pub const SUMMARY_OPERATION: &str = "operation";
+/// See [`SUMMARY_OPERATION`].
+pub const SUMMARY_ADDED_RECORDS: &str = "added-records";
+/// See [`SUMMARY_OPERATION`].
+pub const SUMMARY_DELETED_RECORDS: &str = "deleted-records";
+/// See [`SUMMARY_OPERATION`].
+pub const SUMMARY_TOTAL_RECORDS: &str = "total-records";
+/// See [`SUMMARY_OPERATION`].
+pub const SUMMARY_ADDED_DATA_FILES: &str = "added-data-files";
+/// See [`SUMMARY_OPERATION`].
+pub const SUMMARY_DELETED_DATA_FILES: &str = "deleted-data-files";
+/// See [`SUMMARY_OPERATION`].
+pub const SUMMARY_TOTAL_DATA_FILES: &str = "total-data-files";
+
+/// One SNAPSHOT of a table: the data the table holds as one commit left it.
+///
+/// The Iceberg table specification records one snapshot per commit — its own
+/// id, the snapshot it was committed on top of, the sequence number the commit
+/// took, the instant it was made, the manifest list that names the data files
+/// it holds, the schema the data was written under, and a summary of what the
+/// commit did and what the table holds after it. Everything a reader learns
+/// about the table's data it learns from here, which is why the counts in the
+/// summary are the ones the commit really moved rather than a figure made up
+/// per read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IcebergSnapshot {
+    pub snapshot_id: i64,
+    /// The snapshot this one was committed on top of, and `None` for the first
+    /// snapshot of a table.
+    pub parent_snapshot_id: Option<i64>,
+    pub sequence_number: i64,
+    pub timestamp_ms: i64,
+    /// Where the commit wrote the manifest list naming this snapshot's data
+    /// files: under the table's own location, as every file of the table is.
+    pub manifest_list: String,
+    /// The schema the snapshot's data was written under.
+    pub schema_id: i32,
+    /// What the commit did and what the table holds after it, by the summary
+    /// keys the specification names ([`SUMMARY_OPERATION`]).
+    pub summary: BTreeMap<String, String>,
+}
+
+impl IcebergSnapshot {
+    /// The snapshot as the metadata document carries it.
+    fn document(&self) -> Value {
+        let mut members = Map::new();
+        members.insert("snapshot-id".to_string(), Value::from(self.snapshot_id));
+        if let Some(parent) = self.parent_snapshot_id {
+            members.insert("parent-snapshot-id".to_string(), Value::from(parent));
+        }
+        members.insert(
+            "sequence-number".to_string(),
+            Value::from(self.sequence_number),
+        );
+        members.insert("timestamp-ms".to_string(), Value::from(self.timestamp_ms));
+        members.insert(
+            "manifest-list".to_string(),
+            Value::from(self.manifest_list.clone()),
+        );
+        members.insert("schema-id".to_string(), Value::from(self.schema_id));
+        members.insert(
+            "summary".to_string(),
+            Value::Object(
+                self.summary
+                    .iter()
+                    .map(|(key, value)| (key.clone(), Value::from(value.clone())))
+                    .collect(),
+            ),
+        );
+        Value::Object(members)
+    }
+
+    /// What `key` of this snapshot's summary counts, and zero for a key it
+    /// states nothing for — the summary carries its counts as text, which is
+    /// how the specification writes them.
+    pub fn counted(&self, key: &str) -> u64 {
+        self.summary
+            .get(key)
+            .and_then(|counted| counted.parse().ok())
+            .unwrap_or(0)
+    }
+}
+
+/// One entry of a table's snapshot log: a snapshot the table's current
+/// reference pointed at, and when it was made current.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IcebergSnapshotLogEntry {
+    pub timestamp_ms: i64,
+    pub snapshot_id: i64,
+}
+
 /// `at` as Unix epoch milliseconds, which is how the Iceberg table metadata
 /// document carries an instant.
 pub fn epoch_millis(at: SystemTime) -> i64 {
@@ -297,6 +409,18 @@ pub struct IcebergTableMetadata {
     /// The version prefix of the table's current metadata file: zero for the
     /// file the create wrote, one higher for each commit after it.
     pub metadata_version: u32,
+    /// The snapshots committed to this table, oldest first. Empty on a table
+    /// nothing has committed data to, which is what a table reads as until a
+    /// commit puts data in it.
+    pub snapshots: Vec<IcebergSnapshot>,
+    /// The snapshot the table's main branch points at, and `None` for a table
+    /// that holds none — the one the document states as its current snapshot.
+    pub current_snapshot_id: Option<i64>,
+    /// Which snapshot the main branch pointed at and when, oldest first.
+    pub snapshot_log: Vec<IcebergSnapshotLogEntry>,
+    /// The sequence number of the last commit made to the table, which the
+    /// specification counts from zero for a table nothing has committed to.
+    pub last_sequence_number: i64,
 }
 
 impl IcebergTableMetadata {
@@ -345,9 +469,10 @@ impl IcebergTableMetadata {
     /// The Iceberg table metadata document for this record: what a catalog read
     /// answers with, and what a commit answers with once applied.
     ///
-    /// The table holds no snapshot: this emulator serves no Iceberg data plane,
-    /// so no data file has ever been committed to the table and the document
-    /// states exactly that rather than claiming a snapshot nothing wrote.
+    /// The snapshots are the commits really made to the table: a table nothing
+    /// has committed data to states no current snapshot and no snapshot at all,
+    /// and a table a commit put data in states that commit's snapshot, the
+    /// reference pointing at it and the log of both.
     pub fn document(&self) -> Value {
         let mut members = Map::new();
         members.insert(
@@ -359,7 +484,10 @@ impl IcebergTableMetadata {
             Value::from(self.table_uuid.clone()),
         );
         members.insert("location".to_string(), Value::from(self.location.clone()));
-        members.insert("last-sequence-number".to_string(), Value::from(0));
+        members.insert(
+            "last-sequence-number".to_string(),
+            Value::from(self.last_sequence_number),
+        );
         members.insert(
             "last-updated-ms".to_string(),
             Value::from(self.last_updated_ms),
@@ -420,12 +548,41 @@ impl IcebergTableMetadata {
                     .collect(),
             ),
         );
-        // No snapshot has ever been committed to the table, so there is no
-        // current snapshot, no reference and no log of either.
-        members.insert("current-snapshot-id".to_string(), Value::from(-1));
-        members.insert("refs".to_string(), Value::Object(Map::new()));
-        members.insert("snapshots".to_string(), Value::Array(Vec::new()));
-        members.insert("snapshot-log".to_string(), Value::Array(Vec::new()));
+        // The snapshot the table's main branch points at, and the value the
+        // specification reserves for a table that holds none.
+        members.insert(
+            "current-snapshot-id".to_string(),
+            Value::from(self.current_snapshot_id.unwrap_or(NO_CURRENT_SNAPSHOT)),
+        );
+        let mut refs = Map::new();
+        if let Some(current) = self.current_snapshot_id {
+            let mut branch = Map::new();
+            branch.insert("snapshot-id".to_string(), Value::from(current));
+            branch.insert("type".to_string(), Value::from(BRANCH_REFERENCE));
+            refs.insert(ICEBERG_MAIN_BRANCH.to_string(), Value::Object(branch));
+        }
+        members.insert("refs".to_string(), Value::Object(refs));
+        members.insert(
+            "snapshots".to_string(),
+            Value::Array(self.snapshots.iter().map(IcebergSnapshot::document).collect()),
+        );
+        members.insert(
+            "snapshot-log".to_string(),
+            Value::Array(
+                self.snapshot_log
+                    .iter()
+                    .map(|entry| {
+                        let mut logged = Map::new();
+                        logged.insert(
+                            "timestamp-ms".to_string(),
+                            Value::from(entry.timestamp_ms),
+                        );
+                        logged.insert("snapshot-id".to_string(), Value::from(entry.snapshot_id));
+                        Value::Object(logged)
+                    })
+                    .collect(),
+            ),
+        );
         members.insert(
             "metadata-log".to_string(),
             Value::Array(
@@ -465,6 +622,117 @@ impl IcebergTableMetadata {
         if logged > METADATA_ENTRIES_PER_KIND {
             self.metadata_log.drain(..logged - METADATA_ENTRIES_PER_KIND);
         }
+    }
+
+    /// The snapshot the table's main branch points at, when it holds one.
+    pub fn current_snapshot(&self) -> Option<&IcebergSnapshot> {
+        let current = self.current_snapshot_id?;
+        self.snapshots
+            .iter()
+            .find(|snapshot| snapshot.snapshot_id == current)
+    }
+
+    /// How many RECORDS the table holds, as its current snapshot summarises
+    /// them, and none for a table nothing has committed data to.
+    pub fn total_records(&self) -> u64 {
+        self.current_snapshot()
+            .map_or(0, |snapshot| snapshot.counted(SUMMARY_TOTAL_RECORDS))
+    }
+
+    /// How many DATA FILES the table holds, read the same way.
+    pub fn total_data_files(&self) -> u64 {
+        self.current_snapshot()
+            .map_or(0, |snapshot| snapshot.counted(SUMMARY_TOTAL_DATA_FILES))
+    }
+
+    /// Commit the table's data as `total_records` records held in
+    /// `total_data_files` data files: a new snapshot of the table, made `at`,
+    /// named by `snapshot_id` and by the manifest list `manifest_list`.
+    ///
+    /// What the commit DID is the difference between what the table held and
+    /// what it holds now: a commit that carries more records than the table held
+    /// added them, and one that carries fewer deleted them — which is what a
+    /// migration sync does when source objects were removed ("the changes in the
+    /// source table since the previous start or sync, such as added and deleted
+    /// source objects"). The snapshot becomes the table's current one, the main
+    /// branch moves to it and the sequence number counts up, exactly as the
+    /// Iceberg table specification has a commit leave the table.
+    ///
+    /// BOUNDED, as the rest of the metadata is ([`METADATA_ENTRIES_PER_KIND`]):
+    /// a table committed to over and over keeps the most recent snapshots and
+    /// forgets the oldest.
+    pub fn commit_data_snapshot(
+        &mut self,
+        snapshot_id: i64,
+        manifest_list: String,
+        total_records: u64,
+        total_data_files: u64,
+        at: SystemTime,
+    ) {
+        let held_records = self.total_records();
+        let held_files = self.total_data_files();
+        let added_records = total_records.saturating_sub(held_records);
+        let deleted_records = held_records.saturating_sub(total_records);
+        let added_files = total_data_files.saturating_sub(held_files);
+        let deleted_files = held_files.saturating_sub(total_data_files);
+        let operation = if deleted_records > 0 || deleted_files > 0 {
+            SNAPSHOT_DELETE_OPERATION
+        } else {
+            SNAPSHOT_APPEND_OPERATION
+        };
+        let mut summary = BTreeMap::new();
+        summary.insert(SUMMARY_OPERATION.to_string(), operation.to_string());
+        summary.insert(
+            SUMMARY_ADDED_RECORDS.to_string(),
+            added_records.to_string(),
+        );
+        if deleted_records > 0 {
+            summary.insert(
+                SUMMARY_DELETED_RECORDS.to_string(),
+                deleted_records.to_string(),
+            );
+        }
+        summary.insert(
+            SUMMARY_TOTAL_RECORDS.to_string(),
+            total_records.to_string(),
+        );
+        summary.insert(SUMMARY_ADDED_DATA_FILES.to_string(), added_files.to_string());
+        if deleted_files > 0 {
+            summary.insert(
+                SUMMARY_DELETED_DATA_FILES.to_string(),
+                deleted_files.to_string(),
+            );
+        }
+        summary.insert(
+            SUMMARY_TOTAL_DATA_FILES.to_string(),
+            total_data_files.to_string(),
+        );
+        let timestamp_ms = epoch_millis(at);
+        let sequence_number = self.last_sequence_number.saturating_add(1);
+        self.snapshots.push(IcebergSnapshot {
+            snapshot_id,
+            parent_snapshot_id: self.current_snapshot_id,
+            sequence_number,
+            timestamp_ms,
+            manifest_list,
+            schema_id: self.current_schema_id,
+            summary,
+        });
+        let held = self.snapshots.len();
+        if held > METADATA_ENTRIES_PER_KIND {
+            self.snapshots.drain(..held - METADATA_ENTRIES_PER_KIND);
+        }
+        self.current_snapshot_id = Some(snapshot_id);
+        self.last_sequence_number = sequence_number;
+        self.snapshot_log.push(IcebergSnapshotLogEntry {
+            timestamp_ms,
+            snapshot_id,
+        });
+        let logged = self.snapshot_log.len();
+        if logged > METADATA_ENTRIES_PER_KIND {
+            self.snapshot_log.drain(..logged - METADATA_ENTRIES_PER_KIND);
+        }
+        self.last_updated_ms = timestamp_ms;
     }
 
     /// This record with `updates` applied, or the reason the commit was not
@@ -689,19 +957,34 @@ impl IcebergTableMetadata {
                     ))
                 }
             }
-            // The table holds no snapshot (nothing has ever written a data file
-            // to it), so a requirement that a reference point at one cannot be
-            // satisfied, and one that requires the reference to be absent is.
+            // A reference of this table names a snapshot only where the table
+            // holds one: the main branch points at the table's current snapshot
+            // once a commit has put data in it, and a table nothing has
+            // committed to holds no reference at all.
             MetadataRequirement::AssertRefSnapshotId {
                 reference,
                 snapshot_id,
-            } => match snapshot_id {
-                None => Ok(()),
-                Some(snapshot_id) => Err(format!(
-                    "Requirement failed: branch or tag {reference} is missing, expected \
-                     {snapshot_id}"
-                )),
-            },
+            } => {
+                let held = (reference == ICEBERG_MAIN_BRANCH)
+                    .then_some(self.current_snapshot_id)
+                    .flatten();
+                match (snapshot_id, held) {
+                    (None, None) => Ok(()),
+                    (None, Some(held)) => Err(format!(
+                        "Requirement failed: branch or tag {reference} exists, expected it to be \
+                         missing: {held}"
+                    )),
+                    (Some(snapshot_id), None) => Err(format!(
+                        "Requirement failed: branch or tag {reference} is missing, expected \
+                         {snapshot_id}"
+                    )),
+                    (Some(snapshot_id), Some(held)) if *snapshot_id == held => Ok(()),
+                    (Some(snapshot_id), Some(held)) => Err(format!(
+                        "Requirement failed: branch or tag {reference} has changed: expected id \
+                         {snapshot_id} != {held}"
+                    )),
+                }
+            }
         }
     }
 

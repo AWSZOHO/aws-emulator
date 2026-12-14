@@ -492,6 +492,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // What the scan of the source found, which is what the statistics
                 // of this migration are reported from once planning finishes.
                 source_objects,
+                // The columns the source table declared, which the destination
+                // table's schema is inferred from when the migration commits its
+                // data ([`crate::state::migrated_schema`]).
+                source_columns: scan
+                    .as_ref()
+                    .map(|scan| scan.columns.clone())
+                    .unwrap_or_default(),
+                // Nothing has been committed into the destination table: the
+                // commit is the work this migration ends in success by doing.
+                committed_at: None,
                 // The reports this migration has written: none yet — the objects
                 // are stored by the planning this call runs, just below, and
                 // recorded against the migration once the object store has them.
