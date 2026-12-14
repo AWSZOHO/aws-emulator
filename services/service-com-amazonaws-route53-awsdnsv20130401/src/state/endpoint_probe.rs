@@ -24,6 +24,10 @@
 //! that you specify in `FullyQualifiedDomainName`"), the `Host` header from
 //! `FullyQualifiedDomainName` — with `:Port` appended when the port is not the one the scheme
 //! is reached on, which is the rule that member spells out — and the path from `ResourcePath`.
+//! An endpoint of THIS emulator is published as the `host:port` a client dials, so a
+//! configuration naming one is dialled at the port that authority carries
+//! ([`dialled_authority`]): the port is what picks one listener out of the addresses this
+//! machine serves, and the name alone reaches nothing.
 //!
 //! The probe is made over the emulator's own IN-PROCESS transport
 //! (`OperationContext::callback`, the handle the health-check writes hand this plane) and
@@ -50,9 +54,10 @@ use ::aws_smithy_types::body::SdkBody;
 use ::smithy_server_runtime::EmbeddedEmulator;
 
 use super::{
-    checker_address, checker_regions_of, health_check_member_given, ENDPOINT_HEALTH_CHECK_TYPES,
-    HEALTH_CHECK_TYPE_TCP, STATUS_FAILURE_PREFIX, STATUS_SUCCESS_PREFIX,
-    STATUS_TCP_CONNECTION_ESTABLISHED, STRING_MATCH_HEALTH_CHECK_TYPES, TLS_HEALTH_CHECK_TYPES,
+    checker_address, checker_regions_of, health_check_member_given, ServedPlanes,
+    ENDPOINT_HEALTH_CHECK_TYPES, HEALTH_CHECK_TYPE_TCP, STATUS_FAILURE_PREFIX,
+    STATUS_SUCCESS_PREFIX, STATUS_TCP_CONNECTION_ESTABLISHED, STRING_MATCH_HEALTH_CHECK_TYPES,
+    TLS_HEALTH_CHECK_TYPES,
 };
 use crate::ops::types::HealthCheckConfig;
 
@@ -106,6 +111,10 @@ const PLAINTEXT_SCHEME: &str = "http";
 const HTTPS_PORT: i32 = 443;
 /// See [`HTTPS_PORT`].
 const HTTP_PORT: i32 = 80;
+
+/// The highest port a TCP service is reached on, which bounds the port an endpoint's published
+/// authority may name ([`dialled_authority`]).
+const MAX_PORT: i32 = 65_535;
 
 /// The path a probe requests when `ResourcePath` names none — the root of the endpoint, which
 /// is what a request carrying no path addresses.
@@ -180,6 +189,12 @@ pub struct ProbeTarget {
     /// the one endpoint a checker does not dial is checked against BOTH
     /// ([`aimed_at_this_service`]).
     pub endpoint: String,
+    /// The PORT the probe is dialled at: the `Port` the configuration names, the port the
+    /// scheme is served on when it names none, or the port the endpoint's own published
+    /// authority carries ([`dialled_authority`]). With [`ProbeTarget::endpoint`] it is the
+    /// address the probe reached, which is what a rejected answer's description names
+    /// ([`reached_endpoint_address`]).
+    pub port: i32,
     /// The CHECKER's own address the probe is made from: the address of the first health
     /// checker the observation is reported under ([`super::checker_address`]), which is an
     /// address inside a block `GetCheckerIpRanges` publishes. `None` only for a configuration
@@ -217,6 +232,16 @@ pub fn probe_target(config: &HealthCheckConfig) -> Option<ProbeTarget> {
     // substitutes the value of IPAddress in the Host header".
     let endpoint = address.clone().or_else(|| domain.clone())?;
     let named = domain.or(address)?;
+    // An endpoint of THIS emulator is published as the `host:port` a client dials, so a
+    // configuration naming one is dialled at the port that authority carries rather than at the
+    // port the scheme is served on: the port is what picks one listener out of the addresses
+    // this machine serves, and a client handed such an address reaches the resource behind it
+    // only with that port. The same reading every other address of a served plane in this store
+    // goes through ([`super::alias_target_planes`], which resolves an `AliasTarget$DNSName`
+    // written as a published `host:port`).
+    let dialled = dialled_authority(&endpoint);
+    let port = dialled.as_ref().map_or(port, |(_host, port)| *port);
+    let endpoint = dialled.map_or(endpoint, |(host, _port)| host);
     // A literal IPv6 address is bracketed in a URI's authority (RFC 3986 §3.2.2).
     let authority = if endpoint.contains(':') {
         format!("[{endpoint}]")
@@ -227,8 +252,12 @@ pub fn probe_target(config: &HealthCheckConfig) -> Option<ProbeTarget> {
     // passes the value of FullyQualifiedDomainName to the endpoint in the Host header […] If
     // you specify another value for Port and any value except TCP for Type, Route 53 passes
     // FullyQualifiedDomainName:Port". A `TCP` check sends no request and so no header of its
-    // own; the name it connects to is what addresses the endpoint for it.
-    let host = if port == scheme_port || kind == HEALTH_CHECK_TYPE_TCP {
+    // own; the name it connects to is what addresses the endpoint for it. A name that already
+    // spells the authority carries its port as the configuration wrote it.
+    let host = if port == scheme_port
+        || kind == HEALTH_CHECK_TYPE_TCP
+        || dialled_authority(&named).is_some()
+    {
         named
     } else {
         format!("{named}:{port}")
@@ -237,8 +266,32 @@ pub fn probe_target(config: &HealthCheckConfig) -> Option<ProbeTarget> {
         uri: format!("{scheme}://{authority}:{port}{}", resource_path(config)),
         host,
         endpoint,
+        port,
         checker: checker_source_address(config),
     })
+}
+
+/// The `host:port` a configuration's endpoint value spells, when it spells one: the host a
+/// client dials and the port it dials it on.
+///
+/// A resource of this emulator publishes its endpoint as that pair
+/// (`service_common::data_plane_addressing::listener_authority`), so a health check pointed at
+/// one carries it in the member that names the endpoint. `None` for every other endpoint value:
+/// a LITERAL address is an address and carries no port of its own — an IPv6 literal's own
+/// colons least of all — and a bare name names no port.
+///
+/// The host and the port are read by the one shared reading of how a client addresses a data
+/// plane, so an authority written with a bracketed IPv6 literal is read as that literal.
+fn dialled_authority(endpoint: &str) -> Option<(String, i32)> {
+    if endpoint.parse::<::std::net::IpAddr>().is_ok() {
+        return None;
+    }
+    let host = ::service_common::data_plane_addressing::host_only(endpoint)
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_string();
+    let port = ::service_common::data_plane_addressing::addressed_port(Some(endpoint))?;
+    (!host.is_empty() && (1..=MAX_PORT).contains(&port)).then_some((host, port))
 }
 
 /// The address a probe of `config` is made FROM: the address of the first health checker the
@@ -280,10 +333,14 @@ fn resource_path(config: &HealthCheckConfig) -> String {
 /// Probe the endpoint `config` names over `transport` and report what the checker observed, or
 /// `None` for a configuration with no endpoint to probe.
 ///
+/// `served` is the register of the data planes this emulator answers at, which is where the
+/// ADDRESS a probed endpoint is reached at is read from ([`rejected_answer_description`]).
+///
 /// Call it with no store guard held: it awaits an answer from another service of this
 /// emulator.
 pub async fn probe(
     transport: &EmbeddedEmulator,
+    served: &ServedPlanes,
     config: &HealthCheckConfig,
 ) -> Option<ProbeReport> {
     let target = probe_target(config)?;
@@ -299,7 +356,9 @@ pub async fn probe(
         // Nothing answered the checker, so there is no connection and no answer to assess —
         // whatever the type would have done with one.
         Fetched::Unreachable => ProbeReport::failed(STATUS_CONNECTION_FAILED.to_string()),
-        Fetched::Answered { status, body } => assess(config, status, body.as_deref()),
+        Fetched::Answered { status, body } => {
+            assess(config, status, body.as_deref(), served, &target)
+        }
     })
 }
 
@@ -351,11 +410,19 @@ fn named_host(host: &str) -> &str {
 
 /// What the criterion `config`'s `Type` sets makes of an answer: `status` came back from the
 /// endpoint, so the connection was established, and `body` is the bytes it carried where the
-/// checker could read them (`None` for an answer whose body it could not).
+/// checker could read them (`None` for an answer whose body it could not). `target` is where the
+/// probe was made and `served` the register of this emulator's planes, which together name the
+/// address a REJECTED answer's description reports ([`reached_endpoint_address`]).
 ///
 /// Separated from the fetch so the rule each type is assessed by is decided by the
 /// configuration and the answer alone.
-fn assess(config: &HealthCheckConfig, status: u16, body: Option<&[u8]>) -> ProbeReport {
+fn assess(
+    config: &HealthCheckConfig,
+    status: u16,
+    body: Option<&[u8]>,
+    served: &ServedPlanes,
+    target: &ProbeTarget,
+) -> ProbeReport {
     let kind = config.r#type.as_str();
     // "TCP: Route 53 tries to establish a TCP connection" — and nothing beyond it, so an
     // answer of any status is a connection that was established.
@@ -366,7 +433,7 @@ fn assess(config: &HealthCheckConfig, status: u16, body: Option<&[u8]>) -> Probe
     // which the string-match types' own request is subject to as well: a status outside that
     // range is the failure, and the body is not searched.
     if !(LOWEST_HEALTHY_STATUS..FIRST_UNHEALTHY_STATUS).contains(&status) {
-        return ProbeReport::failed(http_status_description(STATUS_FAILURE_PREFIX, status));
+        return ProbeReport::failed(rejected_answer_description(status, served, target));
     }
     // Only the string-match types read the body at all, so an answer the checker could not
     // read a body out of still passes an `HTTP`, `HTTPS` or `TCP` check on its status.
@@ -400,6 +467,59 @@ fn holds_search_string(body: &[u8], needle: &[u8]) -> bool {
         return false;
     }
     body.windows(needle.len()).any(|window| window == needle)
+}
+
+/// What a checker's description of a REJECTED answer names the address it reached the endpoint
+/// at, after the status itself.
+///
+/// `StatusReport$Status` is "a description of the status of the health check endpoint as
+/// reported by one of the Amazon Route 53 health checkers", and the description of an answer the
+/// request types rejected carries one more fact than the status: the address the checker
+/// RESOLVED the endpoint to, which is what tells an operator WHICH endpoint behind a name
+/// answered that way. The wording is the one MEASURED against the service for this failure class
+/// — the whole of it fixed text, with the address itself the one variable part.
+const STATUS_RESOLVED_ADDRESS: &str = ". Resolved IP: ";
+
+/// The address a checker reached `target`'s endpoint at, as the description of a rejected
+/// answer names it ([`STATUS_RESOLVED_ADDRESS`]).
+///
+/// Read off the endpoint the probe was MADE to, and asked only of a probe that endpoint
+/// ANSWERED ([`assess`]) — which is itself the proof that this emulator serves it:
+///
+/// * an `IPAddress` — "Route 53 sends health check requests to the specified IPv4 or IPv6
+///   address", so the address the configuration names IS the address reached, read through this
+///   store's own reading of an address written as a name ([`super::dns_name_address`]);
+/// * an endpoint this emulator publishes a plane at — the address that plane is reached at, read
+///   through the register of served planes
+///   ([`super::alias_target_planes::ServedPlanes::served_address`], the one reading of a served
+///   endpoint's address this crate makes);
+/// * every other name the probe was ANSWERED from: the answer came from this process, whose
+///   planes the core binds on the loopback interface, so that interface is what the checker
+///   reached.
+fn reached_endpoint_address(served: &ServedPlanes, target: &ProbeTarget) -> String {
+    if let Some(address) = super::dns_name_address(&target.endpoint) {
+        return address.to_string();
+    }
+    let authority = format!("{}:{}", target.endpoint, target.port);
+    served.served_address(&authority).map_or_else(
+        || ::std::net::Ipv4Addr::LOCALHOST.to_string(),
+        |address| address.to_string(),
+    )
+}
+
+/// The description a checker reports for an answer the request types REJECTED: the status the
+/// endpoint gave, its reason phrase, and the address the checker reached it at
+/// ([`reached_endpoint_address`]).
+fn rejected_answer_description(
+    status: u16,
+    served: &ServedPlanes,
+    target: &ProbeTarget,
+) -> String {
+    format!(
+        "{}{STATUS_RESOLVED_ADDRESS}{}",
+        http_status_description(STATUS_FAILURE_PREFIX, status),
+        reached_endpoint_address(served, target)
+    )
 }
 
 /// The description a checker reports an ANSWER as: the prefix the observation is reported
@@ -504,6 +624,18 @@ mod tests {
         }
     }
 
+    /// What a probe of `config` makes of an answer, assessed against the endpoint that
+    /// configuration really names ([`probe_target`]) — so a row reads the description a
+    /// checker of that endpoint reports, the address it reached included. The register of
+    /// served planes is empty here, which is the position every address is in before a service
+    /// publishes one: a crate-local row has no second service to publish anything.
+    fn assessed(config: &HealthCheckConfig, status: u16, body: Option<&[u8]>) -> ProbeReport {
+        let Some(target) = probe_target(config) else {
+            return ProbeReport::failed(STATUS_CONNECTION_FAILED.to_string());
+        };
+        assess(config, status, body, &ServedPlanes::default(), &target)
+    }
+
     #[test]
     fn a_string_match_probe_searches_the_answered_body_for_the_configured_string() {
         // The rows differ along what the rule generalises over: whether the string is in the
@@ -575,7 +707,7 @@ mod tests {
         ];
         for (case, needle, body, healthy) in rows {
             for kind in STRING_MATCH_HEALTH_CHECK_TYPES {
-                let report = assess(&config(kind, needle), 200, Some(body));
+                let report = assessed(&config(kind, needle), 200, Some(body));
                 assert_eq!(
                     report.healthy, healthy,
                     "case {case:?} ({kind}): expected healthy {healthy}, got {report:?}"
@@ -618,7 +750,7 @@ mod tests {
         ];
         for (case, status, healthy) in rows {
             for kind in ["HTTP", "HTTPS"] {
-                let report = assess(&config(kind, ""), status, Some(b"<html>page</html>"));
+                let report = assessed(&config(kind, ""), status, Some(b"<html>page</html>"));
                 assert_eq!(
                     report.healthy, healthy,
                     "case {case:?} ({kind}): expected healthy {healthy} for status {status}, \
@@ -633,7 +765,7 @@ mod tests {
             }
             // A string-match check's request is subject to the same statuses, and its body is
             // searched only for an answer inside the accepted range.
-            let report = assess(&config("HTTP_STR_MATCH", "page"), status, Some(b"page"));
+            let report = assessed(&config("HTTP_STR_MATCH", "page"), status, Some(b"page"));
             assert_eq!(
                 report.healthy, healthy,
                 "case {case:?} (HTTP_STR_MATCH): expected healthy {healthy} for status \
@@ -642,13 +774,97 @@ mod tests {
         }
         // The description of the lowest accepted status is the one this crate names as the
         // answer of an endpoint that is serving.
-        let serving = assess(&config("HTTP", ""), LOWEST_HEALTHY_STATUS, Some(b"page"));
+        let serving = assessed(&config("HTTP", ""), LOWEST_HEALTHY_STATUS, Some(b"page"));
         assert_eq!(
             serving.status,
             crate::state::STATUS_HTTP_OK,
             "the description of a {LOWEST_HEALTHY_STATUS} answer is the one the store names, \
              got {serving:?}"
         );
+    }
+
+    #[test]
+    fn a_rejected_answer_is_described_with_the_address_the_checker_reached_the_endpoint_at() {
+        // The rule: the description of an answer the request types REJECTED names the status,
+        // its reason phrase and the address the checker reached the endpoint at; an answer the
+        // types ACCEPT names the status alone. The rows differ along what the rule generalises
+        // over: how the endpoint is named (an IPv4 literal, an IPv6 literal, a name of the
+        // loopback zone a plane of this emulator is reached in, a name under one of AWS's own
+        // zones, an address behind a name of the caller's), the request type, and the status.
+        // (case, address, domain, the address the description names)
+        let rows: [(&str, &str, &str, &str); 5] = [
+            (
+                "an endpoint named by its IPv4 address",
+                "192.0.2.10",
+                "",
+                "192.0.2.10",
+            ),
+            (
+                "an endpoint named by its IPv6 address",
+                "2001:db8::10",
+                "",
+                "2001:db8::10",
+            ),
+            (
+                "a name of the loopback zone this emulator serves its planes in",
+                "",
+                "site.localhost",
+                "127.0.0.1",
+            ),
+            (
+                "a name under one of AWS's own zones, which this emulator serves in process",
+                "",
+                "site.s3-website-us-west-2.amazonaws.com",
+                "127.0.0.1",
+            ),
+            (
+                "the loopback address itself, behind a name of the caller's",
+                "127.0.0.1",
+                "site.example.com",
+                "127.0.0.1",
+            ),
+        ];
+        for (case, address, domain, resolved) in rows {
+            for kind in ["HTTP", "HTTPS", "HTTP_STR_MATCH", "HTTPS_STR_MATCH"] {
+                let check = HealthCheckConfig {
+                    r#type: kind.to_string(),
+                    ip_address: (!address.is_empty()).then(|| address.to_string()),
+                    fully_qualified_domain_name: (!domain.is_empty()).then(|| domain.to_string()),
+                    search_string: Some("MARKER".to_string()),
+                    ..HealthCheckConfig::default()
+                };
+                for status in [403u16, 404, FIRST_UNHEALTHY_STATUS, 503] {
+                    let report = assessed(&check, status, Some(b"MARKER"));
+                    let reason = ::http::StatusCode::from_u16(status)
+                        .ok()
+                        .and_then(|code| code.canonical_reason())
+                        .expect("a registered status carries a reason phrase");
+                    let expected = format!(
+                        "{STATUS_FAILURE_PREFIX}HTTP Status Code {status}, {reason}\
+                         {STATUS_RESOLVED_ADDRESS}{resolved}"
+                    );
+                    assert_eq!(
+                        report.status, expected,
+                        "case {case:?} ({kind}, {status}): expected {expected:?}, got {:?}",
+                        report.status
+                    );
+                    assert!(
+                        !report.healthy,
+                        "case {case:?} ({kind}, {status}): a rejected answer is not healthy, \
+                         got {report:?}"
+                    );
+                }
+                // The other half of the rule: an ACCEPTED answer is described by its status
+                // alone, whatever the checker resolved.
+                let accepted = assessed(&check, LOWEST_HEALTHY_STATUS, Some(b"MARKER"));
+                assert_eq!(
+                    accepted.status,
+                    crate::state::STATUS_HTTP_OK,
+                    "case {case:?} ({kind}): an accepted answer names the status alone, got {:?}",
+                    accepted.status
+                );
+            }
+        }
     }
 
     #[test]
@@ -659,7 +875,7 @@ mod tests {
             ("an endpoint serving a page", 200u16, b"MARKER".as_slice()),
             ("an endpoint answering an error", 503, b"".as_slice()),
         ] {
-            let report = assess(&config(HEALTH_CHECK_TYPE_TCP, ""), status, Some(body));
+            let report = assessed(&config(HEALTH_CHECK_TYPE_TCP, ""), status, Some(body));
             assert!(
                 report.healthy && report.status == STATUS_TCP_CONNECTION_ESTABLISHED,
                 "case {case:?}: expected the established-connection report, got {report:?}"
@@ -681,7 +897,7 @@ mod tests {
             ("a TLS string-match check", "HTTPS_STR_MATCH", false),
         ];
         for (case, kind, healthy) in rows {
-            let report = assess(&config(kind, "MARKER"), LOWEST_HEALTHY_STATUS, None);
+            let report = assessed(&config(kind, "MARKER"), LOWEST_HEALTHY_STATUS, None);
             assert_eq!(
                 report.healthy, *healthy,
                 "case {case:?}: expected healthy {healthy} for an answer with no readable \
@@ -804,6 +1020,39 @@ mod tests {
                 path: "/",
                 uri: "http://site.example.com:80/",
                 host: "site.example.com",
+            },
+            // An endpoint of THIS emulator is published as the `host:port` a client dials, so
+            // a configuration naming one is dialled at the port that authority carries — the
+            // port the scheme is served on names no listener of it.
+            AddressRow {
+                case: "an endpoint published as a loopback authority",
+                kind: "HTTPS",
+                address: "",
+                domain: "127.0.0.1:36731",
+                port: Some(443),
+                path: "/",
+                uri: "https://127.0.0.1:36731/",
+                host: "127.0.0.1:36731",
+            },
+            AddressRow {
+                case: "the same authority under a name, on a type that sends a request",
+                kind: "HTTP",
+                address: "",
+                domain: "site.localhost:9297",
+                port: Some(80),
+                path: "/health",
+                uri: "http://site.localhost:9297/health",
+                host: "site.localhost:9297",
+            },
+            AddressRow {
+                case: "an authority spelling a bracketed IPv6 literal",
+                kind: "HTTP",
+                address: "",
+                domain: "[2001:db8::1]:8080",
+                port: Some(80),
+                path: "/",
+                uri: "http://[2001:db8::1]:8080/",
+                host: "[2001:db8::1]:8080",
             },
         ];
         for row in rows {

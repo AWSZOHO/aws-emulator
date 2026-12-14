@@ -4,11 +4,13 @@
 //!
 //! The rule under test: the operation REPORTS the health checks the account
 //! holds at the moment of the call, read from the service's state in one stable
-//! total order over their ids, as a page that starts at the requested `Marker`,
-//! carries at most `MaxItems` of them, echoes both of those back and names in
-//! `NextMarker` the first health check the next page starts at — so the pages
-//! concatenate to the whole population exactly once, and nothing a caller reads
-//! changes what a later caller sees.
+//! total order over their ids, as a page that resumes AFTER the requested
+//! `Marker`, carries at most `MaxItems` of them, echoes both of those back and
+//! names in `NextMarker` the LAST health check that page served — so the pages
+//! concatenate to the whole population exactly once, a caller can reconcile the
+//! marker against the page it was handed, and nothing a caller reads changes what
+//! a later caller sees. A marker the listing never issued names no page of it and
+//! is refused.
 //!
 //! The tables therefore vary the axes the rule generalises over rather than
 //! renaming a health check: the POPULATION (none, one, every modelled
@@ -23,6 +25,8 @@
 //! behaviour a Route 53 client sees.
 
 use smithy_server_runtime::MultiServiceRouter;
+
+use service_com_amazonaws_route53_awsdnsv20130401::state::page_marker::INVALID_MARKER_MESSAGE;
 
 use crate::health_checks::{
     child_for, create_health_check, get_health_check, health_check_count, health_check_id, CATALOG,
@@ -174,7 +178,7 @@ async fn the_listing_reports_every_health_check_the_account_holds() {
 #[tokio::test]
 async fn health_check_paging_covers_the_listing_exactly_once() {
     // The rule as an invariant: a page holds at most MaxItems health checks and
-    // NextMarker names where the next page starts, so the pages concatenate to
+    // NextMarker names the last one it served, so the pages concatenate to
     // the full listing for EVERY page size. The page size is the varying axis.
     let router = router();
     let created = populate(&router, "paged").await;
@@ -250,11 +254,11 @@ async fn health_check_paging_covers_the_listing_exactly_once() {
 }
 
 #[tokio::test]
-async fn a_marker_resumes_the_listing_at_the_health_check_it_names() {
-    // `Marker` is "the ID of the first health check that Amazon Route 53 will
-    // return if you submit another request", so a listing resumed at any
-    // position in it reports exactly the tail from that position. Every
-    // position is a row, plus an id past the end of the listing.
+async fn a_marker_resumes_the_listing_after_the_health_check_it_names() {
+    // `NextMarker` names the LAST health check a page served and the next page resumes
+    // STRICTLY AFTER it, so a listing resumed at any position reports the tail BELOW that
+    // position. Every position is a row; a marker the listing never issued is the other
+    // half of the rule and is refused.
     let router = router();
     populate(&router, "resumed").await;
     let all = listed_ids(&listing(&router, "the whole listing").await);
@@ -274,23 +278,46 @@ async fn a_marker_resumes_the_listing_at_the_health_check_it_names() {
         let tail = listed_ids(&page);
         assert_eq!(
             tail,
-            all[index..].to_vec(),
-            "case marker={id}: the listing must resume at the health check the marker names; \
-             body {}",
+            all[index + 1..].to_vec(),
+            "case marker={id}: the listing must resume after the health check the marker \
+             names; body {}",
             page.body
         );
     }
 
-    // A marker past every id reports an empty, untruncated page rather than
-    // wrapping around to the start.
-    let past_the_end = "ffffffff-ffff-ffff-ffff-ffffffffffff";
-    let page = list_health_checks(&router, &format!("?marker={past_the_end}")).await;
-    let tail = listed_ids(&page);
-    assert!(
-        tail.is_empty() && page.first("IsTruncated") != Some("true"),
-        "case marker={past_the_end}: expected an empty final page, got {tail:?}; body {}",
-        page.body
-    );
+    // A marker this listing never issued identifies no page of it, so it is refused rather
+    // than answered with the empty page that tells a caller its walk is over. The rows differ
+    // in HOW the marker departs from the ids the listing resumes at: a value no id resembles,
+    // an id past every one, and an id of the right form the account holds no check under.
+    for (case, marker) in [
+        ("a marker no health check id resembles", "not-a-marker"),
+        (
+            "an id past every health check of the account",
+            "ffffffff-ffff-ffff-ffff-ffffffffffff",
+        ),
+        (
+            "an id below every health check of the account",
+            "00000000-0000-0000-0000-000000000000",
+        ),
+    ] {
+        let refused = list_health_checks(&router, &format!("?marker={marker}")).await;
+        assert_eq!(
+            refused.status, 400,
+            "case {case:?}: expected 400, got {} with body {}",
+            refused.status, refused.body
+        );
+        assert_eq!(
+            (refused.error_code(), refused.first("Error/Message")),
+            ("InvalidInput", Some(INVALID_MARKER_MESSAGE)),
+            "case {case:?}: expected the invalid-marker refusal; body {}",
+            refused.body
+        );
+        assert!(
+            listed_ids(&refused).is_empty(),
+            "case {case:?}: a refused listing reports no health check; body {}",
+            refused.body
+        );
+    }
 }
 
 #[tokio::test]

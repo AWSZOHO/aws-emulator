@@ -97,7 +97,11 @@ const PUBLISHED: &[RecordRow] = &[
 
 /// A router with just this service mounted, beside the engine it was mounted on — which is where
 /// the register of the name servers it answers for lives.
-fn served() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+///
+/// `pub(crate)` so the sibling suite that asks these name servers about a name below a
+/// DELEGATION stands its zone up through the SAME mounting rather than growing a second copy of
+/// it.
+pub(crate) fn served() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     // The account holds the VPC the private zone below names: Route 53 resolves
     // the VPC a private-zone create names against the account's own Amazon EC2
@@ -111,12 +115,12 @@ fn served() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
 }
 
 /// The register the service recorded its authoritative DNS in when it was mounted.
-fn name_servers(engine: &Arc<engine::InMemoryEngine>) -> AuthoritativeDnsPlane {
+pub(crate) fn name_servers(engine: &Arc<engine::InMemoryEngine>) -> AuthoritativeDnsPlane {
     AuthoritativeDnsPlane::of(&**engine).expect("the engine vends the register")
 }
 
 /// Create the zone `name` and answer its bare id beside the name servers it was delegated to.
-async fn create_zone(
+pub(crate) async fn create_zone(
     router: &MultiServiceRouter,
     name: &str,
     reference: &str,
@@ -153,7 +157,7 @@ async fn create_zone(
 }
 
 /// Write `rows` into the zone `zone_id` and assert the batch was accepted.
-async fn publish(router: &MultiServiceRouter, zone_id: &str, rows: &[RecordRow]) {
+pub(crate) async fn publish(router: &MultiServiceRouter, zone_id: &str, rows: &[RecordRow]) {
     let changes: String = rows
         .iter()
         .map(|row| change_element("CREATE", row))
@@ -182,7 +186,7 @@ async fn published_zone() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>, V
 }
 
 /// One question, as a client frames it on the wire.
-fn query(name: &str, kind: QTYPE) -> Vec<u8> {
+pub(crate) fn query(name: &str, kind: QTYPE) -> Vec<u8> {
     let mut packet = Packet::new_query(QUERY_ID);
     packet.questions.push(Question::new(
         Name::new(name).expect("a test name"),
@@ -194,20 +198,25 @@ fn query(name: &str, kind: QTYPE) -> Vec<u8> {
 }
 
 /// What one exchange with a name server came to: the response code, whether the server claimed
-/// authority, each answer record as `(owner name, TTL, value)`, and the owner name of every
-/// record of the AUTHORITY section, by type.
+/// authority, each answer record as `(owner name, TTL, value)`, the owner name of every
+/// record of the AUTHORITY section by type, and the ADDITIONAL section the same way as the
+/// answers.
 #[derive(Debug)]
-struct Answered {
-    code: RCODE,
-    authoritative: bool,
-    records: Vec<(String, u32, String)>,
-    authority: Vec<(String, u16)>,
+pub(crate) struct Answered {
+    pub(crate) code: RCODE,
+    pub(crate) authoritative: bool,
+    pub(crate) records: Vec<(String, u32, String)>,
+    pub(crate) authority: Vec<(String, u16)>,
+    /// The same authority records WITH their data, for a reader that has to compare the records
+    /// a REFERRAL names rather than only which names it cites.
+    pub(crate) authority_data: Vec<(String, u16, String)>,
+    pub(crate) additional: Vec<(String, u16, String)>,
 }
 
 /// Ask the name server published under `host` about `name` of `kind`, exactly as a client
 /// following the zone's delegation does: resolve the published host, then exchange one DNS
 /// message with the server at the address it resolves to.
-fn asked(
+pub(crate) fn asked(
     plane: &AuthoritativeDnsPlane,
     case: &str,
     host: &str,
@@ -263,6 +272,28 @@ fn asked(
                 (
                     record.name.to_string().trim_end_matches('.').to_string(),
                     u16::from(record.rdata.type_code()),
+                )
+            })
+            .collect(),
+        additional: parsed
+            .additional_records
+            .iter()
+            .map(|record| {
+                (
+                    record.name.to_string().trim_end_matches('.').to_string(),
+                    u16::from(record.rdata.type_code()),
+                    rendered(&record.rdata),
+                )
+            })
+            .collect(),
+        authority_data: parsed
+            .name_servers
+            .iter()
+            .map(|record| {
+                (
+                    record.name.to_string().trim_end_matches('.').to_string(),
+                    u16::from(record.rdata.type_code()),
+                    rendered(&record.rdata),
                 )
             })
             .collect(),

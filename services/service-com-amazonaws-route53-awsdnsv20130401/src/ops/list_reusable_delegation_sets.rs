@@ -80,7 +80,9 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use crate::state::{normalize_delegation_set_id, served_page_size, DEFAULT_PAGE_SIZE};
+use crate::state::{
+    normalize_delegation_set_id, page_marker::marked_page, served_page_size, DEFAULT_PAGE_SIZE,
+};
 
 /// The most reusable delegation sets one response carries.
 ///
@@ -175,43 +177,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Route 53 echoes the `maxitems` the caller asked for; the clamped
         // `page_size` above only bounds the work and the response size.
         let reported_max_items = input.max_items.unwrap_or(DEFAULT_PAGE_SIZE);
-        // `Marker` is "the ID of the first reusable delegation set that Amazon
-        // Route 53 will return if you submit another request", so a page RESUMES
-        // at it, and the response echoes it back as the caller sent it.
+        // `Marker` is the id of the LAST reusable delegation set the previous page
+        // served, so this page resumes after it
+        // ([`crate::state::page_marker`]), and the response echoes it back as the
+        // caller sent it.
         let marker = input.marker.clone().unwrap_or_default();
         // A caller may resume with the bare id or with the `/delegationset/`
         // prefixed `Id` a delegation-set response handed it back; both name the
         // same set, as everywhere else this API takes a set id.
-        let start = normalize_delegation_set_id(&marker).to_string();
+        let resume_after = normalize_delegation_set_id(&marker).to_string();
 
         // A pure read: nothing below writes to the store.
         let store = state.lock();
         // The store keys delegation sets by their bare id in a BTreeMap, so this
         // walk is a stable total order and a marker always resumes at the same
-        // place.
-        let matching = store
-            .delegation_sets
-            .values()
-            .filter(|set| start.is_empty() || set.id.as_str() >= start.as_str());
+        // place. Only the id travels with each row, so the records the cursor
+        // skips are never projected.
+        let matching = store.delegation_sets.values().map(|set| (set.id.clone(), set));
 
-        let mut delegation_sets = Vec::new();
-        let mut next_marker = None;
-        for set in matching {
-            if delegation_sets.len() >= page_size as usize {
-                // "the value of NextMarker identifies the next reusable
-                // delegation set that Amazon Route 53 will return if you submit
-                // another ListReusableDelegationSets request".
-                next_marker = Some(set.id.clone());
-                break;
-            }
-            delegation_sets.push(set.to_delegation_set());
-        }
+        let page = marked_page(matching, &resume_after, page_size as usize)
+            .map_err(ListReusableDelegationSetsErrorModeled::InvalidInput)?;
+        let is_truncated = page.is_truncated();
+        let delegation_sets = page
+            .items
+            .into_iter()
+            .map(crate::state::StoredDelegationSet::to_delegation_set)
+            .collect();
 
         Ok(ListReusableDelegationSetsOutput {
             delegation_sets,
             marker,
-            is_truncated: next_marker.is_some(),
-            next_marker,
+            is_truncated,
+            next_marker: page.next_marker,
             // The echoed `maxitems`, so a request outside the documented range
             // reads its own value back while the page itself stays clamped.
             max_items: reported_max_items,

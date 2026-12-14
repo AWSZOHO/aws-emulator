@@ -70,16 +70,15 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use crate::state::{no_such_cidr_collection, served_page_size, DEFAULT_PAGE_SIZE};
+use crate::state::{
+    no_such_cidr_collection, page_marker::invalid_pagination_token, served_page_size,
+    DEFAULT_PAGE_SIZE,
+};
 
 /// The largest page this listing serves: the default page size every Route 53 listing is
 /// served in, which is past the locations one collection can hold under any faithful
 /// workload — so one page reports them all.
 const MAX_PAGE_SIZE: i32 = DEFAULT_PAGE_SIZE;
-
-/// The refusal text this operation answers a `NextToken` it never minted with
-/// (`InvalidInput`, HTTP 400), as the model words that class.
-const INVALID_TOKEN_MESSAGE: &str = "The input is not valid.";
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -175,10 +174,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(token.to_string())
             }
             Some(_) => {
-                return Err(ListCidrLocationsErrorModeled::InvalidInput(InvalidInput {
-                    message: Some(INVALID_TOKEN_MESSAGE.to_string()),
-                })
-                .into());
+                return Err(
+                    ListCidrLocationsErrorModeled::InvalidInput(invalid_pagination_token()).into(),
+                );
             }
         };
         // A page size below one asks for no page at all, so it is refused rather than

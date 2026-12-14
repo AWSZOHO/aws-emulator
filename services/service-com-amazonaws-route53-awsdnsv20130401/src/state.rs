@@ -147,6 +147,10 @@ pub mod service_record_publication;
 /// emulator answers on, and the created resource's own path under it.
 pub mod announced_resource_location;
 
+/// The cursor a listing paged by `Marker`/`NextMarker` resumes at: the marker a page issues,
+/// where the next page resumes, and the refusal a marker the listing never issued earns.
+pub mod page_marker;
+
 pub use alias_target_planes::{alias_target_served_by, ServedPlanes};
 pub use announced_resource_location::resource_location;
 pub use alias_target_zones::{alias_target_not_found, alias_target_zone_problem};

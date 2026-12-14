@@ -60,6 +60,12 @@ use crate::hosted_zone_records::Reply;
 /// on.
 const REGION: &str = "us-west-2";
 
+/// What the description of a REJECTED answer names after the status: the address the checker
+/// reached the endpoint at. The monitored site is served by this emulator, whose planes answer
+/// on the loopback interface the core binds them on, so that is the address every checker of it
+/// reports reaching.
+const RESOLVED_ADDRESS: &str = ". Resolved IP: 127.0.0.1";
+
 /// The XML namespace a client's S3 payload carries.
 const S3_XMLNS: &str = "http://s3.amazonaws.com/doc/2006-03-01/";
 
@@ -342,20 +348,24 @@ async fn statuses_settling_on(
 
 /// The description a checker reports for an answer of `status`: the opening the probe's verdict
 /// is reported under — the request types accept a status of
-/// `LOWEST_ACCEPTED_STATUS..FIRST_REJECTED_STATUS` — and the status as the status line names
-/// it.
+/// `LOWEST_ACCEPTED_STATUS..FIRST_REJECTED_STATUS` — the status as the status line names it,
+/// and, for an answer those types REJECT, the address the checker reached the endpoint at
+/// ([`RESOLVED_ADDRESS`]): the monitored site is a plane this emulator serves, so the checker
+/// reached it on the loopback interface those planes answer on.
 fn description_of(status: u16) -> String {
-    let prefix = if (LOWEST_ACCEPTED_STATUS..FIRST_REJECTED_STATUS).contains(&status) {
-        STATUS_SUCCESS_PREFIX
-    } else {
+    let rejected = !(LOWEST_ACCEPTED_STATUS..FIRST_REJECTED_STATUS).contains(&status);
+    let prefix = if rejected {
         STATUS_FAILURE_PREFIX
+    } else {
+        STATUS_SUCCESS_PREFIX
     };
+    let reached = if rejected { RESOLVED_ADDRESS } else { "" };
     match http::StatusCode::from_u16(status)
         .ok()
         .and_then(|code| code.canonical_reason())
     {
-        Some(reason) => format!("{prefix}HTTP Status Code {status}, {reason}"),
-        None => format!("{prefix}HTTP Status Code {status}"),
+        Some(reason) => format!("{prefix}HTTP Status Code {status}, {reason}{reached}"),
+        None => format!("{prefix}HTTP Status Code {status}{reached}"),
     }
 }
 

@@ -94,8 +94,8 @@
 use super::types::*;
 
 use crate::state::{
-    no_such_delegation_set, normalize_delegation_set_id, normalize_zone_id, served_page_size,
-    DEFAULT_PAGE_SIZE,
+    no_such_delegation_set, normalize_delegation_set_id, normalize_zone_id,
+    page_marker::marked_page, served_page_size, DEFAULT_PAGE_SIZE,
 };
 
 /// The most hosted zones one response carries.
@@ -204,10 +204,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // page size it applied when the caller asked for none; the clamped
         // `page_size` above only bounds the work and the response size.
         let reported_max_items = input.max_items.unwrap_or(DEFAULT_PAGE_SIZE);
-        // `Marker` is the hosted zone id the previous page stopped before; the
-        // response echoes it verbatim, so it is kept as the caller sent it.
+        // `Marker` is the id of the last hosted zone the previous page served, so
+        // this page resumes after it ([`page_marker`]); the response echoes the
+        // marker verbatim, so it is kept as the caller sent it. A caller may
+        // resume with the bare id or with the `/hostedzone/`-prefixed `Id` a
+        // response handed it back, as everywhere else this API takes a zone id.
         let marker = input.marker.clone().unwrap_or_default();
-        let start = normalize_zone_id(&marker).to_string();
+        let resume_after = normalize_zone_id(&marker).to_string();
         let private_only = input.hosted_zone_type.as_deref() == Some(PRIVATE_HOSTED_ZONE);
 
         let store = state.lock();
@@ -228,7 +231,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
         // The store keys zones by id in a BTreeMap, so this walk is a stable
-        // total order and a marker always resumes at the same place.
+        // total order and a marker always resumes at the same place. The walk is
+        // the order the marker is judged against, FILTERED as the request asked:
+        // a marker naming a zone outside the listing it was sent to names no page
+        // of that listing. Only the id travels with each row, so the records the
+        // cursor skips are never projected.
         let matching = store
             .zones
             .values()
@@ -236,30 +243,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|zone| {
                 set_id.is_none() || zone.delegation_set_id.as_deref() == set_id.as_deref()
             })
-            .filter(|zone| start.is_empty() || zone.id.as_str() >= start.as_str());
+            .map(|zone| (zone.id.clone(), zone));
 
-        let mut hosted_zones = Vec::new();
-        let mut next_marker = None;
-        for zone in matching {
-            if hosted_zones.len() >= page_size as usize {
-                // "the value of NextMarker is the hosted zone ID of the first
-                // hosted zone that Route 53 will return if you submit another
-                // request."
-                next_marker = Some(zone.id.clone());
-                break;
-            }
-            // The hosted-zone projection the account-wide listing reports a zone
-            // as ([`crate::state::StoredZone::to_listed_hosted_zone`]): the
-            // zone, with the public-DNS fallback posture it is in inside its
-            // `Features` container.
-            hosted_zones.push(zone.to_listed_hosted_zone());
-        }
+        let page = marked_page(matching, &resume_after, page_size as usize)
+            .map_err(ListHostedZonesErrorModeled::InvalidInput)?;
+        let is_truncated = page.is_truncated();
+        // The hosted-zone projection the account-wide listing reports a zone as
+        // ([`crate::state::StoredZone::to_listed_hosted_zone`]): the zone, with
+        // the public-DNS fallback posture it is in inside its `Features`
+        // container. Made for the records this page SERVES and no others.
+        let hosted_zones = page
+            .items
+            .into_iter()
+            .map(crate::state::StoredZone::to_listed_hosted_zone)
+            .collect();
 
         Ok(ListHostedZonesOutput {
             hosted_zones,
             marker,
-            is_truncated: next_marker.is_some(),
-            next_marker,
+            is_truncated,
+            next_marker: page.next_marker,
             // Route 53 echoes the `maxitems` the caller asked for, so a request
             // outside the documented range reads its own value back while the
             // page itself stays clamped to MAX_PAGE_SIZE.

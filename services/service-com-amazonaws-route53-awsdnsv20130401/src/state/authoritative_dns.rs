@@ -173,6 +173,12 @@ const RECORD_TYPE_CNAME: &str = "CNAME";
 /// carries ([`zone_authority`]).
 const RECORD_TYPE_SOA: &str = "SOA";
 
+/// The record types an ADDRESS is held under, which is what the GLUE of a referral is read from
+/// ([`delegation_referral`]): the two address forms `RRType` carries.
+const RECORD_TYPE_A: &str = "A";
+/// See [`RECORD_TYPE_A`].
+const RECORD_TYPE_AAAA: &str = "AAAA";
+
 /// This service's hosted zones as the register of authoritative DNS reaches them.
 ///
 /// Holds the handle on the SAME store this service's operations write, so a query is answered out
@@ -307,6 +313,9 @@ impl AuthoritativeDns for AuthoritativeZones {
             for record in answered.authority {
                 reply.name_servers.push(record);
             }
+            for record in answered.additional {
+                reply.additional_records.push(record);
+            }
             to_sign.extend(answered.signatures);
         }
         drop(store);
@@ -345,12 +354,17 @@ impl AuthoritativeDns for AuthoritativeZones {
 struct Answered {
     /// The answer section, in the order the server answered it.
     records: Vec<ResourceRecord<'static>>,
-    /// The authority section: the zone's own `SOA` record on a NEGATIVE answer, and nothing on a
-    /// positive one. "A negative answer that resulted from a name error (NXDOMAIN) should include
+    /// The authority section: the zone's own `SOA` record on a NEGATIVE answer, the DELEGATION's
+    /// own `NS` record set on a REFERRAL ([`delegation_referral`]), and nothing on a positive
+    /// answer. "A negative answer that resulted from a name error (NXDOMAIN) should include
     /// the SOA record … in the authority section", and so should one that resulted from a type
     /// the name carries no record of (RFC 2308 §2.1, §2.2) — which is what tells a resolver how
     /// long it may remember the absence.
     authority: Vec<ResourceRecord<'static>>,
+    /// The additional section: the GLUE a referral carries, which is the addresses the zone
+    /// holds for the name servers its authority section names (RFC 1034 §4.2.1), and nothing
+    /// for every other answer.
+    additional: Vec<ResourceRecord<'static>>,
     /// The response code the client is answered with.
     code: u8,
     /// Whether the answer comes out of a zone this server is authoritative for.
@@ -363,14 +377,45 @@ struct Answered {
 }
 
 impl Answered {
-    /// One POSITIVE answer, as it was read: the records themselves, and no authority section,
-    /// because the answer itself is what the client asked for.
+    /// One answer carried as it was read, with NO authority section: the answers whose zone is
+    /// not in hand (a refusal, a question this server does not implement, an alias chase that
+    /// left the zones of this account) — every answer a zone stands behind states that zone's
+    /// own delegation instead ([`Answered::positive`]).
     fn of(records: Vec<ResourceRecord<'static>>, code: u8, authoritative: bool) -> Self {
         Self {
             records,
             authority: Vec::new(),
+            additional: Vec::new(),
             code,
             authoritative,
+            signatures: Vec::new(),
+        }
+    }
+
+    /// One POSITIVE answer out of `zone`: the records it was read as, with that zone's own apex
+    /// `NS` record set in the authority section — "copy the NS RRs for the zone into the authority
+    /// section" (RFC 1034 §4.3.2), which is what tells a resolver the servers to go back to for
+    /// the next name of this zone, and what distinguishes an answer the zone itself stands behind
+    /// from the REFERRAL it answers below a cut with ([`delegation_referral`]).
+    ///
+    /// The delegation is not repeated when the ANSWER already is it: a query for the apex `NS`
+    /// record set is answered with that set and states no second copy of it.
+    fn positive(records: Vec<ResourceRecord<'static>>, zone: &StoredZone) -> Self {
+        let answered_the_delegation = records.iter().any(|record| {
+            record.rdata.type_code() == TYPE::NS
+                && canonical_dns_name(&record.name.to_string()) == zone.name
+        });
+        let apex = zone.name.clone();
+        Self {
+            records,
+            authority: if answered_the_delegation {
+                Vec::new()
+            } else {
+                record_set_records(zone, &apex, super::zone_tree::RECORD_TYPE_NS)
+            },
+            additional: Vec::new(),
+            code: RESPONSE_NO_ERROR,
+            authoritative: true,
             signatures: Vec::new(),
         }
     }
@@ -385,6 +430,7 @@ impl Answered {
         Self {
             records,
             authority: zone_authority(zone),
+            additional: Vec::new(),
             code,
             authoritative: true,
             signatures: Vec::new(),
@@ -422,6 +468,10 @@ impl Answered {
 /// A name standing at a `CNAME` is answered the way a name server answers one: the alias record
 /// itself, and then what the name it stands for holds, chased while that name is still inside a
 /// zone this server is authoritative for and bounded by [`MAX_ALIAS_RECORDS`].
+///
+/// A name at or below a DELEGATION inside the zone is answered by neither of those readings: the
+/// zone's authority ends at the cut, so the query is REFERRED to the servers the delegation names
+/// ([`delegation_referral`]) and no record the parent holds there is served.
 fn answered_question(
     store: &ComAmazonawsRoute53Awsdnsv20130401State,
     question: &Question<'_>,
@@ -446,20 +496,35 @@ fn answered_question(
         return Answered::not_implemented();
     };
     let mut records: Vec<ResourceRecord<'static>> = Vec::new();
+    // The zone the answer gathered so far was read out of, which is the zone whose own
+    // delegation a POSITIVE answer states ([`Answered::positive`]); `None` until the first hop
+    // resolves one, and then the last zone the chase was still inside.
+    let mut answering: Option<&StoredZone> = None;
     for _hop in 0..MAX_ALIAS_RECORDS {
         let Some(zone) = authoritative_zone(store, &owner) else {
             // The chase left the zones of this account: what the alias stands for is a name
             // this server holds no authority for, so the answer is what it gathered so far.
-            return if records.is_empty() {
-                Answered::refused()
-            } else {
-                Answered::of(records, RESPONSE_NO_ERROR, true)
+            return match (records.is_empty(), answering) {
+                (true, _) => Answered::refused(),
+                (false, Some(zone)) => Answered::positive(records, zone),
+                (false, None) => Answered::of(records, RESPONSE_NO_ERROR, true),
             };
         };
+        answering = Some(zone);
+        // Where this zone's authority ENDS: a name at or below a delegation inside the zone is
+        // the delegated servers' to answer, so it is REFERRED to them rather than answered out
+        // of anything this zone holds there ([`delegation_referral`]).
+        if let Some(referral) = delegation_referral(zone, &owner) {
+            return if records.is_empty() {
+                referral
+            } else {
+                Answered::positive(records, zone)
+            };
+        }
         let (code, values) = answered_records(store, zone, &owner, record_type, origin, served);
         if !values.is_empty() {
             records.extend(wire_records(&owner, record_type, &values));
-            return Answered::of(records, RESPONSE_NO_ERROR, true);
+            return Answered::positive(records, zone);
         }
         // Nothing of the type asked about stands at the name. An ALIAS does, for every type but
         // the alias's own: it is answered, and the name it stands for is asked about next.
@@ -483,15 +548,18 @@ fn answered_question(
             .first()
             .map(|answered| canonical_dns_name(&answered.value))
         else {
-            return Answered::of(records, RESPONSE_NO_ERROR, true);
+            return Answered::positive(records, zone);
         };
         if next == owner {
-            return Answered::of(records, RESPONSE_NO_ERROR, true);
+            return Answered::positive(records, zone);
         }
         owner = next;
     }
     // A chain longer than the bound is answered with what was gathered inside it.
-    Answered::of(records, RESPONSE_NO_ERROR, true)
+    match answering {
+        Some(zone) => Answered::positive(records, zone),
+        None => Answered::of(records, RESPONSE_NO_ERROR, true),
+    }
 }
 
 /// What a `DNSKEY` question is answered with: the key set the zone publishes at its APEX,
@@ -520,6 +588,12 @@ fn answered_dnskey(
     let Some(zone) = authoritative_zone(store, owner) else {
         return Answered::refused();
     };
+    // A key set is published at a zone's apex, and a name under a delegation of this zone
+    // belongs to the delegated zone: its keys are that zone's to publish, so the query is
+    // referred there like any other ([`delegation_referral`]).
+    if let Some(referral) = delegation_referral(zone, owner) {
+        return referral;
+    }
     if owner != zone.name {
         let code = if zone.holds_record_name(owner) {
             RESPONSE_NO_ERROR
@@ -532,22 +606,64 @@ fn answered_dnskey(
     if records.is_empty() {
         return Answered::negative(Vec::new(), RESPONSE_NO_ERROR, zone);
     }
-    let mut answered = Answered::of(records, RESPONSE_NO_ERROR, true);
+    let mut answered = Answered::positive(records, zone);
     if dnssec_ok {
         answered.signatures = dnssec_answers::pending_signatures(zone);
     }
     answered
 }
 
-/// The AUTHORITY section a negative answer out of `zone` carries: that zone's own `SOA` record,
-/// which is the record a resolver reads the negative-caching TTL off (RFC 2308 §3).
+/// The REFERRAL a query for a name at or below a DELEGATION inside `zone` is answered with, or
+/// `None` for a name the zone's own authority still covers.
 ///
-/// Empty for a zone holding no `SOA` record set — a zone whose own apex records the account has
-/// taken away, which is a zone with no authority to state.
-fn zone_authority(zone: &StoredZone) -> Vec<ResourceRecord<'static>> {
-    let apex = zone.name.clone();
-    let values: Vec<AnsweredValue> = zone
-        .records_at(&apex, RECORD_TYPE_SOA)
+/// An `NS` record set at a name other than the zone's apex is a ZONE CUT
+/// ([`super::zone_tree::delegation_cut`]): "the name servers the delegation names are
+/// authoritative there", so this server holds no authority at or below that name, whatever
+/// record sets the parent zone still carries under it. What it answers is what a parent name
+/// server answers at a cut (RFC 1034 §4.3.2): `NOERROR` with the AA bit CLEAR, an EMPTY answer
+/// section, the delegation's own `NS` record set in the authority section, and — in the
+/// additional section — the GLUE for those name servers, the addresses this zone holds at their
+/// names (RFC 1034 §4.2.1), which is what lets a resolver reach a server whose name lies inside
+/// the delegated subdomain.
+///
+/// The CLOSEST cut answers, which is the one that walk finds, and the record it carries is the
+/// delegation itself rather than anything the parent holds below it: a record set staged under
+/// a cut is not served by the parent.
+fn delegation_referral(zone: &StoredZone, owner: &str) -> Option<Answered> {
+    let cut = super::zone_tree::delegation_cut(zone, owner)?;
+    let delegation = record_set_records(zone, &cut, super::zone_tree::RECORD_TYPE_NS);
+    if delegation.is_empty() {
+        return None;
+    }
+    // The glue: the addresses this zone holds for the hosts the delegation names. A name server
+    // named outside the delegated subdomain is resolved by the resolver itself, so the zone
+    // holds no address for it and the referral carries none.
+    let mut additional = Vec::new();
+    for host in record_set_values(zone, &cut, super::zone_tree::RECORD_TYPE_NS) {
+        let host = canonical_dns_name(&host.value);
+        for record_type in [RECORD_TYPE_A, RECORD_TYPE_AAAA] {
+            additional.extend(record_set_records(zone, &host, record_type));
+        }
+    }
+    Some(Answered {
+        records: Vec::new(),
+        authority: delegation,
+        additional,
+        code: RESPONSE_NO_ERROR,
+        // The delegated servers hold the authority at and below the cut, so this answer is not
+        // this server's own: a resolver reading it follows the referral instead of caching a
+        // negative answer the parent had no authority to state.
+        authoritative: false,
+        signatures: Vec::new(),
+    })
+}
+
+/// The values the record sets `zone` holds at `name` of `rr_type` answer with, each beside the
+/// TTL of the record set it was read off ([`AnsweredValue`]) — the reading a referral's own
+/// records are built from, which needs no routing policy applied to it: a delegation and its
+/// glue are the zone's own data, not an answer selected for a querier.
+fn record_set_values(zone: &StoredZone, name: &str, rr_type: &str) -> Vec<AnsweredValue> {
+    zone.records_at(name, rr_type)
         .iter()
         .flat_map(|record| {
             record
@@ -559,8 +675,26 @@ fn zone_authority(zone: &StoredZone) -> Vec<ResourceRecord<'static>> {
                     ttl: record.ttl,
                 })
         })
-        .collect();
-    wire_records(&apex, RECORD_TYPE_SOA, &values)
+        .collect()
+}
+
+/// Those same values as WIRE records owned by `name` ([`wire_records`]).
+fn record_set_records(
+    zone: &StoredZone,
+    name: &str,
+    rr_type: &str,
+) -> Vec<ResourceRecord<'static>> {
+    wire_records(name, rr_type, &record_set_values(zone, name, rr_type))
+}
+
+/// The AUTHORITY section a negative answer out of `zone` carries: that zone's own `SOA` record,
+/// which is the record a resolver reads the negative-caching TTL off (RFC 2308 §3).
+///
+/// Empty for a zone holding no `SOA` record set — a zone whose own apex records the account has
+/// taken away, which is a zone with no authority to state.
+fn zone_authority(zone: &StoredZone) -> Vec<ResourceRecord<'static>> {
+    let apex = zone.name.clone();
+    record_set_records(zone, &apex, RECORD_TYPE_SOA)
 }
 
 /// What a question about EVERY type at a name is answered with: the record sets the zone holds at
@@ -579,6 +713,11 @@ fn answered_every_type(
     let Some(zone) = authoritative_zone(store, owner) else {
         return Answered::refused();
     };
+    // A question about every type at a name below a delegation is still a question this zone
+    // holds no authority over ([`delegation_referral`]).
+    if let Some(referral) = delegation_referral(zone, owner) {
+        return referral;
+    }
     let mut records: Vec<ResourceRecord<'static>> = Vec::new();
     for record_type in types_at(zone, owner) {
         let (_code, values) = answered_records(store, zone, owner, &record_type, origin, served);
@@ -592,7 +731,7 @@ fn answered_every_type(
         };
         return Answered::negative(records, code, zone);
     }
-    Answered::of(records, RESPONSE_NO_ERROR, true)
+    Answered::positive(records, zone)
 }
 
 /// The record types `zone` holds a record set at `owner` of, in the order the zone holds them —

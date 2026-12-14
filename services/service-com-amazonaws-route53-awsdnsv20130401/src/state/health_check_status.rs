@@ -103,9 +103,9 @@ use ::smithy_server_runtime::EmbeddedEmulator;
 
 use super::endpoint_probe::{self, ProbeReport};
 use super::{
-    ComAmazonawsRoute53Awsdnsv20130401State, StoredHealthCheck, DEFAULT_FAILURE_THRESHOLD,
-    DEFAULT_REQUEST_INTERVAL, ENDPOINT_HEALTH_CHECK_TYPES, HEALTH_CHECK_TYPE_CALCULATED,
-    HEALTH_CHECK_TYPE_CLOUDWATCH_METRIC,
+    ComAmazonawsRoute53Awsdnsv20130401State, ServedPlanes, StoredHealthCheck,
+    DEFAULT_FAILURE_THRESHOLD, DEFAULT_REQUEST_INTERVAL, ENDPOINT_HEALTH_CHECK_TYPES,
+    HEALTH_CHECK_TYPE_CALCULATED, HEALTH_CHECK_TYPE_CLOUDWATCH_METRIC,
 };
 use crate::ops::types::HealthCheckConfig;
 
@@ -588,7 +588,7 @@ async fn publish_due_probes<Eng: Send + Sync + 'static>(
     // application, server, or other resource" — so no request is sent for it.
     let mut probes: HashMap<String, ProbeReport> = ::tokio::time::timeout(
         PROBE_ROUND_BUDGET,
-        probe_round(transport, &due),
+        probe_round(transport, &ServedPlanes::of(engine), &due),
     )
     .await
     .unwrap_or_default();
@@ -666,12 +666,14 @@ async fn publish_due_probes<Eng: Send + Sync + 'static>(
 /// Called under the round budget its caller holds it to, so the work one round makes is
 /// bounded whatever the account holds. A disabled check is not probed ("Route 53 stops
 /// submitting requests to your application, server, or other resource"), and a type with no
-/// endpoint has nothing to probe.
+/// endpoint has nothing to probe. `served` is the register of this emulator's own data planes,
+/// which is where the address a probed endpoint is reached at is read from.
 ///
 /// Call it with no store guard held: each probe awaits an answer from whichever service of
 /// this emulator serves the endpoint.
 async fn probe_round(
     transport: &EmbeddedEmulator,
+    served: &ServedPlanes,
     due: &[(String, HealthCheckConfig)],
 ) -> HashMap<String, ProbeReport> {
     let mut probes: HashMap<String, ProbeReport> = HashMap::new();
@@ -679,7 +681,7 @@ async fn probe_round(
         if config.disabled == Some(true) {
             continue;
         }
-        if let Some(report) = endpoint_probe::probe(transport, config).await {
+        if let Some(report) = endpoint_probe::probe(transport, served, config).await {
             probes.insert(id.clone(), report);
         }
     }

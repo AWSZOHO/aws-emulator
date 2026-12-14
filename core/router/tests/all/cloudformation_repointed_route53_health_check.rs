@@ -90,6 +90,12 @@ const FAILURE_OPENING: &str = "Failure: ";
 /// lowest status the request types accept.
 const ANSWERED_OK_DESCRIPTION: &str = "Success: HTTP Status Code 200, OK";
 
+/// What the description of a REJECTED answer names after the status: the address the checker
+/// reached the endpoint at. The monitored endpoint is a plane this emulator serves, whose
+/// planes answer on the loopback interface the core binds them on, so that is the address every
+/// checker of it reports reaching.
+const RESOLVED_ADDRESS: &str = ". Resolved IP: 127.0.0.1";
+
 /// The series one health check's aggregate assessment is published as.
 const NAMESPACE: &str = "AWS/Route53";
 const METRIC: &str = "HealthCheckStatus";
@@ -258,19 +264,22 @@ async fn answered_status(
 }
 
 /// The description a checker reports for an answer of `status`: the opening the probe's verdict
-/// is reported under, and the status as the status line names it.
+/// is reported under, the status as the status line names it, and — for an answer the request
+/// types REJECT — the address the checker reached the endpoint at ([`RESOLVED_ADDRESS`]).
 fn description_of(status: u16) -> String {
-    let opening = if (LOWEST_ACCEPTED_STATUS..FIRST_REJECTED_STATUS).contains(&status) {
-        SUCCESS_OPENING
-    } else {
+    let rejected = !(LOWEST_ACCEPTED_STATUS..FIRST_REJECTED_STATUS).contains(&status);
+    let opening = if rejected {
         FAILURE_OPENING
+    } else {
+        SUCCESS_OPENING
     };
+    let reached = if rejected { RESOLVED_ADDRESS } else { "" };
     match http::StatusCode::from_u16(status)
         .ok()
         .and_then(|code| code.canonical_reason())
     {
-        Some(reason) => format!("{opening}HTTP Status Code {status}, {reason}"),
-        None => format!("{opening}HTTP Status Code {status}"),
+        Some(reason) => format!("{opening}HTTP Status Code {status}, {reason}{reached}"),
+        None => format!("{opening}HTTP Status Code {status}{reached}"),
     }
 }
 

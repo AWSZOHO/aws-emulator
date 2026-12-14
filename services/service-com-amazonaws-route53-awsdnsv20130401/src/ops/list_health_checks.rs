@@ -5,8 +5,9 @@
 //! Reports the health checks the account holds, as one page of a stable listing:
 //! the store keys them by id, so the walk is a total order a `Marker` can always
 //! resume at, and a page stops after `MaxItems` records with `NextMarker` naming
-//! the first record the next page starts at. A pure read — nothing here writes to
-//! the store.
+//! the LAST record that page served — the next page resumes after it
+//! ([`crate::state::page_marker`]). A pure read — nothing here writes to the
+//! store.
 //!
 //! ## Shape of an operation
 //!
@@ -89,7 +90,11 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use crate::state::{monitored_alarm, served_page_size, DEFAULT_PAGE_SIZE};
+use crate::state::{
+    monitored_alarm,
+    page_marker::{marked_page, MarkedPage},
+    served_page_size, DEFAULT_PAGE_SIZE,
+};
 
 /// The most health checks one response carries.
 ///
@@ -185,34 +190,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // page size it applied when the caller asked for none; the clamped
         // `page_size` above only bounds the work and the response size.
         let reported_max_items = input.max_items.unwrap_or(DEFAULT_PAGE_SIZE);
-        // `Marker` is "the ID of the first health check that Amazon Route 53 will
-        // return if you submit another request", so a page RESUMES at it, and the
-        // response echoes it verbatim.
+        // `Marker` is the id of the LAST health check the previous page served, so this page
+        // resumes after it ([`page_marker`]), and the response echoes it verbatim.
         let marker = input.marker.clone().unwrap_or_default();
 
         // A pure read: nothing below writes to the store.
-        let (page, next_marker) = {
+        let page = {
             let store = state.lock();
             // The store keys health checks by id in a BTreeMap, so this walk is a
-            // stable total order and a marker always resumes at the same place.
+            // stable total order and a marker always resumes at the same place. Only
+            // the id travels with each row, so the records the cursor skips are never
+            // cloned.
             let matching = store
                 .health_checks
                 .values()
-                .filter(|check| marker.is_empty() || check.id.as_str() >= marker.as_str());
-
-            let mut page = Vec::new();
-            let mut next_marker = None;
-            for check in matching {
-                if page.len() >= page_size as usize {
-                    // "the value of NextMarker identifies the first health check that
-                    // Amazon Route 53 returns if you submit another request".
-                    next_marker = Some(check.id.clone());
-                    break;
-                }
-                page.push(check.clone());
+                .map(|check| (check.id.clone(), check));
+            let served = marked_page(matching, &marker, page_size as usize)
+                .map_err(ListHealthChecksErrorModeled::InvalidInput)?;
+            MarkedPage {
+                items: served.items.into_iter().cloned().collect::<Vec<_>>(),
+                next_marker: served.next_marker,
             }
-            (page, next_marker)
         };
+        let (page, next_marker) = (page.items, page.next_marker);
         // The guard above is released first: the configuration of the CloudWatch
         // alarm an alarm-reading check monitors comes from CloudWatch's own store,
         // and the two stores are never locked at once. One read covers the whole

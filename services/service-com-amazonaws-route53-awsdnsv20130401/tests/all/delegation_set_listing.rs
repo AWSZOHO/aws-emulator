@@ -4,11 +4,13 @@
 //!
 //! The rule under test: the operation REPORTS the reusable delegation sets the
 //! account holds at the moment of the call, read from the service's state in one
-//! stable total order over their ids, as a page that starts at the requested
+//! stable total order over their ids, as a page that resumes AFTER the requested
 //! `Marker`, carries at most `MaxItems` of them, echoes both of those back and
-//! names in `NextMarker` the set the next page starts at — so the pages
-//! concatenate to the whole population exactly once, and nothing a caller reads
-//! changes what a later caller sees.
+//! names in `NextMarker` the LAST set that page served — so the pages
+//! concatenate to the whole population exactly once, a caller can reconcile the
+//! marker against the page it was handed, and nothing a caller reads changes what
+//! a later caller sees. A marker the listing never issued names no page of it and
+//! is refused.
 //!
 //! The tables therefore vary the axes the rule generalises over rather than
 //! re-creating one set: the POPULATION (none, then one more set per creation
@@ -16,8 +18,8 @@
 //! set is minted fresh or taken from an existing public hosted zone's
 //! delegation), the PAGE SIZE (every size from one to one past the population,
 //! plus the documented maximum and one past it), the MARKER (every position in
-//! the listing, in both spellings a set id is accepted in, plus one past the
-//! end) and the number of REPEATED reads. Every listed set is cross-checked
+//! the listing, in both spellings a set id is accepted in, plus one no listing
+//! issued) and the number of REPEATED reads. Every listed set is cross-checked
 //! against what `GetReusableDelegationSet` reports for the same id, so the
 //! listing is proved against another reader of the same state rather than
 //! against itself.
@@ -27,6 +29,8 @@
 //! behaviour a Route 53 client sees.
 
 use smithy_server_runtime::MultiServiceRouter;
+
+use service_com_amazonaws_route53_awsdnsv20130401::state::page_marker::INVALID_MARKER_MESSAGE;
 
 use crate::hosted_zone_records::{call, router, Reply};
 use crate::reusable_delegation_sets::{bare_set_id, create_set, get_set, set_count};
@@ -299,7 +303,7 @@ async fn the_listing_reports_every_reusable_delegation_set_the_account_holds() {
 #[tokio::test]
 async fn delegation_set_paging_covers_the_listing_exactly_once() {
     // The rule as an invariant: a page holds at most MaxItems sets and
-    // NextMarker names where the next page starts, so the pages concatenate to
+    // NextMarker names the last one it served, so the pages concatenate to
     // the full listing for EVERY page size. The page size is the varying axis.
     let router = router();
     let created = populate(&router, "paged").await;
@@ -376,12 +380,11 @@ async fn delegation_set_paging_covers_the_listing_exactly_once() {
 }
 
 #[tokio::test]
-async fn a_marker_resumes_the_listing_at_the_set_it_names() {
-    // `Marker` is "the ID of the first reusable delegation set that Amazon Route
-    // 53 will return if you submit another request", so a listing resumed at any
-    // position reports exactly the tail from that position. Every position is a
-    // row, in both spellings a set id is accepted in, plus an id past the end of
-    // the listing.
+async fn a_marker_resumes_the_listing_after_the_set_it_names() {
+    // `NextMarker` names the LAST reusable delegation set a page served and the next page
+    // resumes STRICTLY AFTER it, so a listing resumed at any position reports the tail below
+    // that position. Every position is a row, in both spellings a set id is accepted in; a
+    // marker the listing never issued is the other half of the rule and is refused.
     let router = router();
     populate(&router, "resumed").await;
     let all = listed_ids(&listing(&router, "the whole listing").await);
@@ -410,24 +413,38 @@ async fn a_marker_resumes_the_listing_at_the_set_it_names() {
             let tail = listed_ids(&page);
             assert_eq!(
                 tail,
-                all[index..].to_vec(),
-                "case {case:?}: the listing must resume at the set the marker names, got {tail:?}; \
-                 body {}",
+                all[index + 1..].to_vec(),
+                "case {case:?}: the listing must resume after the set the marker names, got \
+                 {tail:?}; body {}",
                 page.body
             );
         }
     }
 
-    // A marker past every id reports an empty, untruncated page rather than
-    // wrapping around to the start.
-    let past_the_end = "NZZZZZZZZZZZZZZ";
-    let page = list_sets(&router, &format!("?marker={past_the_end}")).await;
-    let tail = listed_ids(&page);
-    assert!(
-        tail.is_empty() && page.first("IsTruncated") != Some("true"),
-        "case marker={past_the_end}: expected an empty final page, got {tail:?}; body {}",
-        page.body
-    );
+    // A marker this listing never issued identifies no page of it, so it is refused rather
+    // than answered with the empty page that tells a caller its walk is over.
+    for (case, marker) in [
+        ("a marker no set id resembles", "not-a-marker"),
+        ("an id past every set of the account", "NZZZZZZZZZZZZZZ"),
+    ] {
+        let refused = list_sets(&router, &format!("?marker={marker}")).await;
+        assert_eq!(
+            refused.status, 400,
+            "case {case:?}: expected 400, got {} with body {}",
+            refused.status, refused.body
+        );
+        assert_eq!(
+            (refused.error_code(), refused.first("Error/Message")),
+            ("InvalidInput", Some(INVALID_MARKER_MESSAGE)),
+            "case {case:?}: expected the invalid-marker refusal; body {}",
+            refused.body
+        );
+        assert!(
+            listed_ids(&refused).is_empty(),
+            "case {case:?}: a refused listing reports no delegation set; body {}",
+            refused.body
+        );
+    }
 }
 
 #[tokio::test]

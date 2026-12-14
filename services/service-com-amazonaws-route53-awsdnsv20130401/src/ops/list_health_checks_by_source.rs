@@ -81,7 +81,10 @@
 use super::types::*;
 
 use crate::state::health_check_source::no_such_health_check_source;
-use crate::state::{monitored_alarm, served_page_size, StoredHealthCheck, DEFAULT_PAGE_SIZE};
+use crate::state::{
+    monitored_alarm, page_marker::marked_page, served_page_size, StoredHealthCheck,
+    DEFAULT_PAGE_SIZE,
+};
 
 /// The most health checks one page carries, however many the request asks for.
 ///
@@ -176,8 +179,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // applied when the caller asked for none; the clamped size above only bounds the
         // work and the response size.
         let reported_max_items = input.max_items.unwrap_or(DEFAULT_PAGE_SIZE);
-        // `Marker` is the id of the first health check the page resumes at, and the
-        // response echoes it verbatim.
+        // `Marker` is the id of the LAST health check the previous page served, so this page
+        // resumes after it ([`crate::state::page_marker`]), and the response echoes it
+        // verbatim.
         let marker = input.marker.clone().unwrap_or_default();
 
         // A pure read: nothing below writes to the store.
@@ -199,21 +203,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The health checks that name this source, read off the checks themselves and
             // in the account-wide listing's own order: the store keys them by id in a
             // `BTreeMap`, so the walk is a stable total order and a marker always resumes
-            // at the same place.
+            // at the same place. It is also the order the marker is judged against, so a
+            // marker naming a check outside THIS source's listing names no page of it.
             let matching = store
                 .health_checks_using_source(&input.health_check_source_id)
-                .filter(|check| marker.is_empty() || check.id.as_str() >= marker.as_str());
-
-            let mut page: Vec<StoredHealthCheck> = Vec::new();
-            let mut next_marker = None;
-            for check in matching {
-                if page.len() >= page_size as usize {
-                    next_marker = Some(check.id.clone());
-                    break;
-                }
-                page.push(check.clone());
-            }
-            (page, next_marker)
+                .map(|check| (check.id.clone(), check));
+            let served = marked_page(matching, &marker, page_size as usize)
+                .map_err(ListHealthChecksBySourceErrorModeled::InvalidInput)?;
+            // Cloned for the records this page SERVES and no others: the guard below is
+            // released before another service's store is read.
+            let page: Vec<StoredHealthCheck> = served.items.into_iter().cloned().collect();
+            (page, served.next_marker)
         };
         // The guard above is released first: the configuration of the CloudWatch alarm an
         // alarm-reading check monitors comes from CloudWatch's own store, and the two

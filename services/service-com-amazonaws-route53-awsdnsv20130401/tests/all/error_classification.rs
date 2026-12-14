@@ -240,8 +240,11 @@ async fn a_request_outside_the_models_rules_is_refused_as_invalid_input() {
 #[tokio::test]
 async fn a_request_inside_the_models_rules_is_not_refused() {
     // The other half of the same rule: the classification changed, not what is refused.
-    // Each row is a value the model DOES admit — the enum's one member, a marker exactly
-    // at its length maximum, a record type inside `RRType` — and must be served.
+    // Each row is a value the model DOES admit — the enum's one member, a record type inside
+    // `RRType`, a record-set identifier at its length maximum — and must be served. A page
+    // marker inside its own length bound is admitted by the boundary too, but what the
+    // LISTING then makes of a marker it never issued is that listing's own rule
+    // (`hosted_zone_listing_markers`), so it is not a row here.
     let router = router();
     let zone_id = create_zone_ok(&router, "accepted.example.com", "ref-accepted").await;
 
@@ -249,11 +252,6 @@ async fn a_request_inside_the_models_rules_is_not_refused() {
         GoodRequest {
             case: "the hostedzonetype the enum names",
             uri: "/2013-04-01/hostedzone?hostedzonetype=PrivateHostedZone".to_string(),
-            status: 200,
-        },
-        GoodRequest {
-            case: "a marker exactly at its length maximum",
-            uri: format!("/2013-04-01/hostedzone?marker={}", filler(64)),
             status: 200,
         },
         GoodRequest {

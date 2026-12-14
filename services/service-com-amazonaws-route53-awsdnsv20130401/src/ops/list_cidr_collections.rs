@@ -67,7 +67,8 @@
 use super::types::*;
 
 use crate::state::{
-    cidr_collection_arn, minted_uuid_is_well_formed, served_page_size, DEFAULT_PAGE_SIZE,
+    cidr_collection_arn, minted_uuid_is_well_formed, page_marker::invalid_pagination_token,
+    served_page_size, DEFAULT_PAGE_SIZE,
 };
 
 /// The largest page this listing serves: the default page size every Route 53 listing is
@@ -75,10 +76,6 @@ use crate::state::{
 /// quota ([`crate::state::MAX_CIDR_COLLECTIONS`]) — so one page reports every collection
 /// the account can hold.
 const MAX_PAGE_SIZE: i32 = DEFAULT_PAGE_SIZE;
-
-/// The refusal text this operation answers a `NextToken` it never minted with
-/// (`InvalidInput`, HTTP 400), as the model words that class.
-const INVALID_TOKEN_MESSAGE: &str = "The input is not valid.";
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -165,10 +162,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None | Some("") => None,
             Some(token) if minted_uuid_is_well_formed(token) => Some(token.to_string()),
             Some(_) => {
-                return Err(ListCidrCollectionsErrorModeled::InvalidInput(InvalidInput {
-                    message: Some(INVALID_TOKEN_MESSAGE.to_string()),
-                })
-                .into());
+                return Err(
+                    ListCidrCollectionsErrorModeled::InvalidInput(invalid_pagination_token())
+                        .into(),
+                );
             }
         };
         // "The maximum number of CIDR collections to return in the response": a page size
@@ -178,6 +175,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A pure read: nothing below writes to the store.
         let store = state.lock();
+        // A token of the right SHAPE that names no collection of this listing is still a
+        // token this listing never minted: it identifies no page of it, so it earns the
+        // same refusal rather than an empty page that would tell a caller its walk is over.
+        if resume_at
+            .as_deref()
+            .is_some_and(|token| !store.cidr_collections.contains_key(token))
+        {
+            return Err(
+                ListCidrCollectionsErrorModeled::InvalidInput(invalid_pagination_token()).into(),
+            );
+        }
         // Collections are keyed by their id in a `BTreeMap`, so this walk is a stable
         // total order and a token always resumes at the same place.
         let matching = store

@@ -75,7 +75,8 @@
 use super::types::*;
 
 use crate::state::{
-    no_such_cidr_collection, served_page_size, DEFAULT_PAGE_SIZE, MAX_CIDR_BLOCKS_PER_COLLECTION,
+    no_such_cidr_collection, page_marker::invalid_pagination_token, served_page_size,
+    DEFAULT_PAGE_SIZE, MAX_CIDR_BLOCKS_PER_COLLECTION,
 };
 
 /// The largest page this listing serves: one collection's whole block quota
@@ -83,10 +84,6 @@ use crate::state::{
 /// collection holds can be served in one page — while a request naming no `MaxResults`
 /// is served the [`DEFAULT_PAGE_SIZE`] every Route 53 listing defaults to.
 const MAX_PAGE_SIZE: i32 = MAX_CIDR_BLOCKS_PER_COLLECTION as i32;
-
-/// The refusal text this operation answers a `NextToken` it never minted with
-/// (`InvalidInput`, HTTP 400), as the model words that class.
-const INVALID_TOKEN_MESSAGE: &str = "The input is not valid.";
 
 /// What separates the two halves of a page token: a location name admits only
 /// `[0-9A-Za-z_\-]` (`CidrLocationNameDefaultNotAllowed`'s own pattern) and a CIDR block
@@ -185,10 +182,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     Some((location.to_string(), block.to_string()))
                 }
                 _ => {
-                    return Err(ListCidrBlocksErrorModeled::InvalidInput(InvalidInput {
-                        message: Some(INVALID_TOKEN_MESSAGE.to_string()),
-                    })
-                    .into());
+                    return Err(
+                        ListCidrBlocksErrorModeled::InvalidInput(invalid_pagination_token())
+                            .into(),
+                    );
                 }
             },
         };
