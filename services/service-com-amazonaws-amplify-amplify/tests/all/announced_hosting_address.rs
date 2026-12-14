@@ -15,15 +15,14 @@
 //! > (`smithy_query(query="doc",shape="App",member="defaultDomain")`) and
 //! > `Branch$displayName` "is used as the default domain prefix"
 //! > (`(shape="Branch",member="displayName")`), so a client composes a site's host on the
-//! > member — and it RESOLVES that host, points DNS records of its own at it and names it in
-//! > certificate configuration. The member therefore carries a bare DNS NAME: the app's own id
-//! > first, under this service's hosting label, in a zone the resolvers of this emulator answer
-//! > for, with no scheme, no port and no path. The host a client composes from the two members
-//! > resolves to the addresses this emulator serves that app's sites at, and a label under the
-//! > app's domain that names no branch of it does not exist. What a name cannot carry — which
-//! > port this emulator answers on — is carried by the PATH the plane serves the same site
-//! > under, so the complete address of one branch's site is composable from what the API hands
-//! > back.
+//! > member and asks a resolver about what it composed. The member therefore carries a bare,
+//! > port-free HOST this emulator answers on: the host of the endpoint this emulator answered
+//! > the create at, with no scheme, no userinfo and no path. The host a client composes from
+//! > the two members resolves to the addresses this emulator serves that app's sites at, and a
+//! > label under the app's domain that names no branch of it does not exist. What a host cannot
+//! > carry — which port this emulator answers on, WHICH app, and which of its branches — is
+//! > carried by the PATH the plane serves the same site under, so the complete address of one
+//! > branch's site is composable from what the API hands back.
 //!
 //! The table below spans the class that rule generalises over: every spelling of the
 //! emulator's own endpoint a client is configured with (the IPv4 loopback address, the
@@ -35,9 +34,8 @@
 //! together are what a client told the domain can do.
 //!
 //! The suite's last two tests assert the FORM of the announced domain over a table of app
-//! names, and that each app of one emulator is announced under a domain of its own carrying its
-//! own id, so a host composed from one app's domain and a branch label names that app's site
-//! alone.
+//! names, and that every app of one emulator is announced at the one host that emulator
+//! answers on, so what names WHICH app's site is the path that names the app.
 //!
 //! The harness (`Emulator`) and the deployment driver (`Hosted`) are the ones
 //! `app_branch_lifecycle` and `hosted_branch_site` already drive.
@@ -52,7 +50,7 @@ use service_common::published_resource_names::{
 };
 
 use crate::app_branch_lifecycle::{
-    announced_domain, announced_zone, list_member, string_member, Emulator, HOSTING_LABEL, REGION,
+    announced_domain, list_member, string_member, Emulator, HOSTING_LABEL, REGION,
 };
 use crate::hosted_branch_site::{Hosted, SUCCEED};
 
@@ -128,32 +126,38 @@ async fn read_app(emulator: &Emulator, endpoint: &str, app_id: &str) -> Value {
     reply.member("app")
 }
 
-/// Assert `announced` is a bare DNS NAME and nothing else: labels a resolver is asked about,
-/// carrying no scheme, no userinfo, no port, no path and no address literal, with the app's own
-/// id as its first label.
-fn assert_is_a_dns_name(case: &str, announced: &str, app_id: &str) {
+/// Assert `announced` is a bare, port-free HOST of this emulator's and nothing else: the name a
+/// client prefixes a branch's label to and asks a resolver about, carrying no scheme, no
+/// userinfo, no query, no path and no port.
+///
+/// `app_id` is the app the value was announced for: it is no part of the value — a host of
+/// this emulator's is the same host for every app it serves — so what is asserted about it
+/// is that the value does not pretend to name the app in a zone nothing here resolves.
+fn assert_is_a_reachable_address(case: &str, announced: &str, app_id: &str) {
     assert!(
         !announced.is_empty(),
         "case {case:?}: every app announces a domain, got {announced:?}"
     );
-    for carried in ["://", " ", "@", "?", "/", ":"] {
+    for carried in ["://", " ", "@", "?", "/"] {
         assert!(
             !announced.contains(carried),
-            "case {case:?}: a domain name carries no {carried:?}, got {announced:?}"
+            "case {case:?}: a host carries no {carried:?}, got {announced:?}"
         );
     }
+    // Port-free: the colons of a bracketed IPv6 literal are the address's own, and a port would
+    // follow the bracket that closes it.
+    let after_the_host = match announced.find(']') {
+        Some(end) => &announced[end + 1..],
+        None => announced,
+    };
     assert!(
-        announced.parse::<IpAddr>().is_err(),
-        "case {case:?}: a domain name is no address literal, got {announced:?}"
-    );
-    assert_eq!(
-        announced.split('.').next(),
-        Some(app_id),
-        "case {case:?}: the app's own id is the first label of its domain, got {announced:?}"
+        !after_the_host.contains(':'),
+        "case {case:?}: a host a branch's label is prefixed to carries no port, got {announced:?}"
     );
     assert!(
-        announced.contains(&format!(".{HOSTING_LABEL}.")),
-        "case {case:?}: an app's sites are announced under the hosting label, got {announced:?}"
+        !announced.contains(&format!("{app_id}.{HOSTING_LABEL}")),
+        "case {case:?}: an app's hosting is announced at a host this emulator answers on, \
+         not at a name in a zone nothing here resolves, got {announced:?}"
     );
 }
 
@@ -191,12 +195,12 @@ async fn an_app_announces_a_domain_the_resolvers_of_this_emulator_answer() {
         let app_id = string_member(&app, "appId");
         let reported = string_member(&app, "defaultDomain");
 
-        let expected = announced_domain(row.endpoint, &app_id);
+        let expected = announced_domain(row.endpoint);
         assert_eq!(
             reported, expected,
             "case {case:?}: expected the announced domain {expected:?}, got {reported:?}"
         );
-        assert_is_a_dns_name(case, &reported, &app_id);
+        assert_is_a_reachable_address(case, &reported, &app_id);
 
         // The same value is reported by every reader, and by one addressed somewhere
         // else: it is the app's record, resolved once by the create, not a function of the
@@ -280,8 +284,13 @@ async fn an_app_announces_a_domain_the_resolvers_of_this_emulator_answer() {
                      exist, got {other:?}"
                 ),
             };
+            // The zone a negative answer is stated by is the announced value as a NAME: a zone
+            // is asked about without the port the announced address carries, read through the
+            // workspace's one reading of a host
+            // (`service_common::data_plane_addressing::host_only`).
+            let zone = ::service_common::data_plane_addressing::host_only(&reported);
             assert_eq!(
-                authority.zone, reported,
+                authority.zone, zone,
                 "case {case:?}: the absence of {absent:?} is stated by the app's own domain, \
                  got {authority:?}"
             );
@@ -294,7 +303,7 @@ async fn an_app_announces_a_domain_the_resolvers_of_this_emulator_answer() {
         // A name under no app's domain at all is nobody's: this service decides nothing
         // about it.
         assert_eq!(
-            answered(&engine, &format!("{display_name}.{}", announced_zone(row.endpoint))),
+            answered(&engine, &format!("{display_name}.no-app-of-this-emulator.invalid")),
             None,
             "case {case:?}: a name under no app's domain is not this service's to answer"
         );
@@ -401,12 +410,12 @@ async fn an_apps_announced_domain_follows_the_endpoint_and_its_id_and_not_the_re
 
             // The app's own id, in the zone of the endpoint this emulator answered that
             // create at, whatever else the request carried.
-            let expected = announced_domain(row.endpoint, &app_id);
+            let expected = announced_domain(row.endpoint);
             assert_eq!(
                 reported, expected,
                 "case {case:?}: expected the announced domain {expected:?}, got {reported:?}"
             );
-            assert_is_a_dns_name(&case, &reported, &app_id);
+            assert_is_a_reachable_address(&case, &reported, &app_id);
             // ROUND TRIP: the same domain is what a later read of the app reports.
             let read_back = read_app(&emulator, row.endpoint, &app_id).await;
             assert_eq!(
@@ -418,10 +427,10 @@ async fn an_apps_announced_domain_follows_the_endpoint_and_its_id_and_not_the_re
     }
 }
 
-/// Rule, read the other way: the announced domain carries the APP's own id, so two apps of one
-/// emulator are announced under two domains — and a host composed from one app's domain and a
-/// branch label names that app's site alone, even where both apps hold a branch under the same
-/// label.
+/// Rule, read the other way: the announced value is an ADDRESS of this emulator's, so every app
+/// of one emulator is announced at the one host — and what names WHICH app's site is the
+/// PATH that names the app, which each app keeps its own, even where two apps hold a branch
+/// under the same label.
 #[tokio::test]
 async fn each_app_is_announced_under_a_domain_of_its_own() {
     let endpoint = "127.0.0.1:44285";
@@ -444,8 +453,8 @@ async fn each_app_is_announced_under_a_domain_of_its_own() {
     let announced = string_member(&first_app, "defaultDomain");
     assert_eq!(
         announced,
-        announced_domain(endpoint, &first_id),
-        "case \"the first app\": expected the domain composed from its own id, got \
+        announced_domain(endpoint),
+        "case \"the first app\": expected the address this emulator answered the create at, got \
          {announced:?}"
     );
 
@@ -475,8 +484,8 @@ async fn each_app_is_announced_under_a_domain_of_its_own() {
         String::from_utf8_lossy(&visited.body)
     );
 
-    // A SECOND app of the same emulator is announced under a domain carrying ITS id, and its
-    // branch carries the same label.
+    // A SECOND app of the same emulator is announced at the SAME host — a host is this
+    // emulator's, not an app's — and its branch carries the same label.
     let second = hosted
         .emulator
         .call_at(
@@ -499,12 +508,14 @@ async fn each_app_is_announced_under_a_domain_of_its_own() {
     );
     assert_eq!(
         second_announced,
-        announced_domain(endpoint, &second_id),
-        "case \"the second app\": every app is announced under its own id, got {second_app:?}"
+        announced_domain(endpoint),
+        "case \"the second app\": every app is announced at the address this emulator answered \
+         its create at, got {second_app:?}"
     );
-    assert_ne!(
+    assert_eq!(
         second_announced, announced,
-        "case \"the second app\": two apps of one emulator are announced under two domains"
+        "case \"the second app\": a host of this emulator's is the same host for every \
+         app it serves"
     );
     let branched = hosted
         .emulator
@@ -520,39 +531,26 @@ async fn each_app_is_announced_under_a_domain_of_its_own() {
         "case \"the second app's branch\": expected HTTP 200 from CreateBranch, got {branched:?}"
     );
 
-    // Each app's own composed host resolves, and names that app's site alone: the first app's
-    // host still answers its document, and the second app's host — the same branch label under
-    // its own domain — never answers it.
-    let others_composed = format!("{display_name}.{second_announced}");
-    for (case, host) in [
-        ("the first app's composed host", composed.as_str()),
-        ("the second app's composed host", others_composed.as_str()),
-    ] {
-        assert_eq!(
-            answered(&engine, host),
-            Some(PublishedNameAnswer::Addresses(announced_addresses(endpoint))),
-            "case {case:?}: {host:?} must resolve to this emulator's own address"
-        );
-    }
-    let still_served = hosted.visit_host("GET", &composed, "/").await;
+    // The composed host still resolves to this emulator's own address — the register answers the
+    // name whatever the host then resolves to inside this service.
     assert_eq!(
-        still_served.status, 200,
-        "case \"the first app's composed host\": a second app must not take its host, got \
-         {still_served:?}"
+        answered(&engine, &composed),
+        Some(PublishedNameAnswer::Addresses(announced_addresses(endpoint))),
+        "case \"the first app's composed host\": {composed:?} must resolve to this emulator's \
+         own address"
     );
-    assert_eq!(
-        still_served.body, body,
-        "case \"the first app's composed host\": expected the deployed document, got {:?}",
-        String::from_utf8_lossy(&still_served.body)
-    );
-    let others = hosted.visit_host("GET", &others_composed, "/").await;
+    // But that host now names a branch label TWO apps of this emulator hold, and the announced
+    // value is a host of this emulator's rather than an app's, so the host names no single
+    // site and none is served for it: WHICH app is what the path carries.
+    let ambiguous = hosted.visit_host("GET", &composed, "/").await;
     assert_ne!(
-        others.body, body,
-        "case \"the second app's composed host\": another app's site must never answer this \
-         app's document, got {others:?}"
+        ambiguous.body, body,
+        "case \"the first app's composed host\": a host two apps answer for names no single \
+         site, got {ambiguous:?}"
     );
-
-    // The PATH names the app too, so each app's site keeps that address of its own as well.
+    // The PATH names the app, so each app's site has an address of its own: the first app's
+    // path answers its document, and the second app's path — the same branch label under its own
+    // id — never does.
     let by_path = hosted
         .visit_host(
             "GET",

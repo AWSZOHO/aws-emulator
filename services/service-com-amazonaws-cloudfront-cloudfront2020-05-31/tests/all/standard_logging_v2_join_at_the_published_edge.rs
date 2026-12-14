@@ -39,7 +39,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use crate::distribution_lifecycle::{
-    awaited_deployment, call, is_published_edge_address, published_edge_distribution, API_VERSION,
+    awaited_deployment, call, is_published_edge_address, API_VERSION,
 };
 use crate::edge_realtime_logs_over_an_s3_origin::origin_access_control;
 use crate::edge_standard_logging_v2::{
@@ -420,21 +420,16 @@ async fn a_viewer_of_the_published_address_is_joined_by_its_request_id_in_every_
     awaited_delivery_stream(&router, STREAM).await;
 
     // The published value is the address a client of this emulator reaches this distribution's
-    // edge at: the endpoint this emulator is served at, with the distribution named beneath it.
+    // edge at: the `host:port` of the listener this service opened for it, which a client dials
+    // exactly as it was given it — the whole value, with no path for a client to take apart.
     assert!(
         is_published_edge_address(&domain),
         "expected the published DomainName to be an address a client of this emulator can \
          reach, got {domain:?}"
     );
-    assert_eq!(
-        published_edge_distribution(&domain),
-        Some(id.as_str()),
-        "expected the published DomainName to name this distribution beneath the endpoint this \
-         emulator is served at, got {domain:?}"
-    );
     assert!(
-        domain.starts_with(&format!("{SERVED_AT}/")),
-        "expected the published DomainName to be served at {SERVED_AT}, got {domain:?}"
+        !domain.contains('/'),
+        "expected the published DomainName to be a bare authority, got {domain:?}"
     );
 
     let probes: [Probe; 3] = [

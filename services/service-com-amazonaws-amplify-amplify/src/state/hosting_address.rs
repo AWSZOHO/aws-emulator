@@ -13,21 +13,20 @@
 //! certificate configuration, so the member carries a DNS NAME — a bare, port-free host name,
 //! which is the only kind of value any of those three accepts.
 //!
-//! What this service announces is therefore a name of the shape the member carries, with the
-//! app's own id as its first label, written in the zone this emulator announces its own names
-//! in ([`announced_default_domain`]): the zone of the endpoint this emulator answered the
-//! caller at
-//! ([`::service_common::data_plane_addressing::announced_zone_of_authority`]), which for an
-//! emulator reached at an address is the name RFC 6761 reserves for the loopback interface the
-//! core binds its listeners on. That zone is THIS machine's, and the names under the app's
-//! domain are PUBLISHED into the register the resolvers of this emulator answer out of
-//! ([`super::published_names`]), so the host a client composes from the two members really
+//! What this service announces is therefore a host a client of THIS emulator can reach: the
+//! HOST of the endpoint this emulator answered the create at, port-free
+//! ([`announced_default_domain`], over the
+//! workspace's one reading of the address a plane served at this emulator's front door
+//! announces). A name in a zone AWS itself serves resolves nowhere near the machine this
+//! emulator runs on — a client handed one leaves the emulated environment altogether — and a
+//! name under a zone of this emulator's own invention resolves no better: a client configured
+//! with one local endpoint resolves THAT endpoint and nothing else. The names a client composes
+//! by prefixing a branch's label to the announced value are PUBLISHED into the register the
+//! resolvers of this emulator answer out of ([`super::published_names`]), so the host a client
+//! composed from the two members
 //! resolves — to the addresses this emulator serves that app's sites at
 //! ([`announced_hosting_addresses`]) — and a label under the app's domain that names no branch
 //! is answered as the name that does not exist it is.
-//!
-//! A name under a zone AWS itself serves is never announced: a client handed one leaves the
-//! emulated environment altogether.
 //!
 //! The ADDRESS such a name resolves to carries no port, and this emulator answers on the port
 //! the core bound, so what a name cannot carry (which port, WHICH app, and which of its
@@ -65,46 +64,47 @@
 /// (`<appId>.amplifyapp.com`, the form recorded behaviour reports for `App$defaultDomain`).
 pub const HOSTING_DOMAIN_LABEL: &str = "amplifyapp";
 
-/// The domain an app's hosting is ANNOUNCED under: the app's own id, this service's hosting
-/// label and the zone this emulator announces its own names in — `<appId>.amplifyapp.<zone>`.
+/// The domain an app's hosting is ANNOUNCED under: the HOST this emulator answered the create
+/// at, port-free.
 ///
 /// `App$defaultDomain` is "the default domain for the Amplify app" and a client composes a
-/// branch's site address by prefixing the branch's label to it, so the member carries a DNS
-/// NAME and nothing else: no scheme, no port and no path, because a client resolves the value,
-/// points records of its own at it and names it in certificate configuration, none of which a
-/// host carrying a port can be used for.
+/// branch's site address by prefixing the branch's label to it, so the value is a bare HOST and
+/// nothing else — no scheme, no port and no path — because `<displayName>.<defaultDomain>` has
+/// to come out a host a client can ask a resolver about.
 ///
-/// WHICH name is decided by what resolves: the zone is the one this emulator announces its own
-/// names in
-/// ([`::service_common::data_plane_addressing::announced_zone_of_authority`], applied to the
-/// endpoint this very request arrived on — the emulator's own endpoint a client configured with
-/// one local address reached, else the address this process is served at), and the resolvers of
-/// this emulator answer the names under it out of the register this service publishes its app
-/// names in ([`super::published_names`]). A name under a zone AWS serves would resolve at AWS's
-/// own hosting edge instead, so none is ever announced.
+/// WHICH host is decided by what a client of this emulator can REACH: the host of the emulator's
+/// own endpoint this very request arrived on, where it names the interface this emulator's
+/// listeners are bound on, else the host this process is served at
+/// ([`served_emulator_authority`], the workspace's one reading of the address a plane served at
+/// this emulator's front door announces for a value it PERSISTS, read as a host alone
+/// ([`::service_common::data_plane_addressing::host_only`])). A name in a zone AWS serves would
+/// resolve at AWS's own hosting edge instead, and a name under a zone this emulator invented for
+/// itself resolves nowhere on the machine it runs on, so neither is ever announced; the names a
+/// client composes on this one are published into the register the resolvers of this emulator
+/// answer out of ([`super::published_names`]), so a client that resolves names through this
+/// emulator reaches the addresses it serves that app's sites at
+/// ([`announced_hosting_addresses`]).
 ///
-/// The app's `appId` is the FIRST label, as the recorded form of the member has it, so one
-/// emulator's apps are announced under one domain each and a host composed from the member names
-/// exactly one app.
+/// What a host cannot carry — WHICH port this emulator answers on, WHICH app, and which of its
+/// branches — is carried in the PATH this plane also serves every site under
+/// ([`hosted_site_path`]), which is the addressing a client configured with one local endpoint
+/// uses. So the app's id is no part of this value, which is why this takes none: a host of this
+/// emulator's is the same host for every app it serves, and the branch label a client prefixes
+/// to it is resolved against the records of the app that holds a branch under that label
+/// (`crate::state::ComAmazonawsAmplifyAmplifyState::hosted_branch_at`).
 ///
 /// Composed ONCE, by the create, and persisted as the app's `defaultDomain`, so every later
 /// read of that app reports the same string whatever it is addressed at.
-pub fn announced_default_domain(
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
-    app_id: &str,
-) -> String {
-    let zone = ::service_common::data_plane_addressing::announced_zone_of_authority(
-        &served_emulator_authority(ctx),
-    );
-    format!("{app_id}.{HOSTING_DOMAIN_LABEL}.{zone}")
+pub fn announced_default_domain(ctx: &::smithy_server_runtime::OperationContext<'_>) -> String {
+    ::service_common::data_plane_addressing::host_only(&served_emulator_authority(ctx)).to_string()
 }
 
 /// The addresses this emulator serves an app's sites at, which is what the host composed from
 /// the announced domain RESOLVES to.
 ///
 /// The endpoint this emulator ANSWERED the create at — the one the shared reading of a plane
-/// served at this emulator's front door names
-/// ([`::service_common::data_plane_addressing::announced_emulator_authority`]) — read as an
+/// served at this emulator's front door names for a value it persists
+/// ([`::service_common::data_plane_addressing::announced_bound_emulator_authority`]) — read as an
 /// address, because an address is what a resolver answers with. An emulator served at a NAME
 /// rather than at an address is reached, like every plane this process opens, on the loopback
 /// interface the core binds its listeners on, so that is the address such an app's sites answer
@@ -133,17 +133,19 @@ pub fn announced_hosting_addresses(
     vec![address]
 }
 
-/// The `host[:port]` this emulator ANSWERED this caller at: the emulator's own endpoint a client
-/// configured with one local address reached, else the address this process is served at — the
-/// workspace's one reading of the address a plane served at this emulator's FRONT DOOR announces
-/// ([`::service_common::data_plane_addressing::announced_emulator_authority`]).
+/// The `host[:port]` this emulator ANSWERED this caller at, for a value it PERSISTS and hands
+/// to later callers: the emulator's own endpoint a client configured with one local address
+/// reached, taken where that host names the interface this emulator's listeners are bound on,
+/// else the address this process is served at — the workspace's one reading of the address a
+/// plane served at this emulator's FRONT DOOR announces for a stored value
+/// ([`::service_common::data_plane_addressing::announced_bound_emulator_authority`]).
 ///
-/// Read once for both halves of what a create announces — the ZONE the app's domain is written in
-/// and the ADDRESSES the names under it resolve to — so the name a client is handed and the
-/// address it resolves to cannot name two different endpoints.
+/// Read once for both halves of what a create announces — the DOMAIN the app's hosting is
+/// announced under and the ADDRESSES the names under it resolve to — so the value a client is
+/// handed and the address it resolves to cannot name two different endpoints.
 fn served_emulator_authority(ctx: &::smithy_server_runtime::OperationContext<'_>) -> String {
     let served = ctx.endpoint();
-    ::service_common::data_plane_addressing::announced_emulator_authority(
+    ::service_common::data_plane_addressing::announced_bound_emulator_authority(
         ctx.parts(),
         served.as_str(),
     )

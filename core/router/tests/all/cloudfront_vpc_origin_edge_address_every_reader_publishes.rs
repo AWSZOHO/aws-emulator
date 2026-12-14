@@ -652,23 +652,19 @@ async fn every_reader_of_a_vpc_origin_distribution_publishes_the_one_dialable_ed
 
     for (row, id, domain) in &created {
         let case = row.case;
-        // The published value is an address a client of this emulator can REACH, and it names
-        // THIS distribution: the endpoint this emulator is served at carries the distribution
-        // beneath it in the reserved data-plane path, so one published value resolves to one
-        // distribution and no other.
+        // The published value is an address a client of this emulator can REACH, and it is the
+        // address this emulator OPENED for THIS distribution: the `host:port` of its own edge
+        // socket, so one published value resolves to one distribution and no other.
         assert!(
             is_published_edge_address(domain),
             "case {case:?}: expected an address a client of this emulator can reach, got \
              {domain:?}"
         );
-        assert!(
-            domain.ends_with(&format!("/_aws/cloudfront/{id}")),
-            "case {case:?}: expected the published address to name the distribution {id} \
-             beneath the endpoint this emulator is served at, got {domain:?}"
-        );
-        assert!(
-            edge_listener_authority(&engine, id).is_some(),
-            "case {case:?}: expected this emulator to have opened an address for {id}, got none"
+        assert_eq!(
+            edge_listener_authority(&engine, id).as_deref(),
+            Some(domain.as_str()),
+            "case {case:?}: expected the published address to be the one this emulator opened \
+             for {id}, got {domain:?}"
         );
         // One address names ONE distribution: the other distribution of this table publishes an
         // address of its own.

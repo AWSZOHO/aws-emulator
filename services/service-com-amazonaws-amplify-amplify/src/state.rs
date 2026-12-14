@@ -1686,10 +1686,12 @@ impl ComAmazonawsAmplifyAmplifyState {
     ///   composition addresses that branch's site. The match is case-insensitive and ignores
     ///   any port, because a host is; and the composition always carries the branch's own
     ///   label ahead of the domain, so a request addressed to the domain ITSELF is no site's
-    ///   address and reaches the control plane as it always did. The announced domain carries
-    ///   the app's own id (`announced_default_domain`), so such a host names one app's branch
-    ///   and no other's; a label the same app holds no branch under addresses no site, and none
-    ///   is served for it;
+    ///   address and reaches the control plane as it always did. The announced domain is an
+    ///   HOST of this emulator's (`announced_default_domain`), the same host for every app
+    ///   it serves, so what such a host names is the branch label alone: a label exactly one
+    ///   app of this emulator holds a branch under names that app's site, a label two of them
+    ///   hold names no single site and none is served for it, and a label no app holds a branch
+    ///   under addresses no site either \u2014 WHICH app is what the path below carries;
     /// * by PATH, where the app is named by its id and the branch by that same display name
     ///   ([`hosted_site_path`]) — compared case-insensitively too, because it is the same
     ///   label. This is the addressing that names the APP, so it is how a client reaches one

@@ -1787,15 +1787,23 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
         }
 
         let id = self.allocate_distribution_id();
-        // The domain name a VIEWER is handed: the endpoint THIS EMULATOR IS REACHED AT with
-        // this distribution named beneath it ([`EdgeEndpoint::published_for`]), so a client
-        // that composes `https://<DomainName>/<object>` from it reaches this distribution's
-        // edge — the one address such a client can open a connection to. A distribution this
-        // emulator has no address to give — a multi-tenant one, which reports no domain of its
-        // own at all ([`StoredDistribution::reported_domain_name`]), and a create on an engine
-        // that vends no listeners — carries the name CloudFront's own zone would give it.
+        // The address a VIEWER is handed. `Distribution$DomainName` is a HOST — a client
+        // composes `https://<DomainName>/<object>` from it, points a DNS record at it and
+        // hands it to a TLS client as the name to present — so the value is a bare
+        // `host[:port]` and nothing else: no scheme, no URI path, nothing a client would have
+        // to take apart before dialling. It also has to be an address a client of THIS
+        // emulator can reach, since a name in a zone this emulator does not serve resolves to
+        // nothing on the machine it runs on, so what is published is the address of the
+        // listener this service opened for the distribution ([`EdgeEndpoint::authority`]) —
+        // the one address such a client dials as given. A distribution this emulator has no
+        // address to give — a multi-tenant one, which reports no domain of its own at all
+        // ([`StoredDistribution::reported_domain_name`]), and a create on an engine that
+        // vends no listeners — carries the name CloudFront's own zone would give it. WHERE a
+        // viewer request is carried to the data plane is the data plane's own addressing
+        // ([`crate::service::edge`]'s host-style and path-style readings) and is no part of
+        // this member.
         let domain_name = match &edge_endpoint {
-            Some(endpoint) => endpoint.published_for(&id),
+            Some(endpoint) => endpoint.authority().to_string(),
             None => self.allocate_domain_name(),
         };
         let etag = self.next_etag();

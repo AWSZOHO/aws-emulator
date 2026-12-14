@@ -143,9 +143,10 @@ pub(crate) fn emulator() -> MultiServiceRouter {
 /// The same emulator, with the shared ENGINE it was built over handed back beside it.
 ///
 /// A suite needs the engine to read the `host:port` the listener a distribution's edge was
-/// given answers on ([`edge_listener_authority`]): no modelled member carries that address —
-/// what a distribution PUBLISHES is the DNS name CloudFront assigned it — so a suite whose
-/// viewer is a SOCKET client reads the address to dial from the store the create wrote it to.
+/// given answers on ([`edge_listener_authority`]): that address is what the distribution
+/// PUBLISHES as its `DomainName` ([`is_published_edge_address`]), and reading it from the store
+/// the create wrote it to is how a suite holds the published value to the address this emulator
+/// really opened rather than comparing it only against itself.
 ///
 /// `pub(crate)` for exactly that: every suite that dials a socket reads the address the same
 /// way rather than each guessing one.
@@ -169,9 +170,11 @@ pub(crate) fn emulator_with_engine() -> (MultiServiceRouter, Arc<engine::InMemor
 /// the create wrote it to reports it
 /// ([`ComAmazonawsCloudfrontCloudfront20200531State::edge_listener_authority`]).
 ///
-/// The address a client with no other address of this emulator DIALS. It is not the
-/// distribution's `DomainName` — that is the DNS name CloudFront assigned, which a viewer
-/// carries as the host it addressed — so a suite dials this and states that.
+/// The address a client with no other address of this emulator DIALS, and the value the
+/// distribution PUBLISHES as its `DomainName` ([`is_published_edge_address`]) — read from the
+/// store rather than from a response, for a suite that holds the published value to the address
+/// this emulator really opened, or that needs the address to dial before the create's own
+/// answer is read.
 ///
 /// `pub(crate)` so every suite that dials a distribution's edge dials the one address the
 /// service opened for it.
@@ -241,45 +244,23 @@ pub(crate) async fn awaited_deployment(router: &MultiServiceRouter, case: &str, 
 }
 
 /// Whether `domain` is the address a distribution publishes as its `DomainName`: an address a
-/// client of this emulator can REACH.
+/// client of this emulator can REACH, stated as a bare authority.
 ///
 /// `Distribution$DomainName` is "the distribution's CloudFront domain name. For example:
 /// `d111111abcdef8.cloudfront.net`" — the value a client DIALS: it composes
-/// `https://<DomainName>/<object>` from it. A name in a zone this emulator does not serve
-/// resolves to nothing on the machine it runs on, so what is published is one of the two
-/// addresses such a client has:
+/// `https://<DomainName>/<object>` from it and dials what it composed. A name in a zone this
+/// emulator does not serve resolves to nothing on the machine it runs on, and a value carrying a
+/// URI path is one such a client would have to take apart before dialling, so what is published
+/// is the authority of the listener that distribution's edge is served on
+/// ([`is_reachable_authority`]) — the one address a client here dials as given.
 ///
-/// * the endpoint this emulator is SERVED at, with the distribution named beneath it in the
-///   reserved data-plane path (`<host:port>/_aws/cloudfront/<id>`,
-///   [`published_edge_distribution`]) — one endpoint serves every resource of every service, so
-///   WHICH distribution a viewer request is for travels in the path beneath it;
-/// * on an emulator served on no port at all — an in-process router with no socket behind it —
-///   the authority of the listener that distribution's edge is served on
-///   ([`is_reachable_authority`]), which a client inside this process dials as given, there
-///   being no endpoint of this process to publish.
+/// WHERE ELSE the same edge is reached — the published value stated as a `Host`, and the
+/// reserved data-plane path beneath this emulator's own endpoint — is the data plane's own
+/// addressing, published in place of nothing.
 ///
 /// `pub(crate)` so every suite that reads a published domain name holds it to the one rule.
 pub(crate) fn is_published_edge_address(domain: &str) -> bool {
-    match domain.contains('/') {
-        true => published_edge_distribution(domain).is_some(),
-        false => is_reachable_authority(domain),
-    }
-}
-
-/// The distribution a published edge address names BENEATH the endpoint this emulator is served
-/// at, or `None` for a value that names none: the authority of that endpoint
-/// ([`is_reachable_authority`]) followed by the reserved data-plane path of exactly one
-/// distribution.
-///
-/// `pub(crate)` so a suite that composes a viewer request from a published address reads the two
-/// halves — the authority to dial and the path to carry — through this one rule.
-pub(crate) fn published_edge_distribution(domain: &str) -> Option<&str> {
-    let (authority, path) = domain.split_once('/')?;
-    if !is_reachable_authority(authority) {
-        return None;
-    }
-    let id = path.strip_prefix("_aws/cloudfront/")?;
-    (!id.is_empty() && !id.contains('/')).then_some(id)
+    is_reachable_authority(domain)
 }
 
 /// Whether `domain` is an address a client on the machine this emulator runs on can DIAL:
