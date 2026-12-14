@@ -1095,6 +1095,138 @@ async fn a_request_the_service_cannot_serve_is_refused_and_writes_nothing() {
     }
 }
 
+/// The sentence a request whose two windows overlap is refused with.
+///
+/// AWS's own text for that refusal, FIXED and interpolating no member value: the
+/// service names the two parameters, never the windows the request carried.
+const WINDOWS_OVERLAP_MESSAGE: &str =
+    "The preferredBackupWindow and the preferredMaintenanceWindow parameters cannot overlap.";
+
+/// RULE: the daily backup window and the weekly maintenance window may not
+/// overlap (`preferredBackupWindow`: "Must not conflict with the preferred
+/// maintenance window"), and a request that would leave the database with a pair
+/// that does is refused with AWS's fixed sentence and leaves the applied windows
+/// unchanged — whether the request names both windows or only one, in which case
+/// the pair it is judged on is that window with the one the database already
+/// carries.
+#[tokio::test]
+async fn an_overlapping_pair_of_windows_is_refused_with_the_published_sentence() {
+    // The pair the database is given first — they do not overlap — and then the
+    // requests that would make them overlap. The rows differ along which member
+    // the second request names, how the two windows overlap (the backup window
+    // starting inside the maintenance window, ending inside it, containing it,
+    // and the pair overlapping across midnight) and the case of the day name.
+    const APPLIED_BACKUP: &str = "16:00-16:30";
+    const APPLIED_MAINTENANCE: &str = "Tue:17:00-Tue:17:30";
+    let rows: &[(&str, Value)] = &[
+        (
+            "a backup window that starts inside the applied maintenance window",
+            json!({"preferredBackupWindow": "17:15-17:45"}),
+        ),
+        (
+            "a backup window that ends inside the applied maintenance window",
+            json!({"preferredBackupWindow": "16:45-17:15"}),
+        ),
+        (
+            "a backup window that contains the applied maintenance window",
+            json!({"preferredBackupWindow": "16:50-17:40"}),
+        ),
+        (
+            "a maintenance window moved onto the applied backup window",
+            json!({"preferredMaintenanceWindow": "Sat:16:10-Sat:16:40"}),
+        ),
+        (
+            "a maintenance window whose day is spelled in lower case",
+            json!({"preferredMaintenanceWindow": "sat:16:10-sat:16:40"}),
+        ),
+        (
+            "both windows named at once",
+            json!({
+                "preferredBackupWindow": "03:00-03:30",
+                "preferredMaintenanceWindow": "Wed:03:15-Wed:03:45",
+            }),
+        ),
+        (
+            "a pair that overlaps across midnight",
+            json!({
+                "preferredBackupWindow": "23:45-00:15",
+                "preferredMaintenanceWindow": "Sun:00:00-Sun:00:30",
+            }),
+        ),
+    ];
+
+    let row = &ROWS[0];
+    let name = "overlap-db";
+    let emulator = with_available_database(row, name).await;
+    emulator
+        .ok(
+            "UpdateRelationalDatabase",
+            json!({
+                "relationalDatabaseName": name,
+                "preferredBackupWindow": APPLIED_BACKUP,
+                "preferredMaintenanceWindow": APPLIED_MAINTENANCE,
+            }),
+        )
+        .await;
+    let applied = database(&emulator, name).await;
+
+    for (case, patch) in rows {
+        let mut body = json!({"relationalDatabaseName": name});
+        for (member, value) in patch.as_object().expect("the patch is an object") {
+            body[member] = value.clone();
+        }
+        let (status, answer) = emulator.call("UpdateRelationalDatabase", body).await;
+        assert_eq!(
+            (status, error_code(&answer).as_str()),
+            (400, "InvalidInputException"),
+            "case {case}: expected the modelled InvalidInputException, got {status} {answer:?}"
+        );
+        assert_eq!(
+            answer["message"].as_str(),
+            Some(WINDOWS_OVERLAP_MESSAGE),
+            "case {case}: expected the published overlap sentence, got {:?}",
+            answer["message"]
+        );
+        let after = database(&emulator, name).await;
+        assert_eq!(
+            (
+                after["preferredBackupWindow"].as_str(),
+                after["preferredMaintenanceWindow"].as_str(),
+            ),
+            (
+                Some(APPLIED_BACKUP),
+                Some(normalized_weekly_window(APPLIED_MAINTENANCE).as_str()),
+            ),
+            "case {case}: a refused update leaves the applied windows unchanged, got {after:?}"
+        );
+        assert_eq!(
+            after, applied,
+            "case {case}: a refused update must leave the record identical, got {after:?}"
+        );
+    }
+
+    // The CREATE refuses the same pair with the same sentence: the rule is the
+    // database's, not one call's.
+    let fresh = Emulator::new();
+    let mut create = create_body(row, "overlap-create-db");
+    create["preferredBackupWindow"] = json!("03:00-03:30");
+    create["preferredMaintenanceWindow"] = json!("Wed:03:15-Wed:03:45");
+    let (status, answer) = fresh.call("CreateRelationalDatabase", create).await;
+    assert_eq!(
+        (status, error_code(&answer).as_str()),
+        (400, "InvalidInputException"),
+        "case a create naming an overlapping pair: expected the modelled \
+         InvalidInputException, got {status} {answer:?}"
+    );
+    assert_eq!(
+        answer["message"].as_str(),
+        Some(WINDOWS_OVERLAP_MESSAGE),
+        "case a create naming an overlapping pair: expected the published overlap sentence, \
+         got {:?}",
+        answer["message"]
+    );
+}
+
 /// RULE: an update resolves `relationalDatabaseName` against the store, so a name
 /// the account holds no database for is refused with the service's `DoesNotExist`
 /// envelope and nothing is stored.

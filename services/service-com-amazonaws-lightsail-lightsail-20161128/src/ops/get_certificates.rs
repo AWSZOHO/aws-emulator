@@ -168,23 +168,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Lightsail serves the certificate APIs from the N. Virginia endpoint
-        // ALONE: the modelled `InvalidInputException` documentation covers
-        // "Domain and distribution APIs" together and says to set the Region to
-        // us-east-1 "to create, VIEW, or edit these resources", so a read is as
-        // restricted as a create. Checked through the crate's one owner of that
-        // rule, before anything is read.
-        if let Some(message) = crate::state::domain_region_refusal(ctx.parts()) {
-            // The endpoint the request reached serves this API not at all, which is
-            // its own refusal class ([`unsupported_in_region`]).
-            return Err(unsupported_in_region(message));
-        }
+        // Not gated on the domain/distribution Region rule: that restriction is
+        // the DNS zone's and the CDN distribution's, and the one Region sentence
+        // the certificate documentation carries is about ATTACHING a certificate
+        // to a distribution, which is where this crate keeps it
+        // (`crate::ops::attach_certificate_to_distribution`). A certificate is
+        // also what a CONTAINER SERVICE is given its public domain names with,
+        // and that API is served in every Region, so reading one is too — which is
+        // why this handler reads nothing off the request context.
 
-        // Past that guard a certificate is not addressed per-Region (see
-        // `crate::state::DISTRIBUTION_REGION_NAME`), so one name names one record
-        // of the account.
+        // A certificate is not addressed per-Region in this store, so one name
+        // names one record of the account.
 
         // `certificateStatuses` targets the modelled `CertificateStatus` enum, so
         // the centralized walk refused anything but its members before this body
@@ -279,19 +275,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// rule the request broke.
 fn invalid(message: String) -> GetCertificatesError {
     GetCertificatesErrorModeled::InvalidInputException(crate::scaffolded::invalid_input(message))
-    .into()
-}
-
-/// The refusal of a call the endpoint the request reached does not serve at all:
-/// the modelled `InvalidInputException` carrying the discriminator Lightsail
-/// reports for an unsupported operation
-/// (`crate::scaffolded::unsupported_operation`), which is what lets a client
-/// re-drive the call where that API is served rather than rewrite a request that
-/// carries nothing wrong.
-fn unsupported_in_region(message: String) -> GetCertificatesError {
-    GetCertificatesErrorModeled::InvalidInputException(
-        crate::scaffolded::unsupported_operation(message),
-    )
     .into()
 }
 

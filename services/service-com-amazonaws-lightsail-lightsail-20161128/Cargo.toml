@@ -16,7 +16,7 @@ emulator-server = { workspace = true }
 emulator-telemetry = { workspace = true }
 aws-smithy-runtime-api = { workspace = true }
 aws-smithy-types = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
 bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
@@ -79,6 +79,11 @@ base64 = "0.22"
 # already shares with its siblings (the address a data plane publishes, and the
 # register that makes it dialable by an in-process client).
 service-common = { path = "../common" }
+# `shell-words`: the maintained POSIX word quoter, so the launch command a
+# container service deployment declares as an argument VECTOR is handed to the
+# shared shell session as the one line that vector spells, with each word quoted
+# as the shell reads it back. Quoting only; it runs nothing.
+shell-words = "1.1"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -116,6 +121,12 @@ quick-xml = "0.41"
 # core's own upgrader answers.
 tokio-rustls = "0.26"
 rustls = { workspace = true }
+# The audit side of this service's own management calls: a Lightsail call is
+# recorded by this service and read back through CloudTrail, so the suite that
+# pins that cover mounts the two services over one engine here rather than in the
+# router's test target, which links every service and every suite of the
+# workspace (`tests/all/cloudtrail_management_events.rs`).
+service-com-amazonaws-cloudtrail-cloudtrail-20131101 = { workspace = true }
 
 [lints]
 workspace = true

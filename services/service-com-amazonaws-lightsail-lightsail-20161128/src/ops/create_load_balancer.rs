@@ -391,7 +391,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 instance_port: input.instance_port,
                 health_check_path,
                 ip_address_type,
-                tls_policy_name: input.tls_policy_name.clone(),
+                tls_policy_name: input.tls_policy_name.clone().or_else(|| {
+                    // A load balancer terminates TLS under one of the published
+                    // policies whether or not the create named one, so a request
+                    // that named none is given the catalog's default entry — the
+                    // one `GetLoadBalancerTlsPolicies` reports `isDefault` for —
+                    // which is what every read then reports and what an
+                    // `UpdateLoadBalancerAttribute(TlsPolicyName)` moves away
+                    // from.
+                    crate::state::default_load_balancer_tls_policy_name()
+                        .map(str::to_string)
+                }),
                 certificates: certificate.into_iter().collect(),
                 // Nothing is registered with a load balancer this call just
                 // created: `AttachInstancesToLoadBalancer` is what registers an

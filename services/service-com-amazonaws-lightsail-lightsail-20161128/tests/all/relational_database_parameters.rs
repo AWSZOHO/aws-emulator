@@ -133,7 +133,9 @@ struct Expected {
 /// UTC time zone a managed DB instance runs in unless the customer changes it.
 /// `allow-suspicious-udfs` is the entry the AWS CLI reference's own
 /// `get-relational-database-parameters` example shows: static, boolean,
-/// `0,1`, not modifiable and carrying no value.
+/// `0,1`, not modifiable and carrying no value. `connect_timeout` and
+/// `interactive_timeout` are entries this issue's check and the catalog's own
+/// source name, included so the set is exercised beyond the entries first cited.
 const MYSQL_EXPECTED: &[Expected] = &[
     Expected {
         parameter_name: "allow-suspicious-udfs",
@@ -142,6 +144,38 @@ const MYSQL_EXPECTED: &[Expected] = &[
         apply_type: PARAMETER_APPLY_TYPE_STATIC,
         data_type: "boolean",
         is_modifiable: false,
+    },
+    Expected {
+        parameter_name: "connect_timeout",
+        value: GroupValue::EngineDefault,
+        allowed_values: Some("2-31536000"),
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: "integer",
+        is_modifiable: true,
+    },
+    Expected {
+        parameter_name: "interactive_timeout",
+        value: GroupValue::EngineDefault,
+        allowed_values: Some("1-31536000"),
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: "integer",
+        is_modifiable: true,
+    },
+    Expected {
+        parameter_name: "lower_case_table_names",
+        value: GroupValue::EngineDefault,
+        allowed_values: Some("0-2"),
+        apply_type: PARAMETER_APPLY_TYPE_STATIC,
+        data_type: "integer",
+        is_modifiable: true,
+    },
+    Expected {
+        parameter_name: "sql_mode",
+        value: GroupValue::EngineDefault,
+        allowed_values: None,
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: "string",
+        is_modifiable: true,
     },
     Expected {
         parameter_name: "auto_increment_increment",
@@ -208,6 +242,22 @@ const POSTGRES_EXPECTED: &[Expected] = &[
         parameter_name: "client_encoding",
         value: GroupValue::EngineDefault,
         allowed_values: None,
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: "string",
+        is_modifiable: true,
+    },
+    Expected {
+        parameter_name: "lock_timeout",
+        value: GroupValue::EngineDefault,
+        allowed_values: Some("0-2147483647"),
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: "integer",
+        is_modifiable: true,
+    },
+    Expected {
+        parameter_name: "log_statement",
+        value: GroupValue::EngineDefault,
+        allowed_values: Some("none,ddl,mod,all"),
         apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
         data_type: "string",
         is_modifiable: true,

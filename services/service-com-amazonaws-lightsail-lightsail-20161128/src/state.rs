@@ -3470,6 +3470,34 @@ pub fn add_ons_without(record: &dyn AddOnRecord, add_on_type: &str) -> Vec<AddOn
         .collect()
 }
 
+/// The add-ons of `record` with the one of type `add_on_type` moved to
+/// [`ADD_ON_STATUS_DISABLED`], keeping everything else that add-on carries.
+///
+/// Turning an add-on off is a change of its STATUS, not the removal of the
+/// entry: `AddOn$status` is "the status of the add-on", so an add-on the
+/// resource once had is still one of the add-ons it carries and still reports
+/// the schedule it was configured with — which is what lets a client confirm the
+/// disable (an absent entry says only "never enabled") and what a later
+/// re-enable restores the resource to. Every other add-on is left exactly as it
+/// was, and a type the resource has never enabled adds no entry, because there
+/// is no add-on of that type on the resource to report a status for.
+pub fn add_ons_disabled(record: &dyn AddOnRecord, add_on_type: &str) -> Vec<AddOn> {
+    record
+        .add_ons()
+        .iter()
+        .map(|add_on| {
+            if add_on.name.as_deref() == Some(add_on_type) {
+                AddOn {
+                    status: Some(ADD_ON_STATUS_DISABLED.to_string()),
+                    ..add_on.clone()
+                }
+            } else {
+                add_on.clone()
+            }
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // Resource tags
 //
@@ -3705,10 +3733,17 @@ pub const ADD_ON_TYPE_AUTO_SNAPSHOT: &str = "AutoSnapshot";
 /// The `AddOn$status` value an add-on a resource has enabled reports ("The
 /// status of the add-on").
 ///
-/// A disabled add-on is not reported at all — `DisableAddOn` removes it from the
-/// resource's `addOns` — so this is the status every stored add-on carries, and
-/// what tells the automatic snapshot schedule that the add-on is running.
+/// What tells the automatic snapshot schedule that the add-on is running: an
+/// add-on in any other status takes no copy.
 pub const ADD_ON_STATUS_ENABLED: &str = "Enabled";
+
+/// The `AddOn$status` value an add-on the resource has turned OFF reports.
+///
+/// `DisableAddOn` moves the stored add-on to this status rather than dropping
+/// the entry ([`add_ons_disabled`]), so a read still reports the add-on and the
+/// parameters it was configured with, and the schedule it ran on is stopped
+/// (only an [enabled](ADD_ON_STATUS_ENABLED) add-on is owed a copy).
+pub const ADD_ON_STATUS_DISABLED: &str = "Disabled";
 
 /// The daily hour the enabled `AutoSnapshot` add-on among `add_ons` takes a copy
 /// at, and `None` when none of them is that add-on.
@@ -4413,10 +4448,11 @@ fn signed_region(parts: &::http::request::Parts) -> Option<String> {
 /// is served in [`DEFAULT_REGION`], which IS the domain Region, so it is served
 /// rather than refused.
 ///
-/// The same documented restriction covers the distribution (and distribution
-/// certificate) operations: `CreateDistribution` and `GetDistributions` call
-/// THIS helper, and so must any other one of them when it is implemented,
-/// rather than re-deriving the rule — so the restriction stays in one place.
+/// The same documented restriction covers the distribution (and subdomain)
+/// operations: `CreateDistribution` and `GetDistributions` call THIS helper, and
+/// so must any other one of them when it is implemented, rather than re-deriving
+/// the rule — so the restriction stays in one place. The SSL/TLS CERTIFICATE
+/// operations do not: see [`DOMAIN_REGION_ONLY_RESOURCE_TYPES`].
 pub fn domain_region_refusal(parts: &::http::request::Parts) -> Option<String> {
     let signed = signed_region(parts)?;
     (signed != DOMAIN_REGION_NAME).then(|| DOMAIN_REGION_ONLY_MESSAGE.to_string())
@@ -4429,7 +4465,7 @@ pub fn domain_region_refusal(parts: &::http::request::Parts) -> Option<String> {
 /// what decides is the Region the request's SigV4 credential scope names — stated
 /// in the distribution family's OWN sentence
 /// ([`DISTRIBUTION_REGION_ONLY_MESSAGE`]). The operations whose resource IS a
-/// distribution ask this one; the domain, subdomain and certificate operations ask
+/// distribution ask this one; the domain and subdomain operations ask
 /// the other, so each family states the restriction the way it is recorded stating
 /// it and the rule itself still lives in one place.
 pub fn distribution_region_refusal(parts: &::http::request::Parts) -> Option<String> {
@@ -4438,19 +4474,21 @@ pub fn distribution_region_refusal(parts: &::http::request::Parts) -> Option<Str
 }
 
 /// The kinds of record the restriction [`domain_region_refusal`] carries covers:
-/// the DNS zone, the CDN distribution, the SSL/TLS certificate a distribution is
-/// served with, and the subdomain a distribution is reachable at — the records
-/// whose own operations all ask that helper, each held under its name alone
-/// because it is addressed from the one Region its API is served in (see
-/// [`DISTRIBUTION_REGION_NAME`]).
+/// the DNS zone, the CDN distribution, and the subdomain a distribution is
+/// reachable at — the records whose own operations all ask that helper, each held
+/// under its name alone because it is addressed from the one Region its API is
+/// served in (see [`DISTRIBUTION_REGION_NAME`]).
 ///
-/// A load balancer's SSL/TLS certificate is NOT one of them: it is a record of
-/// the Region its load balancer lives in, and the load balancer API is served in
-/// every Region.
-pub const DOMAIN_REGION_ONLY_RESOURCE_TYPES: [&str; 4] = [
+/// An SSL/TLS certificate is NOT one of them: the same call that requests one for
+/// a distribution requests the certificate a CONTAINER SERVICE is given its public
+/// domain names with, and that API is served in every Region — the one Region
+/// restriction the certificate documentation states is on ATTACHING a certificate
+/// to a distribution, which the attach operation itself carries. A load balancer's
+/// SSL/TLS certificate is not one either: it is a record of the Region its load
+/// balancer lives in, and the load balancer API is served in every Region.
+pub const DOMAIN_REGION_ONLY_RESOURCE_TYPES: [&str; 3] = [
     RESOURCE_TYPE_DOMAIN,
     RESOURCE_TYPE_DISTRIBUTION,
-    RESOURCE_TYPE_CERTIFICATE,
     RESOURCE_TYPE_SUBDOMAIN,
 ];
 
@@ -4653,6 +4691,10 @@ pub use instance_https_setup::*;
 /// Container services, their power catalog and the image registry.
 mod container_services;
 pub use container_services::*;
+
+/// What a container of a deployment wrote, and how a log read selects among it.
+mod container_logs;
+pub use container_logs::*;
 
 /// The metrics, alarms and contact methods this service watches and tells.
 mod monitoring;

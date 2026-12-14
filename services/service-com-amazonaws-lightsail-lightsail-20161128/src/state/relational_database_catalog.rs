@@ -912,6 +912,13 @@ impl RelationalDatabaseParameterSpec {
 /// it. A parameter the group leaves alone reports no value
 /// ([`RelationalDatabaseParameterValue::EngineDefault`]).
 ///
+/// The SET is the engine's, not a sample of it: the operation "returns all of the
+/// runtime parameters offered by the underlying database software, or engine, for
+/// a specific database", so a variable the engine publishes and a client tunes —
+/// the connection and statement timeouts, the session buffers, the logging
+/// switches, the character set and collation — is reported whether or not the
+/// managed group pins a value for it.
+///
 /// The ORDER is this slice's own — by parameter name, as RDS lists a parameter
 /// group — and it is stable, so two reads answer identically and a page token
 /// names the same entry in both.
@@ -937,12 +944,68 @@ pub const MYSQL_RELATIONAL_DATABASE_PARAMETERS: &[RelationalDatabaseParameterSpe
         is_modifiable: true,
     },
     RelationalDatabaseParameterSpec {
+        parameter_name: "auto_increment_offset",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        allowed_values: Some("1-65535"),
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: PARAMETER_DATA_TYPE_INTEGER,
+        description: "Determines the starting point for AUTO_INCREMENT column values",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
         parameter_name: "autocommit",
         value: RelationalDatabaseParameterValue::EngineDefault,
         allowed_values: Some("0,1"),
         apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
         data_type: PARAMETER_DATA_TYPE_BOOLEAN,
         description: "Sets the autocommit mode, in which every statement is committed as a transaction of its own",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
+        parameter_name: "character_set_server",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        // A character set name, not a range: the engine publishes none.
+        allowed_values: None,
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: PARAMETER_DATA_TYPE_STRING,
+        description: "The server's default character set",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
+        parameter_name: "collation_server",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        // A collation name, not a range.
+        allowed_values: None,
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: PARAMETER_DATA_TYPE_STRING,
+        description: "The server's default collation",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
+        parameter_name: "connect_timeout",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        allowed_values: Some("2-31536000"),
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: PARAMETER_DATA_TYPE_INTEGER,
+        description: "The number of seconds the server waits for a connect packet before responding with Bad handshake",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
+        parameter_name: "general_log",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        allowed_values: Some("0,1"),
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: PARAMETER_DATA_TYPE_BOOLEAN,
+        description: "Enables or disables the general query log",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
+        parameter_name: "group_concat_max_len",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        allowed_values: Some("4-18446744073709551615"),
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: PARAMETER_DATA_TYPE_INTEGER,
+        description: "The maximum permitted result length in bytes for the GROUP_CONCAT() function",
         is_modifiable: true,
     },
     RelationalDatabaseParameterSpec {
@@ -961,6 +1024,51 @@ pub const MYSQL_RELATIONAL_DATABASE_PARAMETERS: &[RelationalDatabaseParameterSpe
         is_modifiable: true,
     },
     RelationalDatabaseParameterSpec {
+        parameter_name: "innodb_flush_log_at_trx_commit",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        allowed_values: Some("0-2"),
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: PARAMETER_DATA_TYPE_INTEGER,
+        description: "Controls the balance between strict ACID compliance for commit operations and the performance of write-related operations",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
+        parameter_name: "innodb_lock_wait_timeout",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        allowed_values: Some("1-1073741824"),
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: PARAMETER_DATA_TYPE_INTEGER,
+        description: "The length of time in seconds an InnoDB transaction waits for a row lock before giving up",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
+        parameter_name: "interactive_timeout",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        allowed_values: Some("1-31536000"),
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: PARAMETER_DATA_TYPE_INTEGER,
+        description: "The number of seconds the server waits for activity on an interactive connection before closing it",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
+        parameter_name: "local_infile",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        allowed_values: Some("0,1"),
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: PARAMETER_DATA_TYPE_BOOLEAN,
+        description: "Controls whether LOAD DATA statements may name a file on the client host",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
+        parameter_name: "log_bin_trust_function_creators",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        allowed_values: Some("0,1"),
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: PARAMETER_DATA_TYPE_BOOLEAN,
+        description: "Relaxes the restrictions on stored function and trigger creation that binary logging imposes",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
         parameter_name: "long_query_time",
         value: RelationalDatabaseParameterValue::EngineDefault,
         allowed_values: Some("0-31536000"),
@@ -970,12 +1078,32 @@ pub const MYSQL_RELATIONAL_DATABASE_PARAMETERS: &[RelationalDatabaseParameterSpe
         is_modifiable: true,
     },
     RelationalDatabaseParameterSpec {
+        parameter_name: "lower_case_table_names",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        allowed_values: Some("0-2"),
+        // The server reads it when the data directory is initialised and at
+        // startup, so a change only lands at the next reboot.
+        apply_type: PARAMETER_APPLY_TYPE_STATIC,
+        data_type: PARAMETER_DATA_TYPE_INTEGER,
+        description: "Controls how table names are stored on disk and compared",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
         parameter_name: "max_allowed_packet",
         value: RelationalDatabaseParameterValue::EngineDefault,
         allowed_values: Some("1024-1073741824"),
         apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
         data_type: PARAMETER_DATA_TYPE_INTEGER,
         description: "The maximum size in bytes of one packet, or of any generated or intermediate string",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
+        parameter_name: "max_connect_errors",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        allowed_values: Some("1-18446744073709551615"),
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: PARAMETER_DATA_TYPE_INTEGER,
+        description: "How many successive interrupted connection requests from a host are permitted before that host is blocked",
         is_modifiable: true,
     },
     RelationalDatabaseParameterSpec {
@@ -994,12 +1122,67 @@ pub const MYSQL_RELATIONAL_DATABASE_PARAMETERS: &[RelationalDatabaseParameterSpe
         is_modifiable: true,
     },
     RelationalDatabaseParameterSpec {
+        parameter_name: "max_heap_table_size",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        allowed_values: Some("16384-1844674407370954752"),
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: PARAMETER_DATA_TYPE_INTEGER,
+        description: "The maximum size in bytes to which a user-created MEMORY table may grow",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
+        parameter_name: "net_read_timeout",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        allowed_values: Some("1-31536000"),
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: PARAMETER_DATA_TYPE_INTEGER,
+        description: "The number of seconds the server waits for more data from a connection before aborting the read",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
+        parameter_name: "net_write_timeout",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        allowed_values: Some("1-31536000"),
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: PARAMETER_DATA_TYPE_INTEGER,
+        description: "The number of seconds the server waits for a block to be written to a connection before aborting the write",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
         parameter_name: "slow_query_log",
         value: RelationalDatabaseParameterValue::EngineDefault,
         allowed_values: Some("0,1"),
         apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
         data_type: PARAMETER_DATA_TYPE_BOOLEAN,
         description: "Enables or disables the slow query log",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
+        parameter_name: "sort_buffer_size",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        allowed_values: Some("32768-18446744073709551615"),
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: PARAMETER_DATA_TYPE_INTEGER,
+        description: "The size in bytes of the buffer each session that must perform a sort allocates",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
+        parameter_name: "sql_mode",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        // A comma-separated list of mode names, not a range.
+        allowed_values: None,
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: PARAMETER_DATA_TYPE_STRING,
+        description: "The current SQL modes, which control the SQL syntax and the data validation checks the server applies",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
+        parameter_name: "table_open_cache",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        allowed_values: Some("1-524288"),
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: PARAMETER_DATA_TYPE_INTEGER,
+        description: "The number of open tables for all threads",
         is_modifiable: true,
     },
     RelationalDatabaseParameterSpec {
@@ -1012,6 +1195,15 @@ pub const MYSQL_RELATIONAL_DATABASE_PARAMETERS: &[RelationalDatabaseParameterSpe
         apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
         data_type: PARAMETER_DATA_TYPE_STRING,
         description: "The time zone the server interprets and reports date and time values in",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
+        parameter_name: "tmp_table_size",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        allowed_values: Some("1024-18446744073709551615"),
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: PARAMETER_DATA_TYPE_INTEGER,
+        description: "The maximum size in bytes of internal in-memory temporary tables created by the MEMORY or TempTable storage engine",
         is_modifiable: true,
     },
     RelationalDatabaseParameterSpec {
@@ -1039,6 +1231,9 @@ pub const MYSQL_RELATIONAL_DATABASE_PARAMETERS: &[RelationalDatabaseParameterSpe
 /// parameter group, and documents that a DB instance's time zone is UTC unless
 /// the customer changes it.
 ///
+/// The SET is the engine's for the same reason the MySQL catalog's is (see
+/// [`MYSQL_RELATIONAL_DATABASE_PARAMETERS`]).
+///
 /// The ORDER is this slice's own, by parameter name, for the same reason as the
 /// MySQL catalog's.
 pub const POSTGRES_RELATIONAL_DATABASE_PARAMETERS: &[RelationalDatabaseParameterSpec] = &[
@@ -1063,12 +1258,76 @@ pub const POSTGRES_RELATIONAL_DATABASE_PARAMETERS: &[RelationalDatabaseParameter
         is_modifiable: true,
     },
     RelationalDatabaseParameterSpec {
+        parameter_name: "deadlock_timeout",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        allowed_values: Some("1-2147483647"),
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: PARAMETER_DATA_TYPE_INTEGER,
+        description: "Sets the time in milliseconds to wait on a lock before checking for a deadlock",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
+        parameter_name: "effective_cache_size",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        allowed_values: Some("1-2147483647"),
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: PARAMETER_DATA_TYPE_INTEGER,
+        description: "Sets the planner's assumption, in 8 kB pages, about the total size of the data caches",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
+        parameter_name: "idle_in_transaction_session_timeout",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        allowed_values: Some("0-2147483647"),
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: PARAMETER_DATA_TYPE_INTEGER,
+        description: "Sets the maximum time in milliseconds a session may stay idle inside a transaction before it is terminated; 0 disables the timeout",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
+        parameter_name: "lock_timeout",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        allowed_values: Some("0-2147483647"),
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: PARAMETER_DATA_TYPE_INTEGER,
+        description: "Sets the maximum time in milliseconds a statement waits for a lock; 0 disables the timeout",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
+        parameter_name: "log_connections",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        allowed_values: Some("0,1"),
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: PARAMETER_DATA_TYPE_BOOLEAN,
+        description: "Logs each attempted connection to the server",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
+        parameter_name: "log_disconnections",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        allowed_values: Some("0,1"),
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: PARAMETER_DATA_TYPE_BOOLEAN,
+        description: "Logs the end of each session, with its duration",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
         parameter_name: "log_min_duration_statement",
         value: RelationalDatabaseParameterValue::EngineDefault,
         allowed_values: Some("-1-2147483647"),
         apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
         data_type: PARAMETER_DATA_TYPE_INTEGER,
         description: "Sets the minimum execution time in milliseconds above which a statement is logged; -1 disables the logging",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
+        parameter_name: "log_statement",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        // The parameter's own published value list rather than a range.
+        allowed_values: Some("none,ddl,mod,all"),
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: PARAMETER_DATA_TYPE_STRING,
+        description: "Selects which SQL statements are logged",
         is_modifiable: true,
     },
     RelationalDatabaseParameterSpec {
@@ -1097,6 +1356,24 @@ pub const POSTGRES_RELATIONAL_DATABASE_PARAMETERS: &[RelationalDatabaseParameter
         is_modifiable: true,
     },
     RelationalDatabaseParameterSpec {
+        parameter_name: "max_wal_size",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        allowed_values: Some("2-2147483647"),
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: PARAMETER_DATA_TYPE_INTEGER,
+        description: "Sets the size in megabytes of write-ahead log files that lets a checkpoint be triggered",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
+        parameter_name: "random_page_cost",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        allowed_values: Some("0-1.79769e+308"),
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: PARAMETER_DATA_TYPE_FLOAT,
+        description: "Sets the planner's estimate of the cost of a non-sequentially fetched disk page",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
         parameter_name: "shared_buffers",
         // RDS: `{DBInstanceClassMemory/32768}`, in the parameter's own unit of
         // 8 kB pages.
@@ -1121,12 +1398,31 @@ pub const POSTGRES_RELATIONAL_DATABASE_PARAMETERS: &[RelationalDatabaseParameter
         is_modifiable: true,
     },
     RelationalDatabaseParameterSpec {
+        parameter_name: "temp_buffers",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        allowed_values: Some("100-1073741823"),
+        apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
+        data_type: PARAMETER_DATA_TYPE_INTEGER,
+        description: "Sets the number of 8 kB buffers one session uses for temporary tables",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
         parameter_name: "timezone",
         value: RelationalDatabaseParameterValue::Fixed("UTC"),
         allowed_values: None,
         apply_type: PARAMETER_APPLY_TYPE_DYNAMIC,
         data_type: PARAMETER_DATA_TYPE_STRING,
         description: "Sets the time zone the server displays and interprets time stamps in",
+        is_modifiable: true,
+    },
+    RelationalDatabaseParameterSpec {
+        parameter_name: "wal_buffers",
+        value: RelationalDatabaseParameterValue::EngineDefault,
+        allowed_values: Some("-1-262143"),
+        // PostgreSQL reads `wal_buffers` only at startup.
+        apply_type: PARAMETER_APPLY_TYPE_STATIC,
+        data_type: PARAMETER_DATA_TYPE_INTEGER,
+        description: "Sets the number of 8 kB buffers used for write-ahead log data not yet written to disk; -1 sizes it from shared_buffers",
         is_modifiable: true,
     },
     RelationalDatabaseParameterSpec {

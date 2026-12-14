@@ -2,11 +2,13 @@
 
 //! @op DisableAddOn
 //!
-//! Disabling an add-on is the REMOVAL of that add-on from the set of add-ons the
-//! resource the request names has enabled: an `addOns` member reports "the add-ons
-//! enabled on" the resource, so a later read of it reports every other add-on the
-//! resource still has and no longer this one. The resource is resolved by name alone,
-//! whichever kind of add-on-carrying resource it turns out to be (see
+//! Disabling an add-on turns OFF the add-on of the requested type on the resource
+//! the request names: `AddOn$status` is "the status of the add-on", so the stored
+//! add-on moves to `Disabled` and keeps the parameters it was enabled with — a
+//! later read still reports it, which is how a client confirms the disable and how
+//! a later `EnableAddOn` moves the schedule rather than starting a new one. The
+//! resource is resolved by name alone, whichever kind of add-on-carrying resource
+//! it turns out to be (see
 //! `crate::state::ComAmazonawsLightsailLightsail20161128State::with_add_on_record`),
 //! and the change is logged in the account's operation log like every other mutating
 //! call.
@@ -179,14 +181,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         crate::state::with_state(&*self.engine, |store| {
             let resolved = store.with_add_on_record(&name, |record, resource_type| {
-                // Removal, not a status change: what a read reports is the
-                // add-ons the resource has ENABLED, and a disabled one is no
-                // longer among them. A type the resource has not enabled is
-                // already disabled, so there is nothing to remove and the call
-                // stands — the resource ends in the state the request asked
-                // for either way.
-                let kept = crate::state::add_ons_without(record, &add_on_type);
-                record.set_add_ons(kept);
+                // A status change, not a removal: `AddOn$status` is "the status
+                // of the add-on", so an add-on the resource has turned off is
+                // still one of the add-ons it carries — reported `Disabled`,
+                // keeping the schedule it was configured with, which is what a
+                // later `EnableAddOn` moves rather than re-creates. A type the
+                // resource has not enabled has no entry to move, so there is
+                // nothing to change and the call stands — the resource ends in
+                // the state the request asked for either way.
+                let disabled = crate::state::add_ons_disabled(record, &add_on_type);
+                record.set_add_ons(disabled);
                 (resource_type, record.location().clone())
             });
             // A name this account holds no add-on-carrying resource of is

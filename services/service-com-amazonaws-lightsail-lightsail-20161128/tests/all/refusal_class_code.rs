@@ -142,7 +142,7 @@ async fn emulator_with_region_restricted_records() -> Emulator {
 /// `(case, operation, body)`.
 ///
 /// The rows span what the rule generalises over: both families the restriction
-/// covers (the DNS zone with its entries, subdomains and certificates, and the CDN
+/// covers (the DNS zone with its entries and subdomains, and the CDN
 /// distribution), the kind of call (a create, a read, a listing, an edit, a delete,
 /// a metric read, a cache reset, a tag change), a body that names no resource at
 /// all and one that names several members, and the two doors that learn the kind of
@@ -234,17 +234,6 @@ fn region_restricted_rows() -> Vec<(&'static str, &'static str, Value)> {
             "DeleteDomain",
             json!({"domainName": ZONE}),
         ),
-        ("listing certificates", "GetCertificates", json!({})),
-        (
-            "requesting a certificate",
-            "CreateCertificate",
-            json!({"certificateName": "refusal-class-fresh-cert", "domainName": ZONE}),
-        ),
-        (
-            "deleting a certificate",
-            "DeleteCertificate",
-            json!({"certificateName": CERTIFICATE}),
-        ),
         ("listing subdomains", "GetSubdomains", json!({})),
         (
             "checking a subdomain",
@@ -252,9 +241,9 @@ fn region_restricted_rows() -> Vec<(&'static str, &'static str, Value)> {
             json!({"subdomainName": "refusal-class.example-site.com"}),
         ),
         (
-            "tagging a certificate",
+            "tagging a distribution",
             "TagResource",
-            json!({"resourceName": CERTIFICATE, "tags": [{"key": "env", "value": "test"}]}),
+            json!({"resourceName": DISTRIBUTION, "tags": [{"key": "env", "value": "test"}]}),
         ),
         (
             "untagging a distribution",

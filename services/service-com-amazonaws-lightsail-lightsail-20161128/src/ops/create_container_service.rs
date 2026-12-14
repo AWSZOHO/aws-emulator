@@ -239,13 +239,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map_err(invalid)?;
         let now = crate::state::now_ms();
         // A deployment named at create is this service's FIRST deployment, so it
-        // carries version 1.
-        let deployment = input
-            .deployment
-            .as_ref()
-            .map(|request| crate::state::deployment_from_request(1, now, request))
-            .transpose()
-            .map_err(invalid)?;
+        // carries version 1. What its containers WRITE when the service launches
+        // them is READ from the request, not run: no process is started, no host
+        // file is opened and no socket is reached — the caller's `command` text is
+        // parsed by the shared POSIX grammar and only the session's own allowlisted
+        // catalog of in-process utilities is performed over it
+        // (`crate::state::container_output`, which names that catalog: its file
+        // utilities act on the session's OWN in-memory tree, where a path is a key
+        // and no host path resolves, and none of it opens a socket, starts a
+        // process or reads a host environment variable — pinned from the
+        // container's own side by this crate's
+        // `tests/all/container_service_log.rs`). The reading happens BEFORE the store
+        // is reached and OFF this worker, under the session's step and memory
+        // budgets and a wall-clock ceiling
+        // (`crate::state::MAX_DEPLOYMENT_READING_TIME`).
+        let deployment = match input.deployment.as_ref() {
+            None => None,
+            Some(request) => {
+                let output = crate::state::requested_deployment_output_off_worker(request)
+                    .await
+                    .ok_or_else(not_read)?;
+                Some(
+                    crate::state::deployment_from_request(1, now, request, output)
+                        .map_err(invalid)?,
+                )
+            }
+        };
         let ecr_image_puller_role_active = input
             .private_registry_access
             .as_ref()
@@ -412,6 +431,21 @@ fn certificate_refusal(
             crate::state::certificate_not_issued_for_public_domain_names(certificate_name, status),
         ),
     }
+}
+
+/// The lines the deployment's containers write could not be READ at all — the
+/// reading was given up on by this process or outlasted
+/// `crate::state::MAX_DEPLOYMENT_READING_TIME`, rather than being refused for
+/// anything the request carried. A modelled server fault, never a service whose
+/// containers are reported as having written nothing.
+fn not_read() -> CreateContainerServiceError {
+    CreateContainerServiceErrorModeled::ServiceException(ServiceException {
+        message: Some(
+            "the output of this deployment's containers could not be read".to_string(),
+        ),
+        ..Default::default()
+    })
+    .into()
 }
 
 /// The store is unreachable — the engine is not the shared in-memory one. A

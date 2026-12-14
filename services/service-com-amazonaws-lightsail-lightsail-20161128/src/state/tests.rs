@@ -403,6 +403,8 @@ fn a_superseded_deployment_is_kept_as_one_that_previously_ran() {
         )]),
         public_endpoint: None,
         created_at_ms: CREATED_AT_MS,
+        output: BTreeMap::new(),
+        activated_at_ms: None,
     };
 
     // Three deployments past the bound, so what the bound drops is covered

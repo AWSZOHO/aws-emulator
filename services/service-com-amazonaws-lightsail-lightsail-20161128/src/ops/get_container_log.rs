@@ -10,10 +10,13 @@
 //! deployment of the service that became ACTIVE — the one active now and every
 //! superseded one the store still holds, since a container of a superseded
 //! deployment PREVIOUSLY RAN on the service; a name outside that set is the
-//! service's `DoesNotExist` refusal. The log of a container that DID run is empty, and stays
-//! empty: a log event is a line the container's own process wrote, this emulator runs
-//! no container runtime, so nothing ran and nothing wrote one — the same reason the
-//! service's public URL answers 501 rather than the image's response
+//! service's `DoesNotExist` refusal. A log event is a LINE the container wrote:
+//! the lines its deployment's launch command produces with that deployment's
+//! environment, read once when the deployment is described and reported here with
+//! the instant its containers were launched (`crate::state::container_output`).
+//! This emulator starts no container image, so a container whose command it
+//! performs nothing of reports no event rather than a fabricated one — the same
+//! reason the service's public URL answers 501 rather than the image's response
 //! (`crate::service`).
 //!
 //! ## Shape of an operation
@@ -274,31 +277,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
 
             Ok(GetContainerLogOutput {
-                // The log events this store holds for that container: NONE, for
-                // every container of every service, every interval and every
-                // filter pattern.
+                // The log events this store holds for that container: one per
+                // line the container's own launch command wrote when the
+                // deployment that declares it launched its containers, "merged
+                // from all nodes on your container service" — every node of one
+                // deployment runs the same container, so one line is one event —
+                // oldest deployment first, narrowed to the interval the request
+                // asked about and selected by its filter pattern.
                 //
-                // A container service log event is a line the container's own
-                // process wrote while running — "merged from all nodes on your
-                // container service" when the service has more than one node.
-                // Producing one needs the deployed image to be RUN, and this
-                // emulator has no container runtime, so no image was ever
-                // started: it is the same reason the service's own public URL
-                // answers 501 instead of the image's response (`crate::service`).
-                // Nothing ran, so nothing wrote a line in any interval.
-                //
-                // An empty list says exactly that, and is what the service itself
-                // answers for a container that logged nothing in the requested
-                // interval. Plausible-looking lines would be fabricated output a
-                // client could not tell from a container's own. `filterPattern`
-                // SELECTS among the events the log holds — it is "the pattern to
-                // use to filter the returned log events to a specific term" — so
-                // whatever term it carries it selects nothing from an empty log,
-                // which is why nothing here reads it.
-                log_events: Some(Vec::new()),
+                // A container whose command this emulator performs nothing of
+                // reports no event: this emulator starts no container image, so
+                // only what the command itself produces is reported and nothing
+                // is fabricated beside it (`crate::state::container_output`).
+                log_events: Some(service.container_log_events(
+                    &input.container_name,
+                    input.start_time.map(|start| start.to_millis().unwrap_or(0)),
+                    input.end_time.map(|end| end.to_millis().unwrap_or(0)),
+                    input.filter_pattern.as_deref(),
+                )),
                 // "A next page token is not returned if there are no more results
                 // to display": this answer displayed every event the log holds,
-                // so there is no page after it.
+                // which is bounded by what the store keeps per container
+                // (`crate::state::MAX_CONTAINER_LOG_LINES`), so there is no page
+                // after it.
                 next_page_token: None,
             })
         })

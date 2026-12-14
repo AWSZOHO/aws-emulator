@@ -383,9 +383,20 @@ async fn a_re_enabled_add_on_is_owed_its_next_daily_copy() {
             )
             .await;
         let disabled = add_ons(&emulator, kind, name).await;
+        let turned_off = add_on_of_type(&disabled, AUTO_SNAPSHOT).unwrap_or_else(|| {
+            panic!("case {case:?}: a disabled add-on is still reported, got {disabled:?}")
+        });
+        assert_eq!(
+            (
+                turned_off["status"].as_str(),
+                turned_off["snapshotTimeOfDay"].as_str(),
+            ),
+            (Some("Disabled"), Some(HOUR)),
+            "case {case:?}: a disabled add-on keeps the hour it was enabled with, got {disabled:?}"
+        );
         assert!(
-            add_on_of_type(&disabled, AUTO_SNAPSHOT).is_none(),
-            "case {case:?}: a disabled add-on is not reported at all, got {disabled:?}"
+            turned_off["nextSnapshotTimeOfDay"].is_null(),
+            "case {case:?}: a disabled add-on is owed no next copy, got {disabled:?}"
         );
 
         enable(&emulator, name, auto_snapshot_request(Some(HOUR))).await;

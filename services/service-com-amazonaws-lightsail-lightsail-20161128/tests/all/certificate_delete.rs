@@ -64,10 +64,10 @@ const RESOURCE_TYPE: &str = "Certificate";
 /// returned, from the modelled `OperationStatus` enum.
 const SUCCEEDED: &str = "Succeeded";
 
-/// The one Region a Lightsail certificate lives in and is served from, from the
-/// modelled `CreateCertificate` documentation ("Only certificates created in the
-/// us-east-1 Amazon Web Services Region can be attached to Lightsail
-/// distributions").
+/// The Region the DISTRIBUTION API — the one API a certificate's Region matters
+/// to — is served from, from the modelled `CreateCertificate` documentation
+/// ("Only certificates created in the us-east-1 Amazon Web Services Region can be
+/// attached to Lightsail distributions").
 const CERTIFICATE_REGION: &str = "us-east-1";
 
 /// The Availability Zone the origin instance of a distribution is created in:
@@ -96,20 +96,8 @@ const INVALID_INPUT: &str = "InvalidInputException";
 /// distribution."
 const DETACH_ACTION: &str = "DetachCertificateFromDistribution";
 
-/// The refusal the modelled `InvalidInputException` documentation states
-/// verbatim, so its text is a requirement and not an example:
-/// `smithy_query(query="doc",shape="InvalidInputException")` reads "Domain and
-/// distribution APIs are only available in the N. Virginia (us-east-1) Amazon
-/// Web Services Region. Please set your Amazon Web Services Region configuration
-/// to us-east-1 to create, view, or edit these resources."
-const REGION_REFUSAL: &str = "Domain and distribution APIs are only available in the N. Virginia \
-                              (us-east-1) Amazon Web Services Region. Please set your Amazon Web \
-                              Services Region configuration to us-east-1 to create, view, or \
-                              edit these resources.";
-
 /// An Amazon Web Services Region the modelled `RegionName` enum does NOT list,
-/// so a case can sit outside the catalog: a scope naming a Region Lightsail does
-/// not serve at all is no more the certificate Region than any other.
+/// so a case can sit outside the catalog.
 const OFF_ENUM_REGION: &str = "il-central-1";
 
 /// An upper bound on the pages one listing walk may take, so a broken paging
@@ -797,60 +785,45 @@ async fn deleting_a_name_that_names_no_certificate_is_refused() {
 }
 
 // ---------------------------------------------------------------------------
-// The Region restriction
+// The Regions a delete is served in
 // ---------------------------------------------------------------------------
 
-/// RULE: Lightsail serves the domain, distribution and certificate APIs from the
-/// N. Virginia endpoint alone, so a delete signed for any other Region is
-/// refused with the modelled `InvalidInputException` carrying the documented
-/// message, and removes nothing.
+/// RULE: a certificate is created, read and deleted in every Region — the one
+/// Region restriction Lightsail publishes for a certificate is on ATTACHING one to
+/// a distribution, not on the certificate's own API — so a delete signed for any
+/// Region removes the certificate it names.
 #[tokio::test]
-async fn a_delete_outside_the_certificate_region_is_refused() {
-    let emulator = Emulator::new();
-    create_certificate(&emulator, "region-bound-cert", "region.example.com", &[]).await;
+async fn a_delete_is_served_in_every_region() {
+    // A Region per continent the service publishes, a Region outside the modelled
+    // `RegionName` enum, and the Region the distribution API is served from.
+    for region in [
+        "us-west-2",
+        "eu-central-1",
+        "ap-northeast-1",
+        OFF_ENUM_REGION,
+        CERTIFICATE_REGION,
+    ] {
+        let emulator = Emulator::new();
+        create_certificate(&emulator, "region-bound-cert", "region.example.com", &[]).await;
 
-    for region in ["us-west-2", "eu-central-1", OFF_ENUM_REGION] {
-        let (status, body) = emulator
-            .call_in(
+        let answered = emulator
+            .ok_at(
+                None,
                 Some(region),
                 DELETE,
                 json!({"certificateName": "region-bound-cert"}),
             )
             .await;
-        assert_eq!(
-            status, 400,
-            "case signed for {region}: expected HTTP 400, got {status} {body:?}"
+        assert_delete_entry(
+            &format!("signed for {region}"),
+            &answered,
+            "region-bound-cert",
         );
-        assert_eq!(
-            error_code(&body),
-            INVALID_INPUT,
-            "case signed for {region}: expected {INVALID_INPUT}, got {body:?}"
-        );
-        assert_eq!(
-            body["message"].as_str(),
-            Some(REGION_REFUSAL),
-            "case signed for {region}: expected the documented Region refusal, got {body:?}"
-        );
-        let survived = certificate(&emulator, "region-bound-cert").await;
-        assert_eq!(
-            survived["certificateName"].as_str(),
-            Some("region-bound-cert"),
-            "case signed for {region}: expected the refusal to delete nothing, got {survived:?}"
-        );
-    }
-
-    // And the same call in the certificate Region is served.
-    let answered = emulator
-        .ok_at(
-            None,
-            Some(CERTIFICATE_REGION),
-            DELETE,
-            json!({"certificateName": "region-bound-cert"}),
+        assert_does_not_exist(
+            &emulator,
+            &format!("the certificate deleted in {region}"),
+            "region-bound-cert",
         )
         .await;
-    assert_delete_entry(
-        &format!("signed for {CERTIFICATE_REGION}"),
-        &answered,
-        "region-bound-cert",
-    );
+    }
 }

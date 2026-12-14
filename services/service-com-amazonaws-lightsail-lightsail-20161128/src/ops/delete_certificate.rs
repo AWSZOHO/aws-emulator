@@ -155,26 +155,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Lightsail serves the certificate APIs from the N. Virginia endpoint
-        // ALONE — the modelled `InvalidInputException` documentation covers
-        // "Domain and distribution APIs" together and says to set the Region to
-        // us-east-1 "to create, view, or edit these resources", and a
-        // distribution's certificate is one of those. Checked through the
-        // crate's one owner of that rule, BEFORE anything is read or written, so
-        // a refused request deletes nothing.
-        if let Some(message) = crate::state::domain_region_refusal(ctx.parts()) {
-            // The endpoint the request reached serves this API not at all, which is
-            // its own refusal class ([`unsupported_in_region`]).
-            return Err(unsupported_in_region(message));
-        }
+        // Not gated on the domain/distribution Region rule: that restriction is
+        // the DNS zone's and the CDN distribution's, and the one Region sentence
+        // the certificate documentation carries is about ATTACHING a certificate
+        // to a distribution ("only certificates created in the us-east-1 Amazon
+        // Web Services Region can be attached to Lightsail distributions"),
+        // which is where this crate keeps it
+        // (`crate::ops::attach_certificate_to_distribution`). A certificate is
+        // also what a CONTAINER SERVICE is given its public domain names with,
+        // and that API is served in every Region, so deleting one is too — which
+        // is why this handler reads nothing off the request context.
 
         // `certificateName` is a modelled `@required` member, so the centralized
-        // walk refused an absent one before this body ran. Past that guard a
-        // certificate is addressed by its name alone, whichever Region the
-        // served request was signed for: every certificate of this account lives
-        // in the one Region this API is served from.
+        // walk refused an absent one before this body ran. A certificate is
+        // addressed by its name alone, whichever Region the request was signed
+        // for.
         let name = input.certificate_name;
         let now = crate::state::now_ms();
 
@@ -245,19 +242,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// rule the request broke.
 fn invalid(message: String) -> DeleteCertificateError {
     DeleteCertificateErrorModeled::InvalidInputException(crate::scaffolded::invalid_input(message))
-    .into()
-}
-
-/// The refusal of a call the endpoint the request reached does not serve at all:
-/// the modelled `InvalidInputException` carrying the discriminator Lightsail
-/// reports for an unsupported operation
-/// (`crate::scaffolded::unsupported_operation`), which is what lets a client
-/// re-drive the call where that API is served rather than rewrite a request that
-/// carries nothing wrong.
-fn unsupported_in_region(message: String) -> DeleteCertificateError {
-    DeleteCertificateErrorModeled::InvalidInputException(
-        crate::scaffolded::unsupported_operation(message),
-    )
     .into()
 }
 

@@ -6,6 +6,11 @@
 
 use super::*;
 
+// The shape THIS slice reports a container's log with, imported beside it rather
+// than in the module's one shared `use`: the same reasoning `state.rs` records for
+// the firewall's own imports.
+use crate::ops::types::ContainerServiceLogEvent;
+
 /// `ContainerServiceState` values this slice uses, from the modelled enum and the
 /// `ContainerService$state` documentation: `PENDING` while the service is being
 /// created, `READY` once it runs without an active deployment, `DEPLOYING` while
@@ -1199,8 +1204,24 @@ pub struct StoredDeployment {
     /// A `BTreeMap` so the containers are stored in one stable order, whatever
     /// order the request's map arrived in.
     pub containers: BTreeMap<String, Container>,
+    /// What each container of this deployment WROTE on standard output when the
+    /// deployment launched it, keyed by container name
+    /// ([`super::deployment_output`]).
+    ///
+    /// Read once, from the deployment the request described, because the launch
+    /// of a container is one event: a later log read REPORTS these lines (see
+    /// [`StoredContainerService::container_log_events`]) and performs nothing. A
+    /// deployment that never activated launched nothing, so its lines are never
+    /// reported.
+    pub output: BTreeMap<String, Vec<String>>,
     pub public_endpoint: Option<ContainerServiceEndpoint>,
     pub created_at_ms: i64,
+    /// The instant this deployment became ACTIVE, and `None` while it never has.
+    ///
+    /// The instant its containers were launched, which is when the lines they
+    /// wrote were written: it is what every log event of this deployment carries
+    /// as its `createdAt`.
+    pub activated_at_ms: Option<i64>,
 }
 
 impl StoredDeployment {
@@ -1479,8 +1500,12 @@ impl StoredContainerService {
             // This deployment is launching its containers now, so they are the
             // ones that RAN on this service from here on — including after a
             // later deployment supersedes it, which is what distinguishes it
-            // from a deployment that was replaced before it ever activated.
+            // from a deployment that was replaced before it ever activated. The
+            // instant of the launch is when the lines those containers wrote
+            // were written, so it is kept: every log event of this deployment
+            // carries it.
             self.deployments[activating].activated = true;
+            self.deployments[activating].activated_at_ms = Some(phase.at_ms);
         }
     }
 
@@ -1575,6 +1600,56 @@ impl StoredContainerService {
             .into_iter()
             .collect()
     }
+
+    /// The log events the container `container` of this service holds: one per
+    /// line that container wrote, oldest deployment first, selected by the
+    /// interval `[start_ms, end_ms]` and by `filter_pattern`.
+    ///
+    /// "The log events that are returned for the specified container are merged
+    /// from all nodes on your container service", and the container asked about is
+    /// one "that is either running or previously ran" on it — so the events are
+    /// those of every deployment that BECAME ACTIVE and declared a container of
+    /// that name, each line carrying the instant that deployment launched its
+    /// containers ([`StoredDeployment::activated_at_ms`]). A deployment that never
+    /// activated launched nothing and reports nothing.
+    ///
+    /// The deployments are held newest-version-first, so they are walked in
+    /// reverse: a log reads oldest line first. Both interval bounds are
+    /// INCLUSIVE and either may be absent, which leaves that side of the interval
+    /// open. `filter_pattern` selects among the events the log holds
+    /// ([`super::log_event_matches_filter`]); an absent pattern selects every one
+    /// of them, as the empty pattern does.
+    ///
+    /// Bounded by [`MAX_CONTAINER_LOG_LINES`] per container per deployment the
+    /// store keeps ([`MAX_DEPLOYMENTS_PER_SERVICE`]).
+    pub fn container_log_events(
+        &self,
+        container: &str,
+        start_ms: Option<i64>,
+        end_ms: Option<i64>,
+        filter_pattern: Option<&str>,
+    ) -> Vec<ContainerServiceLogEvent> {
+        let pattern = filter_pattern.unwrap_or_default();
+        self.deployments
+            .iter()
+            .rev()
+            .filter(|deployment| deployment.activated)
+            .flat_map(|deployment| {
+                let at_ms = deployment.activated_at_ms.unwrap_or(deployment.created_at_ms);
+                deployment
+                    .output
+                    .get(container)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(move |message| (at_ms, message))
+            })
+            .filter(|(at_ms, _)| start_ms.is_none_or(|start| *at_ms >= start))
+            .filter(|(at_ms, _)| end_ms.is_none_or(|end| *at_ms <= end))
+            .filter(|(_, message)| log_event_matches_filter(message, pattern))
+            .map(|(at_ms, message)| container_log_event(at_ms, message))
+            .collect()
+    }
 }
 
 /// The deployment `request` describes, at `version`, or a refusal naming the
@@ -1586,10 +1661,16 @@ impl StoredContainerService {
 /// documented defaults for whatever the request left out, and every health-check
 /// member the request did fill in is checked against the value domain that
 /// member's own documentation states.
+///
+/// `output` is what each container of the deployment WRITES when it is launched
+/// ([`super::requested_deployment_output`]), read from the same request before the
+/// store is reached, so the caller's own launch commands are never read while this
+/// store is held.
 pub fn deployment_from_request(
     version: i32,
     now_ms: i64,
     request: &ContainerServiceDeploymentRequest,
+    output: BTreeMap<String, Vec<String>>,
 ) -> Result<StoredDeployment, String> {
     let containers: BTreeMap<String, Container> = request
         .containers
@@ -1658,9 +1739,13 @@ pub fn deployment_from_request(
         // A deployment the request just described has not launched anything
         // yet: the clock activates it.
         activated: false,
+        // What each container writes when it IS launched, read from this same
+        // request before the store was reached.
+        output,
         containers,
         public_endpoint,
         created_at_ms: now_ms,
+        activated_at_ms: None,
     })
 }
 

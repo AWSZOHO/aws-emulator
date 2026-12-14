@@ -632,6 +632,93 @@ async fn a_reported_policy_name_can_be_applied_to_a_load_balancer() {
     }
 }
 
+/// A load balancer whose create named NO policy is given the catalog's DEFAULT
+/// entry — the one `GetLoadBalancerTlsPolicies` reports `isDefault` for — so every
+/// load balancer reports a `tlsPolicyName`, and an update moves it to another
+/// published policy.
+#[tokio::test]
+async fn a_load_balancer_created_without_a_policy_carries_the_catalogs_default() {
+    let emulator = Emulator::new();
+    let (policies, _) = walk(&emulator, "the default policy a create applies").await;
+    let default_name = policies
+        .iter()
+        .filter(|policy| policy["isDefault"].as_bool() == Some(true))
+        .map(|policy| policy["name"].as_str().unwrap_or_default().to_string())
+        .collect::<Vec<String>>();
+    assert_eq!(
+        default_name.len(),
+        1,
+        "case the published catalog: expected exactly one default policy, got {default_name:?}"
+    );
+    let default_name = default_name[0].clone();
+
+    // The rows differ along what else the create names: nothing beyond the
+    // required members, and a create that names other optional members but still
+    // no policy.
+    for (case, body) in [
+        (
+            "a create naming nothing optional",
+            json!({"loadBalancerName": "default-policy-lb", "instancePort": 80}),
+        ),
+        (
+            "a create naming other optional members but no policy",
+            json!({
+                "loadBalancerName": "default-policy-lb-2",
+                "instancePort": 443,
+                "healthCheckPath": "/health",
+                "ipAddressType": "ipv4",
+            }),
+        ),
+    ] {
+        let name = body["loadBalancerName"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        emulator.ok("CreateLoadBalancer", body).await;
+        let read = emulator
+            .ok("GetLoadBalancer", json!({"loadBalancerName": &name}))
+            .await["loadBalancer"]
+            .clone();
+        assert_eq!(
+            read["tlsPolicyName"].as_str(),
+            Some(default_name.as_str()),
+            "case {case}: expected the catalog's default policy, got {read:?}"
+        );
+        assert_eq!(
+            read["configurationOptions"]["TlsPolicyName"].as_str(),
+            Some(default_name.as_str()),
+            "case {case}: expected the default policy among the configuration options, got \
+             {read:?}"
+        );
+
+        // And it is the starting point an update moves away from: the drift a
+        // client detects is between the policy it set and the policy reported.
+        let other = names(&policies)
+            .into_iter()
+            .find(|policy| *policy != default_name)
+            .unwrap_or_else(|| panic!("case {case}: expected a second published policy"));
+        emulator
+            .ok(
+                "UpdateLoadBalancerAttribute",
+                json!({
+                    "loadBalancerName": &name,
+                    "attributeName": "TlsPolicyName",
+                    "attributeValue": &other,
+                }),
+            )
+            .await;
+        let updated = emulator
+            .ok("GetLoadBalancer", json!({"loadBalancerName": &name}))
+            .await["loadBalancer"]
+            .clone();
+        assert_eq!(
+            updated["tlsPolicyName"].as_str(),
+            Some(other.as_str()),
+            "case {case}: expected the update to move the policy, got {updated:?}"
+        );
+    }
+}
+
 /// Reporting the catalog is a read: it answers the same thing every time,
 /// whatever else the store holds, and two emulators publish the same catalog.
 #[tokio::test]

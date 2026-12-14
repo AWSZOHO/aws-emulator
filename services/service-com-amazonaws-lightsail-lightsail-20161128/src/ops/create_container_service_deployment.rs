@@ -197,6 +197,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             public_endpoint,
         };
         let now = crate::state::now_ms();
+        // What the containers this deployment declares WRITE when the service
+        // launches them. Their `command` is caller-supplied TEXT and it is READ,
+        // not run: no process is started, no host file is opened and no socket is
+        // reached — the text is parsed by the shared POSIX grammar and only the
+        // session's own allowlisted catalog of in-process utilities is performed
+        // over it, everything outside that catalog failing closed
+        // (`crate::state::container_output`, which names that catalog: its file
+        // utilities act on the session's OWN in-memory tree, where a path is a key
+        // and no host path resolves, and none of it opens a socket, starts a
+        // process or reads a host environment variable — pinned from the
+        // container's own side by this crate's
+        // `tests/all/container_service_log.rs`). The reading happens BEFORE the store
+        // is reached and OFF this worker, under the session's step and memory
+        // budgets and a wall-clock ceiling
+        // (`crate::state::MAX_DEPLOYMENT_READING_TIME`), so the critical section
+        // the deployment is written under holds none of it and no request waits on
+        // it longer than the emulator allows.
+        let Some(output) = crate::state::requested_deployment_output_off_worker(&requested).await
+        else {
+            return Err(not_read());
+        };
 
         crate::state::with_state(&*self.engine, |store| {
             // A deployment is created FOR a service, so a name that names none in
@@ -208,8 +229,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .container_service_mut(&region, &service_name)
                 .ok_or_else(|| not_found(&service_name))?;
             let version = service.next_deployment_version;
-            let deployment = crate::state::deployment_from_request(version, now, &requested)
-                .map_err(invalid)?;
+            let deployment =
+                crate::state::deployment_from_request(version, now, &requested, output)
+                    .map_err(invalid)?;
 
             // The new deployment is the one WAITING to become active: whatever is
             // running keeps serving until the clock activates this one, and a
@@ -282,6 +304,21 @@ fn not_found(name: &str) -> CreateContainerServiceDeploymentError {
         crate::state::RESOURCE_TYPE_CONTAINER_SERVICE,
         name,
     )
+}
+
+/// The lines this deployment's containers write could not be READ at all — the
+/// reading was given up on by this process or outlasted
+/// `crate::state::MAX_DEPLOYMENT_READING_TIME`, rather than being refused for
+/// anything the request carried. A modelled server fault, never a deployment whose
+/// containers are reported as having written nothing.
+fn not_read() -> CreateContainerServiceDeploymentError {
+    CreateContainerServiceDeploymentErrorModeled::ServiceException(ServiceException {
+        message: Some(
+            "the output of this deployment's containers could not be read".to_string(),
+        ),
+        ..Default::default()
+    })
+    .into()
 }
 
 /// The store is unreachable — the engine is not the shared in-memory one. A

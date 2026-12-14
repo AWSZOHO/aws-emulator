@@ -244,3 +244,34 @@ pub fn load_balancer_tls_policy_spec(name: &str) -> Option<LoadBalancerTlsPolicy
         .find(|spec| spec.name == name)
         .copied()
 }
+
+/// The name of the DEFAULT TLS security policy of `specs`: the one entry marked
+/// `isDefault`, and the first of them where a catalog marks several.
+///
+/// Taking the catalog as an argument is what lets the rule be exercised against
+/// catalogs the published one is only one of.
+pub fn default_load_balancer_tls_policy_name_from(
+    specs: &[LoadBalancerTlsPolicySpec],
+) -> Option<&'static str> {
+    specs
+        .iter()
+        .find(|spec| spec.is_default)
+        .map(|spec| spec.name)
+}
+
+/// The TLS security policy a load balancer the request named none for is given:
+/// the published catalog's default entry
+/// ([`default_load_balancer_tls_policy_name_from`] over
+/// [`LOAD_BALANCER_TLS_POLICY_SPECS`]).
+///
+/// `LoadBalancer$tlsPolicyName` is "the name of the TLS security policy for the
+/// load balancer", and a load balancer always terminates TLS under one of the
+/// published policies — `LoadBalancerTlsPolicy$isDefault` ("a Boolean value that
+/// indicates whether the TLS security policy is the default") is which one it is
+/// given when the caller names none — so every load balancer reports a policy
+/// name whether or not its create carried one. The catalog this service publishes
+/// always marks one entry default, which the published-catalog suite pins; a
+/// catalog marking none would leave a load balancer without a policy to report.
+pub fn default_load_balancer_tls_policy_name() -> Option<&'static str> {
+    default_load_balancer_tls_policy_name_from(LOAD_BALANCER_TLS_POLICY_SPECS)
+}

@@ -9,13 +9,14 @@
 //! The rules under test:
 //!
 //! * Reading a container log is a REPORT on the container service record the store
-//!   holds and on the log events it holds for that container. For every container
-//!   that is running (or previously ran) on the named service, over any interval
-//!   and under any filter pattern, the answer is HTTP 200 carrying a `logEvents`
-//!   list — empty, because this emulator runs no container runtime, so no deployed
-//!   image was ever started and nothing wrote a log line — and no `nextPageToken`,
-//!   since there is no page after one that displayed everything. The call writes
-//!   nothing a later caller can see.
+//!   holds and on the log events it holds for that container: one event per LINE
+//!   the container wrote on standard output when the deployment that declares it
+//!   launched it — the lines its `command` produces with its `environment` — and no
+//!   `nextPageToken`, since there is no page after one that displayed everything.
+//!   A container that declares no command, or one whose program this emulator
+//!   performs nothing of, wrote nothing and reports an empty list: no container
+//!   image is started here, so no line is invented for one. The call writes nothing
+//!   a later caller can see.
 //! * The containers it answers about are the ones a deployment that BECAME ACTIVE
 //!   declared — the deployment active now AND every superseded one the store still
 //!   holds, since a container of a deployment a later one replaced previously ran
@@ -233,6 +234,11 @@ fn assert_invalid_input(case: &str, status: u16, refused: &Value) {
 
 /// Assert that `answered` is an empty log report: a `logEvents` list that is
 /// present and carries no event, and no `nextPageToken` at all.
+///
+/// Every container in the tables above declares no `command`, so its image's own
+/// entrypoint is what would write a line — and this emulator starts no image, so
+/// nothing wrote one. The containers that DO declare a command are the subject of
+/// the section at the end of this file.
 fn assert_empty_log(case: &str, status: u16, answered: &Value) {
     assert_eq!(
         status, 200,
@@ -245,7 +251,8 @@ fn assert_empty_log(case: &str, status: u16, answered: &Value) {
     assert_eq!(
         answered["logEvents"],
         json!([]),
-        "case {case}: nothing ran the container, so it wrote no log event, got {answered:?}"
+        "case {case}: the container declares no command, so it wrote no log event, got \
+         {answered:?}"
     );
     assert!(
         answered["nextPageToken"].is_null(),
@@ -1109,5 +1116,539 @@ async fn a_container_of_the_waiting_deployment_is_refused_until_it_activates() {
         let case = format!("{} / {container} after the handover", row.case);
         let (status, answered) = emulator.log(row.region, row.name, container, json!({})).await;
         assert_empty_log(&case, status, &answered);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The lines a container's own launch command wrote
+// ---------------------------------------------------------------------------
+
+/// One container whose deployment declares a launch command, and the lines its log
+/// must report.
+///
+/// The rows differ along what the rule generalises over: whether the command names
+/// a shell program or a utility directly, how many lines it writes, which of the
+/// deployment's environment variables it expands, and whether part of the command
+/// is one this emulator performs nothing of.
+#[derive(Debug, Clone, Copy)]
+struct OutputRow {
+    case: &'static str,
+    container: &'static str,
+    /// The container's `command` — "the launch command for the container".
+    command: &'static [&'static str],
+    /// The container's `environment` — "the environment variables of the
+    /// container" — as `(name, value)` pairs.
+    environment: &'static [(&'static str, &'static str)],
+    /// The `message` of each log event the container's log must report, in order.
+    expected: &'static [&'static str],
+}
+
+/// The table of launch commands.
+const OUTPUT_ROWS: &[OutputRow] = &[
+    OutputRow {
+        case: "a shell command echoing a variable of the deployment's environment",
+        container: "printer",
+        command: &["/bin/sh", "-c", "echo printed$LINE_TOKEN"],
+        environment: &[("LINE_TOKEN", "9f2c4a")],
+        expected: &["printed9f2c4a"],
+    },
+    OutputRow {
+        case: "a shell command whose second command is one nothing provides",
+        container: "printer-then-sleep",
+        command: &["/bin/sh", "-c", "echo printed$LINE_TOKEN; exec sleep 3600"],
+        environment: &[("LINE_TOKEN", "d4e17b")],
+        expected: &["printedd4e17b"],
+    },
+    OutputRow {
+        case: "a shell command writing several lines from two variables",
+        container: "two-liner",
+        command: &["/bin/sh", "-c", "echo $FIRST; echo $SECOND"],
+        environment: &[("FIRST", "alpha"), ("SECOND", "beta")],
+        expected: &["alpha", "beta"],
+    },
+    OutputRow {
+        case: "a utility named directly, with its own operands",
+        container: "direct-echo",
+        command: &["echo", "hello", "world"],
+        environment: &[],
+        expected: &["hello world"],
+    },
+    OutputRow {
+        case: "a command whose program this emulator performs nothing of",
+        container: "unknown-program",
+        command: &["/usr/local/bin/server", "--port", "80"],
+        environment: &[("PORT", "80")],
+        expected: &[],
+    },
+    OutputRow {
+        case: "no launch command at all, so the image's own entrypoint would run",
+        container: "entrypoint-only",
+        command: &[],
+        environment: &[],
+        expected: &[],
+    },
+];
+
+/// The container service every [`OUTPUT_ROWS`] row is deployed to, and the Region
+/// it lives in.
+const OUTPUT_SERVICE: &str = "log-output";
+/// See [`OUTPUT_SERVICE`].
+const OUTPUT_REGION: &str = "us-east-1";
+
+/// The `containers` map of a deployment declaring every row of `rows`.
+fn output_containers(rows: &[OutputRow]) -> Value {
+    let mut containers = json!({});
+    for row in rows {
+        let mut container = json!({"image": "public.ecr.aws/alpine:3"});
+        if !row.command.is_empty() {
+            container["command"] = json!(row.command);
+        }
+        if !row.environment.is_empty() {
+            let mut environment = json!({});
+            for (name, value) in row.environment {
+                environment[*name] = json!(value);
+            }
+            container["environment"] = environment;
+        }
+        containers[row.container] = container;
+    }
+    containers
+}
+
+/// The `message` of each event of `answered`, in the order the answer reports them.
+fn messages(case: &str, answered: &Value) -> Vec<String> {
+    answered["logEvents"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case}: expected a logEvents list, got {answered:?}"))
+        .iter()
+        .map(|event| {
+            event["message"]
+                .as_str()
+                .unwrap_or("<no message>")
+                .to_string()
+        })
+        .collect()
+}
+
+/// Stand the service of [`OUTPUT_ROWS`] up and wait for its deployment to become
+/// the current one, so every container it declares has run.
+async fn deploy_output_service(emulator: &Emulator) {
+    emulator
+        .create(
+            OUTPUT_REGION,
+            json!({
+                "serviceName": OUTPUT_SERVICE,
+                "power": "nano",
+                "scale": 1,
+                "deployment": {"containers": output_containers(OUTPUT_ROWS)},
+            }),
+        )
+        .await;
+    wait_for_current_deployment(emulator, OUTPUT_REGION, OUTPUT_SERVICE, 1).await;
+}
+
+/// RULE: a log event is a LINE the container wrote on standard output, so the log
+/// of a container reports exactly the lines its deployment's launch command
+/// produces with that deployment's environment — and nothing for a container that
+/// declares no command or names a program this emulator performs nothing of.
+#[tokio::test]
+async fn a_containers_log_reports_the_lines_its_launch_command_wrote() {
+    let emulator = Emulator::new();
+    deploy_output_service(&emulator).await;
+
+    for row in OUTPUT_ROWS {
+        let case = row.case;
+        let (status, answered) = emulator
+            .log(OUTPUT_REGION, OUTPUT_SERVICE, row.container, json!({}))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case}: expected HTTP 200, got {status} {answered:?}"
+        );
+        assert_eq!(
+            messages(case, &answered),
+            row.expected
+                .iter()
+                .map(|line| (*line).to_string())
+                .collect::<Vec<String>>(),
+            "case {case}: expected the lines the launch command wrote, got {answered:?}"
+        );
+        assert!(
+            answered["nextPageToken"].is_null(),
+            "case {case}: a report that displayed everything has no next page, got {answered:?}"
+        );
+
+        // Every event carries the instant the container was launched, which is a
+        // real instant of this run rather than an absent member.
+        for event in answered["logEvents"]
+            .as_array()
+            .unwrap_or(&Vec::new())
+            .iter()
+        {
+            assert!(
+                event["createdAt"].as_f64().is_some_and(|at| at > 0.0),
+                "case {case}: expected every event to carry when it was written, got {event:?}"
+            );
+        }
+
+        // The read is a report: a second one answers the same events.
+        let (_, again) = emulator
+            .log(OUTPUT_REGION, OUTPUT_SERVICE, row.container, json!({}))
+            .await;
+        assert_eq!(
+            messages(case, &again),
+            messages(case, &answered),
+            "case {case}: expected a repeated read to answer the same log"
+        );
+    }
+}
+
+/// The container whose log the filter cases below select among, and the lines it
+/// writes: one carrying both published example terms, one carrying only the first,
+/// and one carrying neither.
+const FILTER_CONTAINER: &str = "filtered";
+/// See [`FILTER_CONTAINER`].
+const FILTER_ROW: OutputRow = OutputRow {
+    case: "a container writing three distinguishable lines",
+    container: FILTER_CONTAINER,
+    command: &[
+        "/bin/sh",
+        "-c",
+        "echo ERROR Exception $TAG; echo ERROR only $TAG; echo all is well",
+    ],
+    environment: &[("TAG", "t1")],
+    expected: &[
+        "ERROR Exception t1",
+        "ERROR only t1",
+        "all is well",
+    ],
+};
+
+/// RULE: `filterPattern` selects among the events the log holds, in each of the
+/// forms its own documentation publishes — every event for the empty pattern, the
+/// events containing a bare term, the events NOT containing a `-` term, the events
+/// containing every bare term of a pattern naming two, and the events containing at
+/// least one `?` term.
+#[tokio::test]
+async fn a_filter_pattern_selects_among_the_lines_the_container_wrote() {
+    let emulator = Emulator::new();
+    emulator
+        .create(
+            OUTPUT_REGION,
+            json!({
+                "serviceName": "log-filter",
+                "power": "nano",
+                "scale": 1,
+                "deployment": {"containers": output_containers(&[FILTER_ROW])},
+            }),
+        )
+        .await;
+    wait_for_current_deployment(&emulator, OUTPUT_REGION, "log-filter", 1).await;
+
+    // (case, filterPattern, the messages it must select) — the five forms the
+    // modelled `filterPattern` documentation publishes, a term no line carries,
+    // and a term only the environment-filled part of a line carries.
+    let cases: &[(&str, &str, &[&str])] = &[
+        ("the empty pattern returns all log events", "", FILTER_ROW.expected),
+        (
+            "a bare term returns the events containing it",
+            "ERROR",
+            &["ERROR Exception t1", "ERROR only t1"],
+        ),
+        (
+            "a -term excludes the events containing it",
+            "-ERROR",
+            &["all is well"],
+        ),
+        (
+            "two bare terms return the events containing both",
+            "ERROR Exception",
+            &["ERROR Exception t1"],
+        ),
+        (
+            "?terms return the events containing either",
+            "?Exception ?well",
+            &["ERROR Exception t1", "all is well"],
+        ),
+        ("a term no line carries selects nothing", "Timeout", &[]),
+        (
+            "a term whose first character is multi-byte",
+            "é",
+            &[],
+        ),
+        (
+            "an excluded term whose first character is multi-byte",
+            "-é",
+            FILTER_ROW.expected,
+        ),
+        (
+            "a term the environment filled in selects the lines carrying it",
+            "t1",
+            &["ERROR Exception t1", "ERROR only t1"],
+        ),
+    ];
+
+    for (case, pattern, expected) in cases {
+        let (status, answered) = emulator
+            .log(
+                OUTPUT_REGION,
+                "log-filter",
+                FILTER_CONTAINER,
+                json!({"filterPattern": pattern}),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case}: expected HTTP 200, got {status} {answered:?}"
+        );
+        assert_eq!(
+            messages(case, &answered),
+            expected
+                .iter()
+                .map(|line| (*line).to_string())
+                .collect::<Vec<String>>(),
+            "case {case}: expected the events the pattern {pattern:?} selects, got {answered:?}"
+        );
+    }
+}
+
+/// RULE: the interval selects by WHEN the line was written, so an interval that
+/// holds the instant the container was launched reports its lines and one entirely
+/// before or after it reports none.
+#[tokio::test]
+async fn an_interval_selects_the_lines_written_inside_it() {
+    let emulator = Emulator::new();
+    deploy_output_service(&emulator).await;
+
+    let (_, answered) = emulator
+        .log(OUTPUT_REGION, OUTPUT_SERVICE, "printer", json!({}))
+        .await;
+    let written_at = answered["logEvents"][0]["createdAt"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("case reading the launch instant: got {answered:?}"));
+    #[allow(clippy::cast_possible_truncation)]
+    let written_at = written_at as i64;
+
+    // (case, startTime, endTime, whether the line is reported) — an interval
+    // around the launch, one open at each end, one entirely before it and one
+    // entirely after it.
+    let cases: &[(&str, Option<i64>, Option<i64>, bool)] = &[
+        (
+            "an interval holding the launch instant",
+            Some(written_at - 60),
+            Some(written_at + 60),
+            true,
+        ),
+        (
+            "an interval open at its end",
+            Some(written_at - 60),
+            None,
+            true,
+        ),
+        (
+            "an interval open at its start",
+            None,
+            Some(written_at + 60),
+            true,
+        ),
+        (
+            "an interval entirely before the launch",
+            Some(written_at - 86_400),
+            Some(written_at - 60),
+            false,
+        ),
+        (
+            "an interval entirely after the launch",
+            Some(written_at + 60),
+            Some(written_at + 86_400),
+            false,
+        ),
+    ];
+
+    for (case, start, end, reported) in cases {
+        let mut body = json!({});
+        if let Some(start) = start {
+            body["startTime"] = json!(start);
+        }
+        if let Some(end) = end {
+            body["endTime"] = json!(end);
+        }
+        let (status, answered) = emulator
+            .log(OUTPUT_REGION, OUTPUT_SERVICE, "printer", body)
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case}: expected HTTP 200, got {status} {answered:?}"
+        );
+        let want: Vec<String> = if *reported {
+            vec!["printed9f2c4a".to_string()]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(
+            messages(case, &answered),
+            want,
+            "case {case}: expected the interval to select {} event(s), got {answered:?}",
+            want.len()
+        );
+    }
+}
+
+/// RULE (containment, the other half of the rule above): the command is READ in
+/// this process and nothing of the HOST is reachable through it — no host file,
+/// no host environment variable, no host program and no network — so a command
+/// that names one of those writes nothing from the host, while the commands
+/// beside it in the same program still write their own lines.
+#[tokio::test]
+async fn nothing_of_the_host_is_reachable_from_a_containers_command() {
+    let emulator = Emulator::new();
+    let service = "log-contained";
+
+    // (container, command, the messages its log must report) — one row per host
+    // primitive a command could try to reach: a host file read, a host
+    // environment variable, a host program by path, a network fetch, and a write
+    // to a host path. Each row ends by writing a line of its own, so a row that
+    // reported nothing because the whole program was abandoned is told apart from
+    // one that reported nothing because the host is unreachable.
+    const MARKER: &str = "still-here";
+    let rows: &[(&str, Vec<&str>, Vec<&str>)] = &[
+        (
+            "host-file",
+            vec!["/bin/sh", "-c", "cat /etc/passwd; echo still-here"],
+            vec![MARKER],
+        ),
+        (
+            "host-environment",
+            vec![
+                "/bin/sh",
+                "-c",
+                "echo [$HOME$PATH$AWS_SECRET_ACCESS_KEY]; echo still-here",
+            ],
+            vec!["[]", MARKER],
+        ),
+        (
+            "host-program",
+            vec!["/usr/bin/python3", "-c", "print('reached')"],
+            vec![],
+        ),
+        (
+            "network",
+            vec![
+                "/bin/sh",
+                "-c",
+                "curl http://169.254.169.254/latest/meta-data/; echo still-here",
+            ],
+            vec![MARKER],
+        ),
+        (
+            "host-write",
+            vec![
+                "/bin/sh",
+                "-c",
+                "echo secret > /tmp/container-log-probe; cat /tmp/container-log-probe",
+            ],
+            vec!["secret"],
+        ),
+    ];
+
+    let mut containers = json!({});
+    for (name, command, _) in rows {
+        containers[*name] = json!({
+            "image": "public.ecr.aws/alpine:3",
+            "command": command,
+        });
+    }
+    emulator
+        .create(
+            OUTPUT_REGION,
+            json!({
+                "serviceName": service,
+                "power": "nano",
+                "scale": 1,
+                "deployment": {"containers": containers},
+            }),
+        )
+        .await;
+    wait_for_current_deployment(&emulator, OUTPUT_REGION, service, 1).await;
+
+    for (name, _, expected) in rows {
+        let case = format!("a command reaching for {name}");
+        let (status, answered) = emulator.log(OUTPUT_REGION, service, name, json!({})).await;
+        assert_eq!(
+            status, 200,
+            "case {case}: expected HTTP 200, got {status} {answered:?}"
+        );
+        assert_eq!(
+            messages(&case, &answered),
+            expected
+                .iter()
+                .map(|line| (*line).to_string())
+                .collect::<Vec<String>>(),
+            "case {case}: expected nothing of the host in the log, got {answered:?}"
+        );
+    }
+}
+
+/// RULE: the containers of a SUPERSEDED deployment previously ran, so each keeps
+/// reporting the lines it wrote — a later deployment's container reports its own,
+/// and neither reports the other's.
+#[tokio::test]
+async fn each_deployments_container_reports_its_own_lines() {
+    let emulator = Emulator::new();
+    let service = "log-history";
+    let first = OutputRow {
+        case: "the container of the first deployment",
+        container: "first-app",
+        command: &["/bin/sh", "-c", "echo $WHICH deployment"],
+        environment: &[("WHICH", "first")],
+        expected: &["first deployment"],
+    };
+    let second = OutputRow {
+        case: "the container of the second deployment",
+        container: "second-app",
+        command: &["/bin/sh", "-c", "echo $WHICH deployment"],
+        environment: &[("WHICH", "second")],
+        expected: &["second deployment"],
+    };
+    emulator
+        .create(
+            OUTPUT_REGION,
+            json!({
+                "serviceName": service,
+                "power": "nano",
+                "scale": 1,
+                "deployment": {"containers": output_containers(&[first])},
+            }),
+        )
+        .await;
+    wait_for_current_deployment(&emulator, OUTPUT_REGION, service, 1).await;
+    emulator
+        .ok(
+            OUTPUT_REGION,
+            "CreateContainerServiceDeployment",
+            json!({"serviceName": service, "containers": output_containers(&[second])}),
+            200,
+        )
+        .await;
+    wait_for_current_deployment(&emulator, OUTPUT_REGION, service, 2).await;
+
+    for row in [first, second] {
+        let (status, answered) = emulator
+            .log(OUTPUT_REGION, service, row.container, json!({}))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {}: expected HTTP 200, got {status} {answered:?}",
+            row.case
+        );
+        assert_eq!(
+            messages(row.case, &answered),
+            row.expected
+                .iter()
+                .map(|line| (*line).to_string())
+                .collect::<Vec<String>>(),
+            "case {}: expected the lines that container wrote, got {answered:?}",
+            row.case
+        );
     }
 }

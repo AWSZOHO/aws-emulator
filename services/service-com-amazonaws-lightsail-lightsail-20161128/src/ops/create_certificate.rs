@@ -167,18 +167,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Lightsail serves the certificate APIs from the N. Virginia endpoint
-        // ALONE: the modelled `InvalidInputException` documentation covers
-        // "Domain and distribution APIs" together, and a certificate is one of
-        // those — "only certificates created in the us-east-1 Amazon Web Services
-        // Region can be attached to Lightsail distributions". Checked through the
-        // crate's one owner of that rule, BEFORE anything is written, so a refused
-        // request creates nothing.
-        if let Some(message) = crate::state::domain_region_refusal(ctx.parts()) {
-            // The endpoint the request reached serves this API not at all, which is
-            // its own refusal class ([`unsupported_in_region`]).
-            return Err(unsupported_in_region(message));
-        }
+        // Not gated on the domain/distribution Region rule. The one Region
+        // sentence the certificate documentation carries is about ATTACHING a
+        // certificate to a distribution — "Only certificates created in the
+        // us-east-1 Amazon Web Services Region can be ATTACHED TO Lightsail
+        // distributions" — and that is where this crate keeps it
+        // (`crate::ops::attach_certificate_to_distribution`). Creating one is
+        // served wherever the request is made: the same call also creates the
+        // certificate "for a container service", and the container service API is
+        // served in every Region. So the certificate is recorded where the
+        // request that asked for it was made.
+        let region = crate::state::request_region(ctx.parts());
 
         // `certificateName` and `domainName` are modelled `@required` members, so
         // the centralized walk refused an absent one before this body ran.
@@ -219,8 +218,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // rule whether a create or a later tag change put them there.
         let tags = crate::state::tags_created_from(input.tags.as_deref()).map_err(invalid)?;
 
-        let location =
-            crate::state::StoredLocation::regional(crate::state::DISTRIBUTION_REGION_NAME);
+        let location = crate::state::StoredLocation::regional(&region);
         let now = crate::state::now_ms();
 
         crate::state::with_state(&*self.engine, |store| {
@@ -249,7 +247,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::DueNamedState::after(now, crate::state::CERTIFICATE_STATUS_ISSUED);
             store.insert_certificate(crate::state::StoredCertificate {
                 name: name.clone(),
-                arn: crate::state::certificate_arn(&id),
+                arn: crate::state::certificate_arn(&region, &id),
                 support_code: crate::state::support_code(&id),
                 created_at_ms: now,
                 location: location.clone(),
@@ -302,19 +300,6 @@ fn name_exists(names: &[&str]) -> CreateCertificateError {
 /// that is wrong and the constraint it broke.
 fn invalid(message: String) -> CreateCertificateError {
     CreateCertificateErrorModeled::InvalidInputException(crate::scaffolded::invalid_input(message))
-    .into()
-}
-
-/// The refusal of a call the endpoint the request reached does not serve at all:
-/// the modelled `InvalidInputException` carrying the discriminator Lightsail
-/// reports for an unsupported operation
-/// (`crate::scaffolded::unsupported_operation`), which is what lets a client
-/// re-drive the call where that API is served rather than rewrite a request that
-/// carries nothing wrong.
-fn unsupported_in_region(message: String) -> CreateCertificateError {
-    CreateCertificateErrorModeled::InvalidInputException(
-        crate::scaffolded::unsupported_operation(message),
-    )
     .into()
 }
 

@@ -488,11 +488,7 @@ fn windows(
     let maintenance_span =
         crate::state::parse_weekly_window("preferredMaintenanceWindow", effective_maintenance)?;
     if crate::state::windows_conflict(backup_span, maintenance_span) {
-        return Err(format!(
-            "preferredBackupWindow '{effective_backup}' conflicts with \
-             preferredMaintenanceWindow '{effective_maintenance}': the daily backup window and \
-             the weekly maintenance window may not overlap"
-        ));
+        return Err(crate::state::WINDOWS_OVERLAP_MESSAGE.to_string());
     }
     Ok((
         backup_window,

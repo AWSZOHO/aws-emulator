@@ -701,13 +701,31 @@ async fn a_load_balancer_the_region_does_not_hold_is_answered_does_not_exist() {
 }
 
 /// The call writes the service's operation log: one entry for the load balancer
-/// it reconfigured, which `GetOperation` and `GetOperationsForResource` then
-/// report.
+/// it reconfigured, DETAILING the attribute it changed, which `GetOperation` and
+/// `GetOperationsForResource` then report.
 #[tokio::test]
 async fn the_update_is_recorded_in_the_operation_log() {
     let emulator = Emulator::new();
     let name = "logged-attr-lb";
     emulator.create(REGION, name).await;
+
+    // One row per shape of attribute the enum carries: a boolean, a numeric one,
+    // a path and a published TLS policy name — every entry details the attribute
+    // the request named, whatever its value domain.
+    for (attribute, value) in [
+        (SESSION_STICKINESS_ENABLED, "true"),
+        (COOKIE_DURATION, "600"),        (HEALTH_CHECK_PATH, "/health"),
+        (TLS_POLICY_NAME, "TLS-FS-1-2-Res-2019-08"),
+    ] {
+        let answered = emulator.update(REGION, name, attribute, value).await;
+        let detail = answered["operations"][0]["operationDetails"].as_str();
+        assert_eq!(
+            detail,
+            Some(attribute),
+            "case {attribute}: expected the entry to detail the attribute it changed, got \
+             {answered:?}"
+        );
+    }
 
     let answered = emulator
         .update(REGION, name, SESSION_STICKINESS_ENABLED, "true")

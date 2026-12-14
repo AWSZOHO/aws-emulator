@@ -485,7 +485,8 @@ async fn assert_served_for_a_carrier(emulator: &Emulator, kind: &Kind, carrier: 
          resource, its kind and the date, got {body:?}"
     );
 
-    // Disabling it is served too, and removes it.
+    // Disabling it is served too, and leaves it reported as `Disabled`, keeping
+    // the hour it was enabled with.
     emulator
         .ok_at(
             None,
@@ -495,9 +496,17 @@ async fn assert_served_for_a_carrier(emulator: &Emulator, kind: &Kind, carrier: 
         )
         .await;
     let disabled = reported_add_ons(emulator, case, name, carrier).await;
-    assert!(
-        disabled.is_empty(),
-        "case {case:?}: expected the add-on to be gone, got {disabled:?}"
+    assert_eq!(
+        disabled
+            .iter()
+            .map(|add_on| (
+                add_on["name"].as_str(),
+                add_on["status"].as_str(),
+                add_on["snapshotTimeOfDay"].as_str()
+            ))
+            .collect::<Vec<_>>(),
+        vec![(Some(AUTO_SNAPSHOT), Some("Disabled"), Some(SNAPSHOT_HOUR))],
+        "case {case:?}: expected the add-on reported disabled, got {disabled:?}"
     );
 }
 

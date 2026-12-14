@@ -56,6 +56,13 @@ const DEFAULT_HEALTH_CHECK_PATH: &str = "/";
 /// is dualstack").
 const DEFAULT_IP_ADDRESS_TYPE: &str = "dualstack";
 
+/// The TLS security policy a load balancer whose create named none is given: the
+/// name of the published policy `GetLoadBalancerTlsPolicies` reports `isDefault`
+/// for (`load_balancer_tls_policies.rs` pins that the catalog marks exactly this
+/// one), since `LoadBalancer$tlsPolicyName` is "the name of the TLS security
+/// policy for the load balancer" and every load balancer has one.
+const DEFAULT_TLS_POLICY_NAME: &str = "TLS-2016-08";
+
 /// The documented per-Region cap (`CreateLoadBalancer`: "You can create up to 10
 /// load balancers per AWS Region in your account").
 const MAX_LOAD_BALANCERS_PER_REGION: usize = 10;
@@ -328,6 +335,14 @@ impl Row {
     fn expected_ip_address_type(&self) -> &'static str {
         self.ip_address_type.unwrap_or(DEFAULT_IP_ADDRESS_TYPE)
     }
+
+    /// The TLS security policy this row's load balancer must report: the one the
+    /// request named, or — for a request that named none — the published
+    /// catalog's DEFAULT policy, which is the one entry
+    /// `GetLoadBalancerTlsPolicies` reports `isDefault` for.
+    fn expected_tls_policy_name(&self) -> &'static str {
+        self.tls_policy_name.unwrap_or(DEFAULT_TLS_POLICY_NAME)
+    }
 }
 
 /// Assert everything the rule says the record reports for `row`, except the
@@ -429,8 +444,8 @@ fn assert_record(row: &Row, balancer: &Value) {
     );
     assert_eq!(
         balancer["tlsPolicyName"].as_str(),
-        row.tls_policy_name,
-        "case {case}: expected the requested TLS policy, got {:?}",
+        Some(row.expected_tls_policy_name()),
+        "case {case}: expected the requested (or default) TLS policy, got {:?}",
         balancer["tlsPolicyName"]
     );
     let tags: Vec<(String, String)> = balancer["tags"]
@@ -536,9 +551,12 @@ fn assert_record(row: &Row, balancer: &Value) {
         DEFAULT_COOKIE_DURATION.to_string(),
     );
     want_options.insert("HttpsRedirectionEnabled".to_string(), "false".to_string());
-    if let Some(policy) = row.tls_policy_name {
-        want_options.insert("TlsPolicyName".to_string(), policy.to_string());
-    }
+    // Every load balancer holds a TLS security policy — the one the create named,
+    // or the published catalog's default — so the option is always among them.
+    want_options.insert(
+        "TlsPolicyName".to_string(),
+        row.expected_tls_policy_name().to_string(),
+    );
     assert_eq!(
         options, want_options,
         "case {case}: expected the configuration options the record holds, got {options:?}"

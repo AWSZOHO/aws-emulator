@@ -141,10 +141,15 @@ pub fn ipv6_metadata_region_refusal(region_name: &str) -> Option<String> {
         .then(|| IPV6_METADATA_ENDPOINT_REGION_ONLY_MESSAGE.to_string())
 }
 
-/// The hop limit an instance's metadata service is created with: a metadata
-/// response reaches the instance itself and goes no further, which is the one
-/// hop a request from the instance needs.
-pub const DEFAULT_HTTP_PUT_RESPONSE_HOP_LIMIT: i32 = 1;
+/// The hop limit an instance's metadata service is created with.
+///
+/// SOURCE: recorded behaviour. The modelled `httpPutResponseHopLimit` ("the
+/// desired HTTP PUT response hop limit for instance metadata requests") states no
+/// default, and a Lightsail instance is recorded settling with its metadata
+/// options `applied`, the endpoint enabled and this hop limit — one hop more than
+/// the single hop that reaches the instance itself, so a request made from a
+/// container ON the instance still gets its response.
+pub const DEFAULT_HTTP_PUT_RESPONSE_HOP_LIMIT: i32 = 2;
 
 /// The smallest hop limit the metadata service accepts.
 ///
@@ -179,8 +184,9 @@ pub struct StoredMetadataOptions {
 
 impl Default for StoredMetadataOptions {
     /// The configuration Lightsail creates an instance's metadata service with:
-    /// the endpoint serving, no signed token required, and the one hop that
-    /// reaches the instance. Nothing is in flight, so it is `applied` already.
+    /// the endpoint serving, no signed token required, and the as-created hop
+    /// limit ([`DEFAULT_HTTP_PUT_RESPONSE_HOP_LIMIT`]). Nothing is in flight, so
+    /// it is `applied` already.
     fn default() -> Self {
         Self {
             http_tokens: HTTP_TOKENS_OPTIONAL.to_string(),

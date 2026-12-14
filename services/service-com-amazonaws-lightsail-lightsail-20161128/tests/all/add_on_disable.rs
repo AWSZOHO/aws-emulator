@@ -8,17 +8,17 @@
 //! handler and the awsJson error envelope are all exercised rather than
 //! bypassed.
 //!
-//! The rule under test: `DisableAddOn` removes the add-on of the requested type
-//! from the set of add-ons the named resource has ENABLED — the set an `addOns`
-//! member reports — so a later read of that resource reports every other add-on
-//! it still has, each with the parameters it was enabled with, and no longer
-//! this one. It holds for every kind of resource that carries add-ons (a virtual
-//! private server and a block storage disk alike), for every member of the
-//! modelled `AddOnType` enum, and a type the resource has not enabled is
-//! already disabled, so the call stands and removes nothing. The change is
-//! logged in the account's operation log, naming the resource it acted on; a
-//! name the account holds no add-on-carrying resource of is refused with the
-//! service's `DoesNotExist` envelope.
+//! The rule under test: `DisableAddOn` turns the add-on of the requested type
+//! OFF on the named resource — `AddOn$status` is "the status of the add-on", so
+//! the add-on stays among the ones the resource carries, reported `Disabled` and
+//! keeping the parameters it was enabled with — and leaves every other add-on
+//! exactly as it was. It holds for every kind of resource that carries add-ons (a
+//! virtual private server and a block storage disk alike) and for every member of
+//! the modelled `AddOnType` enum; a type the resource has not enabled has no entry
+//! to move, so the call stands and adds none. The change is logged in the
+//! account's operation log, naming the resource it acted on; a name the account
+//! holds no add-on-carrying resource of is refused with the service's
+//! `DoesNotExist` envelope.
 
 use serde_json::{json, Value};
 
@@ -63,8 +63,11 @@ impl Kind {
     }
 }
 
-/// One case: a resource created with `enabled` add-ons, one `disable`d type, and
-/// the add-on names the resource must report afterwards.
+/// One case: a resource created with `enabled` add-ons and one `disable`d type.
+///
+/// What the resource must report afterwards is DERIVED from those two: every
+/// add-on it was created with is still reported, the disabled one `Disabled` and
+/// every other one `Enabled`.
 #[derive(Debug)]
 struct Row {
     case: &'static str,
@@ -74,9 +77,32 @@ struct Row {
     enabled: &'static [&'static str],
     /// The `AddOnType` the `DisableAddOn` call names.
     disable: &'static str,
-    /// The add-on names a read must report after the call, sorted.
-    remaining: &'static [&'static str],
 }
+
+impl Row {
+    /// The add-on names a read must report after the call, sorted: every add-on
+    /// the create enabled, whether or not this call turned one of them off.
+    fn reported(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.enabled.iter().map(|name| (*name).to_string()).collect();
+        names.sort();
+        names
+    }
+
+    /// The status the add-on `name` must report after the call.
+    fn status_of(&self, name: &str) -> &'static str {
+        if name == self.disable {
+            DISABLED
+        } else {
+            ENABLED
+        }
+    }
+}
+
+/// The two `AddOn$status` values this suite observes: an add-on the resource has
+/// enabled, and one `DisableAddOn` has turned off.
+const ENABLED: &str = "Enabled";
+/// See [`ENABLED`].
+const DISABLED: &str = "Disabled";
 
 /// The two members of the modelled `AddOnType` enum
 /// (`smithy_query(query="shape",shape="AddOnType")`): the automatic snapshot
@@ -96,7 +122,6 @@ const ROWS: &[Row] = &[
         name: "instance-both-auto",
         enabled: &[AUTO_SNAPSHOT, STOP_INSTANCE_ON_IDLE],
         disable: AUTO_SNAPSHOT,
-        remaining: &[STOP_INSTANCE_ON_IDLE],
     },
     Row {
         case: "an instance's idle-stop add-on, with another add-on beside it",
@@ -104,7 +129,6 @@ const ROWS: &[Row] = &[
         name: "instance-both-idle",
         enabled: &[AUTO_SNAPSHOT, STOP_INSTANCE_ON_IDLE],
         disable: STOP_INSTANCE_ON_IDLE,
-        remaining: &[AUTO_SNAPSHOT],
     },
     Row {
         case: "the only add-on an instance has",
@@ -112,7 +136,6 @@ const ROWS: &[Row] = &[
         name: "instance-only-auto",
         enabled: &[AUTO_SNAPSHOT],
         disable: AUTO_SNAPSHOT,
-        remaining: &[],
     },
     Row {
         case: "a type an instance has not enabled, on an instance with none",
@@ -120,7 +143,6 @@ const ROWS: &[Row] = &[
         name: "instance-no-add-ons",
         enabled: &[],
         disable: AUTO_SNAPSHOT,
-        remaining: &[],
     },
     Row {
         case: "a type an instance has not enabled, beside one it has",
@@ -128,7 +150,6 @@ const ROWS: &[Row] = &[
         name: "instance-other-type",
         enabled: &[AUTO_SNAPSHOT],
         disable: STOP_INSTANCE_ON_IDLE,
-        remaining: &[AUTO_SNAPSHOT],
     },
     Row {
         case: "a disk's automatic snapshot add-on",
@@ -136,7 +157,6 @@ const ROWS: &[Row] = &[
         name: "disk-auto",
         enabled: &[AUTO_SNAPSHOT],
         disable: AUTO_SNAPSHOT,
-        remaining: &[],
     },
     Row {
         case: "a type a disk cannot have, on a disk that has the other",
@@ -144,7 +164,6 @@ const ROWS: &[Row] = &[
         name: "disk-other-type",
         enabled: &[AUTO_SNAPSHOT],
         disable: STOP_INSTANCE_ON_IDLE,
-        remaining: &[AUTO_SNAPSHOT],
     },
     Row {
         case: "a type a disk has not enabled, on a disk with none",
@@ -152,7 +171,6 @@ const ROWS: &[Row] = &[
         name: "disk-no-add-ons",
         enabled: &[],
         disable: AUTO_SNAPSHOT,
-        remaining: &[],
     },
 ];
 
@@ -239,11 +257,11 @@ fn names(add_ons: &[Value]) -> Vec<String> {
     names
 }
 
-/// RULE: `DisableAddOn` removes the add-on of the requested type from the
-/// add-ons the named resource has enabled, leaves every other add-on exactly as
-/// it was, and removes nothing when the resource has not enabled that type.
+/// RULE: `DisableAddOn` moves the add-on of the requested type to `Disabled`,
+/// keeping the parameters it was enabled with, leaves every other add-on exactly
+/// as it was, and adds no entry when the resource has not enabled that type.
 #[tokio::test]
-async fn disabling_an_add_on_removes_it_from_the_resources_enabled_add_ons() {
+async fn disabling_an_add_on_moves_it_to_disabled_and_keeps_its_parameters() {
     for row in ROWS {
         let case = row.case;
         let emulator = Emulator::new();
@@ -294,7 +312,8 @@ async fn disabling_an_add_on_removes_it_from_the_resources_enabled_add_ons() {
             "case {case}: expected a minted operation id, got {id:?}"
         );
 
-        // The add-on is gone when the call returns, so its entry is terminal.
+        // The add-on is disabled by the time the call returns, so its entry is
+        // terminal.
         assert_eq!(
             (
                 operation["status"].as_str(),
@@ -316,41 +335,58 @@ async fn disabling_an_add_on_removes_it_from_the_resources_enabled_add_ons() {
         let after = read_add_ons(&emulator, row).await;
         assert_eq!(
             names(&after),
-            row.remaining
-                .iter()
-                .map(|name| (*name).to_string())
-                .collect::<Vec<String>>(),
-            "case {case}: expected exactly the add-ons still enabled, got {after:?}"
+            row.reported(),
+            "case {case}: expected every add-on the resource carries to still be reported, \
+             got {after:?}"
         );
 
-        // Every surviving add-on is UNTOUCHED: same status and same parameters
-        // as the create enabled it with.
+        // Each add-on reports the status this call left it in — the disabled one
+        // `Disabled`, every other one `Enabled` — and every one of them keeps the
+        // parameters the create enabled it with, the disabled one included: the
+        // schedule it was configured with survives the disable.
         for add_on in &after {
+            let name = add_on["name"].as_str().unwrap_or_default().to_string();
             assert_eq!(
                 add_on["status"].as_str(),
-                Some("Enabled"),
-                "case {case}: a surviving add-on stays enabled, got {add_on:?}"
+                Some(row.status_of(&name)),
+                "case {case}: expected {name} to report status {}, got {add_on:?}",
+                row.status_of(&name)
             );
             match add_on["name"].as_str() {
                 Some(AUTO_SNAPSHOT) => assert_eq!(
                     add_on["snapshotTimeOfDay"].as_str(),
                     Some(SNAPSHOT_HOUR),
-                    "case {case}: a surviving add-on keeps its parameters, got {add_on:?}"
+                    "case {case}: an add-on keeps its parameters, got {add_on:?}"
                 ),
                 Some(STOP_INSTANCE_ON_IDLE) => assert_eq!(
                     (add_on["threshold"].as_str(), add_on["duration"].as_str()),
                     (Some(IDLE_THRESHOLD), Some(IDLE_DURATION)),
-                    "case {case}: a surviving add-on keeps its parameters, got {add_on:?}"
+                    "case {case}: an add-on keeps its parameters, got {add_on:?}"
                 ),
                 other => panic!("case {case}: unexpected add-on name {other:?}"),
+            }
+        }
+
+        // A disabled automatic snapshot add-on is owed no further copy, so it
+        // reports no next snapshot time: the schedule it ran on is stopped even
+        // though the hour it was configured with is still reported.
+        for add_on in &after {
+            if add_on["name"].as_str() == Some(AUTO_SNAPSHOT)
+                && add_on["status"].as_str() == Some(DISABLED)
+            {
+                assert!(
+                    add_on["nextSnapshotTimeOfDay"].is_null(),
+                    "case {case}: a disabled add-on is owed no next copy, got {add_on:?}"
+                );
             }
         }
     }
 }
 
-/// RULE: the add-on's absence is the whole effect, so disabling the same type
-/// again changes nothing and still succeeds — and disabling one type never
-/// reaches another resource's add-ons.
+/// RULE: the status is the whole effect, so disabling the same type again leaves
+/// the same add-on in the same status and still succeeds — and disabling one type
+/// never reaches another resource's add-ons. A later `EnableAddOn` of that type
+/// moves it back, which is what keeping the entry is for.
 #[tokio::test]
 async fn disabling_an_add_on_is_idempotent_and_reaches_only_the_named_resource() {
     let emulator = Emulator::new();
@@ -360,7 +396,6 @@ async fn disabling_an_add_on_is_idempotent_and_reaches_only_the_named_resource()
         name: "idempotent-target",
         enabled: &[AUTO_SNAPSHOT, STOP_INSTANCE_ON_IDLE],
         disable: AUTO_SNAPSHOT,
-        remaining: &[STOP_INSTANCE_ON_IDLE],
     };
     let bystander = Row {
         case: "a resource of the same name shape the call does not name",
@@ -368,7 +403,6 @@ async fn disabling_an_add_on_is_idempotent_and_reaches_only_the_named_resource()
         name: "idempotent-bystander",
         enabled: &[AUTO_SNAPSHOT],
         disable: AUTO_SNAPSHOT,
-        remaining: &[AUTO_SNAPSHOT],
     };
     create(&emulator, &target).await;
     create(&emulator, &bystander).await;
@@ -383,16 +417,68 @@ async fn disabling_an_add_on_is_idempotent_and_reaches_only_the_named_resource()
         let after = read_add_ons(&emulator, &target).await;
         assert_eq!(
             names(&after),
-            vec![STOP_INSTANCE_ON_IDLE.to_string()],
-            "case attempt {attempt}: every call leaves the same add-ons enabled, got {after:?}"
+            target.reported(),
+            "case attempt {attempt}: every call leaves the same add-ons reported, got {after:?}"
+        );
+        let statuses: Vec<(Option<&str>, Option<&str>)> = after
+            .iter()
+            .map(|add_on| (add_on["name"].as_str(), add_on["status"].as_str()))
+            .collect();
+        assert_eq!(
+            statuses,
+            vec![
+                (Some(AUTO_SNAPSHOT), Some(DISABLED)),
+                (Some(STOP_INSTANCE_ON_IDLE), Some(ENABLED)),
+            ],
+            "case attempt {attempt}: every call leaves the same statuses, got {after:?}"
         );
     }
+
+    // Enabling the type again moves the SAME entry back rather than adding a
+    // second one, and takes the hour the new request names.
+    const RE_ENABLED_HOUR: &str = "18:00";
+    emulator
+        .ok(
+            "EnableAddOn",
+            json!({
+                "resourceName": target.name,
+                "addOnRequest": {
+                    "addOnType": AUTO_SNAPSHOT,
+                    "autoSnapshotAddOnRequest": {"snapshotTimeOfDay": RE_ENABLED_HOUR},
+                },
+            }),
+        )
+        .await;
+    let re_enabled = read_add_ons(&emulator, &target).await;
+    assert_eq!(
+        names(&re_enabled),
+        target.reported(),
+        "case a re-enabled add-on: expected the same add-ons, got {re_enabled:?}"
+    );
+    let auto = re_enabled
+        .iter()
+        .find(|add_on| add_on["name"].as_str() == Some(AUTO_SNAPSHOT))
+        .unwrap_or_else(|| panic!("case a re-enabled add-on: expected the add-on back"));
+    assert_eq!(
+        (
+            auto["status"].as_str(),
+            auto["snapshotTimeOfDay"].as_str()
+        ),
+        (Some(ENABLED), Some(RE_ENABLED_HOUR)),
+        "case a re-enabled add-on: expected it enabled at the newly requested hour, got {auto:?}"
+    );
 
     let bystanding = read_add_ons(&emulator, &bystander).await;
     assert_eq!(
         names(&bystanding),
-        vec![AUTO_SNAPSHOT.to_string()],
+        bystander.reported(),
         "case {}: another resource's add-ons are untouched, got {bystanding:?}",
+        bystander.case
+    );
+    assert_eq!(
+        bystanding[0]["status"].as_str(),
+        Some(ENABLED),
+        "case {}: another resource's add-on stays enabled, got {bystanding:?}",
         bystander.case
     );
 }
@@ -410,7 +496,6 @@ async fn an_unservable_request_is_refused_and_changes_nothing() {
         name: "refusal-instance",
         enabled: &[AUTO_SNAPSHOT],
         disable: AUTO_SNAPSHOT,
-        remaining: &[],
     };
     create(&emulator, &row).await;
 
@@ -452,7 +537,12 @@ async fn an_unservable_request_is_refused_and_changes_nothing() {
     let after = read_add_ons(&emulator, &row).await;
     assert_eq!(
         names(&after),
-        vec![AUTO_SNAPSHOT.to_string()],
+        row.reported(),
         "case a refused request: the add-ons are as they were, got {after:?}"
+    );
+    assert_eq!(
+        after[0]["status"].as_str(),
+        Some(ENABLED),
+        "case a refused request: the add-on is still enabled, got {after:?}"
     );
 }

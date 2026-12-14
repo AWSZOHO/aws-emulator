@@ -190,13 +190,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `operations` is a list because a Lightsail call can act on several
             // resources at once; this one acts on the single load balancer it
             // was given, so it answers exactly one entry, left non-terminal
-            // until the clock settles the reconfiguration it started.
-            let operation = store.start_operation(
+            // until the clock settles the reconfiguration it started. The entry
+            // details the ATTRIBUTE this call changed, beside the load balancer
+            // it names: "you can only update one attribute at a time", so a
+            // caller reading the log learns WHICH of the load balancer's
+            // configuration options the call moved.
+            let operation = store.start_detailed_operation(
                 now,
                 crate::state::OPERATION_TYPE_UPDATE_LOAD_BALANCER_ATTRIBUTE,
-                crate::state::RESOURCE_TYPE_LOAD_BALANCER,
-                &name,
-                &location,
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_LOAD_BALANCER,
+                    resource_name: &name,
+                    location: &location,
+                },
+                &input.attribute_name,
                 Some(now.saturating_add(crate::state::STATE_TRANSITION_MILLIS)),
             );
             Ok(UpdateLoadBalancerAttributeOutput {

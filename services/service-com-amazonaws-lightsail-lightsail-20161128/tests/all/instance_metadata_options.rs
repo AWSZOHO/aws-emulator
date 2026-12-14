@@ -58,7 +58,7 @@ const MAX_HOP_LIMIT: i64 = 64;
 /// The selection every row's instance is seeded with before the row's own
 /// request, so a setting the row leaves out is observably MAINTAINED rather than
 /// merely equal to what a new instance is created with. Every value differs from
-/// the creation default (`optional`, `enabled`, 1, and — on a dual-stack
+/// the creation default (`optional`, `enabled`, 2, and — on a dual-stack
 /// instance — `enabled`).
 const SEED_TOKENS: &str = "required";
 const SEED_ENDPOINT: &str = "disabled";
@@ -343,6 +343,67 @@ fn assert_logged(case: &str, answered: &Value, resource_name: &str, terminal: bo
     id.to_string()
 }
 
+/// RULE: an instance is created with the metadata configuration Lightsail gives
+/// it, already `applied` — the endpoint serving, no signed token required and the
+/// as-created hop limit, which is NOT the smallest the service accepts — so a
+/// client that reads the as-created configuration sees that starting point and an
+/// update to another hop count is an observable change rather than a no-op.
+#[tokio::test]
+async fn a_new_instance_reports_the_as_created_metadata_configuration() {
+    let emulator = Emulator::new();
+
+    // The rows differ along what else the create named — every instance of this
+    // service is created with the same metadata configuration, whichever bundle,
+    // blueprint and addressing it was asked for.
+    for (case, name) in [
+        ("a dual-stack instance of the IPv6 Region", "as-created-one"),
+        (
+            "a second instance created beside it",
+            "as-created-two",
+        ),
+    ] {
+        running_instance(&emulator, name).await;
+        let options = metadata_options(&emulator, name).await;
+        assert_eq!(
+            (
+                options["state"].as_str(),
+                options["httpTokens"].as_str(),
+                options["httpEndpoint"].as_str(),
+                options["httpPutResponseHopLimit"].as_i64(),
+            ),
+            (
+                Some(APPLIED),
+                Some(NEW_TOKENS),
+                Some(NEW_ENDPOINT),
+                Some(NEW_HOP_LIMIT),
+            ),
+            "case {case}: expected the as-created metadata configuration, got {options:?}"
+        );
+        assert_ne!(
+            options["httpPutResponseHopLimit"].as_i64(),
+            Some(MIN_HOP_LIMIT),
+            "case {case}: the as-created hop limit is not the smallest the service accepts, so \
+             an update to that limit is a change, got {options:?}"
+        );
+
+        // Updating it to the smallest limit the service accepts IS a change, and
+        // it settles in the record.
+        emulator
+            .ok(
+                "UpdateInstanceMetadataOptions",
+                update_body(name, None, None, Some(MIN_HOP_LIMIT), None),
+            )
+            .await;
+        let settled = wait_for_applied(&emulator, name).await;
+        assert_eq!(
+            settled["httpPutResponseHopLimit"].as_i64(),
+            Some(MIN_HOP_LIMIT),
+            "case {case}: expected the update to settle at the requested hop limit, got \
+             {settled:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn the_named_settings_are_recorded_and_the_rest_are_maintained() {
     // ONE emulator for every row: each row addresses its own instance, so the
@@ -571,14 +632,18 @@ async fn an_instance_the_account_does_not_hold_is_refused() {
 // ---------------------------------------------------------------------------
 
 /// The metadata options a new dual-stack instance of the IPv6 Region is created
-/// with — no signed token required, the endpoint serving, the one hop that
-/// reaches the instance, and the IPv6 endpoint its dual-stack addressing reaches
-/// — which is what a setting a request below leaves out keeps.
+/// with — no signed token required, the endpoint serving, the as-created hop
+/// limit, and the IPv6 endpoint its dual-stack addressing reaches — which is what
+/// a setting a request below leaves out keeps.
+///
+/// SOURCE for the hop limit: recorded behaviour. A freshly created Lightsail
+/// instance settles with its metadata options `applied` and this hop limit, which
+/// is one more than the single hop that reaches the instance itself.
 const NEW_TOKENS: &str = "optional";
 /// See [`NEW_TOKENS`].
 const NEW_ENDPOINT: &str = "enabled";
 /// See [`NEW_TOKENS`].
-const NEW_HOP_LIMIT: i64 = 1;
+const NEW_HOP_LIMIT: i64 = 2;
 /// See [`NEW_TOKENS`].
 const NEW_PROTOCOL_IPV6: &str = "enabled";
 

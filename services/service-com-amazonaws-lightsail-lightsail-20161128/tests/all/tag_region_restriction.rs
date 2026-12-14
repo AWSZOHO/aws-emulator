@@ -55,11 +55,11 @@ const ZONE: &str = "region-tag.example";
 /// A kind of record a tag change can resolve.
 ///
 /// The rows split along the one thing the rule turns on: whether the kind's API
-/// is served from the domain Region alone (the CDN distribution and the SSL/TLS
-/// certificate it is served with — the DNS zone is the third such kind, covered
-/// by [`a_zone_name_never_reaches_the_tag_doors`]) or from every Region (a
-/// virtual private server, a block storage disk, an alarm — each held under its
-/// name alone, so a tag change in another Region resolves it).
+/// is served from the domain Region alone (the CDN distribution — the DNS zone is
+/// the other such kind, covered by [`a_zone_name_never_reaches_the_tag_doors`]) or
+/// from every Region (an SSL/TLS certificate, a virtual private server, a block
+/// storage disk, an alarm — each held under its name alone, so a tag change in
+/// another Region resolves it).
 #[derive(Clone, Copy, Debug)]
 enum Kind {
     Certificate,
@@ -70,10 +70,13 @@ enum Kind {
 }
 
 /// The kinds the restriction covers that a tagging request can name.
-const RESTRICTED: &[Kind] = &[Kind::Certificate, Kind::Distribution];
+const RESTRICTED: &[Kind] = &[Kind::Distribution];
 
-/// The kinds it does not cover, each addressed by name alone.
-const UNRESTRICTED: &[Kind] = &[Kind::Instance, Kind::Disk, Kind::Alarm];
+/// The kinds it does not cover, each addressed by name alone — the SSL/TLS
+/// certificate among them: the same call that requests one for a distribution
+/// requests the certificate a container service is given its public domain names
+/// with, and that API is served in every Region.
+const UNRESTRICTED: &[Kind] = &[Kind::Certificate, Kind::Instance, Kind::Disk, Kind::Alarm];
 
 impl Kind {
     /// The name this suite creates this kind's record under. Each satisfies both
@@ -418,7 +421,7 @@ async fn a_tag_change_on_every_other_kind_is_served_in_every_region() {
 // The third restricted kind, which no tagging request can name
 // ---------------------------------------------------------------------------
 
-/// RULE: the DNS zone is the third kind the restriction covers, and no tagging
+/// RULE: the DNS zone is the other kind the restriction covers, and no tagging
 /// request reaches one at all: a zone is named by a dotted `DomainName`, which
 /// the modelled `TagResource$resourceName` / `UntagResource$resourceName`
 /// pattern (`^\w[\w\-]*\w$`) does not admit, so the centralized constraint walk

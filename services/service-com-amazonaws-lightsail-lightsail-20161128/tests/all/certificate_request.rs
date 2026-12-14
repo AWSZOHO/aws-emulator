@@ -18,10 +18,9 @@
 //! falls due, and answers the one operation-log entry the request appended; so
 //! every later `GetCertificates` reports exactly what the create stored. A
 //! request the service cannot serve — a domain that is not a domain name, more
-//! alternate domains than the documented nine, a name this account already holds
-//! a certificate under, or a request made outside the one Region the certificate
-//! API serves — is refused with the modelled `InvalidInputException` and stores
-//! nothing.
+//! alternate domains than the documented nine, or a name this account already
+//! holds a certificate under — is refused with the modelled
+//! `InvalidInputException` and stores nothing.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -38,10 +37,11 @@ use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
 /// support code carries.
 const ACCOUNT: &str = "000000000000";
 
-/// The one Region a Lightsail certificate lives in and is served from, from the
-/// modelled `CreateCertificate` documentation ("Only certificates created in the
-/// us-east-1 Amazon Web Services Region can be attached to Lightsail
-/// distributions").
+/// The Region the harness's own requests — the ones that carry no credential
+/// scope — are served in, which is this service's default Region, and the Region
+/// the DISTRIBUTION API a certificate may be attached through is served from
+/// ("Only certificates created in the us-east-1 Amazon Web Services Region can be
+/// attached to Lightsail distributions").
 const CERTIFICATE_REGION: &str = "us-east-1";
 
 /// The `CertificateStatus` a freshly requested certificate is in, and the one
@@ -928,65 +928,97 @@ async fn requesting_a_certificate_under_a_held_name_is_refused_and_changes_nothi
     );
 }
 
-/// RULE: the certificate API is served from the one Region its resources live in
-/// ("Domain and distribution APIs are only available in the N. Virginia
-/// (us-east-1) Amazon Web Services Region"), so a request made in any other
-/// Region is refused and stores nothing.
+/// RULE: the certificate API is served in EVERY Region — the one Region
+/// restriction Lightsail publishes for a certificate is on attaching one to a
+/// distribution ("Only certificates created in the us-east-1 Amazon Web Services
+/// Region can be attached to Lightsail distributions"), not on requesting one, and
+/// the same call requests the certificate a CONTAINER SERVICE is given its public
+/// domain names with — so a request made in any Region stores a certificate,
+/// located where that request was made, and the certificate reads back and
+/// deletes there.
 #[tokio::test]
-async fn requesting_a_certificate_outside_the_region_the_api_serves_is_refused() {
-    let emulator = Emulator::new();
-
-    // Regions from the modelled `RegionName` enum, one per continent the service
-    // publishes, plus the one Region the API is served from.
-    for region in ["us-west-2", "eu-west-1", "ap-northeast-1", "ca-central-1"] {
+async fn requesting_a_certificate_is_served_in_every_region() {
+    // A Region per continent the modelled `RegionName` enum publishes, the Region
+    // the distribution API is served from, and a Region outside the enum
+    // altogether — a scope naming a Region this service holds no resources in,
+    // whose records are located in the service's default Region (the one rule
+    // every resource of this crate is located by).
+    for (region, located_in) in [
+        ("us-west-2", "us-west-2"),
+        ("eu-west-1", "eu-west-1"),
+        ("ap-northeast-1", "ap-northeast-1"),
+        ("ca-central-1", "ca-central-1"),
+        (CERTIFICATE_REGION, CERTIFICATE_REGION),
+        ("il-central-1", CERTIFICATE_REGION),
+    ] {
+        let emulator = Emulator::new();
         let case = format!("a request made in {region}");
         let name = format!("{region}-cert");
-        let (status, answer) = emulator
-            .call_in(
+        let created = emulator
+            .ok_at(
+                None,
                 Some(region),
                 "CreateCertificate",
                 json!({"certificateName": &name, "domainName": "elsewhere.example.com"}),
             )
             .await;
         assert_eq!(
-            status, 400,
-            "case {case}: expected HTTP 400, got {status} {answer:?}"
+            created["certificate"]["certificateName"].as_str(),
+            Some(name.as_str()),
+            "case {case}: expected the certificate to be created, got {created:?}"
         );
-        let code = error_code(&answer);
-        assert_eq!(
-            code, INVALID_INPUT,
-            "case {case}: expected the wire error code {INVALID_INPUT}, got {code} {answer:?}"
-        );
-        assert!(
-            answer["message"]
-                .as_str()
-                .is_some_and(|message| message.contains(CERTIFICATE_REGION)),
-            "case {case}: expected a message naming the Region the API is served from, got \
-             {answer:?}"
-        );
-        assert_nothing_stored(&emulator, &case, &name).await;
-    }
 
-    // The same request, made in the Region the API is served from, is served —
-    // and the certificate it stores is located there.
-    let served = emulator
-        .ok_at(
-            None,
-            Some(CERTIFICATE_REGION),
-            "CreateCertificate",
-            json!({"certificateName": "in-region-cert", "domainName": "elsewhere.example.com"}),
-        )
-        .await;
-    assert_eq!(
-        served["certificate"]["certificateName"].as_str(),
-        Some("in-region-cert"),
-        "case a request made in {CERTIFICATE_REGION}: expected the certificate to be created, got \
-         {served:?}"
-    );
-    assert_eq!(
-        served["operations"][0]["location"]["regionName"].as_str(),
-        Some(CERTIFICATE_REGION),
-        "case a request made in {CERTIFICATE_REGION}: expected the entry located where the \
-         certificate is, got {served:?}"
-    );
+        // The record is located where the request was made, which is also the
+        // Region its ARN carries: a certificate is requested wherever its caller
+        // is.
+        assert_eq!(
+            created["operations"][0]["location"]["regionName"].as_str(),
+            Some(located_in),
+            "case {case}: expected the entry located where the request was made, got {created:?}"
+        );
+        let arn = created["certificate"]["certificateArn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case}: expected a certificateArn, got {created:?}"));
+        assert!(
+            arn.starts_with(&format!("arn:aws:lightsail:{located_in}:{ACCOUNT}:Certificate/")),
+            "case {case}: expected the ARN to carry the Region the request was made in, got \
+             {arn:?}"
+        );
+
+        // And the certificate round-trips through its own reader and delete in
+        // that same Region.
+        let read = emulator
+            .ok_at(
+                None,
+                Some(region),
+                "GetCertificates",
+                json!({"certificateName": &name}),
+            )
+            .await;
+        assert_eq!(
+            read["certificates"][0]["certificateName"].as_str(),
+            Some(name.as_str()),
+            "case {case}: expected the certificate to read back in that Region, got {read:?}"
+        );
+        emulator
+            .ok_at(
+                None,
+                Some(region),
+                "DeleteCertificate",
+                json!({"certificateName": &name}),
+            )
+            .await;
+        let gone = emulator
+            .call_in(
+                Some(region),
+                "GetCertificates",
+                json!({"certificateName": &name}),
+            )
+            .await;
+        assert_eq!(
+            (gone.0, gone.1["code"].as_str()),
+            (400, Some(DOES_NOT_EXIST)),
+            "case {case}: expected the delete to remove it, got {gone:?}"
+        );
+    }
 }

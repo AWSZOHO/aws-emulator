@@ -524,11 +524,7 @@ fn windows(name: &str, input: &CreateRelationalDatabaseInput) -> Result<(String,
     let maintenance_window = match requested_maintenance {
         Some((window, span)) => {
             if crate::state::windows_conflict(backup_span, span) {
-                return Err(format!(
-                    "preferredMaintenanceWindow '{window}' conflicts with the backup window \
-                     '{backup_window}': the daily backup window and the weekly maintenance \
-                     window may not overlap"
-                ));
+                return Err(crate::state::WINDOWS_OVERLAP_MESSAGE.to_string());
             }
             // The window the caller named, in the one spelling this service
             // keeps a weekly window in.

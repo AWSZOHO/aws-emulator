@@ -556,6 +556,16 @@ pub(super) fn daily_ranges(window: WindowSpan) -> [Option<(i64, i64)>; 2] {
     }
 }
 
+/// The message a request whose two windows overlap is refused with.
+///
+/// AWS's own sentence for that refusal, FIXED text with no member value
+/// interpolated into it: the pair the request would leave the database with is
+/// what is wrong, and the service names the two parameters rather than the
+/// windows. The ONE owner of it, so the create and the update refuse the same
+/// pair with the same sentence.
+pub const WINDOWS_OVERLAP_MESSAGE: &str =
+    "The preferredBackupWindow and the preferredMaintenanceWindow parameters cannot overlap.";
+
 /// Whether the backup window `backup` and the maintenance window `maintenance`
 /// conflict, which the modelled `preferredBackupWindow` documentation forbids
 /// ("Must not conflict with the preferred maintenance window").

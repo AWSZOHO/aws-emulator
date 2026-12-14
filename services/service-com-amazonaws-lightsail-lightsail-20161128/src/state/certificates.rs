@@ -128,14 +128,19 @@ pub const MAX_CERTIFICATES: usize = 500;
 /// response carries a `nextPageToken` when more certificates remain.
 pub const CERTIFICATE_PAGE_SIZE: usize = 10;
 
-/// The ARN of the certificate `id`. A certificate, like the distribution it is
-/// attached to, lives in [`DISTRIBUTION_REGION_NAME`] — "only certificates
-/// created in the us-east-1 Amazon Web Services Region can be attached to
-/// Lightsail distributions" — so that is the Region its ARN carries.
-pub fn certificate_arn(id: &str) -> String {
+/// The ARN of the certificate `id`, requested in `region`.
+///
+/// A certificate is requested wherever its caller is — the same call creates the
+/// certificate a CONTAINER SERVICE is given its public domain names with, and that
+/// API is served in every Region; only ATTACHING a certificate to a distribution
+/// is restricted to [`DISTRIBUTION_REGION_NAME`] ("only certificates created in
+/// the us-east-1 Amazon Web Services Region can be attached to Lightsail
+/// distributions"). So the Region its ARN carries is the one the request that
+/// asked for it was made in.
+pub fn certificate_arn(region: &str, id: &str) -> String {
     ::engine::emulator_arn(
         ARN_SERVICE,
-        DISTRIBUTION_REGION_NAME,
+        region,
         &format!("{CERTIFICATE_ARN_RESOURCE_PREFIX}{id}"),
     )
 }
@@ -239,8 +244,12 @@ pub struct StoredCertificate {
     pub arn: String,
     pub support_code: String,
     pub created_at_ms: i64,
-    /// Where the certificate lives — always [`DISTRIBUTION_REGION_NAME`], for
-    /// the reason that constant gives.
+    /// Where the certificate lives: the Region the request that asked for it was
+    /// made in ([`certificate_arn`]).
+    ///
+    /// The record itself is held under its NAME alone, as every certificate
+    /// operation addresses it, so one name names one certificate of the account
+    /// whichever Region a later call is made in.
     ///
     /// Kept on the record rather than re-derived: the modelled `Certificate`
     /// carries no location member, but every operation that LOGS about this
