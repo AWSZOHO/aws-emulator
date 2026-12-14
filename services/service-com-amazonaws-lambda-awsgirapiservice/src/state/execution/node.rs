@@ -2324,13 +2324,13 @@ impl Bounds {
     /// really had the whole span its configuration allows it, and the most of this host's time
     /// one run may take ([`Self::host_span`]) for one this emulator gave up on sooner.
     ///
-    /// An INITIALIZATION is judged against the span that phase is allowed rather than against
-    /// the function's `Timeout` ([`super::INIT_PHASE_LIMIT`]), so a run stopped while it is
-    /// still initializing is reported as the timeout that phase ran past.
+    /// Read the same way in BOTH phases of the run. An initialization is judged against the
+    /// span that phase is allowed beside the function's `Timeout` ([`super::INIT_PHASE_LIMIT`]),
+    /// with that `Timeout` held to the most of this host one run may take, so a run stopped
+    /// while it is still initializing had the two spans its configuration asks for only when
+    /// that clamp withheld nothing — and is otherwise one this emulator gave up on for host
+    /// time rather than one that outlasted a span it never reached.
     fn deadline_stop(&self) -> Stop {
-        if !self.spending.load(Ordering::SeqCst) {
-            return Stop::Deadline;
-        }
         super::stop_at_a_fallen_deadline(self.host_span(), self.wall_clock)
     }
 }
@@ -3386,6 +3386,73 @@ mod tests {
                 left > TIMEOUT && left <= allowed,
                 "case {case}: expected between the function's own {TIMEOUT:?} and {allowed:?} \
                  left once the engine stood, got {left:?}"
+            );
+        }
+    }
+
+    /// RULE: the bound a run whose DEADLINE has fallen is reported to have been stopped on is
+    /// the bound that really ended it — the function's own `Timeout` for a run that had the
+    /// whole span its configuration allows it, and this emulator giving up on the host time one
+    /// run may take for a run held to less than that — in the INIT phase as in the handler's
+    /// own, so no run is reported to have outlasted a span it never reached.
+    ///
+    /// Judged against a clock the run's own READINGS drive, so what a row spends is a number of
+    /// readings rather than a span of this host's time. The rows differ along whether the run
+    /// is held to less of its own span than its function asks for: the `Timeout` past this
+    /// emulator's ceiling that a request really carries, the same span as the ceiling, and no
+    /// clamp at all.
+    #[test]
+    fn an_initialization_given_up_on_for_host_time_is_not_reported_as_a_timeout() {
+        /// How far ONE reading drives the clock each row is judged against.
+        const TICK: Duration = Duration::from_millis(100);
+        /// The span a row holds its run to, far below the `Timeout` of the first row.
+        const HELD_TO: Duration = Duration::from_secs(3);
+        // (case, what the function's `Timeout` allows, the span the run is held to, the bound)
+        let cases: &[(&str, Duration, Option<Duration>, Stop)] = &[
+            (
+                "an initialization held to less of its span than its Timeout allows",
+                Duration::from_secs(120),
+                Some(HELD_TO),
+                Stop::HostCeiling,
+            ),
+            (
+                "an initialization whose Timeout is the span it is held to",
+                HELD_TO,
+                Some(HELD_TO),
+                Stop::Deadline,
+            ),
+            (
+                "an initialization held to nothing but its own Timeout",
+                HELD_TO,
+                None,
+                Stop::Deadline,
+            ),
+        ];
+        for (case, timeout, held_to, expected) in cases {
+            let held = Budget {
+                wall_clock: *timeout,
+                ..budget()
+            };
+            let clock = match held_to {
+                Some(span) => Clock::driven(TICK).holding_a_run_to(*span),
+                None => Clock::driven(TICK),
+            };
+            let bounds = Bounds::new(&held, clock, ENGINE_HEAP_BYTES);
+            // The INIT phase: the engine is standing and the invoke phase has not begun, so
+            // what is running is the deployment package's own module-level code.
+            bounds.begin_initialization();
+            let mut stopped = None;
+            for _ in 0..10_000 {
+                if let Some(stop) = bounds.step() {
+                    stopped = Some(stop);
+                    break;
+                }
+            }
+            assert_eq!(
+                stopped,
+                Some(*expected),
+                "case {case:?}: an initialization of a function configured for {timeout:?} and \
+                 held to {held_to:?} must be stopped on {expected:?}, got {stopped:?}"
             );
         }
     }

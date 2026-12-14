@@ -846,6 +846,94 @@ fn a_run_given_up_on_for_host_time_is_not_reported_as_its_own_timeout() {
     }
 }
 
+/// RULE: the same reading holds while the execution environment is still being INITIALIZED.
+/// A run stopped in that phase is reported to have outlasted a span only when it really had
+/// one — the span the phase is allowed, which an initialization spends by WAITING for it, or
+/// the two spans its configuration asks for together — and a run held to less of its own span
+/// than its `Timeout` allows is reported as the run this emulator gave up on for the host time
+/// one run may take.
+///
+/// Read from the bounds themselves, against a clock whose span this host's speed cannot spend
+/// ([`Clock::driven`]): what each row spends is a NUMBER of readings and the waits it asks for,
+/// so which bound answers a row is what the row states and nothing of this host. The rows
+/// differ along whether a run is held to less of its own span than its function asks for — the
+/// `Timeout` past this emulator's ceiling that a request really carries, the same span as the
+/// ceiling, and no clamp at all — and along whether the initialization asked to wait out the
+/// whole span the phase is allowed.
+#[test]
+fn an_initialization_given_up_on_for_host_time_is_not_reported_as_a_timeout() {
+    /// How far ONE reading drives the clock each row is judged against.
+    const TICK: Duration = Duration::from_millis(100);
+    /// The span a row holds its run to, far above one reading and far below the `Timeout`
+    /// of the rows that state a longer one.
+    const HELD_TO: Duration = Duration::from_secs(3);
+    /// One row: what it is about, what the function's `Timeout` allows, the span the run is
+    /// held to, the span the initialization asks to wait for, and the bound.
+    type InitCase<'a> = (&'a str, Duration, Option<Duration>, Duration, Stop);
+    let cases: &[InitCase<'_>] = &[
+        (
+            "an initialization held to less of its span than its Timeout allows",
+            Duration::from_secs(120),
+            Some(HELD_TO),
+            Duration::ZERO,
+            Stop::HostCeiling,
+        ),
+        (
+            "an initialization whose Timeout is the span it is held to",
+            HELD_TO,
+            Some(HELD_TO),
+            Duration::ZERO,
+            Stop::Deadline,
+        ),
+        (
+            "an initialization held to nothing but its own Timeout",
+            HELD_TO,
+            None,
+            Duration::ZERO,
+            Stop::Deadline,
+        ),
+        (
+            "an initialization that waited out the whole span the phase is allowed",
+            Duration::from_secs(120),
+            Some(HELD_TO),
+            crate::state::execution::INIT_PHASE_LIMIT,
+            Stop::Deadline,
+        ),
+    ];
+    for (case, timeout, held_to, asked, expected) in cases {
+        let mut whole = budget();
+        // Far more events than the readings below spend, so no row is answered by the step
+        // budget instead.
+        whole.steps = 2_000_000_000;
+        whole.wall_clock = *timeout;
+        let clock = match held_to {
+            Some(span) => Clock::driven(TICK).holding_a_run_to(*span),
+            None => Clock::driven(TICK),
+        };
+        let bounds = Bounds::new(&whole, clock);
+        // The INIT phase: the environment is standing and the invoke phase has not begun, so
+        // what is running is the deployment package's own module-level code.
+        bounds.begin_initialization();
+        if !asked.is_zero() {
+            bounds.wait(*asked);
+        }
+        let mut stopped = None;
+        for _ in 0..10_000 {
+            if let Some(stop) = bounds.step() {
+                stopped = Some(stop);
+                break;
+            }
+        }
+        assert_eq!(
+            stopped,
+            Some(*expected),
+            "case {case:?}: an initialization of a function configured for {timeout:?}, held \
+             to {held_to:?} and waiting for {asked:?}, must be stopped on {expected:?}, got \
+             {stopped:?}"
+        );
+    }
+}
+
 /// The span this emulator spends STANDING AN ENVIRONMENT UP is charged to neither phase
 /// of the run: the deadline the initialization is judged against is read from the instant
 /// the environment is standing — the same instant the memory baseline is taken at — so a

@@ -426,6 +426,13 @@ impl Observed {
     ///
     /// A call that reached no answer — nothing to report a status or a code from — is
     /// reported as a call that was not made, carrying why.
+    /// This is the ONE part of the reading that is generic over the called operation's error
+    /// type — the two members its metadata carries, and how the SDK words a call it could not
+    /// make at all — so what each of this seam's operations compiles is that reading and a
+    /// call, while the answer itself is built once ([`Self::refusal_of`], [`Self::not_made`]).
+    /// Every operation of every service reached here would otherwise carry its own copy of
+    /// that document, which is kilobytes of compiled code per operation in every binary this
+    /// crate is linked into.
     pub(super) fn refused<E, R>(
         &self,
         error: &::aws_smithy_runtime_api::client::result::SdkError<E, R>,
@@ -436,11 +443,20 @@ impl Observed {
     {
         let Some(code) = ::aws_smithy_types::error::metadata::ProvideErrorMetadata::code(error)
         else {
-            return Err(Refusal::NotMade(format!(
-                "the {} call could not be made: {error}",
-                self.service
-            )));
+            return Err(self.not_made(error));
         };
+        let message =
+            ::aws_smithy_types::error::metadata::ProvideErrorMetadata::message(error)
+                .unwrap_or_default();
+        self.refusal_of(code, message)
+    }
+
+    /// The answer a refusal of `code` worded `message` is read back as, under the status and
+    /// request id the service itself answered.
+    ///
+    /// Not generic, so one copy of it serves every operation of every service this seam
+    /// reaches ([`Self::refused`], and the protocol seams that read a refusal of their own).
+    pub(super) fn refusal_of(&self, code: &str, message: &str) -> Result<Answer, Refusal> {
         let carried = self.read()?;
         let mut document = Map::new();
         // `__type` and `message` are where the SDK the guest calls reads a refusal's code and
@@ -448,11 +464,7 @@ impl Observed {
         document.insert("__type".to_string(), Value::String(code.to_string()));
         document.insert(
             "message".to_string(),
-            Value::String(
-                ::aws_smithy_types::error::metadata::ProvideErrorMetadata::message(error)
-                    .unwrap_or_default()
-                    .to_string(),
-            ),
+            Value::String(message.to_string()),
         );
         Ok(Answer {
             status: carried.status,
@@ -468,6 +480,17 @@ impl Observed {
             instants: Vec::new(),
             payload_blobs: Vec::new(),
         })
+    }
+
+    /// A call this seam could not make at all, carrying how the SDK worded it.
+    ///
+    /// `stated` is taken as something to WRITE rather than by type, so the sentence is
+    /// composed once here instead of once per error type.
+    pub(super) fn not_made(&self, stated: &dyn ::std::fmt::Display) -> Refusal {
+        Refusal::NotMade(format!(
+            "the {} call could not be made: {stated}",
+            self.service
+        ))
     }
 }
 

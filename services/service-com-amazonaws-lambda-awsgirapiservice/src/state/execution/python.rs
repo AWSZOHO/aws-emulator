@@ -4065,11 +4065,20 @@ impl Bounds {
     /// one run may take for one this emulator gave up on sooner.
     ///
     /// An INITIALIZATION is judged against the span that phase is allowed rather than against
-    /// the function's `Timeout` ([`super::INIT_PHASE_LIMIT`]), which is the span a run stopped
-    /// while it is still initializing ran past, so that phase is reported as the timeout it is.
+    /// the function's `Timeout` ([`super::INIT_PHASE_LIMIT`]): a phase that really spent that
+    /// span — the waits its module-level code asked for ([`Self::past_the_init_limit`]) — ran
+    /// past a span of its own, so it is reported as the timeout it is. The deadline the phase
+    /// is otherwise judged against is the two spans TOGETHER, with the function's own held to
+    /// the most of this host one run may take ([`Self::host_span`]), so a run whose `Timeout`
+    /// is the longer of the two was given up on for host time rather than having outlasted the
+    /// span its configuration asks for — and is reported under that bound, for the same reason
+    /// the handler's own phase is.
     fn deadline_stop(&self) -> Stop {
         if self.initializing() {
-            return Stop::Deadline;
+            if self.past_the_init_limit() {
+                return Stop::Deadline;
+            }
+            return super::stop_at_a_fallen_deadline(self.host_span(), self.wall_clock);
         }
         super::stop_at_a_fallen_deadline(self.spent_against_the_timeout(), self.wall_clock)
     }

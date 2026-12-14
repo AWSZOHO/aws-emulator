@@ -1355,6 +1355,44 @@ struct Carried {
 /// The header S3 carries the id of the request it answers in.
 const S3_REQUEST_ID_HEADER: &str = "x-amz-request-id";
 
+impl Carried {
+    /// The answer a refusal that carried NO DOCUMENT is read back as: the code an SDK reports
+    /// is the status itself and the message is that status's reason phrase, because there is
+    /// no body to read either out of.
+    ///
+    /// Not generic, so one copy of it serves every operation whose answer has no document
+    /// ([`refused_without_a_document`]).
+    fn refusal_of_its_status(&self) -> Result<Answer, Refusal> {
+        let code = self.status.to_string();
+        let mut document = Map::new();
+        document.insert("__type".to_string(), Value::String(code.clone()));
+        document.insert(
+            "message".to_string(),
+            Value::String(
+                ::http::StatusCode::from_u16(self.status)
+                    .ok()
+                    .and_then(|status| status.canonical_reason())
+                    .unwrap_or_default()
+                    .to_string(),
+            ),
+        );
+        Ok(Answer {
+            status: self.status,
+            body: Value::Object(document).to_string(),
+            error_type: Some(code),
+            query_error_code: None,
+            request_id: self.request_id.clone(),
+            // The status itself is all this refusal named, so there is no shape to read
+            // members of.
+            error_members: ::std::collections::BTreeMap::new(),
+            streams: Vec::new(),
+            blobs: Vec::new(),
+            instants: Vec::new(),
+            payload_blobs: Vec::new(),
+        })
+    }
+}
+
 /// The name this interceptor is registered under on the client's own configuration.
 const OBSERVER_NAME: &str = "lambda-runtime-s3-answer";
 
@@ -1400,6 +1438,36 @@ impl Observed {
             })
     }
 
+    /// The answer a refusal of `code` worded `message` is read back as, under the status and
+    /// request id S3 itself answered.
+    ///
+    /// Not generic, so one copy of it serves every operation of this seam ([`refused`]).
+    fn refusal_of(&self, code: &str, message: &str) -> Result<Answer, Refusal> {
+        let mut document = Map::new();
+        // `__type` and `message` are where the SDK the guest calls reads a refusal's code and
+        // sentence from, so the answer carries S3's own in both.
+        document.insert("__type".to_string(), Value::String(code.to_string()));
+        document.insert(
+            "message".to_string(),
+            Value::String(message.to_string()),
+        );
+        let carried = self.carried()?;
+        Ok(Answer {
+            status: carried.status,
+            body: Value::Object(document).to_string(),
+            error_type: Some(code.to_string()),
+            query_error_code: None,
+            request_id: carried.request_id,
+            // The refusal reaches this seam as its code and its sentence alone
+            // (`ProvideErrorMetadata`), so no other member of its shape is here to report.
+            error_members: ::std::collections::BTreeMap::new(),
+            streams: Vec::new(),
+            blobs: Vec::new(),
+            instants: Vec::new(),
+            payload_blobs: Vec::new(),
+        })
+    }
+
     /// One served answer: the output members `document` holds, under the status and request
     /// id S3 itself answered.
     fn answer(&self, document: Map<String, Value>, streams: Vec<String>) -> Result<Answer, Refusal> {
@@ -1438,38 +1506,28 @@ impl Observed {
 ///
 /// A call that reached no answer — nothing to report a status or a code from — is reported
 /// as a call that was not made, carrying why.
+///
+/// Only the READING of the error is generic over the called operation's error type — the two
+/// members its metadata carries, and how the SDK words a call it could not make at all — so
+/// each operation of this seam compiles that reading and a call rather than its own copy of
+/// the document below ([`Observed::refusal_of`], [`reached_no_answer`]).
 fn refused<E: ProvideErrorMetadata>(
     error: &::aws_sdk_s3::error::SdkError<E, ::aws_smithy_runtime_api::http::Response>,
     observed: &Observed,
 ) -> Result<Answer, Refusal> {
     let Some(code) = error.code() else {
-        return Err(Refusal::NotMade(format!(
-            "the Amazon S3 call could not be made: {error}"
-        )));
+        return Err(reached_no_answer(error));
     };
-    let carried = observed.carried()?;
-    let mut document = Map::new();
-    // `__type` and `message` are where the SDK the guest calls reads a refusal's code and
-    // sentence from, so the answer carries S3's own in both.
-    document.insert("__type".to_string(), Value::String(code.to_string()));
-    document.insert(
-        "message".to_string(),
-        Value::String(error.message().unwrap_or_default().to_string()),
-    );
-    Ok(Answer {
-        status: carried.status,
-        body: Value::Object(document).to_string(),
-        error_type: Some(code.to_string()),
-        query_error_code: None,
-        request_id: carried.request_id,
-        // The refusal reaches this seam as its code and its sentence alone
-        // (`ProvideErrorMetadata`), so no other member of its shape is here to report.
-        error_members: ::std::collections::BTreeMap::new(),
-        streams: Vec::new(),
-        blobs: Vec::new(),
-        instants: Vec::new(),
-        payload_blobs: Vec::new(),
-    })
+    observed.refusal_of(code, error.message().unwrap_or_default())
+}
+
+/// A call this seam could not make at all, carrying how the SDK worded it. `stated` is taken
+/// as something to WRITE rather than by type, so the sentence is composed once rather than
+/// once per error type.
+fn reached_no_answer(stated: &dyn ::std::fmt::Display) -> Refusal {
+    Refusal::NotMade(format!(
+        "the Amazon S3 call could not be made: {stated}"
+    ))
 }
 
 /// The same refusal for an operation whose answer carries NO DOCUMENT: a `HEAD`, where the
@@ -1480,36 +1538,9 @@ fn refused_without_a_document<E: ProvideErrorMetadata>(
     observed: &Observed,
 ) -> Result<Answer, Refusal> {
     let Ok(carried) = observed.carried() else {
-        return Err(Refusal::NotMade(format!(
-            "the Amazon S3 call could not be made: {error}"
-        )));
+        return Err(reached_no_answer(error));
     };
-    let code = carried.status.to_string();
-    let mut document = Map::new();
-    document.insert("__type".to_string(), Value::String(code.clone()));
-    document.insert(
-        "message".to_string(),
-        Value::String(
-            ::http::StatusCode::from_u16(carried.status)
-                .ok()
-                .and_then(|status| status.canonical_reason())
-                .unwrap_or_default()
-                .to_string(),
-        ),
-    );
-    Ok(Answer {
-        status: carried.status,
-        body: Value::Object(document).to_string(),
-        error_type: Some(code),
-        query_error_code: None,
-        request_id: carried.request_id,
-        // The status itself is all this refusal named, so there is no shape to read members of.
-        error_members: ::std::collections::BTreeMap::new(),
-        streams: Vec::new(),
-        blobs: Vec::new(),
-        instants: Vec::new(),
-        payload_blobs: Vec::new(),
-    })
+    carried.refusal_of_its_status()
 }
 
 /// The base64 an answer's blob member travels as.
