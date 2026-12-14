@@ -69,15 +69,44 @@ const SSE_S3: &str = "AES256";
 const CONNECTED: &str = "Connected";
 /// See [`CONNECTED`].
 const TERMINATED: &str = "Terminated";
+/// The `SessionStatus` of a session whose client is no longer connected to it, which
+/// "connections can be resumed for" (`ResumeSession`) — same enum.
+const DISCONNECTED: &str = "Disconnected";
 
 /// The socket a client gets from a completed handshake.
 type ClientSocket = tokio_tungstenite::WebSocketStream<TcpStream>;
+
+/// The prompt a Session Manager session's shell writes when it is ready for a line: the session
+/// runs as the non-root session user, so what a client reads before it types ends in that user's
+/// prompt character.
+const PROMPT_END: &str = "$ ";
+
+/// The prompt the SUPERUSER's shell writes, which a Session Manager session's shell is not.
+const SUPERUSER_PROMPT_END: &str = "# ";
+
+/// What a terminal writes to end a line, so the PROMPT is what follows the last of them.
+const TERMINAL_NEWLINE: &str = "\r\n";
+
+/// The RFC 6455 §7.4.1 status code a channel is closed with for data the endpoint does not
+/// accept.
+const UNSUPPORTED_DATA: u16 = 1003;
+
+/// The RFC 6455 §7.4.1 status code a channel whose purpose has been fulfilled is closed with,
+/// which is what a session whose stream is over is.
+const NORMAL_CLOSURE: u16 = 1000;
+
+/// The fixed text a channel presented a token it cannot read is closed with, followed by the
+/// schema version that token read as on it.
+const TOKEN_SCHEMA_REFUSAL: &str = "Token has invalid schema version: ";
 
 /// A client of one session's data channel: the socket, and the sequence its own messages stand
 /// in — a Session Manager client numbers what it sends.
 struct Channel {
     socket: ClientSocket,
     written: i64,
+    /// The CLOSE this channel was ended with, as a client reads it: the status code the close
+    /// frame carried (`None` for a close carrying none) and the sentence with it.
+    closed: Option<(Option<u16>, String)>,
 }
 
 impl Channel {
@@ -130,15 +159,23 @@ impl Channel {
         .await;
     }
 
-    /// The next agent message the channel delivers, or `None` when none arrives within
-    /// [`FRAME_DEADLINE`].
+    /// The next agent message the channel delivers, or `None` when the channel closed or none
+    /// arrives within [`FRAME_DEADLINE`]. A close is KEPT ([`Channel::closed`]), because the
+    /// status code and reason it carries are what a client reads a refusal off.
     async fn next_message(&mut self, case: &str) -> Option<AgentMessage> {
         match tokio::time::timeout(FRAME_DEADLINE, self.socket.next()).await {
             Ok(Some(Ok(Message::Binary(bytes)))) => Some(
                 AgentMessage::decode(&bytes)
                     .unwrap_or_else(|| panic!("case {case:?}: a frame is not an agent message")),
             ),
-            Ok(Some(Ok(Message::Close(_)))) | Ok(None) => None,
+            Ok(Some(Ok(Message::Close(frame)))) => {
+                self.closed = Some(match frame {
+                    Some(frame) => (Some(u16::from(frame.code)), frame.reason.to_string()),
+                    None => (None, String::new()),
+                });
+                None
+            }
+            Ok(None) => None,
             Ok(Some(Ok(other))) => panic!("case {case:?}: unexpected frame {other:?}"),
             Ok(Some(Err(error))) => panic!("case {case:?}: the channel failed: {error}"),
             Err(_elapsed) => None,
@@ -270,9 +307,9 @@ fn dialled(case: &str, stream_url: &str) -> (u16, String) {
 }
 
 /// Open the data channel `stream_url` names and present `token` on it, as a Session Manager
-/// client does: the established channel, or `None` when the channel closed instead of carrying
-/// the session.
-async fn dial(case: &str, stream_url: &str, token: &str) -> Option<Channel> {
+/// client does — up to and including the channel's own opening message, which is what carries
+/// the token. What the agent then sends is the caller's to read.
+async fn opened(case: &str, stream_url: &str, token: &str) -> Channel {
     let (port, path) = dialled(case, stream_url);
     // The emulator's own loopback port, named as a literal: a case dials this address and
     // nothing else ([`dialled`] has already held the announced host to it).
@@ -292,7 +329,11 @@ async fn dial(case: &str, stream_url: &str, token: &str) -> Option<Channel> {
         SWITCHING_PROTOCOLS,
         "case {case:?}: a completed handshake must answer 101"
     );
-    let mut channel = Channel { socket, written: 0 };
+    let mut channel = Channel {
+        socket,
+        written: 0,
+        closed: None,
+    };
     // The opening message a Session Manager client sends on a data channel, carrying the token
     // the call that minted the session answered.
     channel
@@ -312,20 +353,12 @@ async fn dial(case: &str, stream_url: &str, token: &str) -> Option<Channel> {
         .unwrap_or_else(|error| {
             panic!("case {case:?}: the opening message must be sent, got {error}")
         });
-    // The agent states the session it is about to carry; a client answers that handshake and
-    // reads the completion, after which the stream itself starts.
-    let first = channel.next_message(case).await?;
-    if first.message_type == agent_message::CHANNEL_CLOSED {
-        return None;
-    }
-    assert_eq!(
-        (first.message_type.as_str(), first.payload_type),
-        (
-            agent_message::OUTPUT_STREAM_DATA,
-            agent_message::PAYLOAD_TYPE_HANDSHAKE_REQUEST
-        ),
-        "case {case:?}: expected the agent's handshake request first, got {first:?}"
-    );
+    channel
+}
+
+/// Answer the agent's handshake, as a Session Manager client does: the session type it was asked
+/// to process.
+async fn answer_handshake(channel: &mut Channel, case: &str) {
     channel
         .send(
             case,
@@ -338,7 +371,53 @@ async fn dial(case: &str, stream_url: &str, token: &str) -> Option<Channel> {
             .into_bytes(),
         )
         .await;
+}
+
+/// Open the data channel `stream_url` names and present `token` on it, as a Session Manager
+/// client does: the established channel, or `None` when the channel closed instead of carrying
+/// the session.
+///
+/// The agent states its handshake first, on the handshake's own message; a client answers it and
+/// the session's own stream follows.
+async fn dial(case: &str, stream_url: &str, token: &str) -> Option<Channel> {
+    let mut channel = opened(case, stream_url, token).await;
+    let first = channel.next_message(case).await?;
+    if first.message_type == agent_message::CHANNEL_CLOSED {
+        return None;
+    }
+    assert_eq!(
+        (first.message_type.as_str(), first.payload_type),
+        (
+            agent_message::HANDSHAKE,
+            agent_message::PAYLOAD_TYPE_HANDSHAKE_REQUEST
+        ),
+        "case {case:?}: expected the agent's handshake request first, got {first:?}"
+    );
+    answer_handshake(&mut channel, case).await;
     Some(channel)
+}
+
+/// Open the channel `stream_url` names presenting `token` and read it until it ends, answering
+/// the CLOSE it was ended with: the status code the close frame carried and the sentence with it
+/// — `(None, "")` for a channel nothing closed, which is what a client reads off one left open.
+async fn dial_refused(case: &str, stream_url: &str, token: &str) -> (Option<u16>, String) {
+    let mut channel = opened(case, stream_url, token).await;
+    while channel.next_message(case).await.is_some() {}
+    channel.closed.clone().unwrap_or_default()
+}
+
+/// Read the channel until the session's shell writes its prompt, and answer what was read,
+/// having held that prompt to the one a Session Manager session's shell writes: the non-root
+/// session user's, never the superuser's.
+async fn read_until_prompt(channel: &mut Channel, case: &str) -> String {
+    let read = channel.read_until(case, PROMPT_END).await;
+    let prompt = read.rsplit(TERMINAL_NEWLINE).next().unwrap_or(&read);
+    assert!(
+        read.ends_with(PROMPT_END) && !prompt.ends_with(SUPERUSER_PROMPT_END),
+        "case {case:?}: expected the session user's prompt, ending in {PROMPT_END:?} and not in \
+         {SUPERUSER_PROMPT_END:?}, got {prompt:?} of {read:?}"
+    );
+    read
 }
 
 /// RULE: the `StreamUrl` a start announces completes a WebSocket handshake on this emulator and
@@ -357,11 +436,7 @@ async fn a_started_sessions_stream_url_carries_the_shell_of_the_nodes_guest() {
         .unwrap_or_else(|| panic!("case {case:?}: the session's own token must open its channel"));
     // The prompt the shell writes when it is ready for a line, which is what a client reads
     // before it types.
-    let opened = channel.read_until(case, "# ").await;
-    assert!(
-        opened.contains("# "),
-        "case {case:?}: expected the shell's prompt on the stream, got {opened:?}"
-    );
+    read_until_prompt(&mut channel, case).await;
     // A client states the size of its terminal; the channel acknowledges it and the session
     // goes on.
     channel.resize(case, 40, 120).await;
@@ -381,7 +456,7 @@ async fn a_started_sessions_stream_url_carries_the_shell_of_the_nodes_guest() {
             "echo $((6*7))-marker",
             "42-marker",
         ),
-        ("a line that sets a variable", "kept=held-marker", "# "),
+        ("a line that sets a variable", "kept=held-marker", PROMPT_END),
         (
             "a line that reads what the line before it set",
             "echo $kept",
@@ -406,19 +481,25 @@ async fn a_started_sessions_stream_url_carries_the_shell_of_the_nodes_guest() {
         "case {case:?}: a session whose stream is being carried is connected"
     );
 
-    // The shell EXITING ends the session: the channel says it is over, and from then on the
-    // session is reported as terminated.
+    // The shell EXITING ends the session: the channel says it is over, the WebSocket is closed
+    // normally, and from then on the session is reported as terminated.
     channel.type_line(case, "exit").await;
     let mut closed = false;
     while let Some(message) = channel.next_message(case).await {
         if message.message_type == agent_message::CHANNEL_CLOSED {
             closed = true;
-            break;
         }
     }
     assert!(
         closed,
         "case {case:?}: expected the channel to be closed when the shell exited"
+    );
+    assert_eq!(
+        channel.closed.as_ref().map(|(code, reason)| (*code, reason.as_str())),
+        Some((Some(NORMAL_CLOSURE), "")),
+        "case {case:?}: expected the channel of a session whose stream is over to be closed \
+         normally, got {:?}",
+        channel.closed
     );
     assert_eq!(
         session_status(&emulator, case, &session_id).await.as_deref(),
@@ -447,11 +528,7 @@ async fn a_data_channel_admits_only_the_token_its_own_session_was_handed() {
     let mut held = dial(case, &carried_url, &carried_token)
         .await
         .unwrap_or_else(|| panic!("case {case:?}: the session's own token must open its channel"));
-    let opened = held.read_until(case, "# ").await;
-    assert!(
-        opened.contains("# "),
-        "case {case:?}: expected the carried session's prompt, got {opened:?}"
-    );
+    read_until_prompt(&mut held, case).await;
 
     /// One row: what the case is, the channel dialled and the token presented on it.
     type Row = (&'static str, String, String);
@@ -494,6 +571,392 @@ async fn a_data_channel_admits_only_the_token_its_own_session_was_handed() {
         session_status(&emulator, case, &ended_id).await.as_deref(),
         Some(TERMINATED),
         "case {case:?}: a terminated session stays terminated"
+    );
+}
+
+/// RULE: the HANDSHAKE is about the channel and the STREAM is the session. The agent states its
+/// handshake on the handshake's own message, the client answers it and the agent completes it,
+/// and the session's stream follows: every `output_stream_data` message on it carries the shell's
+/// output and nothing else, numbered from the stream's first without a gap — neither the
+/// handshake, nor the acknowledgement of a client's message, nor the message that ends the
+/// channel is one of them. The stream's first bytes are the prompt of the shell the session runs
+/// as.
+#[tokio::test]
+async fn the_handshake_is_the_channels_and_the_streams_messages_are_the_sessions_output() {
+    let emulator = Emulator::new();
+    let case = "the stream of a managed node's session";
+    let instance = node(&emulator, case, "session-channel-stream").await;
+    let (_, stream_url, token) = start_session(&emulator, case, &instance, None).await;
+
+    let mut channel = opened(case, &stream_url, &token).await;
+    // The agent's first message is the handshake REQUEST, which states the actions the client
+    // must process — on the handshake's own message, so a client rendering the session's stream
+    // never renders it.
+    let request = channel
+        .next_message(case)
+        .await
+        .unwrap_or_else(|| panic!("case {case:?}: the agent must state its handshake"));
+    assert_eq!(
+        (request.message_type.as_str(), request.payload_type),
+        (
+            agent_message::HANDSHAKE,
+            agent_message::PAYLOAD_TYPE_HANDSHAKE_REQUEST
+        ),
+        "case {case:?}: expected the handshake request on the handshake's own message, got \
+         {request:?}"
+    );
+    let stated: serde_json::Value =
+        serde_json::from_str(request.payload_text().unwrap_or_default()).unwrap_or_else(|error| {
+            panic!("case {case:?}: the handshake request must be its own payload, got {error}")
+        });
+    assert!(
+        stated["RequestedClientActions"]
+            .as_array()
+            .is_some_and(|actions| !actions.is_empty()),
+        "case {case:?}: expected the actions the client must process, got {stated}"
+    );
+    let handshake_text = request.payload_text().unwrap_or_default().to_string();
+    answer_handshake(&mut channel, case).await;
+
+    let marker = "stream-marker";
+    let typed = format!("echo {marker}");
+    let mut streamed: Vec<AgentMessage> = Vec::new();
+    let mut completed = false;
+    let mut read = String::new();
+    // Read until the typed line's output is on the stream, collecting every message the agent
+    // wrote along the way.
+    let mut sent = false;
+    while !read.contains(marker) {
+        if !sent && read.ends_with(PROMPT_END) {
+            channel.type_line(case, &typed).await;
+            sent = true;
+        }
+        let message = channel
+            .next_message(case)
+            .await
+            .unwrap_or_else(|| panic!("case {case:?}: expected the session's stream, got {read:?}"));
+        if message.message_type == agent_message::HANDSHAKE
+            && message.payload_type == agent_message::PAYLOAD_TYPE_HANDSHAKE_COMPLETE
+        {
+            completed = true;
+            continue;
+        }
+        if message.message_type == agent_message::OUTPUT_STREAM_DATA {
+            if streamed.is_empty() {
+                // The handshake is COMPLETED before the session's own stream begins, and the
+                // stream begins with the shell's prompt.
+                assert!(
+                    completed,
+                    "case {case:?}: expected the handshake completed before the session's stream, \
+                     got {message:?}"
+                );
+                assert!(
+                    message
+                        .payload_text()
+                        .unwrap_or_default()
+                        .ends_with(PROMPT_END),
+                    "case {case:?}: expected the stream to open with the shell's prompt, got \
+                     {message:?}"
+                );
+            }
+            read.push_str(message.payload_text().unwrap_or_default());
+            streamed.push(message);
+        }
+    }
+
+    let kinds: Vec<u32> = streamed
+        .iter()
+        .map(|message| message.payload_type)
+        .collect();
+    assert!(
+        kinds
+            .iter()
+            .all(|kind| *kind == agent_message::PAYLOAD_TYPE_OUTPUT),
+        "case {case:?}: every message of the session's stream carries its output, got {kinds:?}"
+    );
+    assert!(
+        !read.contains(&handshake_text),
+        "case {case:?}: the handshake is not the session's terminal output, got {read:?}"
+    );
+    let sequences: Vec<i64> = streamed
+        .iter()
+        .map(|message| message.sequence_number)
+        .collect();
+    assert_eq!(
+        sequences,
+        (0..i64::try_from(sequences.len()).unwrap_or_default()).collect::<Vec<i64>>(),
+        "case {case:?}: the stream's messages are numbered from 0 without a gap, got {sequences:?}"
+    );
+    assert!(
+        read.contains(&typed) && read.contains(marker),
+        "case {case:?}: expected the line echoed and its output on the stream, got {read:?}"
+    );
+}
+
+/// RULE: a client that answers NOTHING after the agent's handshake is carried all the same — the
+/// session's own stream starts and the shell's prompt is written to it — because what such a
+/// client sends next is the stream itself.
+#[tokio::test]
+async fn a_client_that_answers_no_handshake_still_reads_the_sessions_prompt() {
+    let emulator = Emulator::new();
+    let case = "a session whose client answers no handshake";
+    let instance = node(&emulator, case, "session-channel-silent").await;
+    let (_, stream_url, token) = start_session(&emulator, case, &instance, None).await;
+
+    let mut channel = opened(case, &stream_url, &token).await;
+    let request = channel
+        .next_message(case)
+        .await
+        .unwrap_or_else(|| panic!("case {case:?}: the agent must state its handshake"));
+    assert_eq!(
+        (request.message_type.as_str(), request.payload_type),
+        (
+            agent_message::HANDSHAKE,
+            agent_message::PAYLOAD_TYPE_HANDSHAKE_REQUEST
+        ),
+        "case {case:?}: expected the agent's handshake request first, got {request:?}"
+    );
+    // Nothing is answered, and the stream is read until the prompt is on it.
+    read_until_prompt(&mut channel, case).await;
+}
+
+/// RULE: every prompt a session's shell writes is the prompt of the non-root session user the
+/// Session Manager shell runs as — it ends in that user's prompt character and never in the
+/// superuser's — whatever the line before it did.
+#[tokio::test]
+async fn every_prompt_the_session_writes_is_the_session_users_and_not_the_superusers() {
+    let emulator = Emulator::new();
+    let case = "the prompts of a managed node's session";
+    let instance = node(&emulator, case, "session-channel-prompts").await;
+    let (_, stream_url, token) = start_session(&emulator, case, &instance, None).await;
+    let mut channel = dial(case, &stream_url, &token)
+        .await
+        .unwrap_or_else(|| panic!("case {case:?}: the session's own token must open its channel"));
+
+    // The prompt the session opens with, before anything has been typed into it.
+    read_until_prompt(&mut channel, "the prompt a session opens with").await;
+
+    /// One row: what the case is and the line typed before the prompt it reads back.
+    ///
+    /// The rows differ along what the line DID, which is what the prompt follows: a line that
+    /// wrote output, one that wrote none at all, one the shell reported it could not run, and
+    /// one that wrote on both of the shell's streams.
+    type Row = (&'static str, &'static str);
+    let rows: [Row; 4] = [
+        ("after a line that wrote output", "echo prompt-after-output"),
+        ("after a line that wrote nothing", "kept=prompt-after-nothing"),
+        (
+            "after a line the shell could not run",
+            "prompt-after-no-such-command",
+        ),
+        (
+            "after a line that wrote on both streams",
+            "echo prompt-on-both; prompt-after-both-streams",
+        ),
+    ];
+    for (row, typed) in rows {
+        channel.type_line(row, typed).await;
+        read_until_prompt(&mut channel, row).await;
+    }
+}
+
+/// The schema VERSION a refusal names, read off the sentence it closed the channel with, having
+/// held the close to the status code and the fixed text the service words such a refusal with.
+fn refused_schema_version(case: &str, closed: &(Option<u16>, String)) -> u32 {
+    let (code, reason) = closed;
+    assert_eq!(
+        *code,
+        Some(UNSUPPORTED_DATA),
+        "case {case:?}: expected the channel closed with {UNSUPPORTED_DATA}, got {closed:?}"
+    );
+    let stated = reason.strip_prefix(TOKEN_SCHEMA_REFUSAL).unwrap_or_else(|| {
+        panic!("case {case:?}: expected the refusal to be worded {TOKEN_SCHEMA_REFUSAL:?}, got {reason:?}")
+    });
+    stated.parse().unwrap_or_else(|_| {
+        panic!("case {case:?}: expected a schema version the channel read, got {stated:?}")
+    })
+}
+
+/// A token stating the schema `version` in the leading field of its envelope, with the rest of
+/// it no token any session was handed.
+///
+/// The field is the two bytes of the version written as hexadecimal digits
+/// (`service_com_amazonaws_ssm_amazonssm::state::sessions::TOKEN_SCHEMA_FIELD_CHARS`), which is
+/// what a start writes and what the channel reads back.
+fn token_stating_schema(version: u16) -> String {
+    format!("{version:04x}-no-session-was-handed-this")
+}
+
+/// RULE: a token presented on the channel of a session that did not mint it is refused ON the
+/// channel — closed with the status code of data this endpoint does not serve and the schema
+/// version THAT token states, read off the token the client presented — rather than left open. A
+/// presented token stating no schema at all is closed with the code and no sentence, and a
+/// session whose own token was read but which has no stream to establish is closed on without
+/// that refusal.
+#[tokio::test]
+async fn a_token_the_session_did_not_mint_closes_the_channel_for_the_schema_it_states() {
+    let emulator = Emulator::new();
+    let case = "the sessions of a managed node";
+    let instance = node(&emulator, case, "session-channel-foreign-tokens").await;
+    let (_, first_url, first_token) = start_session(&emulator, case, &instance, None).await;
+    let (_, second_url, second_token) = start_session(&emulator, case, &instance, None).await;
+    let (ended_id, _, ended_token) = start_session(&emulator, case, &instance, None).await;
+    terminate_session(&emulator, case, &ended_id).await;
+
+    // The schema every token this service mints states, read off one of them rather than stated
+    // here: the rows below hold the refusals of those tokens to it.
+    let minted = refused_schema_version(
+        "another running session's token",
+        &dial_refused("another running session's token", &first_url, &second_token).await,
+    );
+
+    /// One row: what the case is, the channel dialled, the token presented on it and the schema
+    /// version the refusal must name — `None` for a token that states none.
+    ///
+    /// The rows differ along what the presented token IS: another running session's, an ended
+    /// session's, the reverse pairing of two channels, and tokens whose envelope states a schema
+    /// of its own — the lowest, the highest and one in between — so what the refusal names is
+    /// held to the token presented rather than to one value.
+    struct Row {
+        case: &'static str,
+        url: String,
+        token: String,
+        version: Option<u32>,
+    }
+    let rows: [Row; 7] = [
+        Row {
+            case: "another running session's token",
+            url: first_url.clone(),
+            token: second_token.clone(),
+            version: Some(minted),
+        },
+        Row {
+            case: "the token of a session that has ended",
+            url: first_url.clone(),
+            token: ended_token.clone(),
+            version: Some(minted),
+        },
+        Row {
+            case: "the first session's token on the second session's channel",
+            url: second_url.clone(),
+            token: first_token.clone(),
+            version: Some(minted),
+        },
+        Row {
+            case: "a token stating a schema of its own",
+            url: first_url.clone(),
+            token: token_stating_schema(0x0203),
+            version: Some(0x0203),
+        },
+        Row {
+            case: "a token stating the lowest schema there is",
+            url: first_url.clone(),
+            token: token_stating_schema(0),
+            version: Some(0),
+        },
+        Row {
+            case: "a token stating the highest schema the field holds",
+            url: first_url.clone(),
+            token: token_stating_schema(u16::MAX),
+            version: Some(u32::from(u16::MAX)),
+        },
+        Row {
+            case: "a token stating no schema at all",
+            url: first_url.clone(),
+            token: "not-a-token-this-endpoint-minted".to_string(),
+            version: None,
+        },
+    ];
+    for row in &rows {
+        let closed = dial_refused(row.case, &row.url, &row.token).await;
+        match row.version {
+            Some(version) => assert_eq!(
+                refused_schema_version(row.case, &closed),
+                version,
+                "case {:?}: expected the refusal to name the schema the presented token states",
+                row.case
+            ),
+            // Nothing was read, so nothing is named: the code alone says the channel does not
+            // serve what was presented.
+            None => assert_eq!(
+                (closed.0, closed.1.as_str()),
+                (Some(UNSUPPORTED_DATA), ""),
+                "case {:?}: expected the code alone for a token stating no schema, got {closed:?}",
+                row.case
+            ),
+        }
+        // Presenting it again reads the same thing off it: a client that reconnects is told what
+        // it was told before.
+        let again = dial_refused(row.case, &row.url, &row.token).await;
+        assert_eq!(
+            (again.0, again.1.as_str()),
+            (closed.0, closed.1.as_str()),
+            "case {:?}: expected one token on one channel to be refused the same way twice",
+            row.case
+        );
+    }
+
+    // A session whose own token WAS read is carried; a SECOND connection presenting that same
+    // token has no stream to establish and is closed on WITHOUT the token refusal, because the
+    // token it presented is the one that session minted.
+    let mut carried = dial(case, &first_url, &first_token)
+        .await
+        .unwrap_or_else(|| panic!("case {case:?}: the session's own token must open its channel"));
+    read_until_prompt(&mut carried, case).await;
+    let held = "the same token while the stream is already carried";
+    let second = dial_refused(held, &first_url, &first_token).await;
+    assert!(
+        second.0 != Some(UNSUPPORTED_DATA) && !second.1.starts_with(TOKEN_SCHEMA_REFUSAL),
+        "case {held:?}: a token this session DID mint is not refused for its schema, got \
+         {second:?}"
+    );
+}
+
+/// RULE: what the end of a CONNECTION does to the session is what ended it — a client whose data
+/// channel goes away leaves the session DISCONNECTED, which the service still holds for a
+/// reconnect and for an end of its own, rather than ending it.
+#[tokio::test]
+async fn a_client_whose_channel_goes_away_leaves_the_session_for_a_reconnect() {
+    let emulator = Emulator::new();
+    let case = "a session whose client went away";
+    let instance = node(&emulator, case, "session-channel-disconnect").await;
+    let (session_id, stream_url, token) = start_session(&emulator, case, &instance, None).await;
+
+    let mut channel = dial(case, &stream_url, &token)
+        .await
+        .unwrap_or_else(|| panic!("case {case:?}: the session's own token must open its channel"));
+    read_until_prompt(&mut channel, case).await;
+    assert_eq!(
+        session_status(&emulator, case, &session_id).await.as_deref(),
+        Some(CONNECTED),
+        "case {case:?}: a session whose stream is being carried is connected"
+    );
+
+    // The client GOES AWAY: its socket is dropped with nothing typed and no shell exit.
+    drop(channel);
+
+    // The session is reported disconnected rather than ended. The channel's own end of this is
+    // asynchronous, so the report is polled for the state it must reach rather than read once.
+    let deadline = tokio::time::Instant::now() + FRAME_DEADLINE;
+    let mut reported = session_status(&emulator, case, &session_id).await;
+    while reported.as_deref() != Some(DISCONNECTED) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        reported = session_status(&emulator, case, &session_id).await;
+    }
+    assert_eq!(
+        reported.as_deref(),
+        Some(DISCONNECTED),
+        "case {case:?}: a client that went away leaves the session disconnected"
+    );
+
+    // And such a session is still the service's to end: "connections can be resumed for
+    // disconnected sessions, but not terminated sessions", so the end is the one a caller asks
+    // for.
+    terminate_session(&emulator, case, &session_id).await;
+    assert_eq!(
+        session_status(&emulator, case, &session_id).await.as_deref(),
+        Some(TERMINATED),
+        "case {case:?}: the end of a disconnected session is the one its caller asked for"
     );
 }
 
@@ -657,7 +1120,7 @@ async fn a_session_log_is_written_under_the_destination_buckets_default_encrypti
         let mut channel = dial(row.case, &stream_url, &token)
             .await
             .unwrap_or_else(|| panic!("case {:?}: the session's channel must open", row.case));
-        channel.read_until(row.case, "# ").await;
+        read_until_prompt(&mut channel, row.case).await;
         let typed = format!("echo logged-{}", row.document);
         channel.type_line(row.case, &typed).await;
         let read = channel

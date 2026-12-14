@@ -36,6 +36,14 @@ pub const SESSION_STATUS_CONNECTED: &str = "Connected";
 /// (`TerminateSession`), so the end is performed by that call rather than owed by the clock.
 pub const SESSION_STATUS_TERMINATED: &str = "Terminated";
 
+/// The `SessionStatus` of a session whose client is no longer connected to it.
+///
+/// "Reconnects a session to a managed node after it has been disconnected. Connections can be
+/// resumed for disconnected sessions, but not terminated sessions" (`ResumeSession`) is what
+/// such a session is FOR: a client whose data channel went away leaves the session in the
+/// status a reconnect acts on, which is why it is not the end of the session (same enum).
+pub const SESSION_STATUS_DISCONNECTED: &str = "Disconnected";
+
 /// The `SessionState` of a session a client can still use (from the modelled enum,
 /// `crate::ops::types::SESSION_STATE_VALUES`).
 pub const SESSION_STATE_ACTIVE: &str = "Active";
@@ -396,6 +404,20 @@ impl SessionRecord {
         !self.has_ended()
     }
 
+    /// Disconnect this session: the client carrying its stream is gone, and "connections can be
+    /// resumed for disconnected sessions, but not terminated sessions" (`ResumeSession`) — so
+    /// what a connection going away leaves is a session a reconnect can still act on, not an
+    /// ended one.
+    ///
+    /// A session that has already ENDED is not re-opened by a connection going away: the end
+    /// happened, and nothing about the connection that carried it undoes that.
+    pub fn disconnect(&mut self) {
+        if self.has_ended() {
+            return;
+        }
+        self.status = SESSION_STATUS_DISCONNECTED.to_string();
+    }
+
     /// Reconnect this session: "Reconnects a session to a managed node after it has been
     /// disconnected. Connections can be resumed for disconnected sessions, but not
     /// terminated sessions" (`ResumeSession`).
@@ -602,9 +624,12 @@ pub fn stream_url(authority: &str, session_id: &str) -> String {
 ///
 /// A secret, so it is drawn from the one component that generates secrets rather than
 /// constructed here. It is NOT a credential of this emulator and must never be accepted as
-/// one, so the entry minted for it is removed again. The modelled `TokenValue` carries
-/// 0..300 characters, so the token is a PREFIX of the generated secret
-/// ([`MAX_TOKEN_VALUE_CHARS`]) — never a value stretched to fill the member.
+/// one, so the entry minted for it is removed again. The token is the ENVELOPE that secret
+/// travels in: the schema the envelope is written under ([`TOKEN_SCHEMA_VERSION`]) as its
+/// leading field, which is what a channel reads back off a token presented on it
+/// ([`presented_token_schema_version`]), followed by the secret itself. The modelled
+/// `TokenValue` carries 0..300 characters, so what follows the field is a PREFIX of the
+/// generated secret ([`MAX_TOKEN_VALUE_CHARS`]) — never a value stretched to fill the member.
 ///
 /// Every call that hands a caller a session token draws it here, so a start and a reconnect
 /// cannot hand out tokens of two different kinds.
@@ -614,7 +639,13 @@ pub fn mint_token_value(ctx: &::smithy_server_runtime::OperationContext<'_>) -> 
         .create(&::emulator_server::aws_credentials::AWS_SESSION);
     let token_value = minted
         .secret(::emulator_server::aws_credentials::SESSION_TOKEN)
-        .map(|secret| secret.chars().take(MAX_TOKEN_VALUE_CHARS).collect::<String>());
+        .map(|secret| {
+            let held: String = secret
+                .chars()
+                .take(MAX_TOKEN_VALUE_CHARS - TOKEN_SCHEMA_FIELD_CHARS)
+                .collect();
+            format!("{TOKEN_SCHEMA_VERSION:0width$x}{held}", width = TOKEN_SCHEMA_FIELD_CHARS)
+        });
     // Removing the entry again is what keeps the token from being accepted as a credential
     // of this emulator. The one answer other than success is that the store holds no entry
     // under that id, which is the state the removal exists to reach, so both answers leave
@@ -637,6 +668,40 @@ pub fn token_digest(token: &str) -> String {
     ::hex::encode(hasher.finalize())
 }
 
+/// The MAJOR version of the envelope this service writes a session token under.
+const TOKEN_SCHEMA_MAJOR: u16 = 1;
+
+/// The MINOR version of that envelope.
+const TOKEN_SCHEMA_MINOR: u16 = 2;
+
+/// The SCHEMA VERSION the envelope this service writes a session token under states, as the
+/// field the envelope carries it in packs it: the major version in the high byte and the minor
+/// in the low one.
+///
+/// The token a session is handed is an envelope "containing session and caller information"
+/// (`StartSessionResponse$TokenValue`) and the version is its LEADING field
+/// ([`mint_token_value`] writes it, [`presented_token_schema_version`] reads it back), so a
+/// channel presented a token can say what schema that token states whether or not it is the one
+/// its own session was handed.
+pub const TOKEN_SCHEMA_VERSION: u16 = (TOKEN_SCHEMA_MAJOR << 8) | TOKEN_SCHEMA_MINOR;
+
+/// How many characters of a token its leading SCHEMA field takes: the field is two bytes
+/// ([`TOKEN_SCHEMA_VERSION`] packs them), written as the hexadecimal digits of each.
+pub const TOKEN_SCHEMA_FIELD_CHARS: usize = 4;
+
+/// The SCHEMA VERSION the token `token` states, read off the leading field of the envelope it
+/// is written as — and `None` for a presented token that carries no such field at all, which is
+/// a value no call of this service minted.
+///
+/// This is the version a data channel names when it refuses a token the session it addresses
+/// did not mint: what the refusal states is read off the token the client presented, not off the
+/// session, so two tokens stating two schemas are refused for two versions.
+#[must_use]
+pub fn presented_token_schema_version(token: &str) -> Option<u16> {
+    let stated = token.get(..TOKEN_SCHEMA_FIELD_CHARS)?;
+    u16::from_str_radix(stated, 16).ok()
+}
+
 /// How many bytes of a session's stream are kept as its LOG ([`SessionRecord::transcript`]).
 ///
 /// THIS NUMBER IS THE EMULATOR'S: the stream is a client's own text and the output of running
@@ -655,6 +720,23 @@ pub struct AdmittedSession {
     /// "The managed node that the Session Manager session connected to" (`Session$Target`),
     /// which is the guest the stream is carried to and from.
     pub target: String,
+}
+
+/// What a connection presenting a token on a session's data channel is admitted to, or WHY it
+/// is not — which is what decides how the channel refuses it.
+#[derive(Debug, Clone)]
+pub enum DataChannelAdmission {
+    /// The connection carries that session's stream.
+    Carried(AdmittedSession),
+    /// The token presented is not the one the session named on the channel admits: another
+    /// session's token, one no session was ever handed, and a session this endpoint holds none
+    /// of at all — in each case a token this channel cannot read as its own session's, which is
+    /// refused for the schema THAT token states ([`presented_token_schema_version`]).
+    TokenIsNotThisSessions,
+    /// The token IS the session's, but the session is one no stream can be established for: it
+    /// has ended ("connections can be resumed for disconnected sessions, but not terminated
+    /// sessions"), or its one stream is already being carried over another connection.
+    NoStreamToEstablish,
 }
 
 /// How this service refuses a `SessionId` there is no session to reconnect behind:
@@ -738,7 +820,8 @@ impl super::ComAmazonawsSsmAmazonssmState {
     }
 
     /// Whether a connection presenting `token` may carry the session `session_id` names, and
-    /// what it then carries ([`AdmittedSession`]) — `None` for one that may not.
+    /// what it then carries ([`AdmittedSession`]) — or why it may not
+    /// ([`DataChannelAdmission`]), because the two refusals are told apart ON the channel.
     ///
     /// Three conditions, each read off the session itself: it is a session this endpoint
     /// holds, it is one a connection can still be established to
@@ -755,19 +838,22 @@ impl super::ComAmazonawsSsmAmazonssmState {
         &mut self,
         session_id: &str,
         token: &str,
-    ) -> Option<AdmittedSession> {
+    ) -> DataChannelAdmission {
         let presented = token_digest(token);
-        let (region, session) = self.sessions.iter_mut().find_map(|((region, held), session)| {
+        let found = self.sessions.iter_mut().find_map(|((region, held), session)| {
             (held == session_id).then_some((region.clone(), session))
-        })?;
-        if session.carried
-            || !session.is_resumable()
-            || session.token_value.as_deref() != Some(presented.as_str())
-        {
-            return None;
+        });
+        let Some((region, session)) = found else {
+            return DataChannelAdmission::TokenIsNotThisSessions;
+        };
+        if session.token_value.as_deref() != Some(presented.as_str()) {
+            return DataChannelAdmission::TokenIsNotThisSessions;
+        }
+        if session.carried || !session.is_resumable() {
+            return DataChannelAdmission::NoStreamToEstablish;
         }
         session.carried = true;
-        Some(AdmittedSession {
+        DataChannelAdmission::Carried(AdmittedSession {
             region,
             target: session.target.clone(),
         })

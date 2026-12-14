@@ -35,9 +35,18 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// The message a CLIENT sends its keystrokes, its terminal size and its handshake answer in.
 pub const INPUT_STREAM_DATA: &str = "input_stream_data";
 
-/// The message the agent sends the session's output, its handshake request and its
-/// handshake completion in.
+/// The message the agent sends the session's OUTPUT in: the bytes the session wrote, and
+/// nothing else — a client reads this stream as the session itself and numbers its
+/// acknowledgements against it.
 pub const OUTPUT_STREAM_DATA: &str = "output_stream_data";
+
+/// The message the HANDSHAKE exchange is carried in: the agent's request (which states the
+/// session it is about to carry), and its completion once the client has answered.
+///
+/// A message OF its own, rather than one of the session's output stream: the exchange is about
+/// the channel and not about the session, so a client that renders the session's stream never
+/// renders it and the stream's own sequence has no place in it.
+pub const HANDSHAKE: &str = "handshake";
 
 /// The message either side sends to acknowledge one it received.
 pub const ACKNOWLEDGE: &str = "acknowledge";

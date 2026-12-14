@@ -20,22 +20,35 @@
 //!    the first message a Session Manager client sends on the channel is the one that opens it.
 //! 3. The channel's OPENING MESSAGE, the JSON a client sends with the `TokenValue` its
 //!    `StartSession` or `ResumeSession` answered. A token that is not the one that session was
-//!    last handed, a session that has been terminated, and a session whose stream is already
-//!    being carried are each closed on the channel rather than refused at the handshake, which
-//!    is where a client looks for them.
-//! 4. The STREAM. The agent states the session it is about to carry (the handshake its own
-//!    protocol carries) and the shell's PROMPT, which is what says the session is ready for a
-//!    line. From then on every message the client sends is one of three things: the keystrokes
-//!    of the line it typed, the SIZE of its terminal, or its answer to that handshake.
-//!    Keystrokes are echoed as a terminal echoes them and each completed line is run in the
-//!    node's own guest ([`::service_com_amazonaws_ec2_amazonec2::state::GuestShell`], the
-//!    interactive form of the session a delivered command's script runs in), whose output goes
-//!    back as the stream's own messages — so what the client reads is what the node wrote.
-//! 5. The CLOSE. The session is OVER when the stream is: a shell that EXITED, a client that
-//!    closed the connection and a session nothing typed into for its idle span each leave
-//!    nothing for a later connection to re-establish — the shell on the node's end of the
-//!    channel IS the session — so the record is ended and the session's log is delivered then
-//!    ([`crate::state::session_logging`]).
+//!    last handed is CLOSED on with the status code of data this endpoint does not serve and the
+//!    schema version that token read as here; a session that has been terminated and a session
+//!    whose stream is already being carried are closed on too — each on the channel rather than
+//!    refused at the handshake, which is where a client looks for them.
+//! 4. The HANDSHAKE and then the STREAM. The handshake is about the CHANNEL: the agent states the
+//!    session it is about to carry, the CLIENT answers, and the agent says the handshake is
+//!    complete — all on the handshake's own message
+//!    ([`::service_common::session_manager_agent_message::HANDSHAKE`]), never on the session's
+//!    stream, because a client that renders that stream renders the session. The session's stream
+//!    follows: every `output_stream_data` message on it is the session's own OUTPUT — the shell's
+//!    bytes and nothing else, numbered from the stream's first without a gap, because a client
+//!    acknowledges them by that number — starting with the shell's PROMPT, the non-root session
+//!    user's, which is what says the session is ready for a line. What the agent says about the
+//!    channel rather than the session travels as the channel's own messages: the handshake above,
+//!    an acknowledgement of a client's message, which stands at that message's number, and the
+//!    message that says the channel is over. From then on every message the client sends is the
+//!    keystrokes of the line it typed, the SIZE of its terminal or its answer to that handshake:
+//!    keystrokes are echoed as a terminal echoes them and each completed line is run in the node's
+//!    own guest ([`::service_com_amazonaws_ec2_amazonec2::state::GuestShell`], the interactive
+//!    form of the session a delivered command's script runs in), whose output goes back as the
+//!    stream's own messages — so what the client reads is what the node wrote.
+//! 5. The CLOSE, which every end of a channel writes, because a client reads WHY a channel ended
+//!    off its status code: the normal one when a session's stream is over and the refusal's when
+//!    the channel could not carry a session at all. What the end of the connection does to the
+//!    SESSION is what ended it: a shell that EXITED and a session nothing was typed into for its
+//!    idle span leave nothing for a later connection to re-establish, so the record is ended and
+//!    the session's log is delivered then ([`crate::state::session_logging`]), while a client
+//!    whose connection went away leaves the session DISCONNECTED — "connections can be resumed
+//!    for disconnected sessions, but not terminated sessions" (`ResumeSession`).
 //!
 //! Every decision is read from this service's own store under one lock, never held across an
 //! await, and the session's own shell runs where the connection does: nothing of a session
@@ -53,6 +66,8 @@ use ::tokio::io::{AsyncRead, AsyncWrite};
 use ::tokio_tungstenite::tungstenite::handshake::server::{
     ErrorResponse, Request as HandshakeRequest, Response as HandshakeResponse,
 };
+use ::tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use ::tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use ::tokio_tungstenite::tungstenite::Message;
 
 /// The largest MESSAGE this channel reads from a client, in bytes.
@@ -110,9 +125,9 @@ const MAX_TYPED_LINE_BYTES: usize = 64 * 1024;
 /// `StartSessionResponse$TokenValue` is spelled.
 const TOKEN_VALUE_MEMBER: &str = "TokenValue";
 
-/// The agent version this channel reports in its handshake request. The handshake states who is
-/// on the node's end of the channel, and what is on it here is this emulator's own session
-/// rather than a released Systems Manager agent, so the version it reports says so.
+/// The agent version the handshake reports. The handshake states who is on the node's end of
+/// the channel, and what is on it here is this emulator's own session rather than a released
+/// Systems Manager agent, so the version it reports says so.
 const AGENT_VERSION: &str = "aws-emulator";
 
 /// The session type the handshake states: a start with no document "launches a shell to the
@@ -120,16 +135,37 @@ const AGENT_VERSION: &str = "aws-emulator";
 /// the session type a Session Manager client carries it as.
 const SESSION_TYPE: &str = "Standard_Stream";
 
-/// The action a handshake asks the client to take, which is to agree the session type.
+/// The action the handshake asks the client to take, which is to agree the session type.
 const SESSION_TYPE_ACTION: &str = "SessionType";
 
 /// What a terminal writes to end a line: an interactive session is carried over a terminal,
 /// which ends every line with both characters.
 const TERMINAL_NEWLINE: &str = "\r\n";
 
-/// The prompt the session writes when it is ready for a line. `PS1`'s default for the
-/// superuser the agent's session runs as, which is what a client reads before it types.
-const SHELL_PROMPT: &str = "# ";
+/// How long the agent waits for the client's answer to its handshake before the session's own
+/// stream starts anyway.
+///
+/// The handshake is an EXCHANGE: the agent states the session it is about to carry, the client
+/// answers, the agent says the handshake is complete, and the session's stream — the shell's
+/// prompt and everything after it — follows. THIS NUMBER IS THE EMULATOR'S: a client that never
+/// answers is carried all the same rather than held, because what it then sends is the stream
+/// itself, and this is how long a session waits before taking it for such a client. Nothing
+/// sleeps for it: the wait is one the connection's own read spans ([`FRAME_WAIT`]), so an answer
+/// that arrives inside it is read the instant it does.
+const HANDSHAKE_WAIT: Duration = Duration::from_secs(3);
+
+/// The prompt the session's shell writes when it is ready for a line, which is what a client
+/// reads before it types.
+///
+/// A Session Manager session's default shell is NOT the superuser's: "sessions are launched
+/// using the credentials of a system-generated `ssm-user` account", so the prompt ends in the
+/// character a prompt ends with for everyone who is not the superuser — `\$` in a prompt is `#`
+/// for the superuser and `$` for every other user — and never in the superuser's. THAT is the
+/// part of this a client reads something into. The rest is the shape of the default `PS1` a
+/// shell started with no profile to set one writes (`\s-\v\$ `, the shell's own name and
+/// release); the release in it is THIS EMULATOR'S statement of the shell its guest provides,
+/// which no API of this service reports, so nothing is read back off it.
+const SHELL_PROMPT: &str = "sh-5.2$ ";
 
 /// The handler the core hands each connection accepted on the sessions' data channel.
 ///
@@ -206,6 +242,28 @@ const NO_SESSION_ON_THE_PATH: &str = "The request does not name a data channel o
 
 /// What a handshake a browser made from another site is answered with.
 const CROSS_SITE: &str = "This endpoint does not serve cross-site requests.";
+
+/// What a channel opened with a token the session it addresses did not mint is CLOSED with,
+/// followed by the schema version THAT token states
+/// ([`crate::state::sessions::presented_token_schema_version`]).
+///
+/// The refusal happens on the CHANNEL rather than at the opening handshake, because the token
+/// travels in band: the client presents it in the first message it sends, and what a client
+/// reads of a refused one is the close the channel is ended with.
+const TOKEN_SCHEMA_REFUSAL: &str = "Token has invalid schema version: ";
+
+/// The RFC 6455 §7.4.1 status code a channel is closed with for data the endpoint does not
+/// accept, which is what a token written under a schema this channel does not serve is.
+const UNSUPPORTED_TOKEN_CLOSE_CODE: CloseCode = CloseCode::Unsupported;
+
+/// The RFC 6455 §7.4.1 status code a channel whose purpose has been fulfilled is closed with,
+/// which is what a session whose stream is over is: the shell exited, the client went away, or
+/// the session was ended.
+const NORMAL_CLOSE_CODE: CloseCode = CloseCode::Normal;
+
+/// The sentence a normal close carries, which is none: the close code says a session's stream is
+/// over and there is nothing else about it to tell.
+const NO_CLOSE_REASON: &str = "";
 
 /// Serve one accepted connection: negotiate encryption, complete (or refuse) the handshake,
 /// then carry the session the path names until either side ends it.
@@ -322,7 +380,9 @@ async fn carry_session<Eng: Send + Sync + 'static, S>(
     let (mut outgoing, mut incoming) = socket.split();
     let mut stream = Stream::new(&session_id);
 
-    // The channel's opening message, which carries the token the session was last handed.
+    // The channel's opening message, which carries the token the session was last handed. A
+    // connection that sent no opening message, or one carrying no token, has presented no token
+    // this session admits — which is what the empty one below stands for.
     let opened = match ::tokio::time::timeout(OPENING_MESSAGE_WAIT, incoming.next()).await {
         Ok(Some(Ok(Message::Text(text)))) => presented_token(text.as_str()),
         Ok(Some(Ok(Message::Binary(bytes)))) => {
@@ -330,21 +390,55 @@ async fn carry_session<Eng: Send + Sync + 'static, S>(
         }
         _ => None,
     };
-    let admitted = opened
-        .and_then(|token| state.lock().admit_session_data_channel(&session_id, &token));
-    let Some(admitted) = admitted else {
-        // A token that is not this session's, a session that has been terminated and one
-        // already being carried are each told so ON the channel: that is where a client looks
-        // for them.
-        ::tracing::info!(
-            %session_id,
-            "a data-channel connection presented no token this session admits"
-        );
-        let _ = outgoing
-            .send(Message::Binary(stream.channel_closed().into()))
+    let presented = opened.unwrap_or_default();
+    let admission = state
+        .lock()
+        .admit_session_data_channel(&session_id, &presented);
+    let admitted = match admission {
+        crate::state::sessions::DataChannelAdmission::Carried(admitted) => admitted,
+        crate::state::sessions::DataChannelAdmission::TokenIsNotThisSessions => {
+            // A token the addressed session did not mint is refused for the SCHEMA that token
+            // states, read off the token the client presented — and a presented token that
+            // states none is refused with the code alone, because there is no version to name.
+            // The client is told either way by the CLOSE the channel is ended with, which is
+            // where a client that tells a wrong token from a dropped channel looks.
+            ::tracing::info!(
+                %session_id,
+                "a data-channel connection presented a token this session did not mint"
+            );
+            let reason = crate::state::sessions::presented_token_schema_version(&presented)
+                .map_or_else(String::new, |version| {
+                    format!("{TOKEN_SCHEMA_REFUSAL}{version}")
+                });
+            closed_with(
+                &mut outgoing,
+                &mut incoming,
+                UNSUPPORTED_TOKEN_CLOSE_CODE,
+                &reason,
+            )
             .await;
-        let _ = outgoing.close().await;
-        return;
+            return;
+        }
+        crate::state::sessions::DataChannelAdmission::NoStreamToEstablish => {
+            // A session that has been terminated and one already being carried have no stream
+            // to establish: that is told on the channel too, because the token travels in band
+            // and the channel is open by the time a client presents it.
+            ::tracing::info!(
+                %session_id,
+                "a data-channel connection named a session with no stream to establish"
+            );
+            let _ = outgoing
+                .send(Message::Binary(stream.channel_closed().into()))
+                .await;
+            closed_with(
+                &mut outgoing,
+                &mut incoming,
+                NORMAL_CLOSE_CODE,
+                NO_CLOSE_REASON,
+            )
+            .await;
+            return;
+        }
     };
     let region = admitted.region.clone();
 
@@ -363,13 +457,30 @@ async fn carry_session<Eng: Send + Sync + 'static, S>(
         let _ = outgoing
             .send(Message::Binary(stream.channel_closed().into()))
             .await;
-        let _ = outgoing.close().await;
+        closed_with(
+            &mut outgoing,
+            &mut incoming,
+            NORMAL_CLOSE_CODE,
+            NO_CLOSE_REASON,
+        )
+        .await;
         return;
     };
 
-    // The agent states the session it is about to carry. A client that answers it is sent the
-    // completion before the stream starts; one that does not is carried all the same, because
-    // what it then sends is the stream itself.
+    let mut shell = Some(shell);
+    let mut typed = String::new();
+    let mut exited = false;
+    // Whether what ends this connection ends the SESSION too: a shell that exited and a session
+    // nothing was typed into for its idle span leave nothing for a later connection to
+    // re-establish, while a client whose connection merely went away leaves a session a
+    // reconnect still acts on.
+    let mut ends_the_session = false;
+    let mut last_frame = Instant::now();
+    // The HANDSHAKE, which is about the channel rather than about the session: the agent states
+    // the session it is about to carry, on a message of its own rather than on the session's
+    // stream, and the session's stream starts once the client has answered it — or once a client
+    // that answers nothing has been waited for as long as this channel waits
+    // ([`HANDSHAKE_WAIT`]), because what such a client then sends is the stream itself.
     if outgoing
         .send(Message::Binary(stream.handshake_request().into()))
         .await
@@ -380,30 +491,10 @@ async fn carry_session<Eng: Send + Sync + 'static, S>(
             .release_session_data_channel(&region, &session_id);
         return;
     }
-
-    let mut shell = Some(shell);
-    let mut typed = String::new();
-    let mut exited = false;
-    let mut last_frame = Instant::now();
-    // The shell in the guest is UP, and the first thing it writes is its prompt: that is what
-    // says the session is ready for a line, and it is on the session's stream whether or not
-    // the client ever types into it — which is why a session nobody typed into still has a log
-    // of its own.
-    if !write_to_client(
-        &state,
-        &mut stream,
-        &mut outgoing,
-        &region,
-        &session_id,
-        SHELL_PROMPT,
-    )
-    .await
-    {
-        state
-            .lock()
-            .release_session_data_channel(&region, &session_id);
-        return;
-    }
+    let requested_at = Instant::now();
+    let mut handshake_settled = false;
+    // Whether the session's own stream has STARTED, which is the prompt below.
+    let mut streaming = false;
     loop {
         // A session can be ended from this service's own front door while its stream is being
         // carried, and such a session is one this connection carries no further.
@@ -414,6 +505,26 @@ async fn carry_session<Eng: Send + Sync + 'static, S>(
         {
             break;
         }
+        // The shell in the guest is UP, and the first thing on the session's stream is its
+        // PROMPT: that is what says the session is ready for a line, and it is on the stream
+        // whether or not the client ever types into it — which is why a session nobody typed into
+        // still has a log of its own. It follows the handshake, which is what a client answers
+        // before it reads the session.
+        if !streaming && (handshake_settled || requested_at.elapsed() >= HANDSHAKE_WAIT) {
+            streaming = true;
+            if !write_to_client(
+                &state,
+                &mut stream,
+                &mut outgoing,
+                &region,
+                &session_id,
+                SHELL_PROMPT,
+            )
+            .await
+            {
+                break;
+            }
+        }
         let arrived = ::tokio::time::timeout(FRAME_WAIT, incoming.next()).await;
         let frame = match arrived {
             Ok(Some(Ok(frame))) => frame,
@@ -421,6 +532,10 @@ async fn carry_session<Eng: Send + Sync + 'static, S>(
             Ok(_) => break,
             Err(_elapsed) => {
                 if last_frame.elapsed() >= IDLE_SESSION_TIMEOUT {
+                    // "The amount of time of inactivity you want to allow before a session ENDS"
+                    // (the preferences document's `idleSessionTimeout`), so this span is the end
+                    // of the session and not only of the connection.
+                    ends_the_session = true;
                     break;
                 }
                 continue;
@@ -459,8 +574,9 @@ async fn carry_session<Eng: Send + Sync + 'static, S>(
         match message.payload_type {
             agent_message::PAYLOAD_TYPE_HANDSHAKE_RESPONSE => {
                 // The client agreed the session type, so the agent says the handshake is
-                // COMPLETE: the stream itself has already started, which is what the prompt
-                // above says.
+                // COMPLETE — on the handshake's own message, as the request was — and the
+                // session's own stream, its prompt first, starts after it.
+                handshake_settled = true;
                 if outgoing
                     .send(Message::Binary(stream.handshake_complete().into()))
                     .await
@@ -535,6 +651,7 @@ async fn carry_session<Eng: Send + Sync + 'static, S>(
         if exited {
             // The shell EXITED, so the session it was is over: the channel says so and the
             // record is ended from here.
+            ends_the_session = true;
             let _ = outgoing
                 .send(Message::Binary(stream.channel_closed().into()))
                 .await;
@@ -548,23 +665,41 @@ async fn carry_session<Eng: Send + Sync + 'static, S>(
     if let Some(shell) = shell {
         keep_guest_shell(&*engine, shell);
     }
-    {
+    let ended = {
         let mut store = state.lock();
         store.release_session_data_channel(&region, &session_id);
-        // The session is OVER, whichever side ended the stream. "Permanently ends a session and
-        // closes the data connection between the Session Manager client and SSM Agent on the
-        // managed node" is what the end of a session is, and the connection carrying this one is
-        // what the session WAS: the shell on the node's end of it is the session, so a shell
-        // that exited, a client that closed the connection and a session nothing typed into for
-        // its idle span each leave nothing for a later connection to re-establish.
+        // What the end of the CONNECTION does to the SESSION is what ended it. "Permanently ends
+        // a session and closes the data connection between the Session Manager client and SSM
+        // Agent on the managed node" is the end of a session, and a shell that exited or a
+        // session nothing was typed into for its idle span leaves nothing for a later connection
+        // to re-establish. A client whose connection went away is another matter: "connections
+        // can be resumed for disconnected sessions, but not terminated sessions"
+        // (`ResumeSession`), so such a session is left for a reconnect to act on.
         if let Some(session) = store.session_mut(&region, &session_id) {
-            session.terminate(SystemTime::now());
+            if ends_the_session {
+                session.terminate(SystemTime::now());
+            } else {
+                session.disconnect();
+            }
         }
+        store
+            .session(&region, &session_id)
+            .is_some_and(|session| !session.is_resumable())
+    };
+    // A session that is OVER has its LOG delivered to the bucket its preferences document
+    // names — with no guard of this store held, because the write is the object store's. One
+    // that is only disconnected has not ended, so its log waits for the end that comes
+    // ([`crate::ops::terminate_session`] delivers it then).
+    if ended {
+        crate::state::session_logging::deliver_session_log(&*engine, &region, &session_id);
     }
-    // A session that is over has its LOG delivered to the bucket its preferences document
-    // names — with no guard of this store held, because the write is the object store's.
-    crate::state::session_logging::deliver_session_log(&*engine, &region, &session_id);
-    let _ = outgoing.close().await;
+    closed_with(
+        &mut outgoing,
+        &mut incoming,
+        NORMAL_CLOSE_CODE,
+        NO_CLOSE_REASON,
+    )
+    .await;
     ::tracing::info!(%session_id, "a Session Manager session's data channel is closed");
 }
 
@@ -667,6 +802,61 @@ fn keep_guest_shell<Eng: Send + Sync + 'static>(
     }
 }
 
+/// Close the channel, stating the status code and the sentence a client reads with them.
+///
+/// A client reads WHY a channel ended off the close it carries, so every end of a channel this
+/// module serves writes one: the status code of a normal end ([`NORMAL_CLOSE_CODE`]) when the
+/// session's stream is over, and the code and sentence of a refusal when the channel could not
+/// carry a session at all.
+///
+/// A close is an EXCHANGE (RFC 6455 §7.1.4: each side sends a close and the connection ends when
+/// both have), so the read half is drained until the client's answer arrives rather than the
+/// socket being dropped the instant this side's close is written — a client writing its answer
+/// into a socket that has already gone reads a broken connection where it should read a clean
+/// close. Bounded by [`CLOSING_HANDSHAKE_WAIT`], so a client that answers nothing ends it too.
+async fn closed_with<S>(
+    outgoing: &mut ::futures_util::stream::SplitSink<
+        ::tokio_tungstenite::WebSocketStream<S>,
+        Message,
+    >,
+    incoming: &mut ::futures_util::stream::SplitStream<::tokio_tungstenite::WebSocketStream<S>>,
+    code: CloseCode,
+    reason: &str,
+) where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let _ = outgoing
+        .send(Message::Close(Some(CloseFrame {
+            code,
+            reason: reason.to_string().into(),
+        })))
+        .await;
+    let _ = outgoing.close().await;
+    // Drained until the client's own close arrives or the span above is spent — ONE span for the
+    // whole exchange, so a client that keeps writing instead of answering does not hold the
+    // connection open by writing.
+    let deadline = Instant::now() + CLOSING_HANDSHAKE_WAIT;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match ::tokio::time::timeout(left, incoming.next()).await {
+            // A frame that is not the client's close is read past: the session is over, so there
+            // is nothing of it left to carry.
+            Ok(Some(Ok(frame))) if !matches!(frame, Message::Close(_)) => (),
+            _ => break,
+        }
+    }
+}
+
+/// How long the channel waits for the CLIENT's end of the closing handshake.
+///
+/// THIS NUMBER IS THE EMULATOR'S: a client that answers a close rather than dropping the
+/// connection is given this long to, and one that answers nothing does not hold the connection
+/// beyond it.
+const CLOSING_HANDSHAKE_WAIT: Duration = Duration::from_secs(5);
+
 /// The `TokenValue` a client's opening message presents, and `None` for a message that is not
 /// one — a body that is not an object, or one carrying no token.
 fn presented_token(text: &str) -> Option<String> {
@@ -698,16 +888,24 @@ fn delivered(ran: &::service_com_amazonaws_ec2_amazonec2::state::GuestShellLine)
         .collect()
 }
 
-/// The agent's own side of one channel: the sequence its messages stand in, and the ids they
-/// carry.
+/// The agent's own side of one channel: the sequence its STREAM's messages stand in, the
+/// exchange that is not part of that stream, and the ids they carry.
 ///
-/// A stream's messages are NUMBERED, so a client reads them in the order the agent wrote them,
-/// and the first one carries the flag that says where the sequence starts.
+/// A stream's messages are NUMBERED from the first one, which carries the flag that says where
+/// the sequence starts, and a client reads that sequence as a contiguous one — it acknowledges
+/// each message by its number and a gap in it is a message it waits for. So the numbers belong
+/// to the STREAM rather than to the connection: the HANDSHAKE, which is about the channel rather
+/// than about the session, is its own message with its own sequence, and what the agent writes
+/// ABOUT a client's own message — its acknowledgement — names that message's number instead of
+/// taking one of the stream's ([`Stream::acknowledge`]).
 struct Stream {
     /// What this session is, which its message ids are derived from.
     session_id: String,
-    /// How many messages this side has written.
+    /// How many messages of this stream have been written, which is the number the next one
+    /// takes.
     written: i64,
+    /// How many messages of the HANDSHAKE exchange have been written, under the same rule.
+    handshaked: i64,
 }
 
 impl Stream {
@@ -716,10 +914,11 @@ impl Stream {
         Self {
             session_id: session_id.to_string(),
             written: 0,
+            handshaked: 0,
         }
     }
 
-    /// One message of this stream, taking the next sequence number.
+    /// One message OF this stream, taking the next sequence number.
     fn message(&mut self, message_type: &str, payload_type: u32, payload: Vec<u8>) -> Vec<u8> {
         let sequence = self.written;
         self.written += 1;
@@ -728,24 +927,95 @@ impl Stream {
         } else {
             0
         };
+        self.numbered(message_type, sequence, payload_type, payload, flags)
+    }
+
+    /// One message of the HANDSHAKE exchange, taking the next number of THAT exchange: it is not
+    /// a message of the session's stream, so it takes none of the stream's numbers.
+    fn handshake(&mut self, payload_type: u32, payload: Vec<u8>) -> Vec<u8> {
+        let sequence = self.handshaked;
+        self.handshaked += 1;
+        let flags = if sequence == 0 {
+            agent_message::FLAG_FIRST
+        } else {
+            0
+        };
+        self.numbered(
+            agent_message::HANDSHAKE,
+            sequence,
+            payload_type,
+            payload,
+            flags,
+        )
+    }
+
+    /// One message standing at `sequence`, whether that number is this stream's next
+    /// ([`Stream::message`]), the handshake exchange's next ([`Stream::handshake`]) or the
+    /// number of the message it is about ([`Stream::acknowledge`]).
+    ///
+    /// Its ID is derived from the session, what the message IS and where it stands, so no two
+    /// messages of one channel share an id even where two of its sequences stand at one number.
+    fn numbered(
+        &self,
+        message_type: &str,
+        sequence: i64,
+        payload_type: u32,
+        payload: Vec<u8>,
+        flags: u64,
+    ) -> Vec<u8> {
         let created = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
+        let named = format!("{}:{message_type}", self.session_id);
         AgentMessage::new(
             message_type,
             sequence,
             payload_type,
             payload,
-            agent_message::message_id(&self.session_id, sequence),
+            agent_message::message_id(&named, sequence),
             u64::try_from(created).unwrap_or(u64::MAX),
             flags,
         )
         .encode()
     }
 
-    /// The handshake request: what is on the node's end of this channel, and the session it is
-    /// about to carry.
+    /// One message of the session's OUTPUT.
+    fn output(&mut self, text: &str) -> Vec<u8> {        self.message(
+            agent_message::OUTPUT_STREAM_DATA,
+            agent_message::PAYLOAD_TYPE_OUTPUT,
+            text.as_bytes().to_vec(),
+        )
+    }
+
+    /// The acknowledgement of `message`, naming the message it acknowledges exactly as the
+    /// channel's protocol names one.
+    ///
+    /// It is not a message of the agent's own stream: it stands at the NUMBER of the message it
+    /// acknowledges, so the stream a client reads keeps the contiguous sequence it numbers its
+    /// own reads against.
+    fn acknowledge(&self, message: &AgentMessage) -> Vec<u8> {
+        let payload = ::serde_json::json!({
+            "AcknowledgedMessageType": message.message_type,
+            "AcknowledgedMessageId": message.message_id_text(),
+            "AcknowledgedMessageSequenceNumber": message.sequence_number,
+            "IsSequentialMessage": true,
+        })
+        .to_string();
+        self.numbered(
+            agent_message::ACKNOWLEDGE,
+            message.sequence_number,
+            agent_message::PAYLOAD_TYPE_OUTPUT,
+            payload.into_bytes(),
+            0,
+        )
+    }
+
+    /// The handshake REQUEST: what is on the node's end of this channel, and the session it is
+    /// about to carry, as the actions the client is asked to process.
+    ///
+    /// Carried on the handshake's own message rather than on the session's stream: a client that
+    /// renders the stream renders the session, and this is about the channel.
     fn handshake_request(&mut self) -> Vec<u8> {
         let payload = ::serde_json::json!({
             "AgentVersion": AGENT_VERSION,
@@ -755,14 +1025,13 @@ impl Stream {
             }],
         })
         .to_string();
-        self.message(
-            agent_message::OUTPUT_STREAM_DATA,
+        self.handshake(
             agent_message::PAYLOAD_TYPE_HANDSHAKE_REQUEST,
             payload.into_bytes(),
         )
     }
 
-    /// The handshake COMPLETION, which is what says the stream itself starts next.
+    /// The handshake COMPLETION, which is what says the session's own stream starts next.
     ///
     /// It carries how long the handshake took and the message the customer reads with it; the
     /// span is this channel's own and the message is empty, because there is nothing about the
@@ -773,35 +1042,8 @@ impl Stream {
             "CustomerMessage": "",
         })
         .to_string();
-        self.message(
-            agent_message::OUTPUT_STREAM_DATA,
+        self.handshake(
             agent_message::PAYLOAD_TYPE_HANDSHAKE_COMPLETE,
-            payload.into_bytes(),
-        )
-    }
-
-    /// One message of the session's OUTPUT.
-    fn output(&mut self, text: &str) -> Vec<u8> {
-        self.message(
-            agent_message::OUTPUT_STREAM_DATA,
-            agent_message::PAYLOAD_TYPE_OUTPUT,
-            text.as_bytes().to_vec(),
-        )
-    }
-
-    /// The acknowledgement of `message`, naming the message it acknowledges exactly as the
-    /// channel's protocol names one.
-    fn acknowledge(&mut self, message: &AgentMessage) -> Vec<u8> {
-        let payload = ::serde_json::json!({
-            "AcknowledgedMessageType": message.message_type,
-            "AcknowledgedMessageId": message.message_id_text(),
-            "AcknowledgedMessageSequenceNumber": message.sequence_number,
-            "IsSequentialMessage": true,
-        })
-        .to_string();
-        self.message(
-            agent_message::ACKNOWLEDGE,
-            agent_message::PAYLOAD_TYPE_OUTPUT,
             payload.into_bytes(),
         )
     }
@@ -907,6 +1149,82 @@ mod tests {
         assert_ne!(
             first.message_id, second.message_id,
             "expected two messages of one stream to carry distinct ids"
+        );
+    }
+
+    /// The numbers belong to the agent's own STREAM: the handshake exchange and what the agent
+    /// writes about a client's message are not messages of it, so neither takes one of its
+    /// numbers and the sequence a client reads of the stream has no gap in it.
+    ///
+    /// The rows span what the agent writes on one channel — the session's output, written one
+    /// message at a time, and the message that ends the channel — with the handshake exchange
+    /// before them and an acknowledgement of a client's own message between each two.
+    #[test]
+    fn the_streams_numbers_are_the_streams_and_nothing_else_takes_one_of_them() {
+        let mut stream = Stream::new("a-session");
+        let typed = AgentMessage::new(
+            agent_message::INPUT_STREAM_DATA,
+            7,
+            agent_message::PAYLOAD_TYPE_OUTPUT,
+            b"ls\n".to_vec(),
+            [9u8; 16],
+            0,
+            0,
+        );
+        // The handshake stands before the stream, on its own message and in its own sequence.
+        let mut handshaked: Vec<(String, u32, i64)> = Vec::new();
+        for written in [stream.handshake_request(), stream.handshake_complete()] {
+            let message =
+                AgentMessage::decode(&written).expect("the message a stream writes reads back");
+            handshaked.push((
+                message.message_type.clone(),
+                message.payload_type,
+                message.sequence_number,
+            ));
+        }
+        assert_eq!(
+            handshaked,
+            vec![
+                (
+                    agent_message::HANDSHAKE.to_string(),
+                    agent_message::PAYLOAD_TYPE_HANDSHAKE_REQUEST,
+                    0
+                ),
+                (
+                    agent_message::HANDSHAKE.to_string(),
+                    agent_message::PAYLOAD_TYPE_HANDSHAKE_COMPLETE,
+                    1
+                ),
+            ],
+            "expected the handshake on its own message and in its own sequence, got {handshaked:?}"
+        );
+        let mut streamed: Vec<i64> = Vec::new();
+        for (case, written) in [
+            ("the prompt the session opens with", stream.output(SHELL_PROMPT)),
+            ("what a line wrote", stream.output("42-marker\r\n")),
+            ("the prompt after it", stream.output(SHELL_PROMPT)),
+            ("the end of the channel", stream.channel_closed()),
+        ] {
+            let message =
+                AgentMessage::decode(&written).expect("the message a stream writes reads back");
+            streamed.push(message.sequence_number);
+            let acknowledgement = AgentMessage::decode(&stream.acknowledge(&typed))
+                .expect("an acknowledgement reads back");
+            assert_eq!(
+                (
+                    acknowledgement.message_type.as_str(),
+                    acknowledgement.sequence_number
+                ),
+                (agent_message::ACKNOWLEDGE, typed.sequence_number),
+                "case {case:?}: expected the acknowledgement to stand at the number of the \
+                 message it acknowledges, got {acknowledgement:?}"
+            );
+        }
+        assert_eq!(
+            streamed,
+            (0..4).collect::<Vec<i64>>(),
+            "expected the stream's own messages to be numbered from 0 without a gap, got \
+             {streamed:?}"
         );
     }
 }
