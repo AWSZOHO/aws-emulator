@@ -18,7 +18,9 @@
 //!    the message is produced from the member's modelled constraint —
 //!    `The <member> should satisfy the pattern <pattern>.` — naming the member and the
 //!    pattern and echoing NO part of the rejected value, which is what keeps a caller's
-//!    own string out of the answer.
+//!    own string out of the answer. The shape is answered from the model, so it carries the
+//!    `reason` the model marks `@required` and the `fieldList` naming the member at fault
+//!    (`workspace_refusal_messages/validation_exception_reason.rs`).
 //!
 //! 3. **A member whose own modelling states a cross-member condition** — one member
 //!    required by, or admitted only with, another member's value — has that condition

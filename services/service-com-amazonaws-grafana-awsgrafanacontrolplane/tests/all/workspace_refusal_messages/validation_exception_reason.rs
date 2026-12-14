@@ -9,18 +9,21 @@
 //! THE RULE UNDER TEST: a request this service refuses because of the VALUES of the
 //! request's own members is answered with `ValidationException` whose `@required` `reason`
 //! is `FIELD_VALIDATION_FAILED` and whose `fieldList` names the members of the rule it was
-//! refused on — a request is judged rule by rule and answered at the first rule it breaks,
+//! refused on — wherever the request carried the refused value, in its body or outside it —
+//! a request is judged rule by rule and answered at the first rule it breaks,
 //! because it is refused before anything is written — one
 //! classification for every such refusal, whether the rule is stated on a single member or
 //! across a pair of them, so a client that branches on `reason` reads the same answer from
 //! all of them. `OTHER` is left for a failure no request member is answerable for.
 //!
 //! The tables span what the rule generalises over: the operation (the create, the two
-//! updates, the tagging write and a paginated read), the KIND of rule broken (two
+//! updates, the tagging write, a paginated read and every operation carrying a path label
+//! whose own pattern the request broke), the KIND of rule broken (two
 //! instructions that cannot both be applied, a member another member's value requires, a
 //! member admitted only with another member's value, a member whose own bound is exceeded,
-//! a resource identifier of the wrong form and a resume point never issued), WHICH members
-//! a refusal names, and how many of them it names.
+//! a resource identifier of the wrong form, a resume point never issued and a value outside
+//! the pattern its member declares), WHICH members a refusal names, and how many of them it
+//! names.
 //!
 //! It is a CHILD module of `workspace_refusal_messages` rather than a suite of its own
 //! because this crate still declares each suite by hand in `tests/all.rs`, which a fix may
@@ -33,7 +36,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::{
     active_workspace, at, call, create, describe, emulator, service_managed_create, update,
-    workspace_of, Answer, CUSTOMER_MANAGED, ORGANIZATION_ROLE,
+    workspace_of, workspace_operations, Answer, CUSTOMER_MANAGED, ORGANIZATION_ROLE,
+    WORKSPACE_ID_PATTERN,
 };
 
 /// The `ValidationExceptionReason` value this service states for a refusal of a request
@@ -385,4 +389,61 @@ async fn every_operation_that_refuses_a_member_value_states_the_same_reason() {
         &refused,
         &["grafanaVersion"],
     );
+}
+
+/// THE RULE on the OTHER half of a request: a value the request carries OUTSIDE its body — a
+/// path label whose own `@pattern` the value is outside of — is a refusal of a request
+/// member's value just as much as one a handler raises, so it is answered in the same
+/// modelled shape, carrying the same `reason` and a `fieldList` naming that member, and not
+/// in an error code and a message alone.
+///
+/// The rows differ along what the rule generalises over: the operation the request addressed
+/// (every implemented one that carries a `workspaceId` in its URI, across all four HTTP
+/// methods this service uses) and the WAY the value fails the pattern (the prefix, the length
+/// on either side, the character class, the case and punctuation inside the value).
+#[tokio::test]
+async fn a_value_refused_outside_the_body_states_the_same_reason() {
+    // (case, the value sent) — the ways a value fails `^g-[0-9a-f]{10}$`.
+    let malformed: [(&str, &str); 8] = [
+        ("no g- prefix at all", "not-a-valid-workspace-id"),
+        ("the prefix but no hex digits", "g-"),
+        ("one hex digit too few", "g-012345678"),
+        ("one hex digit too many", "g-0123456789a"),
+        ("hex digits out of range", "g-0123456xyz"),
+        (
+            "upper-case hex digits, which the pattern does not admit",
+            "g-ABCDEF0123",
+        ),
+        ("a different prefix", "w-0123456789"),
+        ("punctuation inside the id", "g-01234.6789"),
+    ];
+    let expected = format!("The workspaceId should satisfy the pattern {WORKSPACE_ID_PATTERN}.");
+
+    let router = emulator();
+    for (how, id) in malformed {
+        for (operation, method, suffix, body) in workspace_operations() {
+            let case = format!("{operation} with {how}");
+            let answer = call(
+                &router,
+                method,
+                &format!("/workspaces/{id}{suffix}"),
+                body.clone(),
+            )
+            .await;
+            assert_field_validation_failure(&case, &answer, &["workspaceId"]);
+            assert_eq!(
+                answer.message(),
+                expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                answer.message()
+            );
+            assert!(
+                // A value that is itself a fragment of the answer (the `g-` prefix the
+                // pattern spells) is no evidence either way; every other one would be.
+                expected.contains(id) || !answer.body.to_string().contains(id),
+                "case {case:?}: the refusal must not echo the rejected value, got {:?}",
+                answer.body
+            );
+        }
+    }
 }

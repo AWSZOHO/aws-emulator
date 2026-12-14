@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The layer ahead of this service's handlers that validates a request's JSON BODY, and
-//! how a refusal of a value the request carried somewhere ELSE is worded instead.
+//! how a refusal of a value the request carried somewhere ELSE is answered instead.
 //!
 //! # The rule
 //!
@@ -14,6 +14,14 @@
 //! its refusal stays the service's own: the modelled `ValidationException`, carrying the
 //! member's own constraint, with this service's sentence for a `@pattern`
 //! ([`pattern_refusal`]).
+//!
+//! That refusal is ANSWERED from the model rather than worded outside it. The shape this
+//! model declares for it carries more than a code and a message — `reason` is `@required`,
+//! and a `fieldList` names the member at fault, both of which a client reads — so the whole
+//! response is serialized from [`crate::ops::types::ValidationException`] through the codec
+//! the request is served in ([`uri_refusal`]). It is the one shape every refusal of a
+//! member's value this service raises is stated in, whether a handler or this door decided
+//! it.
 //!
 //! Both codes belong to the ENDPOINT rather than to the operation a request addressed: a
 //! request is refused by the layer that READ the value, ahead of the code that owns one
@@ -40,15 +48,21 @@
 //! is the fleet's one home for this rule, and the door it hands back reads each violated
 //! member's HTTP binding off the input schema of the operation it wraps, so the MODEL
 //! decides which half a violation belongs to, per operation. This module holds only the
-//! per-service halves — the two wordings this service states, and the table of operations
-//! served behind the door.
+//! per-service halves — the wording this service states for a refused body, the shape it
+//! answers a value refused outside one with, and the table of operations served behind the
+//! door.
 
+use ::aws_smithy_runtime_api::http::Response as RtResponse;
 use ::service_common::front_door::{FrontDoor, BAD_REQUEST_EXCEPTION, INVALID_REQUEST_BODY};
 use ::service_common::validation::SubmittedEcho;
 use ::smithy_server_runtime::{
-    ErasedOperation, Operation, OperationRoutingTable, Refused, Violation, ViolationKind,
+    ErasedOperation, Operation, OperationRoutingTable, Refused, ServerHttpProtocol, Violation,
+    ViolationKind,
 };
 use ::std::sync::Arc;
+
+use crate::ops::types::shared_types::SCHEMA_VALIDATION_EXCEPTION;
+use crate::ops::types::ValidationException;
 
 /// The error code this service's own refusal of a value carries (HTTP 400): the
 /// `ValidationException` shape its MODEL declares, which is this endpoint's answer whichever
@@ -66,6 +80,10 @@ use ::std::sync::Arc;
 /// refusal, so it carries this code on those two operations as well, and no wording here is
 /// keyed to which operation was addressed.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
+
+/// The status that shape declares (`@httpError 400`): this endpoint's answer to a value it
+/// read outside the request body and would not honour.
+const VALIDATION_EXCEPTION_STATUS: u16 = 400;
 
 /// How this service's request validator words a BODY it refused: the unmodelled code and
 /// the one fixed sentence, which name neither the member nor the value.
@@ -86,38 +104,63 @@ fn body_refusal(refused: &[(Violation, SubmittedEcho)]) -> Option<Refused> {
     })
 }
 
-/// How this service words the refusal of a value the request carried OUTSIDE its body whose
-/// value is outside the `@pattern` the model declares for it: `The <member> should satisfy
-/// the pattern <pattern>.`
+/// The modelled `ValidationException` this service states for a value the request carried
+/// OUTSIDE its body whose value is outside the `@pattern` the model declares for it: `The
+/// <member> should satisfy the pattern <pattern>.`, or `None` for a refusal this service
+/// leaves to the layers behind the door.
+///
+/// Only a `@pattern` violation is stated here: that is the constraint this service has been
+/// recorded answering in its own form. Every other bound on such a value — a `@length`, a
+/// `@range`, an enumerated value set, an absent member — keeps the framework's clause, which
+/// names the member and the requirement it broke, under the modelled `ValidationException`
+/// the service raises for it.
 ///
 /// Recorded behaviour: Amazon Managed Grafana states a pattern violation from the member's
 /// OWN constraint — it names the member and the pattern the model carries and does NOT echo
 /// the rejected value, where the framework's multi-service default quotes the value back.
-/// The code and the status stay the modelled `ValidationException` / 400, which is what this
-/// service raises for a value it read outside the request body.
+/// The member is named by its own path, so an element of a query list
+/// (`tagKeys.1.member`) is stated as the walk spells it, which is where AWS reports it.
 ///
-/// The sentence itself is [`crate::state::pattern_sentence`], the service's one statement
-/// of it, so a pattern this door decides and a pattern a handler decides read alike.
-fn pattern_refusal(member: &str, pattern: &str) -> Refused {
-    Refused {
-        code: VALIDATION_EXCEPTION.to_string(),
-        message: crate::state::pattern_sentence(member, pattern),
-    }
+/// The shape itself is [`crate::state::value_outside_pattern`], the service's one statement
+/// of this refusal, so a pattern this door decides and a pattern a handler decides are
+/// answered alike: the same sentence, the same `reason` the model marks `@required`, and the
+/// same field list naming the member at fault.
+fn pattern_refusal(refused: &[(Violation, SubmittedEcho)]) -> Option<ValidationException> {
+    refused
+        .iter()
+        .find_map(|(violation, _)| match &violation.kind {
+            ViolationKind::Pattern(pattern) => Some(crate::state::value_outside_pattern(
+                &violation.path,
+                pattern,
+            )),
+            _ => None,
+        })
 }
 
-/// How this service words a refusal of a value the request carried outside its body.
+/// How this service ANSWERS a refusal of a value the request carried outside its body: the
+/// shape [`pattern_refusal`] states, under the code and the status the model declares for
+/// it, or `None` leaving the WHOLE refusal to the layers behind the door — so no answer is
+/// half in this service's voice and half in the framework's.
 ///
-/// Only a `@pattern` violation is worded here: that is the constraint this service has been
-/// recorded stating in its own form. Every other bound on such a value — a `@length`, a
-/// `@range`, an enumerated value set, an absent member — keeps the framework's clause, which
-/// names the member and the requirement it broke, under the modelled `ValidationException`
-/// the service raises for it. The nested path of an element of a query list
-/// (`tagKeys.1.member`) is stated as the walk spells it, which is where AWS reports it.
-fn uri_refusal(refused: &[(Violation, SubmittedEcho)]) -> Option<Refused> {
-    refused.iter().find_map(|(violation, _)| match &violation.kind {
-        ViolationKind::Pattern(pattern) => Some(pattern_refusal(&violation.path, pattern)),
-        _ => None,
-    })
+/// The response is serialized through the codec the request is SERVED in, so the envelope,
+/// the media type and the `x-amzn-errortype` header are the ones every other error of this
+/// service carries. A shape that codec could not write at all leaves the request to the
+/// layers behind the door rather than dropping the diagnosis: nothing reaches here but this
+/// one modelled shape, whose members are two strings and a list of pairs, so the arm is
+/// unreachable for a well-formed codec rather than a failure this layer swallows.
+fn uri_refusal(
+    refused: &[(Violation, SubmittedEcho)],
+    protocol: &dyn ServerHttpProtocol,
+) -> Option<RtResponse> {
+    let answered = pattern_refusal(refused)?;
+    protocol
+        .serialize_error(
+            &answered,
+            &SCHEMA_VALIDATION_EXCEPTION,
+            VALIDATION_EXCEPTION,
+            VALIDATION_EXCEPTION_STATUS,
+        )
+        .ok()
 }
 
 /// Serve `operation` behind this service's front door, under its own modelled name — the
@@ -129,7 +172,7 @@ fn serve<O: Operation + ErasedOperation + 'static>(
 ) {
     table.add_operation(
         O::NAME,
-        Box::new(FrontDoor::worded(operation, body_refusal).wording_uri(uri_refusal))
+        Box::new(FrontDoor::worded(operation, body_refusal).answering_uri(uri_refusal))
             as Box<dyn ErasedOperation>,
     );
 }
@@ -281,8 +324,13 @@ mod tests {
     type BodyRow = (&'static str, Refused, bool);
 
     /// One row of the outside-the-body table: the case, what the request broke, and the
-    /// message this service states for it, if it states one of its own.
-    type UriRow = (&'static str, Refused, Option<String>);
+    /// message and `fieldList` this service's own answer carries for it, if it answers that
+    /// refusal itself.
+    type UriRow = (
+        &'static str,
+        Refused,
+        Option<(String, Vec<(String, String)>)>,
+    );
 
     /// One violation of `kind` at `path`, as the walk hands it over with the value the
     /// caller sent.
@@ -393,16 +441,34 @@ mod tests {
         }
     }
 
+    /// The `ValidationExceptionReason` this service states for a refused member value.
+    /// Source: `smithy_query(query="shape", shape="ValidationExceptionReason")` — the value
+    /// set is `["UNKNOWN_OPERATION", "CANNOT_PARSE", "FIELD_VALIDATION_FAILED", "OTHER"]`,
+    /// and `ValidationException$reason`, which carries one of them, is `@required`.
+    const FIELD_VALIDATION_FAILED: &str = "FIELD_VALIDATION_FAILED";
+
     /// RULE: a value the request carried outside its body keeps the modelled
-    /// `ValidationException`, worded from the member's own constraint — this service's own
-    /// sentence for a `@pattern`, and the framework's clause for every other class.
+    /// `ValidationException` — this service's own answer for a `@pattern`, stating the
+    /// member's own constraint under the `reason` the model marks `@required` and a field
+    /// list naming the member at fault, and the framework's clause for every other class.
     ///
-    /// The rows span the URI bindings this service uses (a path label, a query parameter, an
-    /// element of a query list) and the classes such a value can break.
+    /// The rows span the URI bindings this service uses (a path label, a query parameter, a
+    /// header, an element of a query list) and the classes such a value can break.
     #[test]
-    fn a_value_outside_the_body_is_refused_in_the_modelled_wording() {
-        // (case, the violations one request broke, the message this service states)
+    fn a_value_outside_the_body_is_refused_in_the_modelled_shape() {
+        // (case, the violations one request broke, the message and the field list this
+        // service's own answer carries)
         let pattern = "^g-[0-9a-f]{10}$";
+        let key_name = "^[a-zA-Z0-9-]{1,100}$";
+        let stated = |member: &str, expression: &str| {
+            Some((
+                format!("The {member} should satisfy the pattern {expression}."),
+                vec![(
+                    member.to_string(),
+                    format!("must satisfy the pattern {expression}"),
+                )],
+            ))
+        };
         let rows: Vec<UriRow> = vec![
             (
                 "a workspace id label outside its pattern",
@@ -410,7 +476,7 @@ mod tests {
                     "workspaceId",
                     ViolationKind::Pattern(pattern.to_string()),
                 )],
-                Some(format!("The workspaceId should satisfy the pattern {pattern}.")),
+                stated("workspaceId", pattern),
             ),
             (
                 "a workspace id QUERY parameter outside the same pattern",
@@ -418,7 +484,23 @@ mod tests {
                     "workspaceId",
                     ViolationKind::Pattern(pattern.to_string()),
                 )],
-                Some(format!("The workspaceId should satisfy the pattern {pattern}.")),
+                stated("workspaceId", pattern),
+            ),
+            (
+                "another member, outside a pattern of its own",
+                vec![violation(
+                    "keyName",
+                    ViolationKind::Pattern(key_name.to_string()),
+                )],
+                stated("keyName", key_name),
+            ),
+            (
+                "an element of a query list, named by the path the walk spells",
+                vec![violation(
+                    "tagKeys.1.member",
+                    ViolationKind::Pattern(key_name.to_string()),
+                )],
+                stated("tagKeys.1.member", key_name),
             ),
             (
                 "a key name label past its length maximum",
@@ -451,20 +533,32 @@ mod tests {
                 )],
                 None,
             ),
+            ("no violation of this half at all", vec![], None),
         ];
 
         for (case, refused, expected) in rows {
-            let actual = uri_refusal(&refused);
+            let actual = pattern_refusal(&refused);
+            let stated = actual.as_ref().map(|answered| {
+                (
+                    answered.message.clone(),
+                    answered
+                        .field_list
+                        .iter()
+                        .flatten()
+                        .map(|field| (field.name.clone(), field.message.clone()))
+                        .collect::<Vec<_>>(),
+                )
+            });
             assert_eq!(
-                actual.as_ref().map(|chosen| chosen.message.clone()),
-                expected,
+                stated, expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"
             );
-            if let Some(chosen) = actual {
+            if let Some(answered) = actual {
                 assert_eq!(
-                    chosen.code, VALIDATION_EXCEPTION,
-                    "case {case:?}: expected the modelled code, got {:?}",
-                    chosen.code
+                    answered.reason, FIELD_VALIDATION_FAILED,
+                    "case {case:?}: the shape's @required reason names the class of the \
+                     failure, got {:?}",
+                    answered.reason
                 );
             }
         }
