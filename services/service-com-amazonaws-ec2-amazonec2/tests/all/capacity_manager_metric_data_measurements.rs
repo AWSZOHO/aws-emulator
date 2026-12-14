@@ -458,6 +458,31 @@ async fn served_measuring(
     .await
 }
 
+/// [`served_holding`] for the condition every case that measures the account's WHOLE reserved
+/// capacity waits on: the answer counts every one of the [`RESERVED`] fixtures, whatever
+/// combinations the request's grouping folds them into.
+///
+/// The reservations are created an instant apart, and a datapoint measures the capacity a period
+/// HELD, counted in whole seconds, so the read is served as soon as the FIRST of them has been
+/// held for a second of the period — an answer that can still be missing the youngest. A case
+/// about all of the account's capacity therefore polls for all of it rather than being decided by
+/// how fast the host ran the setup. The request must name `reservation-total-count`, which is the
+/// metric the condition is read off.
+async fn served_counting_every_reservation(
+    router: &MultiServiceRouter,
+    case: &str,
+    params: &[(String, String)],
+) -> (Vec<Point>, Option<String>) {
+    served_holding(router, case, params, |points| {
+        points
+            .iter()
+            .filter_map(|point| point.value("reservation-total-count"))
+            .sum::<f64>()
+            >= RESERVED.len() as f64
+    })
+    .await
+}
+
 // ---------------------------------------------------------------------------
 // RULE 1: a datapoint is a measurement of the account's own capacity
 // ---------------------------------------------------------------------------
@@ -625,7 +650,10 @@ async fn the_grouping_decides_which_combinations_are_measured() {
         let mut params = query(&[metric("reservation-total-count")], &window);
         params.extend(indexed("GroupBy", group_by));
 
-        let (points, _) = served(&router, case, &params).await;
+        // Every reservation of the account measures the period before the combinations are
+        // read: they were created an instant apart, so what is waited for is the account's own
+        // count holding them all.
+        let (points, _) = served_counting_every_reservation(&router, case, &params).await;
         let measured: BTreeMap<String, f64> = points
             .iter()
             .map(|point| {
@@ -669,14 +697,7 @@ async fn the_grouping_decides_which_combinations_are_measured() {
     let params = query(&[metric("reservation-total-count")], &window);
     // Every reservation of the account measures the period before the count is read: they were
     // created an instant apart, so what is waited for is the account's own count holding them.
-    let (points, _) = served_holding(&router, case, &params, |points| {
-        points
-            .iter()
-            .filter_map(|point| point.value("reservation-total-count"))
-            .sum::<f64>()
-            >= RESERVED.len() as f64
-    })
-    .await;
+    let (points, _) = served_counting_every_reservation(&router, case, &params).await;
     assert_eq!(
         points.len(),
         1,
@@ -757,7 +778,17 @@ async fn a_filter_condition_narrows_the_capacity_measured() {
             continue;
         }
 
-        let (points, _) = served(&router, case, &params).await;
+        // The capacity the filter KEEPS measures the period before the rows are read: the
+        // reservations were created an instant apart, so what is waited for is a datapoint for
+        // each type the condition selects.
+        let (points, _) = served_holding(&router, case, &params, |points| {
+            expected.iter().all(|value| {
+                points.iter().any(|point| {
+                    point.dimensions.get("instanceType").map(String::as_str) == Some(*value)
+                })
+            })
+        })
+        .await;
         let measured: BTreeSet<String> = points
             .iter()
             .filter_map(|point| point.dimensions.get("instanceType").cloned())
@@ -908,6 +939,11 @@ async fn the_datapoints_are_paged_in_one_stable_order() {
     let window = window(SystemTime::now());
     let mut params = query(&[metric("reservation-total-count")], &window);
     params.extend(indexed("GroupBy", &["instance-type"]));
+
+    // What the walk below is asserted against is the account's whole reserved capacity, so the
+    // datapoints to page over have to be measured before the paging starts: the unpaged read is
+    // polled until every reservation is counted, and only then is the page size asked for.
+    served_counting_every_reservation(&router, case, &params).await;
     params.push(p("MaxResults", "1"));
 
     // The first page is asked for until the account's ingestion has completed; the rest follow
@@ -995,7 +1031,11 @@ async fn the_attributes_read_bounds_the_data_the_metric_read_answers_from() {
     let mut params = query(&[metric("reservation-total-count")], &window);
     params.extend(indexed("GroupBy", &["instance-type"]));
 
-    let (first, _) = served(&router, case, &params).await;
+    // The two reads are compared with each other, so the first has to measure the account's whole
+    // reserved capacity: otherwise the youngest reservation could be missing from the first
+    // answer and present in the second, which is the setup's timing rather than a read moving
+    // anything.
+    let (first, _) = served_counting_every_reservation(&router, case, &params).await;
 
     let (status, body) = call(&router, REGION, "GetCapacityManagerAttributes", &[]).await;
     assert_eq!(
