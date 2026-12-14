@@ -261,6 +261,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // service models no operation that quarantines one, so a runtime it
             // drives carries no quarantine status.
             quarantine_status: None,
+            // The managed compute this version was stored with, so a client reading
+            // it sees what the write resolved rather than nothing.
+            managed_compute_configuration: Some(ManagedComputeConfiguration {
+                version: version.managed_compute_version.clone(),
+            }),
         })
     }
 }

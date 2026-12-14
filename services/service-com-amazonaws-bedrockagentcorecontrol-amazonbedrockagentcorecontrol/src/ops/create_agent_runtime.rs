@@ -326,18 +326,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 protocol_configuration: input.protocol_configuration,
                 authorizer_configuration: input.authorizer_configuration,
                 request_header_configuration: input.request_header_configuration,
-                // CreateAgentRuntime models no `metadataConfiguration` member; only
-                // UpdateAgentRuntime can set one.
-                metadata_configuration: None,
+                // `CreateAgentRuntime` models no `metadataConfiguration` member, so
+                // every runtime it stores carries the one the service resolves; an
+                // `UpdateAgentRuntime` can name one of its own.
+                metadata_configuration: crate::state::effective_metadata_configuration(None),
                 lifecycle_configuration: crate::state::effective_lifecycle_configuration(
                     input.lifecycle_configuration,
                 ),
                 environment_variables: crate::state::sorted_map(input.environment_variables),
                 filesystem_configurations: input.filesystem_configurations.unwrap_or_default(),
                 capacity_provider_configuration: input.capacity_provider_configuration,
-                platform_version: input.platform_version,
+                platform_version: crate::state::effective_platform_version(
+                    input.platform_version,
+                ),
                 hooks_configuration: input.hooks_configuration,
-                cpu_configurations: input.cpu_configurations.unwrap_or_default(),
+                cpu_configurations: crate::state::effective_cpu_configurations(
+                    input.cpu_configurations,
+                ),
+                managed_compute_version: crate::state::MANAGED_COMPUTE_VERSION.to_string(),
                 allowed_ports: input.allowed_ports.unwrap_or_default(),
                 resource_configurations: input.resource_configurations.unwrap_or_default(),
                 workload_identity_template_arn: input.workload_identity_template_arn,

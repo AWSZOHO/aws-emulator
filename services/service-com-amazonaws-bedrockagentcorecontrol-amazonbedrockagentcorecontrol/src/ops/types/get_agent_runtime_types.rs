@@ -18,14 +18,17 @@ pub struct GetAgentRuntimeInput {
     pub agent_runtime_version: Option<String>,
 }
 
-/// `GetAgentRuntimeResponse`. Its schema and codec come from
-/// [`agentcore_schema_and_codec!`] rather than `#[smithy_macros::smithy(shape = ...)]`
+/// `GetAgentRuntimeResponse`. Its schema and serializer come from
+/// [`agentcore_schema_and_serializer!`] rather than `#[smithy_macros::smithy(shape = ...)]`
 /// because `createdAt` and `lastUpdatedAt` target `DateTimestamp`, which carries
 /// `@timestampFormat("date-time")` (`smithy_query(query="operation",
 /// operation="GetAgentRuntime")`), and the derive does not put that trait on a member
 /// schema — see `types/date_time_wire.rs`.
 ///
-/// The member list below is the model's, member for member.
+/// The member list below is the model's, member for member, plus the one member the
+/// service reports and the on-disk model does not declare (`managedComputeConfiguration`),
+/// appended last — which is the second reason this shape cannot use the derive, since the
+/// derive refuses a field corresponding to no member of the modelled shape.
 #[derive(Debug, Clone)]
 pub struct GetAgentRuntimeOutput {
     pub agent_runtime_arn: String,
@@ -56,7 +59,31 @@ pub struct GetAgentRuntimeOutput {
     pub resource_configurations: Option<Vec<ResourceConfiguration>>,
     pub cpu_configurations: Option<Vec<CpuConfiguration>>,
     pub quarantine_status: Option<String>,
+    /// `managedComputeConfiguration`: the managed compute the runtime runs on, which the
+    /// service reports and the on-disk model does not declare, so it is written from the
+    /// recorded namespace (see `types/date_time_wire.rs`).
+    pub managed_compute_configuration: Option<ManagedComputeConfiguration>,
 }
+
+/// The service-managed compute an agent runtime runs on, as a read of the runtime reports
+/// it: the version of that compute.
+///
+/// Wholly RECORDED behaviour — the on-disk model declares no such shape — so it and its one
+/// member sit in the recorded namespace; see `types/date_time_wire.rs`. Reached only from a
+/// response, so it carries the serializer alone.
+#[derive(Debug, Clone, Default)]
+pub struct ManagedComputeConfiguration {
+    pub version: String,
+}
+
+agentcore_schema_and_serializer!(
+    ManagedComputeConfiguration,
+    MANAGED_COMPUTE_CONFIGURATION_SCHEMA,
+    "com.amazonaws.bedrockagentcorecontrol.recorded#ManagedComputeConfiguration",
+    "com.amazonaws.bedrockagentcorecontrol.recorded",
+    "ManagedComputeConfiguration",
+    (M_VERSION, version, "version", 0, req, string),
+);
 
 agentcore_schema_and_serializer!(
     GetAgentRuntimeOutput,
@@ -252,6 +279,17 @@ agentcore_schema_and_serializer!(
         27,
         opt,
         string
+    ),
+    (
+        M_MANAGED_COMPUTE_CONFIGURATION,
+        managed_compute_configuration,
+        "managedComputeConfiguration",
+        28,
+        opt,
+        recorded(
+            "com.amazonaws.bedrockagentcorecontrol.recorded",
+            struct_of(ManagedComputeConfiguration)
+        )
     ),
 );
 

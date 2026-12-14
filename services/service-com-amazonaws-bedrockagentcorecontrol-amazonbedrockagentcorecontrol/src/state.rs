@@ -713,9 +713,15 @@ pub struct AgentRuntimeVersionRecord {
     pub platform_version: Option<String>,
     /// The lifecycle hooks the caller configured for this version, when any.
     pub hooks_configuration: Option<RuntimeHooksConfiguration>,
-    /// The CPU configuration the caller supplied (`cpuConfigurations`, at most
-    /// one entry), empty when none was.
+    /// The CPU configuration this version runs on (`cpuConfigurations`, at most
+    /// one entry): the caller's, or the one the service resolved for a write that
+    /// named none (`agent_runtime_compute`). Empty only where the caller asked for
+    /// an empty list.
     pub cpu_configurations: Vec<CpuConfiguration>,
+    /// The version of the service-managed compute this version runs on, as the
+    /// write that stored it resolved ([`MANAGED_COMPUTE_VERSION`]). No operation
+    /// takes a member naming it, so it is the service's own.
+    pub managed_compute_version: String,
     /// The additional ports the caller opened on the runtime's session URL
     /// (`allowedPorts`), empty when none were.
     pub allowed_ports: Vec<AllowedPort>,
@@ -1763,6 +1769,12 @@ pub mod harness_updates;
 /// it with. Re-exported, so a handler names `crate::state::…` for it exactly as
 /// it does for the resource itself.
 pub mod name_conflicts;
+/// The compute a stored agent-runtime version runs on — its CPU configuration,
+/// its runtime platform version, its metadata-service setting and the managed
+/// compute the service provisions for it — as the write that stored the version
+/// resolved it. Re-exported, so a handler names `crate::state::…` for it exactly
+/// as it does for the runtime record itself.
+pub mod agent_runtime_compute;
 /// The EC2 subnets and security groups a caller-supplied `VpcConfig` names,
 /// resolved against the service that owns them before a resource bound to that
 /// network is stored. Re-exported, so a handler names `crate::state::…` for it
@@ -1821,6 +1833,7 @@ pub use harnesses::*;
 pub use name_conflicts::*;
 pub use agent_runtime_default_endpoint::*;
 pub use agent_runtime_deletion::*;
+pub use agent_runtime_compute::*;
 pub use agent_runtime_versions::*;
 pub use agent_runtime_code::*;
 pub use harness_updates::*;

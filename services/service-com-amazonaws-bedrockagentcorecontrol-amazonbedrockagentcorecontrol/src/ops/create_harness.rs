@@ -279,7 +279,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             memory: Some(memory),
             managed_memory_id: managed_memory_id.clone(),
             hooks: input.hooks.unwrap_or_default(),
-            max_iterations: input.max_iterations,
+            max_iterations: crate::state::effective_max_iterations(input.max_iterations),
             max_tokens: input.max_tokens,
             timeout_seconds: crate::state::effective_timeout_seconds(input.timeout_seconds),
             tags: crate::state::sorted_map(input.tags),

@@ -22,8 +22,9 @@
 //! The rows span what the rule generalises over: which members the create omits (all of
 //! them, some of them, none of them), which model provider it configures (Bedrock with and
 //! without an `apiFormat`, OpenAI, none at all), which memory configuration it asks for
-//! (none, opted out, managed with strategies and a retention of its own) and which
-//! truncation strategy it names.
+//! (none, opted out, managed with strategies and a retention of its own), which truncation
+//! strategy it names and whether it names the per-invocation ceilings (`timeoutSeconds`,
+//! `maxIterations`) the service otherwise applies.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -187,6 +188,7 @@ async fn a_created_harness_reports_the_defaults_the_service_applies() {
                 vec![
                     ("/allowedTools", json!(["*"])),
                     ("/timeoutSeconds", json!(3600)),
+                    ("/maxIterations", json!(75)),
                     ("/truncation/strategy", json!("summarization")),
                     (
                         "/truncation/config/summarization/preserveRecentMessages",
@@ -220,6 +222,7 @@ async fn a_created_harness_reports_the_defaults_the_service_applies() {
                     ("/model/bedrockModelConfig/modelId", json!("amazon.nova-pro-v1:0")),
                     ("/allowedTools", json!(["*"])),
                     ("/timeoutSeconds", json!(3600)),
+                    ("/maxIterations", json!(75)),
                 ]
             },
             absent: &[],
@@ -258,6 +261,7 @@ async fn a_created_harness_reports_the_defaults_the_service_applies() {
                 json!({
                     "allowedTools": ["@builtin", "@docs/search"],
                     "timeoutSeconds": 45,
+                    "maxIterations": 7,
                     "truncation": {"strategy": "sliding_window", "config": {"slidingWindow": {
                         "messagesCount": 12
                     }}},
@@ -268,6 +272,7 @@ async fn a_created_harness_reports_the_defaults_the_service_applies() {
                 vec![
                     ("/allowedTools", json!(["@builtin", "@docs/search"])),
                     ("/timeoutSeconds", json!(45)),
+                    ("/maxIterations", json!(7)),
                     ("/truncation/strategy", json!("sliding_window")),
                     ("/truncation/config/slidingWindow/messagesCount", json!(12)),
                     ("/memory/disabled", json!({})),
@@ -783,6 +788,12 @@ async fn an_update_reports_the_same_completed_configuration_a_create_does() {
         "case {case:?}: a member the update omits keeps the default the create applied, got \
          {updated}"
     );
+    assert_eq!(
+        at(&updated, "/maxIterations"),
+        json!(75),
+        "case {case:?}: a member the update omits keeps the default the create applied, got \
+         {updated}"
+    );
     // The harness manages ONE memory: the update reconfigures it rather than reporting a
     // second ARN nothing created.
     assert_eq!(
@@ -836,6 +847,7 @@ async fn an_update_reports_the_same_completed_configuration_a_create_does() {
         "/model",
         "/allowedTools",
         "/timeoutSeconds",
+        "/maxIterations",
         "/truncation",
         "/memory",
     ] {

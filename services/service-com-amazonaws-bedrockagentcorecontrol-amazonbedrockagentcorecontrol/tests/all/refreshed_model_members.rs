@@ -143,7 +143,10 @@ async fn a_member_the_create_stores_round_trips_through_the_read() {
                 "workloadIdentityTemplateArn": null,
                 "hooksConfiguration": null,
                 "allowedPorts": null,
-                "cpuConfigurations": null,
+                // The compute a runtime runs on is resolved BY the service for a create
+                // that names none, so the read reports the resolved configuration rather
+                // than nothing; `agent_runtime_compute_defaults.rs` holds that rule.
+                "cpuConfigurations": [{"architecture": "ARM64"}],
                 "resourceConfigurations": null,
                 "quarantineStatus": null,
             }),

@@ -140,6 +140,19 @@ pub fn effective_timeout_seconds(requested: Option<i32>) -> Option<i32> {
     Some(requested.unwrap_or(DEFAULT_HARNESS_TIMEOUT_SECONDS))
 }
 
+/// How many turns one invocation of a harness created without a `maxIterations` of its own
+/// may take: `maxIterations` is "The maximum number of iterations in the agent loop allowed
+/// before exiting per invocation" (`smithy_query doc shape=Harness member=maxIterations`),
+/// and the service applies this ceiling to a harness that names none, exactly as it applies
+/// [`DEFAULT_HARNESS_TIMEOUT_SECONDS`] to one that names no timeout.
+pub const DEFAULT_HARNESS_MAX_ITERATIONS: i32 = 75;
+
+/// The per-invocation iteration cap to store for a request: the caller's, or the service's
+/// default ceiling.
+pub fn effective_max_iterations(requested: Option<i32>) -> Option<i32> {
+    Some(requested.unwrap_or(DEFAULT_HARNESS_MAX_ITERATIONS))
+}
+
 /// `HarnessBedrockApiFormat` for the streaming Converse API. The enum's full value list is
 /// `converse_stream | responses | chat_completions`
 /// (`smithy_query shape=HarnessBedrockApiFormat`), and the streaming one is the format the
