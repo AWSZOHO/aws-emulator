@@ -74,7 +74,7 @@ const UNKNOWN_FPGA_IMAGE_ID: &str = "afi-0123456789abcdef0";
 const UNKNOWN_SHORT_FPGA_IMAGE_ID: &str = "afi-01234567";
 
 /// A bucket name inside every one of Amazon S3's general-purpose naming rules, so a
-/// `CreateFpgaImage` that names it is refused for the object it cannot read rather than for
+/// `CreateFpgaImage` that names it is answered for the object at that address rather than for
 /// the name.
 const READABLE_BUCKET: &str = "my-design-checkpoints";
 
@@ -90,9 +90,9 @@ fn emulator() -> (MultiServiceRouter, std::sync::Arc<engine::InMemoryEngine>) {
 ///
 /// SEEDED through [`super::fpga_image_tasks_and_volume_io::seed_fpga_image`] rather than
 /// created through `CreateFpgaImage`: that call reads the design checkpoint the request names
-/// out of Amazon S3, and this emulator holds no Amazon S3 object for any location to name, so
-/// it mints no AFI ([`super::create_fpga_image`] owns that rule). `CopyFpgaImage` is the
-/// minting call this suite is about, and its source has to be stored for it to copy.
+/// out of Amazon S3, and this single-service router mounts no object store for a location to
+/// name, so it mints no AFI ([`super::create_fpga_image`] owns that rule). `CopyFpgaImage` is
+/// the minting call this suite is about, and its source has to be stored for it to copy.
 fn seed_source(engine: &engine::InMemoryEngine, name: &str) -> String {
     super::fpga_image_tasks_and_volume_io::seed_fpga_image(engine, name).0
 }
@@ -873,10 +873,10 @@ async fn one_client_token_names_one_copy() {
 /// One `ClientToken` names ONE AFI of the account: the token map
 /// (`ec2::state::ComAmazonawsEc2Amazonec2State::fpga_image_client_tokens`) is the one every
 /// call that mints into the AFI space reads, so a `CreateFpgaImage` carrying a token a copy
-/// already minted under mints nothing and takes nothing away from it — that call is refused
-/// for the design checkpoint it cannot read, and the token still names the copy.
+/// already minted under mints nothing and takes nothing away from it — that call REPORTS the
+/// AFI the token names, reads no design checkpoint for it, and the token still names the copy.
 #[tokio::test]
-async fn a_token_names_one_afi_and_a_refused_create_leaves_it_alone() {
+async fn a_token_names_one_afi_whichever_call_replays_it() {
     let (router, engine) = emulator();
     let source = seed_source(&engine, "source-afi");
 
@@ -898,18 +898,15 @@ async fn a_token_names_one_afi_and_a_refused_create_leaves_it_alone() {
     ];
     let (status, body) = op(&router, "CreateFpgaImage", &create_with_token).await;
     assert_eq!(
-        status, 400,
-        "creating with the token the copy used: expected HTTP 400, got {status} \
+        status, 200,
+        "creating with the token the copy used: expected HTTP 200, got {status} \
          with body {body}"
     );
     assert_eq!(
-        error_code(&body),
-        "InaccessibleStorageLocation",
-        "a create is refused for the design checkpoint it cannot read, got {body}"
-    );
-    assert!(
-        element(&body, "fpgaImageId").is_none(),
-        "a refused create reports no AFI, not the one the token minted, got {body}"
+        element(&body, "fpgaImageId").as_deref(),
+        Some(copy.as_str()),
+        "a replayed token reports the AFI it already minted, whichever call replays it, \
+         got {body}"
     );
 
     let (status, body) = op(&router, "CopyFpgaImage", &copy_with_token).await;
@@ -925,7 +922,7 @@ async fn a_token_names_one_afi_and_a_refused_create_leaves_it_alone() {
     assert_eq!(
         stored_afi_count(&engine),
         stored_before,
-        "neither the refused create nor the replayed copy mints anything, got {} AFIs \
+        "neither replay mints anything, got {} AFIs \
          stored where there were {stored_before}",
         stored_afi_count(&engine)
     );

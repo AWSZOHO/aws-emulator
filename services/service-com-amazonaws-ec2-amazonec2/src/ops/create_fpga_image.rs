@@ -2,32 +2,34 @@
 
 //! @op CreateFpgaImage
 //! IMPLEMENTED: reads the request, then reads the design checkpoint the request names out of
-//! Amazon S3 — which this emulator holds no objects for — and so refuses the call with the
-//! modelled `InaccessibleStorageLocation`, minting and persisting nothing. This is the ONLY
-//! file to touch for this operation.
+//! Amazon S3 — the object store this emulator holds of its own — and mints the AFI that
+//! creation produces, or refuses the call with the modelled `InaccessibleStorageLocation` when
+//! that location is one the service cannot read. This is the ONLY file to touch for this
+//! operation.
 //!
-//! Two rules this handler keeps:
+//! Three rules this handler keeps:
 //!
 //! 1. "The location of the encrypted design checkpoint in Amazon S3"
-//!    (`CreateFpgaImageRequest$InputStorageLocation`) is read BY THIS CALL, so a location the
-//!    service cannot access is refused with 400 `InaccessibleStorageLocation` naming that
-//!    location ([`crate::state::inaccessible_s3_resource`]) and nothing is minted. This
-//!    emulator holds no Amazon S3 objects and no operation of this API puts a design
-//!    checkpoint anywhere, so there is no checkpoint for any request to name: the refusal is
-//!    the answer to every one of them, exactly as `CreateRestoreImageTask` answers for the
-//!    stored AMI object it would have to read;
+//!    (`CreateFpgaImageRequest$InputStorageLocation`) is read BY THIS CALL, where Amazon S3
+//!    holds it ([`design_checkpoint_is_served`]): a location the object store SERVES is a
+//!    design checkpoint, and the AFI is minted from it; a location it does not serve from the
+//!    Region this call was signed for — an address nothing is stored at, a read that is not
+//!    permitted, or no object store at all — is refused with 400
+//!    `InaccessibleStorageLocation` naming that bucket and key
+//!    ([`crate::state::inaccessible_s3_resource`]) and nothing is minted;
 //! 2. a fact of the REQUEST is answered before that read: a location that names no bucket or
 //!    no key names no object at all, a tag specification may only name the resource this call
 //!    would create, and `DryRun` asks whether the caller may make the request
-//!    ([`crate::state::storage_location_object`]).
+//!    ([`crate::state::storage_location_object`]);
+//! 3. "the create operation is asynchronous" (`CreateFpgaImage`), so the AFI is handed back
+//!    `pending` and the clock owes it its outcome one [`crate::state::TRANSITION_DELAY`] later
+//!    ([`crate::state::FpgaImageOutcome`]) — `available`, the state of an AFI built from the
+//!    checkpoint this call read.
 //!
-//! An AFI is still a resource of this service's state: `CopyFpgaImage` mints one from a
-//! stored AFI, `DeleteFpgaImage` removes it and `ResetFpgaImageAttribute` resets it. Nothing
-//! here writes to that store, so no caller sees an AFI this refusal left behind — and, since
-//! a copy needs a source and this is the only call that would have minted a FIRST AFI, an
-//! account of this emulator holds none until something else can read a design checkpoint. That
-//! is a consequence of holding no Amazon S3 objects, not of this refusal: an AFI whose
-//! bitstream nothing built is not an AFI.
+//! The AFI is a resource of this service's state, so `DescribeFpgaImages` reports it,
+//! `CopyFpgaImage` mints one from it, `DeleteFpgaImage` removes it and
+//! `ResetFpgaImageAttribute` resets it: this is the call that mints the FIRST one, out of an
+//! object a caller staged with `PutObject`.
 //!
 //! ## Shape of an operation
 //!
@@ -167,14 +169,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::scaffolded::Scaffolded;
         use crate::state::{
-            FPGA_IMAGE_TAGGABLE_RESOURCE, MAX_CLIENT_TOKEN_CHARS, MAX_TAGS_PER_RESOURCE,
-            dry_run_operation, inaccessible_s3_resource, storage_location_object,
-            validate_tag_size,
+            FPGA_IMAGE_GLOBAL_ID_PREFIX, FPGA_IMAGE_ID_PREFIX, FPGA_IMAGE_TAGGABLE_RESOURCE,
+            FpgaImageOutcome, FpgaImageRecord, MAX_CLIENT_TOKEN_CHARS, MAX_FPGA_IMAGES,
+            MAX_STORED_BYTES, MAX_TAGS_PER_RESOURCE, TRANSITION_DELAY, dry_run_operation,
+            fpga_image_payload_bytes, inaccessible_s3_resource, request_region,
+            require_service_state, resource_limit_exceeded, storage_location_object,
+            system_time_to_date_time, validate_tag_size,
         };
 
-        // The call is refused below for a reason that does not depend on the Region it was
-        // signed for, and nothing is stored, so neither `ctx` nor the engine is read.
-        let _ = (ctx, &self.engine);
+        // The Region this call was signed for is the Region its design checkpoint is read in:
+        // Amazon S3 serves a bucket only through the endpoint of the Region that bucket is in,
+        // which is why the refusal below says so.
+        let region = request_region(ctx.parts());
 
         // "The location of the encrypted design checkpoint in Amazon S3"
         // (`CreateFpgaImageRequest$InputStorageLocation`) and "the location in Amazon S3 for
@@ -183,15 +189,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // fault it is rather than as a location that could not be read.
         let (input_bucket, input_key) =
             storage_location_object(&input.input_storage_location, "InputStorageLocation")?;
-        if let Some(logs_location) = input.logs_storage_location.as_ref() {
-            storage_location_object(logs_location, "LogsStorageLocation")?;
-        }
+        let logs_location = match input.logs_storage_location.as_ref() {
+            Some(location) => Some(storage_location_object(location, "LogsStorageLocation")?),
+            None => None,
+        };
 
         // "The tags to apply to the FPGA image during creation"
         // (`CreateFpgaImageRequest$TagSpecifications`): the AFI is the only resource this
         // call creates, so a specification naming any other resource type is refused rather
         // than accepted and discarded.
-        let mut tags: ::std::collections::BTreeSet<String> = ::std::collections::BTreeSet::new();
+        let mut tags: Vec<Tag> = Vec::new();
+        let mut tag_keys: ::std::collections::BTreeSet<String> =
+            ::std::collections::BTreeSet::new();
         for specification in input.tag_specifications.iter().flatten() {
             match specification.resource_type.as_deref() {
                 Some(FPGA_IMAGE_TAGGABLE_RESOURCE) | None => {}
@@ -206,13 +215,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let key = tag.key.clone().unwrap_or_default();
                 let value = tag.value.clone().unwrap_or_default();
                 validate_tag_size(&key, &value)?;
-                tags.insert(key);
+                tag_keys.insert(key);
+                tags.push(tag.clone());
             }
         }
-        if tags.len() > MAX_TAGS_PER_RESOURCE {
+        if tag_keys.len() > MAX_TAGS_PER_RESOURCE {
             return Err(Scaffolded::tag_limit_exceeded(format!(
                 "An FPGA image carries at most {MAX_TAGS_PER_RESOURCE} tags, not {}",
-                tags.len()
+                tag_keys.len()
             )));
         }
         if input
@@ -223,6 +233,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(Scaffolded::invalid_parameter_value(format!(
                 "clientToken accepts at most {MAX_CLIENT_TOKEN_CHARS} characters"
             )));
+        }
+
+        // Idempotency: "Unique, case-sensitive identifier that you provide to ensure the
+        // idempotency of the request" (`CreateFpgaImageRequest$ClientToken`) — one token names
+        // the one AFI it minted, so a replay reports that AFI and creates nothing. The token
+        // map is the one `CopyFpgaImage` writes: one token names one AFI of this account
+        // whichever of the two minting calls minted it. A replay reads no design checkpoint and
+        // is charged nothing: the request it repeats was already answered.
+        let replayed = {
+            let state = require_service_state(&*self.engine)?;
+            let store = state.lock();
+            match input
+                .client_token
+                .as_deref()
+                .and_then(|token| store.fpga_image_client_tokens.get(token).cloned())
+            {
+                None => None,
+                Some(fpga_image_id) => Some(
+                    store
+                        .fpga_images
+                        .get(&fpga_image_id)
+                        .map(|record| CreateFpgaImageOutput {
+                            fpga_image_id: record.view.fpga_image_id.clone(),
+                            fpga_image_global_id: record.view.fpga_image_global_id.clone(),
+                        })
+                        .ok_or_else(|| {
+                            Scaffolded::internal_error(format!(
+                                "a client token names FPGA image '{fpga_image_id}', which is \
+                                 not stored"
+                            ))
+                        })?,
+                ),
+            }
+        };
+        if let Some(answered) = replayed {
+            return Ok(answered);
         }
 
         // DryRun asks whether the CALLER MAY make this request — "checks whether you have
@@ -236,10 +282,162 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The design checkpoint this create is built from is an Amazon S3 object a caller
-        // uploaded, and this emulator holds no Amazon S3 objects — no operation of this API
-        // puts one anywhere — so the location the request names cannot be read and no AFI is
-        // minted from it. The refusal names the location that could not be read, so the
-        // caller is told which bucket and key to check.
-        Err(inaccessible_s3_resource(input_bucket, input_key))
+        // staged, so the location the request names is READ where Amazon S3 holds it
+        // ([`design_checkpoint_is_served`]) — no state guard is held while that read is in
+        // flight. A location this emulator's own object store does not serve from this Region
+        // is a location the service cannot access, which is the one refusal AWS answers for
+        // that class, naming the bucket and key the request sent; a location it serves is a
+        // design checkpoint, and the AFI below is minted from it.
+        if !design_checkpoint_is_served(ctx, &region, input_bucket, input_key).await {
+            return Err(inaccessible_s3_resource(input_bucket, input_key));
+        }
+
+        let state = require_service_state(&*self.engine)?;
+        let mut store = state.lock();
+        let now = ::std::time::Instant::now();
+
+        // The caller-chosen bytes this create retains, counted by the ONE definition of that
+        // charge: the name and description it stores, the locations it named and the
+        // `ClientToken` the token map keeps for it, beside the tags the AFI carries.
+        let mut locations: Vec<&str> = vec![input_bucket, input_key];
+        if let Some((logs_bucket, logs_key)) = logs_location {
+            locations.push(logs_bucket);
+            locations.push(logs_key);
+        }
+        let payload_bytes = fpga_image_payload_bytes(
+            &tags,
+            input.name.as_deref(),
+            input.description.as_deref(),
+            &locations,
+            input.client_token.as_deref(),
+        );
+        // A count ceiling first, then the byte budget: a record count on its own admits
+        // gigabytes, because each record holds strings the caller chose the length of.
+        if store.fpga_images.len() >= MAX_FPGA_IMAGES {
+            return Err(resource_limit_exceeded(format!(
+                "This emulator holds {MAX_FPGA_IMAGES} Amazon FPGA Images, \
+                 which is as many as it stores"
+            )));
+        }
+        if store.would_exceed_stored_bytes(payload_bytes) {
+            return Err(resource_limit_exceeded(format!(
+                "This emulator holds {} of at most {MAX_STORED_BYTES} bytes of \
+                 caller-supplied data, so it cannot store {payload_bytes} more",
+                store.stored_bytes()
+            )));
+        }
+
+        let fpga_image_id = store.next_id(FPGA_IMAGE_ID_PREFIX);
+        let fpga_image_global_id = store.next_id(FPGA_IMAGE_GLOBAL_ID_PREFIX);
+        let created_at = system_time_to_date_time(::std::time::SystemTime::now());
+        let record = FpgaImageRecord {
+            view: FpgaImage {
+                fpga_image_id: Some(fpga_image_id.clone()),
+                fpga_image_global_id: Some(fpga_image_global_id.clone()),
+                // "A name for the AFI" and "a description for the AFI" (`$Name`,
+                // `$Description`): what the request gave, and nothing at all when it gave
+                // none.
+                name: input.name.clone(),
+                description: input.description.clone(),
+                create_time: Some(created_at),
+                update_time: Some(created_at),
+                // "Creates an Amazon FPGA Image (AFI) from the specified design checkpoint":
+                // the AFI belongs to the account that asked for it.
+                owner_id: Some(::engine::emulator_account_id().to_string()),
+                owner_alias: None,
+                // An AFI is private until a load permission is granted to everyone, which
+                // `ModifyFpgaImageAttribute` is what does.
+                public: Some(false),
+                product_codes: Some(Vec::new()),
+                tags: Some(tags.clone()),
+                // The shell version, the PCI ids, the instance types and data retention
+                // support are facts of the bitstream the FPGA logic was built against, which
+                // nothing of this request states — so the AFI reports none of them rather than
+                // values nothing established.
+                data_retention_support: Some(false),
+                shell_version: None,
+                pci_id: None,
+                instance_types: Some(Vec::new()),
+                // Derived from `resolved_at` on every read.
+                state: None,
+            },
+            load_permissions: Vec::new(),
+            // "The create operation is asynchronous" (`CreateFpgaImage`): building the
+            // bitstream is work the clock owes rather than work this call does, so the AFI is
+            // handed back `pending` and reaches its outcome one span later.
+            resolved_at: now + TRANSITION_DELAY,
+            // The design checkpoint was read, so the AFI it describes is the one that
+            // creation produces.
+            outcome: FpgaImageOutcome::Available,
+            payload_bytes,
+        };
+        if let Some(token) = input.client_token.clone() {
+            store
+                .fpga_image_client_tokens
+                .insert(token, fpga_image_id.clone());
+        }
+        store.add_stored_bytes(payload_bytes);
+        store.fpga_images.insert(fpga_image_id.clone(), record);
+
+        // Read the answer back OUT of the store, so the caller is told the ids a later call
+        // resolves rather than ones held only in this stack frame.
+        store
+            .fpga_images
+            .get(&fpga_image_id)
+            .map(|record| CreateFpgaImageOutput {
+                fpga_image_id: record.view.fpga_image_id.clone(),
+                fpga_image_global_id: record.view.fpga_image_global_id.clone(),
+            })
+            .ok_or_else(|| {
+                Scaffolded::internal_error(format!(
+                    "the newly created FPGA image '{fpga_image_id}' could not be read back"
+                ))
+            })
+    }
+}
+
+/// Whether this emulator's own Amazon S3, addressed in `region`, SERVES the object at
+/// `bucket`/`key` — which is what makes the design checkpoint a request named one this service
+/// can access.
+///
+/// The question is put with `HeadObject`, the operation Amazon S3 documents for exactly this
+/// ("retrieves metadata from an object without returning the object itself"), over the tree's
+/// ONE construction of the in-process client (`service_common::s3_client`) — the same hop every
+/// other cross-service read of an object in this crate goes through, which opens no socket,
+/// resolves no name and reaches nothing outside this process. The client is addressed to the
+/// Region the request was signed for, so a bucket Amazon S3 holds in another Region is not
+/// served here, exactly as it would not be through that Region's real endpoint.
+///
+/// What the store's refusal ESTABLISHED is read by the one classification of that answer
+/// (`service_common::s3_object_read::answered_refusal`): nothing but the store serving the
+/// object is an access this service has — an address it holds nothing at, a read it would not
+/// permit, an answer no object can be read through, and no object store to ask at all are each
+/// a location this call cannot read.
+///
+/// A READ: it reads, and changes nothing in Amazon S3. Call it with NO state guard held — it
+/// awaits.
+async fn design_checkpoint_is_served(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    bucket: &str,
+    key: &str,
+) -> bool {
+    let answered = ::service_common::s3_client::s3_client(ctx.callback(), region)
+        .head_object()
+        .bucket(bucket)
+        .key(key)
+        .send()
+        .await;
+    match answered {
+        Ok(_) => true,
+        Err(error) => {
+            ::tracing::debug!(
+                bucket = %bucket,
+                key = %key,
+                established = ?::service_common::s3_object_read::answered_refusal(&error),
+                "a design checkpoint was not served by this emulator's Amazon S3"
+            );
+            false
+        }
     }
 }

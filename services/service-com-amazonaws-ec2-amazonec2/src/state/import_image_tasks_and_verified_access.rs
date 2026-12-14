@@ -1001,20 +1001,25 @@ pub const INVALID_SECONDARY_NETWORK_ID_MALFORMED: &str = "InvalidSecondaryNetwor
 pub const INVALID_SECONDARY_NETWORK_RANGE: &str = "InvalidSecondaryNetwork.Range";
 
 /// Refuse an IPv4 CIDR block of a size the secondary network resource does not permit: HTTP
-/// 400 [`INVALID_SECONDARY_NETWORK_RANGE`], in the sentence the member states that rule in —
-/// "The CIDR block size must be between /12 and /28"
-/// (`CreateSecondaryNetworkRequest$Ipv4CidrBlock`).
+/// 400 [`INVALID_SECONDARY_NETWORK_RANGE`], naming the block the request sent and then the rule
+/// it missed — the sizes the member publishes ("The allowed size for the CIDR block is between
+/// /28 netmask […] and /12 netmask", `CreateSecondaryNetworkRequest$Ipv4CidrBlock`).
 ///
-/// FIXED text apart from the two published sizes, which are the member's own
-/// ([`MIN_SECONDARY_NETWORK_IPV4_PREFIX`], [`MAX_SECONDARY_NETWORK_IPV4_PREFIX`]): the refusal
-/// states the rule the request has to satisfy rather than echoing the block it sent, so an
-/// operation whose published sizes differ states its own.
-pub fn invalid_secondary_network_range<E>() -> Scaffolded<E> {
+/// FIXED text apart from two things: the offending block, quoted as the REQUEST spelled it —
+/// the only part of the refusal that says WHICH value was rejected, the way `CreateVpc`'s own
+/// range refusal quotes the block it would not take ([`invalid_vpc_range`]) — and the two
+/// published sizes, which are the member's own ([`MIN_SECONDARY_NETWORK_IPV4_PREFIX`],
+/// [`MAX_SECONDARY_NETWORK_IPV4_PREFIX`]), so an operation whose published sizes differ states
+/// its own. The echo is bounded the way every quoted CIDR of this crate is
+/// ([`crate::ops::delete_coip_cidr::echoed_cidr`]).
+pub fn invalid_secondary_network_range<E>(cidr: &str) -> Scaffolded<E> {
     Scaffolded::service_error(
         INVALID_SECONDARY_NETWORK_RANGE,
         400,
         format!(
-            "The CIDR block size must be between /{min} and /{max}",
+            "The CIDR block '{cidr}' is invalid. Secondary network CIDR blocks must be \
+             between /{min} and /{max}.",
+            cidr = crate::ops::delete_coip_cidr::echoed_cidr(cidr),
             min = MIN_SECONDARY_NETWORK_IPV4_PREFIX,
             max = MAX_SECONDARY_NETWORK_IPV4_PREFIX,
         ),

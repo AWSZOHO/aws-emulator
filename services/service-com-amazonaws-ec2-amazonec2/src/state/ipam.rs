@@ -578,12 +578,18 @@ impl ComAmazonawsEc2Amazonec2State {
     /// What `DeleteIpamPool`'s `Cascade` — "including provisioned CIDRs" — and `DeleteIpam`'s
     /// do to a pool's ranges: every range the pool holds, through the ONE reader of that
     /// question above and the ONE writer that takes one back
-    /// ([`Self::deprovision_ipam_pool_cidr`]), so a cascade and an explicit
+    /// ([`Self::start_ipam_pool_cidr_deprovision`]), so a cascade and an explicit
     /// `DeprovisionIpamPoolCidr` leave a range in exactly the same state.
+    ///
+    /// A cascade deletes "all resources within that pool, including provisioned CIDRs,
+    /// allocations, and other pools" (`DeleteIpamPoolRequest$Cascade`), so nothing is left
+    /// drawing from these ranges and each of them is taken back: the allocations that would
+    /// block a single release ([`Self::deprovision_ipam_pool_cidr`]) are the ones this cascade
+    /// is itself removing.
     pub fn deprovision_ipam_pool_cidrs(&mut self, pool_id: &str) -> usize {
         let provisioned = self.ipam_pool_provisioned_cidrs(pool_id);
         for cidr in &provisioned {
-            self.deprovision_ipam_pool_cidr(pool_id, cidr);
+            self.start_ipam_pool_cidr_deprovision(pool_id, cidr, false);
         }
         provisioned.len()
     }

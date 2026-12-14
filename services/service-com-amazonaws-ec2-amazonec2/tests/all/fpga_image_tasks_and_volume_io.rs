@@ -46,7 +46,7 @@ use ec2::ops::cancel_export_task::INSTANCE_EXPORT_TASK_ID_PREFIX;
 use ec2::state::{
     ComAmazonawsEc2Amazonec2State as Ec2State, EXPORT_TASK_STATE_ACTIVE,
     EXPORT_TASK_STATE_CANCELLED, EXPORT_TASK_STATE_CANCELLING, EXPORT_TASK_STATE_COMPLETED,
-    FPGA_IMAGE_GLOBAL_ID_PREFIX, FPGA_IMAGE_ID_PREFIX, FpgaImageRecord,
+    FPGA_IMAGE_GLOBAL_ID_PREFIX, FPGA_IMAGE_ID_PREFIX, FpgaImageOutcome, FpgaImageRecord,
     IMAGE_USAGE_REPORT_ID_PREFIX, ImageSpec, TRANSITION_DELAY, fpga_image_id_is_short_form,
     fpga_image_id_is_well_formed, fpga_image_payload_bytes,
     MAX_S3_BUCKET_NAME_CHARS, MIN_S3_BUCKET_NAME_CHARS, RECYCLE_BIN_PAGE_SIZE_RANGE,
@@ -102,10 +102,13 @@ pub(super) fn create_fpga_image_params(bucket: &str) -> Params {
 /// the outcome of the minting still owed on the clock — and answer its id and its global id.
 ///
 /// SEEDED rather than created through `CreateFpgaImage`: that call reads the design checkpoint
-/// the request names out of Amazon S3, this emulator holds no Amazon S3 object for any
-/// location to name, and so it mints nothing ([`super::create_fpga_image`] owns that rule).
-/// The AFIs this suite acts on are therefore stored the way every other resource it does not
-/// create is, and the bytes they hold are charged the way the handlers charge them.
+/// the request names out of Amazon S3, and this single-service router mounts no object store
+/// for a location to name ([`super::create_fpga_image`] owns that rule, and
+/// [`super::create_fpga_image_design_checkpoint`] owns the half that needs one). The AFIs this
+/// suite acts on are therefore stored the way every other resource it does not create is, and
+/// the bytes they hold are charged the way the handlers charge them — with the outcome of a
+/// creation that built NO bitstream, which is what an AFI nothing staged a checkpoint for
+/// settles as.
 pub(super) fn seed_fpga_image(engine: &engine::InMemoryEngine, name: &str) -> (String, String) {
     let description = format!("the AFI {name}");
     let store = engine.state::<Ec2State>();
@@ -139,7 +142,9 @@ pub(super) fn seed_fpga_image(engine: &engine::InMemoryEngine, name: &str) -> (S
             },
             load_permissions: Vec::new(),
             resolved_at: Instant::now() + TRANSITION_DELAY,
-            failure_message: format!("no FPGA bitstream was built for the AFI {name}"),
+            outcome: FpgaImageOutcome::Failed(format!(
+                "no FPGA bitstream was built for the AFI {name}"
+            )),
             payload_bytes,
         },
     );

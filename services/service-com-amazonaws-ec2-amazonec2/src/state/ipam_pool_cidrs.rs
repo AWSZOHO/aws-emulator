@@ -98,6 +98,47 @@ pub const IPAM_POOL_CIDR_STATE_PENDING_DEPROVISION: &str = "pending-deprovision"
 /// reports from then on is what became of a range the pool has already given back.
 pub const IPAM_POOL_CIDR_STATE_DEPROVISIONED: &str = "deprovisioned";
 
+/// A CIDR whose deprovisioning settled as a FAILURE: the `IpamPoolCidrState` enum's
+/// `failed-deprovision` member, the other terminal state of that work.
+///
+/// The range is still the pool's — nothing was given back — so it still holds space
+/// ([`ipam_pool_cidr_holds_space`]) and a later call may ask for its release again, exactly as a
+/// BYOIP range in its own [`BYOIP_CIDR_STATE_FAILED_DEPROVISION`] may. What the record reports
+/// beside the state is WHY ([`ipam_pool_cidr_deprovision_blocked`]).
+pub const IPAM_POOL_CIDR_STATE_FAILED_DEPROVISION: &str = "failed-deprovision";
+
+/// The `IpamPoolCidrFailureReason` a deprovision that could not take carries: space is still
+/// ASSIGNED out of the range, so the pool cannot give it back.
+///
+/// "Details related to why an IPAM pool CIDR failed to be provisioned"
+/// (`IpamPoolCidr$FailureReason`) is what a SETTLED failure of a pool CIDR reports, whichever
+/// direction the work was going in, so a release blocked by an allocation is reported there
+/// rather than as a refusal of the request: the request was well formed and was accepted, and
+/// what could not be done is the release.
+///
+/// The sentence is the one EC2 words this OUTCOME with for an address range — "The request to
+/// deprovision the address range was not successful. Ensure that all EIPs from the range have
+/// been deallocated and try again" (`ByoipCidrState`'s `failed-deprovision`) — read onto what
+/// holds an IPAM pool's space, which is an allocation rather than an Elastic IP address. FIXED
+/// text with no variable part, the way the other failure sentence of this record is
+/// ([`IPAM_POOL_CIDR_FAILURE_MESSAGE_NOT_AVAILABLE`]): WHICH allocations still hold the range is
+/// what `GetIpamPoolAllocations` answers, so nothing of the store is interpolated here.
+///
+/// No `Code`: the published catalog (`IpamPoolCidrFailureCode`, whose members are
+/// [`IPAM_POOL_CIDR_FAILURE_CODE_NOT_AVAILABLE`] and `limit-exceeded`) has no member for a
+/// release something still holds, and a value outside an enum's members is not one a client can
+/// read.
+pub fn ipam_pool_cidr_deprovision_blocked() -> IpamPoolCidrFailureReason {
+    IpamPoolCidrFailureReason {
+        code: None,
+        message: Some(
+            "The request to deprovision the CIDR was not successful. Ensure that all \
+             allocations from the CIDR have been released and try again."
+                .to_string(),
+        ),
+    }
+}
+
 /// One CIDR provisioned to one IPAM pool: the modelled [`IpamPoolCidr`] every operation that
 /// reports one answers with, the pool it belongs to, and the state move the clock still owes
 /// it.
@@ -177,7 +218,9 @@ pub fn ipam_pool_cidr_has_left_pool(state: Option<&str>) -> bool {
 /// taken it back, and "to deprovision pool CIDRs, see DeprovisionIpamPoolCidr"
 /// (`DeleteIpamPool`) is exactly the step that asking performs, so the pool no longer counts
 /// it against a delete. Neither is a range whose provisioning FAILED: nothing was ever given
-/// to the pool, so there is no space for it to hold. Everything else does.
+/// to the pool, so there is no space for it to hold. Everything else does — a range whose
+/// RELEASE failed ([`IPAM_POOL_CIDR_STATE_FAILED_DEPROVISION`]) among them: nothing was given
+/// back, so the pool holds it still and a later call may ask for its release again.
 pub fn ipam_pool_cidr_holds_space(state: Option<&str>) -> bool {
     !matches!(
         state,
@@ -432,26 +475,68 @@ impl ComAmazonawsEc2Amazonec2State {
     /// "Deprovision a CIDR provisioned from an IPAM pool" is work AWS reports as under way:
     /// the `IpamPoolCidrState` catalog carries both `pending-deprovision` and
     /// `deprovisioned`, so the record is left in the TRANSIENT state with the clock owing it
-    /// the terminal one — the same arrangement, on the same clock, as the provision above.
+    /// a terminal one — the same arrangement, on the same clock, as the provision above.
     /// Reaching the terminal state leaves the record READABLE in it
     /// ([`Self::materialize_due_ipam_pool_cidr_moves`]), so a caller polling the range's own
     /// record sees the deprovision settle rather than an id that stops existing.
+    ///
+    /// WHICH terminal state follows from what is still ASSIGNED out of the range: a pool
+    /// cannot give back space something is still drawing from, so a range with an allocation
+    /// inside it settles [`IPAM_POOL_CIDR_STATE_FAILED_DEPROVISION`] carrying why
+    /// ([`ipam_pool_cidr_deprovision_blocked`]) and the pool keeps it, while a range nothing
+    /// holds settles [`IPAM_POOL_CIDR_STATE_DEPROVISIONED`]. The allocations themselves — and
+    /// the resources holding them — are left exactly as they are either way: this call releases
+    /// nothing a caller did not release.
     ///
     /// A BYOIP address range IPAM manages is provisioned to the pool too
     /// (`ByoipCidr$IpamPoolId`), and it is the pool's record of that range: it stops being
     /// managed by this pool at once, the way `MoveByoipCidrToIpam` put it in at once, and the
     /// range itself is left exactly as it was — it is once again a range the account holds
     /// outside IPAM.
+    pub fn deprovision_ipam_pool_cidr(
+        &mut self,
+        pool_id: &str,
+        cidr: &str,
+    ) -> Option<IpamPoolCidr> {
+        let blocked = !self.ipam_pool_allocations_within(pool_id, cidr).is_empty();
+        self.start_ipam_pool_cidr_deprovision(pool_id, cidr, blocked)
+    }
+
+    /// The ranges ASSIGNED out of the pool `pool_id` names that sit inside `cidr` — the space
+    /// of that range something is still drawing from.
+    ///
+    /// Read off the ONE store of a pool's allocations ([`Self::ipam_pool_allocation_records`]),
+    /// so what blocks a release is exactly what `GetIpamPoolAllocations` reports: an allocation
+    /// to a VPC, to a pool created within this one, or to anything else that was given space
+    /// out of this range.
+    pub fn ipam_pool_allocations_within(&self, pool_id: &str, cidr: &str) -> Vec<String> {
+        self.ipam_pool_allocation_records(pool_id)
+            .into_iter()
+            .filter_map(|record| record.view.cidr.clone())
+            .filter(|allocated| cidr_block_contains_block(cidr, allocated))
+            .collect()
+    }
+
+    /// The write behind [`Self::deprovision_ipam_pool_cidr`], with the outcome of the release
+    /// already decided: `blocked` says that space is still assigned out of the range, so the
+    /// move the clock owes it is the failed one.
+    ///
+    /// Separate from the decision so a CASCADE ([`Self::deprovision_ipam_pool_cidrs`]) — which
+    /// deletes the allocations along with the pool, so nothing is left drawing from the range —
+    /// takes its ranges back through this one writer without being blocked by the allocations
+    /// it is itself removing.
     ///
     /// A range leaving a pool created WITHIN another is space that pool no longer holds, so the
     /// allocation the source pool held for it goes back
     /// ([`Self::release_ipam_pool_allocation_of`]) — at this instant rather than when the
     /// deprovision settles, because a `pending-deprovision` range already holds no space
-    /// ([`ipam_pool_cidr_holds_space`]).
-    pub fn deprovision_ipam_pool_cidr(
+    /// ([`ipam_pool_cidr_holds_space`]). A release that is going to FAIL gives nothing back:
+    /// the range never leaves the pool, so the source pool never has it again.
+    pub(super) fn start_ipam_pool_cidr_deprovision(
         &mut self,
         pool_id: &str,
         cidr: &str,
+        blocked: bool,
     ) -> Option<IpamPoolCidr> {
         let held = self
             .ipam_pool_cidr(pool_id, cidr)
@@ -461,17 +546,25 @@ impl ComAmazonawsEc2Amazonec2State {
                 let record = self.ipam_pool_cidrs.get_mut(&cidr_id)?;
                 record.view.state =
                     Some(IPAM_POOL_CIDR_STATE_PENDING_DEPROVISION.to_string());
-                record.pending = Some(PendingStateMove::starting_now(
-                    IPAM_POOL_CIDR_STATE_DEPROVISIONED,
-                ));
+                record.pending = Some(PendingStateMove::starting_now(if blocked {
+                    IPAM_POOL_CIDR_STATE_FAILED_DEPROVISION
+                } else {
+                    IPAM_POOL_CIDR_STATE_DEPROVISIONED
+                }));
+                // Reported at the instant the failed state is, the way the failure of a
+                // provision is ([`Self::materialize_due_ipam_pool_cidr_moves`]).
+                record.failure_reason_when_due =
+                    blocked.then(ipam_pool_cidr_deprovision_blocked);
                 record.view.clone()
             };
-            if let Some(source_pool_id) = self
-                .ipam_pools
-                .get(pool_id)
-                .and_then(|pool| pool.source_ipam_pool_id.clone())
-            {
-                self.release_ipam_pool_allocation_of(&source_pool_id, pool_id, cidr);
+            if !blocked {
+                if let Some(source_pool_id) = self
+                    .ipam_pools
+                    .get(pool_id)
+                    .and_then(|pool| pool.source_ipam_pool_id.clone())
+                {
+                    self.release_ipam_pool_allocation_of(&source_pool_id, pool_id, cidr);
+                }
             }
             return Some(view);
         }
@@ -516,8 +609,10 @@ impl ComAmazonawsEc2Amazonec2State {
     /// A `pending-provision` range is `provisioned` once its own instant has passed — or
     /// `failed-provision`, carrying the reason recorded for it, when the work it asked for
     /// could not be carried out ([`Self::provision_failing_ipam_pool_cidr`]) — and a
-    /// `pending-deprovision` one is `deprovisioned` at its instant, which is the terminal state
-    /// a caller polling that record waits for ([`IPAM_POOL_CIDR_STATE_DEPROVISIONED`]). All of
+    /// `pending-deprovision` one is `deprovisioned` at its instant, or
+    /// [`IPAM_POOL_CIDR_STATE_FAILED_DEPROVISION`] carrying the reason recorded for it when
+    /// space was still assigned out of the range: either way a terminal state a caller polling
+    /// that record waits for. All of
     /// them are owed whether or not anybody called, which is why they are applied from
     /// [`Self::materialize_due_transitions`], its one caller, before anything reads the
     /// store.

@@ -560,6 +560,29 @@ pub const FPGA_IMAGE_STATE_PENDING: &str = "pending";
 /// An AFI whose creation did not produce a bitstream: `FpgaImageStateCode`'s `failed`.
 pub const FPGA_IMAGE_STATE_FAILED: &str = "failed";
 
+/// An AFI whose creation produced its bitstream: `FpgaImageStateCode`'s `available`, the state
+/// of an AFI that can be loaded onto an FPGA.
+pub const FPGA_IMAGE_STATE_AVAILABLE: &str = "available";
+
+/// What the clock owes a `pending` AFI: the state its creation settles in.
+///
+/// "The create operation is asynchronous. To verify that the AFI was successfully created and
+/// is ready for use, check the output logs" (`CreateFpgaImage`), so the OUTCOME of a creation is
+/// reported in the AFI's own state rather than by the call that started it — and there are two
+/// of them, which is why the record holds which one it is headed for rather than a message
+/// alone.
+#[derive(Debug, Clone)]
+pub enum FpgaImageOutcome {
+    /// The bitstream was built from the design checkpoint the creation read, so the AFI settles
+    /// [`FPGA_IMAGE_STATE_AVAILABLE`] and reports no message: there is nothing to say about a
+    /// creation that did what it was asked.
+    Available,
+    /// Nothing built a bitstream, so the AFI settles [`FPGA_IMAGE_STATE_FAILED`] carrying this
+    /// sentence as `FpgaImageState$Message` — built from the request and the store, never from a
+    /// recording.
+    Failed(String),
+}
+
 /// The id prefix of an Amazon FPGA Image: `afi-`.
 pub const FPGA_IMAGE_ID_PREFIX: &str = "afi";
 
@@ -922,11 +945,9 @@ pub fn invalid_fpga_image_id_malformed<E>(fpga_image_id: &str) -> Scaffolded<E> 
 ///
 /// Minting an AFI is asynchronous — "to verify that the AFI was successfully created and is
 /// ready for use, check the output logs" (`CreateFpgaImage`) — so the call that mints one
-/// hands back a `pending` AFI and the outcome is reported in that AFI's own state. This
-/// emulator holds no Amazon S3 objects, so no bitstream is ever built from a design
-/// checkpoint and no AFI of this store carries one: the move therefore ends in the modelled
-/// `failed` state carrying [`FpgaImageRecord::failure_message`], which says so, rather than
-/// in an `available` AFI nothing built.
+/// hands back a `pending` AFI and the outcome is reported in that AFI's own state
+/// ([`FpgaImageOutcome`]): `available` for a creation whose design checkpoint the object store
+/// served, and `failed` carrying why for one that built no bitstream.
 #[derive(Debug, Clone)]
 pub struct FpgaImageRecord {
     /// The AFI as the model shapes it, with `State` left for [`FpgaImageRecord::view_at`].
@@ -939,9 +960,9 @@ pub struct FpgaImageRecord {
     /// The instant from which this AFI's `pending` -> `failed` move is due. Monotonic
     /// ([`Instant`]) for the same reason [`VolumeRecord::available_at`] is.
     pub resolved_at: Instant,
-    /// Why the creation failed, reported as `FpgaImageState$Message` once the move above is
-    /// due. Built from the request's own storage location, never from a recording.
-    pub failure_message: String,
+    /// What this AFI's creation settles as once the move above is due, and — for a creation
+    /// that built nothing — why.
+    pub outcome: FpgaImageOutcome,
     /// The caller-chosen bytes this record was charged against [`MAX_STORED_BYTES`] when it
     /// was stored ([`fpga_image_payload_bytes`]), so the removal path gives back exactly
     /// what the create charged.
@@ -959,15 +980,20 @@ impl FpgaImageRecord {
     /// The AFI's `FpgaImageState` at `now`.
     pub fn state_at(&self, now: Instant) -> FpgaImageState {
         if now < self.resolved_at {
-            FpgaImageState {
+            return FpgaImageState {
                 code: Some(FPGA_IMAGE_STATE_PENDING.to_string()),
                 message: None,
-            }
-        } else {
-            FpgaImageState {
+            };
+        }
+        match &self.outcome {
+            FpgaImageOutcome::Available => FpgaImageState {
+                code: Some(FPGA_IMAGE_STATE_AVAILABLE.to_string()),
+                message: None,
+            },
+            FpgaImageOutcome::Failed(message) => FpgaImageState {
                 code: Some(FPGA_IMAGE_STATE_FAILED.to_string()),
-                message: Some(self.failure_message.clone()),
-            }
+                message: Some(message.clone()),
+            },
         }
     }
 

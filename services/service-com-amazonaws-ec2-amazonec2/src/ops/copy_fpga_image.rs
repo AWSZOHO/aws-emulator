@@ -30,12 +30,11 @@
 //!    its own", so the source is resolved out of that one store and `SourceRegion` takes no
 //!    part in resolving it — this emulator holds no per-Region AFI store to read another
 //!    Region's AFIs from, and nothing here claims to have copied across Regions;
-//! 3. the copy is a new AFI whose bitstream is the source's. This emulator stores no
-//!    Amazon S3 objects, so no AFI of this store carries a bitstream (see
-//!    [`crate::state::FpgaImageRecord`]) and the copy has nothing to produce: the call
-//!    hands back a `pending` AFI whose copy then ends in the modelled `failed` state with
-//!    a message that says so, exactly as `CreateFpgaImage`'s own creation does, never in
-//!    an `available` AFI nothing built.
+//! 3. the copy is a new AFI whose bitstream is the source's, so it settles exactly as the
+//!    source's own creation settles ([`crate::state::FpgaImageOutcome`]): the call hands back a
+//!    `pending` AFI, which reaches `available` when the source holds a bitstream and the
+//!    modelled `failed` state with a message that says so when the source holds none, never an
+//!    `available` AFI nothing built.
 //!
 //! ## Shape of an operation
 //!
@@ -189,7 +188,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::scaffolded::Scaffolded;
         use crate::state::{
-            FPGA_IMAGE_GLOBAL_ID_PREFIX, FPGA_IMAGE_ID_PREFIX, FpgaImageRecord,
+            FPGA_IMAGE_GLOBAL_ID_PREFIX, FPGA_IMAGE_ID_PREFIX, FpgaImageOutcome, FpgaImageRecord,
             MAX_CLIENT_TOKEN_CHARS, MAX_FPGA_IMAGES, MAX_STORED_BYTES, TRANSITION_DELAY,
             dry_run_operation, fpga_image_id_is_readable, fpga_image_payload_bytes,
             regions_in_partition_of, request_region, require_service_state,
@@ -382,16 +381,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // does: the same span, read off the same monotonic clock, as the move
             // `CreateFpgaImage` leaves its own AFI owing.
             resolved_at: now + TRANSITION_DELAY,
-            // No AFI of this store carries an FPGA bitstream — nothing can read the design
-            // checkpoint a creation names, so none is ever produced — so there is nothing
-            // for this copy to produce either, and it ends in the modelled `failed` state
-            // saying so rather than in an `available` AFI nothing built.
-            failure_message: format!(
-                "No FPGA bitstream was copied: the source AFI '{}' in Region {source_region} \
-                 holds none, because this emulator stores no Amazon S3 objects and so built \
-                 none when that AFI was created",
-                input.source_fpga_image_id
-            ),
+            // A copy carries the SOURCE's bitstream, so it settles exactly as that AFI's own
+            // creation settles: a source built from a design checkpoint copies to an
+            // `available` AFI, and a source that built no bitstream has none for this copy to
+            // produce, so the copy ends in the modelled `failed` state saying so rather than in
+            // an `available` AFI nothing built.
+            outcome: match &source.outcome {
+                FpgaImageOutcome::Available => FpgaImageOutcome::Available,
+                FpgaImageOutcome::Failed(_) => FpgaImageOutcome::Failed(format!(
+                    "No FPGA bitstream was copied: the source AFI '{}' in Region \
+                     {source_region} holds none",
+                    input.source_fpga_image_id
+                )),
+            },
             payload_bytes,
         };
         if let Some(token) = input.client_token.clone() {

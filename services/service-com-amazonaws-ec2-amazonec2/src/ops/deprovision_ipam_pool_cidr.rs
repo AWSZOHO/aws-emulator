@@ -11,11 +11,14 @@
 //! range the request asked about — rather than answered as a deprovision that did nothing.
 //!
 //! The range is left in the transient `pending-deprovision` state the `IpamPoolCidrState`
-//! catalog carries and the clock owes it that catalog's terminal `deprovisioned` one
+//! catalog carries and the clock owes it a terminal state of that catalog
 //! [`crate::state::TRANSITION_DELAY`] later, through
 //! [`crate::state::ComAmazonawsEc2Amazonec2State::deprovision_ipam_pool_cidr`] — the one
 //! writer that takes a range back, so a cascade leaves one in exactly the state this call
-//! does. The record stays READABLE under the `IpamPoolCidrId` this call answers with, so a
+//! does. WHICH terminal state follows from what is still drawing from the range: `deprovisioned`
+//! for a range nothing holds, and `failed-deprovision` carrying why for one an allocation still
+//! holds, which leaves that allocation and the resource holding it untouched. The record stays
+//! READABLE under the `IpamPoolCidrId` this call answers with, so a
 //! caller polling that id sees the work settle; the pool stops holding the range — and stops
 //! counting it against `DeleteIpamPool` — from this call rather than from that instant.
 //!
@@ -197,8 +200,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is free for the source pool to hand out again.
         //
         // Each range is left in the TRANSIENT `pending-deprovision` state with the clock owing
-        // its removal, through the one writer of that store, so a caller reading straight back
-        // still sees the deprovision under way.
+        // its outcome, through the one writer of that store, so a caller reading straight back
+        // still sees the deprovision under way — and a range something is still drawing from
+        // settles as the failed release it is rather than taking space back from under its
+        // holder.
         let mut deprovisioned: Vec<IpamPoolCidr> = Vec::with_capacity(ranges.len());
         for cidr in &ranges {
             if let Some(view) = store.deprovision_ipam_pool_cidr(pool_id, cidr) {

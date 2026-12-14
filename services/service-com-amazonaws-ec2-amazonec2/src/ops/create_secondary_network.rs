@@ -190,12 +190,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                     Err(state::CidrProblem::PrefixLength) => {
                         // A block of a size the resource does not permit is refused with the
-                        // resource's own RANGE code, in the sentence the member states that
-                        // rule in ([`crate::state::invalid_secondary_network_range`]). A
-                        // value that is no block at all keeps the parameter-value code
-                        // above: the two are different repairs, so a caller can tell "widen
-                        // the block" from "that is not a block".
-                        return Err(state::invalid_secondary_network_range());
+                        // resource's own RANGE code, naming the block the request sent and the
+                        // published sizes it missed
+                        // ([`crate::state::invalid_secondary_network_range`]). A value that is
+                        // no block at all keeps the parameter-value code above: the two are
+                        // different repairs, so a caller can tell "widen the block" from "that
+                        // is not a block".
+                        return Err(state::invalid_secondary_network_range(requested_cidr));
                     }
                 }
             }

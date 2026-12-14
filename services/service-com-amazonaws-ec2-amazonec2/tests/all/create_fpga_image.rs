@@ -7,10 +7,12 @@
 //!
 //! 1. THE CALL READS THE DESIGN CHECKPOINT THE REQUEST NAMES, so an Amazon S3 location it
 //!    cannot access is refused with 400 `InaccessibleStorageLocation` naming that bucket and
-//!    key, and no AFI is minted. This emulator holds no Amazon S3 objects and no operation of
-//!    this API puts a design checkpoint anywhere, so every location a request can name is one
-//!    it cannot read — whichever side of Amazon S3's bucket naming rules the name falls, and
-//!    whatever shape the key takes.
+//!    key, and no AFI is minted. These suites drive a router with NO object store mounted on it,
+//!    so no location any request can name is one an object store serves — whichever side of
+//!    Amazon S3's bucket naming rules the name falls, and whatever shape the key takes. The
+//!    other half of that rule, a location an object store DOES serve, is
+//!    [`super::create_fpga_image_design_checkpoint`]'s, which mounts Amazon S3 beside EC2 on one
+//!    engine.
 //! 2. A FACT OF THE REQUEST IS ANSWERED AHEAD OF THAT READ: a storage location that names no
 //!    bucket or no key names no object at all, so the member's VALUE is unusable
 //!    (`InvalidParameterValue`), a tag specification may
@@ -119,12 +121,12 @@ fn assert_refused(case: &str, status: u16, body: &str, bucket: &str, key: &str) 
 }
 
 // ---------------------------------------------------------------------------
-// RULE 1: the design checkpoint is read, and this emulator holds no S3 object
+// RULE 1: the design checkpoint is read, and no object store is mounted to serve it
 // ---------------------------------------------------------------------------
 
-/// Every design checkpoint location a request can name is refused for the object it names:
-/// the bucket names run both sides of Amazon S3's naming rules, at each published bound and
-/// one past it, and the keys run the forms an object key takes.
+/// Every design checkpoint location a request can name is refused for the object it names when
+/// nothing serves that object: the bucket names run both sides of Amazon S3's naming rules, at
+/// each published bound and one past it, and the keys run the forms an object key takes.
 #[tokio::test]
 async fn every_design_checkpoint_location_is_refused_for_the_object_it_names() {
     let (router, engine) = emulator();

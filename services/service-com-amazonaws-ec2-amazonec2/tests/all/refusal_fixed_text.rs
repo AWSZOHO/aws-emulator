@@ -44,9 +44,9 @@ use ec2::ops::types::SECONDARY_NETWORK_TYPE_VALUES;
 use ec2::state::{
     DEFAULT_INSTANCE_TYPE, INVALID_FILTER, INVALID_PARAMETER_VALUE, INVALID_POOL_ID_MALFORMED,
     INVALID_SUBNET_CONFLICT, INVALID_SUBNET_RANGE, INVALID_VOLUME_ZONE_MISMATCH, INVALID_VPC_RANGE,
-    MAX_ECHOED_COIP_POOL_ID_CHARS, MAX_SUBNET_IPV4_PREFIX, MAX_SUBNET_IPV6_PREFIX,
-    MAX_VPC_IPV4_PREFIX, MIN_SUBNET_IPV4_PREFIX, MIN_SUBNET_IPV6_PREFIX, MIN_VPC_IPV4_PREFIX,
-    VOLUME_IN_USE,
+    MAX_ECHOED_COIP_POOL_ID_CHARS, MAX_SECONDARY_NETWORK_IPV4_PREFIX, MAX_SUBNET_IPV4_PREFIX,
+    MAX_SUBNET_IPV6_PREFIX, MAX_VPC_IPV4_PREFIX, MIN_SECONDARY_NETWORK_IPV4_PREFIX,
+    MIN_SUBNET_IPV4_PREFIX, MIN_SUBNET_IPV6_PREFIX, MIN_VPC_IPV4_PREFIX, VOLUME_IN_USE,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -143,26 +143,43 @@ fn block_size_withheld() -> Vec<String> {
 
 /// Class 1 once more, on the resource whose own block size the model states in prose rather
 /// than as a code of its own: `CreateSecondaryNetwork` refuses a block outside
-/// `Ipv4CidrBlock`'s published size under that resource's own RANGE code, with the sentence
-/// the member states that rule in — which names the two published sizes and nothing the
-/// request sent, so every row withholds the block it asked for.
+/// `Ipv4CidrBlock`'s published size under that resource's own RANGE code, quoting the block the
+/// request sent and then the published sizes it missed — the one part of the refusal that says
+/// WHICH value was rejected, which is why this class names the request's block where the
+/// subnet classes below withhold it.
 fn secondary_network_block_size_rows() -> Vec<Row> {
     // The modelled `SecondaryNetworkType` enum's first value: the member is `@required`, so
     // every row carries one, and the block is what each row varies.
     let network_type = SECONDARY_NETWORK_TYPE_VALUES
         .first()
         .expect("the modelled SecondaryNetworkType enum has at least one value");
-    ["10.0.0.0/8", "10.0.0.0/29", "192.0.2.0/32"]
-        .into_iter()
-        .map(|block| Row {
-            case: format!("CreateSecondaryNetwork asking for the block {block}"),
-            action: "CreateSecondaryNetwork",
-            params: vec![p("Ipv4CidrBlock", block), p("NetworkType", *network_type)],
-            code: "InvalidSecondaryNetwork.Range",
-            message: "The CIDR block size must be between /12 and /28".to_string(),
-            withheld: vec!["netmask".to_string(), block.to_string()],
-        })
-        .collect()
+    // One past each published bound, far past the lower one, a single address, and a block
+    // whose host bits are set — the last of which pins that the quoted block is the one the
+    // REQUEST sent rather than the canonical form it was read as.
+    [
+        format!("10.0.0.0/{}", MIN_SECONDARY_NETWORK_IPV4_PREFIX - 1),
+        format!("10.0.0.0/{}", MAX_SECONDARY_NETWORK_IPV4_PREFIX + 1),
+        "10.0.0.0/8".to_string(),
+        "192.0.2.0/32".to_string(),
+        "198.51.100.73/8".to_string(),
+    ]
+    .into_iter()
+    .map(|block| Row {
+        case: format!("CreateSecondaryNetwork asking for the block {block}"),
+        action: "CreateSecondaryNetwork",
+        params: vec![
+            p("Ipv4CidrBlock", block.clone()),
+            p("NetworkType", *network_type),
+        ],
+        code: "InvalidSecondaryNetwork.Range",
+        message: format!(
+            "The CIDR block '{block}' is invalid. Secondary network CIDR blocks must be \
+             between /{MIN_SECONDARY_NETWORK_IPV4_PREFIX} and \
+             /{MAX_SECONDARY_NETWORK_IPV4_PREFIX}."
+        ),
+        withheld: vec!["netmask".to_string()],
+    })
+    .collect()
 }
 
 /// Class 1 for a VPC's own block: `CreateVpc` over one past each published bound, far past the
