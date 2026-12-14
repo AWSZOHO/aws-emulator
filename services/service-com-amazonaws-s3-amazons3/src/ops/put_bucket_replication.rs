@@ -648,13 +648,21 @@ const INVALID_ROLE_MESSAGE: &str = "Invalid Role specified in replication config
 /// delete markers it replicates are the ones
 /// [`crate::state::ComAmazonawsS3Amazons3State::replicate_delete_marker`] reads out of it.
 ///
-/// Reported in the order the sentence lists them, so a rule leaving out both is told about the
-/// first element the schema names.
+/// Which element a rule leaving out BOTH is told about is the one S3 reads first, and S3 reads
+/// the precedence the configuration as a whole is applied by before the delete-marker
+/// behaviour of a single rule: `Priority` "indicates which rule has precedence whenever two or
+/// more replication rules conflict" (`ReplicationRule$Priority`), so it is the element that
+/// says how the container is read at all and the one such a rule is told about first, with
+/// `DeleteMarkerReplication` reported only once a `Priority` is there. Reporting them the
+/// other way round sends a caller repairing its configuration one message at a time to add the
+/// member S3 is not yet asking for.
 fn v2_element_missing(rule: &ReplicationRule) -> Option<&'static str> {
-    if rule.delete_marker_replication.is_none() {
-        return Some(DELETE_MARKER_REPLICATION_ELEMENT);
+    if rule.priority.is_none() {
+        return Some(PRIORITY_ELEMENT);
     }
-    rule.priority.is_none().then_some(PRIORITY_ELEMENT)
+    rule.delete_marker_replication
+        .is_none()
+        .then_some(DELETE_MARKER_REPLICATION_ELEMENT)
 }
 
 /// The `Priority` more than one rule of `rules` carries, or `None` for a configuration that

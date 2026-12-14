@@ -20,7 +20,9 @@
 //!   (`smithy_query(query="doc",shape="DeleteMarkerReplication")`). `Status` is `@required` on
 //!   the shape, so the request boundary refuses a rule without it; the other two are refused
 //!   here, each under its own sentence. A rule written in the EARLIER schema — one carrying the
-//!   deprecated bare `Prefix` — names neither and is applied as given.
+//!   deprecated bare `Prefix` — names neither and is applied as given. A rule leaving out BOTH
+//!   is told about its `Priority`: the precedence the whole container is read by is settled
+//!   before the delete-marker behaviour of a single rule.
 //!
 //! The tables span what each rule generalises over: for the uniqueness, the VALUE that repeats
 //! (including the zero that bounds the member at its low end), WHICH rules of the container
@@ -300,11 +302,14 @@ fn schema_rows() -> Vec<Row> {
             refusal: Some(missing_element_message("Priority")),
         },
         Row {
-            case: "a V2 rule naming neither element, reported for the first the schema names",
+            // A rule owing both elements is told about the one that is read first — the
+            // precedence the container as a whole is applied by — so a caller repairing its
+            // configuration one message at a time adds that element first.
+            case: "a V2 rule naming neither element, reported for the Priority it is read by",
             rules: vec![Rule::v2("neither", 1)
                 .without_priority()
                 .without_delete_markers()],
-            refusal: Some(missing_element_message("DeleteMarkerReplication")),
+            refusal: Some(missing_element_message("Priority")),
         },
         Row {
             case: "the SECOND rule of two is the incomplete one",
@@ -313,6 +318,18 @@ fn schema_rows() -> Vec<Row> {
                 Rule::v2("incomplete", 2).without_delete_markers(),
             ],
             refusal: Some(missing_element_message("DeleteMarkerReplication")),
+        },
+        Row {
+            // The same order holds wherever in the container the incomplete rule sits: the
+            // second rule owes both elements and is told about its `Priority`.
+            case: "the SECOND rule of two owes both elements",
+            rules: vec![
+                Rule::v2("complete-first", 1),
+                Rule::v2("incomplete-second", 2)
+                    .without_priority()
+                    .without_delete_markers(),
+            ],
+            refusal: Some(missing_element_message("Priority")),
         },
         Row {
             case: "a V2 rule naming both elements",

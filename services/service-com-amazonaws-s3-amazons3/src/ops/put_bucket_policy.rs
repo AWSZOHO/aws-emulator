@@ -327,12 +327,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refusal states the CLAUSE the document broke — which element it owes, or that the
         // text is no policy object at all — so a caller is told what to change rather than
         // being read one sentence for every way a document can fail.
+        // A refusal whose sentence names nothing of the document — the one about a STATEMENT
+        // that owes an element S3 itself requires — locates the statement the caller has to
+        // change in the `<Detail>` of the same document ([`crate::state::BucketPolicyDefect`]
+        // carries which clauses those are), in the one shape every policy-document refusal of a
+        // statement says it in.
         if let Some(defect) = crate::state::bucket_policy_defect(&input.policy) {
-            return Err(crate::scaffolded::Scaffolded::unmodeled(
+            let refusal = crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::MALFORMED_POLICY_CODE,
                 400,
                 defect.message(),
-            ));
+            );
+            return Err(match defect.detail() {
+                Some(detail) => refusal.naming(crate::scaffolded::ErrorDetail::Detail(detail)),
+                None => refusal,
+            });
         }
 
         // A statement states its grant as who, which ACTIONS and which RESOURCES, and an

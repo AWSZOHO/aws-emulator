@@ -40,7 +40,9 @@
 //!   attached to as the implicit one, while the Amazon S3 User Guide's bucket-policy reference
 //!   documents `Resource` as a required element of a bucket-policy statement — which is why S3
 //!   states it in a sentence about the STATEMENT that owes an element rather than one naming
-//!   the element ([`STATEMENT_MISSING_ELEMENT_MESSAGE`]);
+//!   the element ([`STATEMENT_MISSING_ELEMENT_MESSAGE`]) — and locates that statement in the
+//!   `<Detail>` of the same document ([`BucketPolicyDefect::detail`]), because the sentence
+//!   names nothing of the document itself;
 //! * and a `Condition` a statement holds its grant under is keyed by comparisons the language
 //!   defines ([`::service_common::iam_policy::names_condition_operator`]): a clause keyed by
 //!   anything else states a comparison nothing can perform.
@@ -92,8 +94,10 @@ pub enum BucketPolicyDefect {
     /// defines, carrying that key as the document spelled it.
     UndefinedConditionType(String),
     /// A statement names no resources for its actions to apply to — S3's own clause, which it
-    /// states in a sentence about the STATEMENT rather than about the element.
-    StatementMissingResource,
+    /// states in a sentence about the STATEMENT rather than about the element, and which
+    /// therefore locates the statement it is about in the `<Detail>` of the same document
+    /// ([`Self::detail`]).
+    StatementMissingResource(super::PolicyStatementLocation),
 }
 
 impl BucketPolicyDefect {
@@ -132,7 +136,28 @@ impl BucketPolicyDefect {
             Self::UndefinedConditionType(clause) => {
                 format!("Invalid Condition type : {clause}")
             }
-            Self::StatementMissingResource => STATEMENT_MISSING_ELEMENT_MESSAGE.to_string(),
+            Self::StatementMissingResource(_) => STATEMENT_MISSING_ELEMENT_MESSAGE.to_string(),
+        }
+    }
+
+    /// WHERE in the submitted document this clause was broken, as the `<Detail>` of the same
+    /// error document locates it — or `None` for a clause whose `<Message>` already carries what
+    /// the caller has to change.
+    ///
+    /// A policy-document refusal of this operation locates itself in the `<Detail>` whenever the
+    /// fixed sentence of its class names nothing of the document: the sentence about a statement
+    /// that owes an element S3 itself requires says neither which element nor which statement,
+    /// so the statement is named beside it, in the one shape a refusal ABOUT a statement is
+    /// located by here — the action it carries and the `Sid` it is named by
+    /// ([`super::PolicyStatementLocation`], the shape the refusal of an action that applies to
+    /// no resource the statement names is located by). Every other clause states the element it
+    /// owes, the value it could not read or the name it did not define in the sentence itself,
+    /// so there is nothing left to locate.
+    #[must_use]
+    pub fn detail(&self) -> Option<String> {
+        match self {
+            Self::StatementMissingResource(location) => Some(location.detail()),
+            _ => None,
         }
     }
 }
@@ -246,7 +271,9 @@ fn statement_defect(statement: &::serde_json::Value) -> Option<BucketPolicyDefec
         });
     }
     if !names_a_value_under(statement, RESOURCE_ELEMENTS) {
-        return Some(BucketPolicyDefect::StatementMissingResource);
+        return Some(BucketPolicyDefect::StatementMissingResource(
+            super::PolicyStatementLocation::of(statement),
+        ));
     }
     // A statement may hold its grant under a `Condition`, and a clause of that block is keyed
     // by the COMPARISON it performs — one of the operators the policy language defines

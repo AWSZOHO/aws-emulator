@@ -10,7 +10,8 @@
 //! principal type the value stands under beside the value itself (`"SERVICE" : "<value>"`).
 //!
 //! One locator per part of a document, so every reading that faults one
-//! ([`super::policy_action_fault`], the principal readings) says where it is the same way and a
+//! ([`super::policy_action_fault`], the grammar's clause about a statement that owes an element
+//! [`super::BucketPolicyDefect`], the principal readings) says where it is the same way and a
 //! client parses one shape.
 
 #[allow(unused_imports)]
