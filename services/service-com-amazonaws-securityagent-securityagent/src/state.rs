@@ -44,6 +44,11 @@
 //! every pentest operation implemented after them — read and write ONE copy of each
 //! pentest and of each job.
 //!
+//! The threat models created in an agent space live here too, keyed by their own id and
+//! carrying the id of the space that holds them, so `CreateThreatModel` writes one record
+//! and `BatchGetThreatModels` — and every threat model operation implemented after them —
+//! read back THAT record rather than a second copy of it.
+//!
 //! The security requirement packs live here for the same reason:
 //! `CreateSecurityRequirementPack`, `GetSecurityRequirementPack`,
 //! `ListSecurityRequirementPacks` — and every pack operation implemented after them —
@@ -100,6 +105,13 @@ pub use code_review_jobs::*;
 mod pentests;
 
 pub use pentests::*;
+
+/// The threat models an agent space holds, their stored record and the one projection
+/// every threat model response is answered from. Re-exported, so a handler reaches them
+/// through this one module like every other resource of this service.
+mod threat_models;
+
+pub use threat_models::*;
 
 /// How a `resourceArn` names the resource whose tags the tagging API reads and writes.
 /// Re-exported, so a handler reaches it through this one module like every other
@@ -2049,6 +2061,10 @@ pub struct ComAmazonawsSecurityagentSecurityagentState {
     /// reason as [`Self::pentests`]: one stable order for a read that walks the jobs of
     /// one pentest.
     pub pentest_jobs: BTreeMap<String, PentestJobRecord>,
+    /// Every stored threat model, keyed by its `threatModelId`. A `BTreeMap` for the same
+    /// reason as [`Self::applications`]: one stable order for a read that walks the threat
+    /// models of an agent space and for a cursor to resume in.
+    pub threat_models: BTreeMap<String, ThreatModelRecord>,
     /// The ownership-verification challenge this account holds for each domain name it
     /// has registered, keyed by that name in its normalised form
     /// ([`normalized_domain_name`]).
@@ -2107,6 +2123,7 @@ impl Default for ComAmazonawsSecurityagentSecurityagentState {
             code_review_jobs: BTreeMap::new(),
             pentests: BTreeMap::new(),
             pentest_jobs: BTreeMap::new(),
+            threat_models: BTreeMap::new(),
             domain_verification_tokens: BTreeMap::new(),
             identifiers: IdentifierMint::default(),
         }
@@ -2612,6 +2629,44 @@ impl ComAmazonawsSecurityagentSecurityagentState {
         self.pentest_jobs
             .get_mut(pentest_job_id)
             .filter(|job| job.agent_space_id == agent_space_id)
+    }
+
+    /// Mint the `threatModelId` of a new threat model.
+    ///
+    /// The threat model class's own form ([`THREAT_MODEL_ID_PREFIX`]) over a fresh draw of
+    /// the account's one mint, taken while the store is locked, so two calls — including
+    /// two carrying the same `title` in the same agent space — get two distinct ids and
+    /// neither overwrites the other, and a threat model id can never be an agent space's,
+    /// a code review's or a pentest's id.
+    pub fn mint_threat_model_id(&mut self) -> String {
+        format!("{THREAT_MODEL_ID_PREFIX}{}", self.identifiers.next_uuid())
+    }
+
+    /// How many threat models the agent space `agent_space_id` holds, i.e. how many count
+    /// against that space's threat model quota
+    /// ([`MAX_THREAT_MODELS_PER_AGENT_SPACE`]).
+    pub fn threat_model_count(&self, agent_space_id: &str) -> usize {
+        self.threat_models
+            .values()
+            .filter(|model| model.agent_space_id == agent_space_id)
+            .count()
+    }
+
+    /// The threat model `threat_model_id` names IN the agent space `agent_space_id`, or
+    /// `None` when that space holds no such threat model.
+    ///
+    /// A threat model is reachable only through the space that holds it — every operation
+    /// of one names the space beside the threat model — so an id that names a threat model
+    /// of ANOTHER agent space resolves to nothing here, exactly as an id nothing minted
+    /// does.
+    pub fn threat_model_in(
+        &self,
+        agent_space_id: &str,
+        threat_model_id: &str,
+    ) -> Option<&ThreatModelRecord> {
+        self.threat_models
+            .get(threat_model_id)
+            .filter(|model| model.agent_space_id == agent_space_id)
     }
 
     /// Settle every pentest job transition the clock has made due by `now`.

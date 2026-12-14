@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The THREAT MODELS an agent space holds: "a threat model configuration that defines the
+//! parameters for automated threat analysis, including target assets and logging
+//! configuration" (source: the `ThreatModel` shape doc).
+//!
+//! One concern, one module: the record `CreateThreatModel` writes, the projection every
+//! threat model response is answered from, the form the id takes, how many an agent space
+//! may hold, and the rules a request writing one must satisfy. Every operation of a threat
+//! model — the create, the batch read, and the update, listing and delete paths
+//! implemented after them — reads and writes THIS record, so none of them keeps a second
+//! copy of a threat model.
+//!
+//! A threat model is a configuration rather than a job: it carries no status member in the
+//! model and nothing about it is owed by the clock, so a read of one reports exactly what
+//! the last write left.
+
+use std::time::SystemTime;
+
+use crate::ops::types::{Assets, CloudWatchLog, DocumentInfo, ReportDestination, ThreatModel};
+
+use super::{assets_entry_violation, timestamp, AgentSpaceRecord};
+
+/// The prefix every `threatModelId` this service hands out carries.
+///
+/// CHOSEN, not recorded: `CreateThreatModelOutput$threatModelId` targets the prelude
+/// `String` and carries neither a `@pattern` nor a `@length`, so nothing pins a form. What
+/// is chosen is the FORM every resource class of this service already hands its
+/// identifiers out in (see [`super::AGENT_SPACE_ID_PREFIX`],
+/// [`super::CODE_REVIEW_ID_PREFIX`], [`super::PENTEST_ID_PREFIX`]) — a short lowercase
+/// class abbreviation, a hyphen, then a body freshly generated for that one resource — so
+/// a client can tell a threat model's id from the id of the space that holds it.
+pub const THREAT_MODEL_ID_PREFIX: &str = "tm-";
+
+/// The most threat models ONE agent space holds before `CreateThreatModel` answers the
+/// service's `ServiceQuotaExceededException`.
+///
+/// CHOSEN, not cited, for the same reason as [`super::MAX_PENTESTS_PER_AGENT_SPACE`]: the
+/// real service's threat model quota is not in the model. Every threat model is a stored
+/// record holding the assets and scoped documents it was configured with, so this bounds
+/// what one agent space can accumulate; it is set far above any plausible client's threat
+/// model count, so normal use never meets it.
+pub const MAX_THREAT_MODELS_PER_AGENT_SPACE: usize = 100;
+
+/// The most entries ONE list a request writes onto a threat model may carry: each of the
+/// asset lists and the scoped documents.
+///
+/// CHOSEN, not cited, for the reason [`super::MAX_CODE_REVIEW_ASSET_ENTRIES`] states:
+/// neither the `Assets` lists nor `DocumentList` carries a `@length` in the model, so the
+/// boundary validator passes a list of any size, and every entry is kept on the stored
+/// record and reported on each later read.
+pub const MAX_THREAT_MODEL_LIST_ENTRIES: usize = 100;
+
+/// The sentence a refusal of a threat model the named agent space does not hold states.
+///
+/// RECORDED, not modelled: the model declares no error for a `threatModelId` that resolves
+/// to nothing, and the recorded 404 for one states this sentence — wholly fixed text
+/// naming the resource class, carrying nothing the caller sent. Stated here once, so every
+/// operation that fails to resolve a threat model answers the same sentence.
+pub const THREAT_MODEL_NOT_FOUND: &str = "Threat model not found";
+
+/// The member path and the violation the `assets` of a threat model fail, or `None` when
+/// every list it names is one the service can store.
+///
+/// The walk itself is the service's one `Assets` check ([`assets_entry_violation`]), so a
+/// code review, a pentest and a threat model cannot disagree about which member of the
+/// shape was at fault, only about the ceiling each applies.
+pub fn threat_model_assets_violation(assets: &Assets) -> Option<(String, String)> {
+    assets_entry_violation(assets, MAX_THREAT_MODEL_LIST_ENTRIES)
+}
+
+/// The violation the `scopeDocs` of a threat model fail, or `None` when the list is one
+/// the service can store — the same ceiling the asset lists carry, for the same reason.
+pub fn scope_docs_violation(scope_docs: &[DocumentInfo]) -> Option<String> {
+    (scope_docs.len() > MAX_THREAT_MODEL_LIST_ENTRIES).then(|| {
+        format!("member must have at most {MAX_THREAT_MODEL_LIST_ENTRIES} items")
+    })
+}
+
+/// Whether `assets` names nothing at all: every list of the shape absent or empty.
+///
+/// A threat model is analysed over what it names, so this is what tells a configuration
+/// that has something to analyse from one that has nothing (see
+/// [`threat_model_inputs_violation`]).
+pub fn assets_are_empty(assets: &Assets) -> bool {
+    // The lists are the members of `Assets`
+    // (`smithy_query(query="shape",shape="Assets")`); `clientCertificates` is counted too,
+    // so a configuration that names only mTLS material still counts as naming something.
+    let lists = [
+        assets.endpoints.as_ref().map_or(0, Vec::len),
+        assets.actors.as_ref().map_or(0, Vec::len),
+        assets.documents.as_ref().map_or(0, Vec::len),
+        assets.source_code.as_ref().map_or(0, Vec::len),
+        assets.integrated_repositories.as_ref().map_or(0, Vec::len),
+        assets.trusted_ca_certificates.as_ref().map_or(0, Vec::len),
+        assets.client_certificates.as_ref().map_or(0, Vec::len),
+    ];
+    lists.iter().all(|entries| *entries == 0)
+}
+
+/// The violation a threat model that would name nothing to analyse fails, or `None` when
+/// the configuration names something.
+///
+/// MODELLED: a threat model "defines the parameters for automated threat analysis,
+/// including target assets" (source: the `ThreatModel` shape doc) and `ThreatModel$assets`
+/// is `@required`, so a stored threat model always has assets; the agent threat models
+/// either the assets or the scoped documents it is given ("The scoped documents for the
+/// agent to focus on during threat modeling", source: `CreateThreatModelInput$scopeDocs`),
+/// so a request that names neither has nothing to analyse and is refused rather than
+/// stored. Stated here once, so every operation that writes the inputs of a threat model
+/// refuses the same empty configuration with the same sentence.
+pub fn threat_model_inputs_violation(
+    assets: &Assets,
+    scope_docs: &[DocumentInfo],
+) -> Option<&'static str> {
+    (assets_are_empty(assets) && scope_docs.is_empty()).then_some(THREAT_MODEL_INPUTS_REQUIRED)
+}
+
+/// The sentence a refusal of a threat model naming nothing to analyse states; see
+/// [`threat_model_inputs_violation`] for when it is stated.
+///
+/// CHOSEN: the status (HTTP 400) and the `ValidationException` code are what the service
+/// answers a request naming no input with, and the sentence states that rule in the
+/// service's own member names, carrying nothing the caller sent — so two requests that
+/// name no input are refused with one sentence, whichever members they left out.
+pub const THREAT_MODEL_INPUTS_REQUIRED: &str =
+    "At least one of scopeDocs or assets must be provided";
+
+/// The sentence a refusal of a `serviceRole` the agent space does not associate with
+/// itself states: fixed text naming the list the role is not in, with the role the request
+/// sent as its only variable part.
+///
+/// RECORDED, not modelled: the model constrains `serviceRole` only as a string, and the
+/// recorded refusal of a role the space does not list states this sentence — the service's
+/// own name for an agent space (an agent instance) included. Stated here once, so every
+/// operation that writes the role a threat model runs as answers the same sentence.
+pub fn service_role_not_listed(service_role: &str) -> String {
+    format!("Service role '{service_role}' not found in agent instance IAM roles")
+}
+
+/// Whether the agent space `space` associates the IAM role `service_role` with itself,
+/// i.e. whether that role is one the service may assume for work in that space.
+///
+/// MODELLED: an agent space carries "the IAM roles associated with the agent space" under
+/// `AWSResources$iamRoles`, whose member targets the very `ServiceRole` shape a threat
+/// model's `serviceRole` targets ("ARN of an IAM role that the service can assume to
+/// access customer resources", sources:
+/// `smithy_query(query="shape",shape="AWSResources,IamRoles,ServiceRole")`), so the roles
+/// a space lists are the roles its work may run as.
+pub fn agent_space_lists_role(space: &AgentSpaceRecord, service_role: &str) -> bool {
+    space
+        .aws_resources
+        .as_ref()
+        .and_then(|resources| resources.iam_roles.as_ref())
+        .is_some_and(|roles| roles.iter().any(|role| role == service_role))
+}
+
+/// The CloudWatch Logs configuration a threat model logs under when the request that
+/// wrote it named none: the service's own log group for that threat model.
+///
+/// RECORDED, not modelled: `logConfig` is optional on the create and the model says
+/// nothing about a default, but the recorded create answers a `logConfig` even when the
+/// request carries none, so the service assigns the destination it will write that threat
+/// model's logs to. The group names the agent space that holds the threat model (by the
+/// NAME that space was created under) and then the threat model's own id, under the prefix
+/// AWS vends a service's own log groups with, so each threat model has its own destination
+/// and the name is read back out of stored state rather than out of the request.
+pub fn default_log_config(agent_space_name: &str, threat_model_id: &str) -> CloudWatchLog {
+    CloudWatchLog {
+        log_group: Some(format!(
+            "{THREAT_MODEL_LOG_GROUP_PREFIX}{agent_space_name}/{threat_model_id}"
+        )),
+        log_stream: None,
+    }
+}
+
+/// The prefix the log group of [`default_log_config`] carries, the form AWS vends a
+/// service's own log groups under (`/aws/<service>/<resource>`).
+pub const THREAT_MODEL_LOG_GROUP_PREFIX: &str = "/aws/securityagent/";
+
+/// One stored threat model: the configuration `CreateThreatModel` wrote, carrying the
+/// members the caller supplied plus the identity and the timestamps the service mints.
+///
+/// A threat model belongs to exactly ONE agent space — every operation that names a threat
+/// model names the space beside it — so the owning id is part of the record and a read
+/// resolves the PAIR rather than the threat model id alone.
+///
+/// The modelled shapes are stored as they arrived rather than flattened into local
+/// mirrors, so a read projects the stored record and never reconstructs one from request
+/// text.
+#[derive(Debug, Clone)]
+pub struct ThreatModelRecord {
+    pub threat_model_id: String,
+    /// The agent space the threat model was created in.
+    pub agent_space_id: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub assets: Assets,
+    pub scope_docs: Option<Vec<DocumentInfo>>,
+    pub service_role: Option<String>,
+    pub log_config: Option<CloudWatchLog>,
+    pub report_destination: Option<ReportDestination>,
+    pub created_at: SystemTime,
+    pub updated_at: SystemTime,
+}
+
+impl ThreatModelRecord {
+    /// This threat model projected onto the [`ThreatModel`] shape every threat model
+    /// response carries: the stored record's own fields, never request input.
+    ///
+    /// The create echo and the batch read are answered through THIS one projection, so
+    /// what a create tells its caller is what a later read of the store reports, member
+    /// for member.
+    pub fn modelled(&self) -> ThreatModel {
+        ThreatModel {
+            threat_model_id: self.threat_model_id.clone(),
+            agent_space_id: self.agent_space_id.clone(),
+            title: self.title.clone(),
+            description: self.description.clone(),
+            assets: self.assets.clone(),
+            scope_docs: self.scope_docs.clone(),
+            service_role: self.service_role.clone(),
+            log_config: self.log_config.clone(),
+            report_destination: self.report_destination.clone(),
+            created_at: Some(timestamp(self.created_at)),
+            updated_at: Some(timestamp(self.updated_at)),
+        }
+    }
+}

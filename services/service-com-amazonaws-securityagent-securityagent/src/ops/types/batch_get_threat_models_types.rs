@@ -18,14 +18,36 @@ pub struct BatchGetThreatModelsInput {
     pub agent_space_id: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.securityagent#BatchGetThreatModelsOutput")]
+/// `BatchGetThreatModelsOutput`, with its schema and serializer written out instead of
+/// derived, for the two reasons
+/// [`BatchGetPentestsOutput`](super::BatchGetPentestsOutput) states: both partition lists
+/// are present on every answer, and a `ThreatModel` carries
+/// `@timestampFormat("date-time")` members, so it is written against the hand-written
+/// [`ThreatModel::SCHEMA`] rather than through the derive.
 #[derive(Debug, Clone, Default)]
 pub struct BatchGetThreatModelsOutput {
-    pub threat_models: Option<Vec<ThreatModel>>,
-    pub not_found: Option<Vec<String>>,
+    pub threat_models: Vec<ThreatModel>,
+    pub not_found: Vec<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.securityagent#ThreatModel")]
+sa_schema_and_codec!(
+    BatchGetThreatModelsOutput,
+    BATCH_GET_THREAT_MODELS_OUTPUT_SCHEMA,
+    "com.amazonaws.securityagent#BatchGetThreatModelsOutput",
+    "com.amazonaws.securityagent",
+    "BatchGetThreatModelsOutput",
+    modelled: [
+        (M_THREAT_MODELS, threat_models, "threatModels", 0, req, list_of_struct(ThreatModel)),
+        (M_NOT_FOUND, not_found, "notFound", 1, req, list_of_string),
+    ],
+    recorded: [],
+);
+
+/// `ThreatModel`, with its schema and serializer written out instead of derived:
+/// `createdAt`/`updatedAt` are `@timestampFormat("date-time")` members the derive would
+/// render as epoch numbers (`smithy_query(query="shape",shape="ThreatModel",
+/// model_path="services/service-com-amazonaws-securityagent-securityagent/smithy-model/com-amazonaws-securityagent-securityagent.json")`).
+/// The machinery lives in `super::wire_shape`.
 #[derive(Debug, Clone, Default)]
 pub struct ThreatModel {
     pub threat_model_id: String,
@@ -41,3 +63,31 @@ pub struct ThreatModel {
     pub updated_at: Option<::aws_smithy_types::DateTime>,
 }
 
+sa_schema_and_codec!(
+    ThreatModel,
+    THREAT_MODEL_SCHEMA,
+    "com.amazonaws.securityagent#ThreatModel",
+    "com.amazonaws.securityagent",
+    "ThreatModel",
+    modelled: [
+        (M_THREAT_MODEL_ID, threat_model_id, "threatModelId", 0, req, string),
+        (M_AGENT_SPACE_ID, agent_space_id, "agentSpaceId", 1, req, string),
+        (M_TITLE, title, "title", 2, req, string),
+        (M_DESCRIPTION, description, "description", 3, opt, string),
+        (M_ASSETS, assets, "assets", 4, req, struct_of(Assets)),
+        (M_SCOPE_DOCS, scope_docs, "scopeDocs", 5, opt, list_of_struct(DocumentInfo)),
+        (M_SERVICE_ROLE, service_role, "serviceRole", 6, opt, string),
+        (M_LOG_CONFIG, log_config, "logConfig", 7, opt, struct_of(CloudWatchLog)),
+        (
+            M_REPORT_DESTINATION,
+            report_destination,
+            "reportDestination",
+            8,
+            opt,
+            struct_of(ReportDestination)
+        ),
+        (M_CREATED_AT, created_at, "createdAt", 9, opt, date_time),
+        (M_UPDATED_AT, updated_at, "updatedAt", 10, opt, date_time),
+    ],
+    recorded: [],
+);

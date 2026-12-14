@@ -24,7 +24,12 @@ pub struct CreateThreatModelInput {
     pub report_destination: Option<ReportDestination>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.securityagent#CreateThreatModelOutput")]
+/// `CreateThreatModelOutput`, with its schema and serializer written out instead of
+/// derived: `createdAt`/`updatedAt` are `@timestampFormat("date-time")` members the derive
+/// would render as epoch numbers
+/// (`smithy_query(query="operation",operation="CreateThreatModel",
+/// model_path="services/service-com-amazonaws-securityagent-securityagent/smithy-model/com-amazonaws-securityagent-securityagent.json")`).
+/// The machinery lives in `super::wire_shape`.
 #[derive(Debug, Clone, Default)]
 pub struct CreateThreatModelOutput {
     pub threat_model_id: String,
@@ -40,3 +45,31 @@ pub struct CreateThreatModelOutput {
     pub report_destination: Option<ReportDestination>,
 }
 
+sa_schema_and_codec!(
+    CreateThreatModelOutput,
+    CREATE_THREAT_MODEL_OUTPUT_SCHEMA,
+    "com.amazonaws.securityagent#CreateThreatModelOutput",
+    "com.amazonaws.securityagent",
+    "CreateThreatModelOutput",
+    modelled: [
+        (M_THREAT_MODEL_ID, threat_model_id, "threatModelId", 0, req, string),
+        (M_TITLE, title, "title", 1, opt, string),
+        (M_AGENT_SPACE_ID, agent_space_id, "agentSpaceId", 2, opt, string),
+        (M_DESCRIPTION, description, "description", 3, opt, string),
+        (M_ASSETS, assets, "assets", 4, opt, struct_of(Assets)),
+        (M_SCOPE_DOCS, scope_docs, "scopeDocs", 5, opt, list_of_struct(DocumentInfo)),
+        (M_SERVICE_ROLE, service_role, "serviceRole", 6, opt, string),
+        (M_LOG_CONFIG, log_config, "logConfig", 7, opt, struct_of(CloudWatchLog)),
+        (M_CREATED_AT, created_at, "createdAt", 8, opt, date_time),
+        (M_UPDATED_AT, updated_at, "updatedAt", 9, opt, date_time),
+        (
+            M_REPORT_DESTINATION,
+            report_destination,
+            "reportDestination",
+            10,
+            opt,
+            struct_of(ReportDestination)
+        ),
+    ],
+    recorded: [],
+);
