@@ -18,7 +18,9 @@
 //!   the template cannot be created in the same pass as the domain they belong to;
 //! * and a declaration SageMaker refuses — an `AuthMode` outside the two values its own enum
 //!   declares — must leave the stack rolled back with that service's sentence on the failing
-//!   resource, never reported `CREATE_COMPLETE`.
+//!   resource, never reported `CREATE_COMPLETE`; a member whose admitted values the TYPE's
+//!   registry schema states is refused one step earlier still, by CloudFormation's own
+//!   pre-deployment validation, so nothing is asked of SageMaker at all.
 //!
 //! Three crates have to agree for that to hold (CloudFormation makes the calls, SageMaker
 //! serves them, Amazon EC2 holds the VPC and the subnet the domain's traffic goes through), so
@@ -41,7 +43,7 @@ use smithy_server_runtime::MultiServiceRouter;
 // The awsQuery encoder and the XML/Outputs readers this suite needs already exist in the test
 // binary's shared modules; they are shared rather than copied.
 use crate::cloudformation_provisions_stack_resources::{outputs_of, xml_text};
-use crate::query_wire::{elements, form_encode};
+use crate::query_wire::{elements, form_encode, members_of};
 
 /// The region every request here is signed for, and so the region the stack's resources and
 /// their ARNs belong to.
@@ -1007,4 +1009,303 @@ async fn a_domain_whose_auth_mode_is_outside_the_published_set_rolls_the_stack_b
              {names:?}"
         );
     }
+}
+
+/// One member of a domain's declaration whose admitted values its type's registry schema states
+/// as an `enum`: the chain of members leading down to it, a value outside that set, and the set
+/// as a refusal lists it back.
+struct OffEnum {
+    case: &'static str,
+    /// One name for a property of the resource itself, and the members stepped through for one
+    /// nested inside a structured property.
+    property: &'static [&'static str],
+    value: &'static str,
+    /// The values the schema states, in its own order. Source: the SageMaker enums
+    /// `CreateDomain` and its `DomainSettings` target (`smithy_query(query="shape",
+    /// shape="AppNetworkAccessType,AppSecurityGroupManagement,HomeEfsFileSystemCreation,\
+    /// TagPropagation,ExecutionRoleIdentityConfig")` of that service's model).
+    values: &'static str,
+}
+
+/// The rows, spanning what the rule generalises over: WHICH member of the declaration carries
+/// the value, how deep in the property document it sits, and how the value differs from one the
+/// schema states — a name the set does not carry at all, a spelling that differs only in case,
+/// and a spelling that differs only in the case convention another member's set uses.
+const OFF_ENUM_ROWS: &[OffEnum] = &[
+    OffEnum {
+        case: "a network access type outside the set its schema states",
+        property: &["AppNetworkAccessType"],
+        value: "BadAccessType",
+        values: "PublicInternetOnly, VpcOnly",
+    },
+    OffEnum {
+        case: "a network access type differing from one the schema states only in case",
+        property: &["AppNetworkAccessType"],
+        value: "vpconly",
+        values: "PublicInternetOnly, VpcOnly",
+    },
+    OffEnum {
+        case: "a security-group management outside the set its schema states",
+        property: &["AppSecurityGroupManagement"],
+        value: "Managed",
+        values: "Service, Customer",
+    },
+    OffEnum {
+        case: "a home file system creation spelled in another member's case convention",
+        property: &["HomeEfsFileSystemCreation"],
+        value: "DISABLED",
+        values: "Enabled, Disabled",
+    },
+    OffEnum {
+        case: "a tag propagation spelled in another member's case convention",
+        property: &["TagPropagation"],
+        value: "Enabled",
+        values: "ENABLED, DISABLED",
+    },
+    OffEnum {
+        case: "an identity configuration nested in the domain's settings, outside its set",
+        property: &["DomainSettings", "ExecutionRoleIdentityConfig"],
+        value: "USER_PROFILE_ARN",
+        values: "USER_PROFILE_NAME, DISABLED",
+    },
+];
+
+/// A declaration of one domain whose every enum-typed member carries a value its schema states,
+/// placed in the network EC2 holds — the shape a client deploys a Studio domain in, and the
+/// positive control each row below is one member away from.
+fn domain_properties(
+    domain_name: &str,
+    vpc_id: &str,
+    subnet_id: &str,
+    security_group_id: &str,
+) -> Value {
+    json!({
+        "DomainName": domain_name,
+        "AuthMode": "IAM",
+        "VpcId": vpc_id,
+        "SubnetIds": [subnet_id],
+        "AppNetworkAccessType": "VpcOnly",
+        "AppSecurityGroupManagement": "Service",
+        "HomeEfsFileSystemCreation": "Disabled",
+        "TagPropagation": "ENABLED",
+        "DefaultUserSettings": { "ExecutionRole": EXECUTION_ROLE },
+        "DomainSettings": {
+            "SecurityGroupIds": [security_group_id],
+            "ExecutionRoleIdentityConfig": "USER_PROFILE_NAME",
+        },
+    })
+}
+
+/// The template declaring `properties` as the stack's one domain.
+fn domain_template(properties: &Value) -> String {
+    json!({
+        "Resources": {
+            DOMAIN: { "Type": "AWS::SageMaker::Domain", "Properties": properties },
+        },
+        "Outputs": { "DomainId": { "Value": { "Ref": DOMAIN } } },
+    })
+    .to_string()
+}
+
+/// Set the member `property` names, stepping through the structures above it, to `value`.
+fn set_member(properties: &mut Value, property: &[&str], value: &str) {
+    let (last, above) = property
+        .split_last()
+        .expect("a chain naming at least one member");
+    let mut at = properties;
+    for member in above {
+        at = &mut at[*member];
+    }
+    at[*last] = json!(value);
+}
+
+/// One security group of `vpc_id`, created through Amazon EC2's own `CreateSecurityGroup`, so
+/// the group the domain's settings name is one that service really holds.
+async fn studio_security_group(router: &MultiServiceRouter, vpc_id: &str) -> String {
+    let (status, body) = ec2(
+        router,
+        "CreateSecurityGroup",
+        &[
+            ("GroupName", "studio-domain-apps"),
+            (
+                "GroupDescription",
+                "the security group a Studio app communicates through",
+            ),
+            ("VpcId", vpc_id),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "expected HTTP 200 from CreateSecurityGroup, got {status} with body {body}"
+    );
+    xml_text(&body, "groupId").unwrap_or_else(|| panic!("no <groupId> in {body}"))
+}
+
+/// Every `VALIDATION_ERROR` operation event `stack` recorded, as the six members a client reads
+/// a validation result off — one tuple per result.
+async fn validation_results(
+    router: &MultiServiceRouter,
+    case: &str,
+    stack: &str,
+) -> Vec<Vec<String>> {
+    let (status, events) = cloudformation(router, "DescribeEvents", &[("StackName", stack)]).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from DescribeEvents, got {status} with body {events}"
+    );
+    // One row per event the operation recorded under the event type a validation result is an
+    // event of, each read off THAT event rather than off the whole answer, which also carries
+    // the stack's own progress events.
+    members_of(&events)
+        .into_iter()
+        .filter(|event| xml_text(event, "EventType").as_deref() == Some("VALIDATION_ERROR"))
+        .map(|event| {
+            [
+                "LogicalResourceId",
+                "ValidationName",
+                "ValidationStatus",
+                "ValidationFailureMode",
+                "ValidationStatusReason",
+                "ValidationPath",
+            ]
+            .iter()
+            .map(|member| xml_text(event, member).unwrap_or_default())
+            .collect()
+        })
+        .collect()
+}
+
+/// Whether SageMaker itself holds a domain named `domain_name`.
+async fn holds_domain(router: &MultiServiceRouter, case: &str, domain_name: &str) -> bool {
+    let (status, listed) = sagemaker(router, "ListDomains", &json!({})).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from ListDomains, got {status} with body {listed}"
+    );
+    listed
+        .get("Domains")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .any(|domain| domain.get("DomainName").and_then(Value::as_str) == Some(domain_name))
+}
+
+/// RULE: a declared property whose admitted values its resource type's registry schema states as
+/// an `enum` admits those values and no other, wherever in the declaration that property sits —
+/// so a value outside the set fails the stack operation at the pre-deployment validation stage,
+/// before anything is asked of the service that owns the resource: the operation records the one
+/// `VALIDATION_ERROR` result naming the resource it failed on, `PROPERTY_VALIDATION`, `FAILED`,
+/// the failure handled by `FAIL`, the rejected value beside the set the property admits, and the
+/// JSON pointer of that member in the submitted template; the stack rolls back and the owning
+/// service holds no resource for it.
+///
+/// Every stack here is polled to its terminal status; nothing waits out a span.
+#[tokio::test]
+async fn a_domain_property_outside_its_schemas_enum_rolls_the_stack_back() {
+    let router = build_router();
+    let (vpc_id, subnet_id) = studio_network(&router).await;
+    let security_group_id = studio_security_group(&router, &vpc_id).await;
+
+    for (index, row) in OFF_ENUM_ROWS.iter().enumerate() {
+        let case = row.case;
+        let domain_name = format!("enum-studio-domain-{index}");
+        let mut properties =
+            domain_properties(&domain_name, &vpc_id, &subnet_id, &security_group_id);
+        set_member(&mut properties, row.property, row.value);
+        let stack_name = format!("studio-enum-{index}");
+        create_stack(&router, case, &stack_name, &domain_template(&properties)).await;
+
+        let body = stack_resting_in(&router, case, &stack_name, "ROLLBACK_COMPLETE").await;
+        assert!(
+            !body.is_empty(),
+            "case {case:?}: expected a DescribeStacks body for the rolled-back stack"
+        );
+
+        let results = validation_results(&router, case, &stack_name).await;
+        let expected = vec![vec![
+            DOMAIN.to_string(),
+            "PROPERTY_VALIDATION".to_string(),
+            "FAILED".to_string(),
+            "FAIL".to_string(),
+            format!(
+                "{} is not a valid enum value. Supported values: [{}]",
+                row.value, row.values
+            ),
+            format!("/Resources/{DOMAIN}/Properties/{}", row.property.join("/")),
+        ]];
+        assert_eq!(
+            results, expected,
+            "case {case:?}: expected the validation results {expected:?}, got {results:?}"
+        );
+
+        assert!(
+            !holds_domain(&router, case, &domain_name).await,
+            "case {case:?}: expected no domain named {domain_name:?} to be left behind"
+        );
+    }
+
+    // The positive control: the same declaration with every one of those members inside the set
+    // its schema states deploys, and SageMaker holds the domain it asked for — read back through
+    // that service's own `DescribeDomain` by the id the stack published.
+    let case = "every enum-typed member inside the set its schema states";
+    let domain_name = "enum-studio-domain-control";
+    let properties = domain_properties(domain_name, &vpc_id, &subnet_id, &security_group_id);
+    create_stack(
+        &router,
+        case,
+        "studio-enum-control",
+        &domain_template(&properties),
+    )
+    .await;
+    let body = stack_resting_in(&router, case, "studio-enum-control", "CREATE_COMPLETE").await;
+    let results = validation_results(&router, case, "studio-enum-control").await;
+    assert!(
+        results.is_empty(),
+        "case {case:?}: expected no validation result for a declaration inside every set, got \
+         {results:?}"
+    );
+    let domain_id = outputs_of(&body)
+        .get("DomainId")
+        .cloned()
+        .unwrap_or_else(|| panic!("case {case:?}: no DomainId output in {body}"));
+    let (status, described) = sagemaker(
+        &router,
+        "DescribeDomain",
+        &json!({ "DomainId": domain_id.clone() }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from DescribeDomain, got {status} with body {described}"
+    );
+    for (member, expected) in [
+        ("DomainName", json!(domain_name)),
+        ("AppNetworkAccessType", json!("VpcOnly")),
+        ("AppSecurityGroupManagement", json!("Service")),
+        ("TagPropagation", json!("ENABLED")),
+    ] {
+        assert_eq!(
+            described.get(member),
+            Some(&expected),
+            "case {case:?}: expected the deployed domain's {member} to be {expected}, got \
+             {described}"
+        );
+    }
+    // ...and the members the declaration stated inside the domain's settings structure, the
+    // nested one this rule judges among them.
+    let settings = described
+        .get("DomainSettings")
+        .unwrap_or_else(|| panic!("case {case:?}: no DomainSettings in {described}"));
+    assert_eq!(
+        settings.get("SecurityGroupIds"),
+        Some(&json!([security_group_id])),
+        "case {case:?}: expected the declared security group, got {settings}"
+    );
+    assert_eq!(
+        settings.get("ExecutionRoleIdentityConfig"),
+        Some(&json!("USER_PROFILE_NAME")),
+        "case {case:?}: expected the declared identity configuration, got {settings}"
+    );
 }

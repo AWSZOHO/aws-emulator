@@ -117,6 +117,53 @@ pub const RESILIENCY_MODEL_VALUES: &[&str] = &[
 /// author has to act on is the set as the schema publishes it.
 pub const SAGEMAKER_AUTH_MODE_VALUES: &[&str] = &["SSO", "IAM"];
 
+/// The `enum` the registry schema of `AWS::SageMaker::Domain` states for the way the domain's
+/// apps reach the network, in the order that schema states them.
+///
+/// These are the values of SageMaker's own `AppNetworkAccessType`
+/// (`smithy_query(query="shape", shape="AppNetworkAccessType")` of the `sagemaker` model), the
+/// enum `CreateDomain$AppNetworkAccessType` targets: a domain's apps either reach the internet
+/// directly or are confined to the VPC the domain communicates through. The order is the one a
+/// refusal lists them back in, since what the author has to act on is the set as the schema
+/// publishes it.
+pub const SAGEMAKER_APP_NETWORK_ACCESS_TYPE_VALUES: &[&str] = &["PublicInternetOnly", "VpcOnly"];
+
+/// The `enum` the registry schema of `AWS::SageMaker::Domain` states for WHO manages the
+/// security groups of the domain's apps, in the order that schema states them.
+///
+/// These are the values of SageMaker's own `AppSecurityGroupManagement`
+/// (`smithy_query(query="shape", shape="AppSecurityGroupManagement")` of the same model), the
+/// enum `CreateDomain$AppSecurityGroupManagement` targets: the service manages them, or the
+/// customer does.
+pub const SAGEMAKER_APP_SECURITY_GROUP_MANAGEMENT_VALUES: &[&str] = &["Service", "Customer"];
+
+/// The `enum` the registry schema of `AWS::SageMaker::Domain` states for whether a home file
+/// system is created for the domain, in the order that schema states them.
+///
+/// These are the values of SageMaker's own `HomeEfsFileSystemCreation`
+/// (`smithy_query(query="shape", shape="HomeEfsFileSystemCreation")` of the same model:
+/// "Indicates whether a home EFS file system is created for the domain"), the enum
+/// `CreateDomain$HomeEfsFileSystemCreation` targets.
+pub const SAGEMAKER_HOME_EFS_FILE_SYSTEM_CREATION_VALUES: &[&str] = &["Enabled", "Disabled"];
+
+/// The `enum` the registry schema of `AWS::SageMaker::Domain` states for whether the domain
+/// propagates its custom tags, in the order that schema states them.
+///
+/// These are the values of SageMaker's own `TagPropagation` (`smithy_query(query="shape",
+/// shape="TagPropagation")` of the same model), the enum `CreateDomain$TagPropagation` targets.
+pub const SAGEMAKER_TAG_PROPAGATION_VALUES: &[&str] = &["ENABLED", "DISABLED"];
+
+/// The `enum` the registry schema of `AWS::SageMaker::Domain` states for the member of its
+/// `DomainSettings` that attaches a user profile name to the execution role, in the order that
+/// schema states them.
+///
+/// These are the values of SageMaker's own `ExecutionRoleIdentityConfig`
+/// (`smithy_query(query="shape", shape="ExecutionRoleIdentityConfig")` of the same model), the
+/// enum `DomainSettings$ExecutionRoleIdentityConfig` targets — the member sitting one level down
+/// inside that structured property.
+pub const SAGEMAKER_EXECUTION_ROLE_IDENTITY_CONFIG_VALUES: &[&str] =
+    &["USER_PROFILE_NAME", "DISABLED"];
+
 /// The `enum` the registry schema of `AWS::HealthLake::FHIRDatastore` states for the FHIR
 /// release version the data store hosts.
 ///
@@ -218,7 +265,12 @@ pub const BEDROCK_FLOW_NODE_TYPE_VALUES: &[&str] = &[
 /// The fourth is the `MergeType` of an `AWS::AppSync::SourceApiAssociation`'s merge
 /// configuration ([`APPSYNC_MERGE_TYPE_VALUES`]), a member nested one level down in that
 /// property's structure. The fifth is the `AuthMode` an `AWS::SageMaker::Domain`'s members
-/// authenticate with ([`SAGEMAKER_AUTH_MODE_VALUES`]). The next two are the AWS HealthLake
+/// authenticate with ([`SAGEMAKER_AUTH_MODE_VALUES`]), beside the rest of that type's own
+/// schema-stated sets: how its apps reach the network
+/// ([`SAGEMAKER_APP_NETWORK_ACCESS_TYPE_VALUES`]), who manages their security groups, whether a
+/// home file system is created for it and whether its custom tags propagate, and — one level
+/// down inside its `DomainSettings` — whether a user profile name is attached to the execution
+/// role. The next two are the AWS HealthLake
 /// pair: the `DatastoreTypeVersion` of a FHIR data store ([`FHIR_VERSION_VALUES`]) and the
 /// `SourceFormat` of a data transformation profile ([`SOURCE_FORMAT_VALUES`]). The last two are
 /// the Amazon API Gateway pair: the `KeyType` of an association
@@ -295,6 +347,36 @@ pub const ENUM_PROPERTIES: &[EnumProperty] = &[
         resource_type: crate::state::provisioning::sagemaker_studio::SAGEMAKER_DOMAIN,
         property: &["AuthMode"],
         values: SAGEMAKER_AUTH_MODE_VALUES,
+    },
+    // ...and every other member of that type's property document whose value set its schema
+    // states as an `enum`, each held to that set the same way: the mode its apps reach the
+    // network in, who manages their security groups, whether a home file system is created for
+    // the domain and whether its custom tags propagate — and, one level down inside the
+    // `DomainSettings` structure, whether a user profile name is attached to the execution role.
+    EnumProperty {
+        resource_type: crate::state::provisioning::sagemaker_studio::SAGEMAKER_DOMAIN,
+        property: &["AppNetworkAccessType"],
+        values: SAGEMAKER_APP_NETWORK_ACCESS_TYPE_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::provisioning::sagemaker_studio::SAGEMAKER_DOMAIN,
+        property: &["AppSecurityGroupManagement"],
+        values: SAGEMAKER_APP_SECURITY_GROUP_MANAGEMENT_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::provisioning::sagemaker_studio::SAGEMAKER_DOMAIN,
+        property: &["HomeEfsFileSystemCreation"],
+        values: SAGEMAKER_HOME_EFS_FILE_SYSTEM_CREATION_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::provisioning::sagemaker_studio::SAGEMAKER_DOMAIN,
+        property: &["TagPropagation"],
+        values: SAGEMAKER_TAG_PROPAGATION_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::provisioning::sagemaker_studio::SAGEMAKER_DOMAIN,
+        property: &["DomainSettings", "ExecutionRoleIdentityConfig"],
+        values: SAGEMAKER_EXECUTION_ROLE_IDENTITY_CONFIG_VALUES,
     },
     // The FHIR release version an `AWS::HealthLake::FHIRDatastore` hosts, and the source data
     // format an `AWS::HealthLake::DataTransformationProfile` converts from: each is a value
@@ -831,6 +913,10 @@ mod tests {
     const BLUEPRINT: &str = crate::state::template::BEDROCK_BLUEPRINT;
     const PROJECT: &str = crate::state::template::BEDROCK_DATA_AUTOMATION_PROJECT;
 
+    /// The SageMaker AI Studio domain whose every schema-stated set the table below judges, one
+    /// of them on a member nested inside a structured property.
+    const DOMAIN: &str = crate::state::provisioning::sagemaker_studio::SAGEMAKER_DOMAIN;
+
     /// One row of the table: the case, the type declared, its property document, and the
     /// `(catalogue chain, pointer under the property document, value)` the stage must report —
     /// the pointer carrying the index of every element the chain stepped through — or `None`
@@ -1149,6 +1235,100 @@ mod tests {
                 "a project in a stage and of a kind the schema states",
                 PROJECT,
                 json!({"ProjectName": "P", "ProjectStage": "LIVE", "ProjectType": "SYNC"}),
+                None,
+            ),
+            // The `AWS::SageMaker::Domain` rows: every member of that type's property document
+            // whose set its schema states, judged where the declaration states it — four
+            // properties of the resource itself and one nested inside its settings structure.
+            (
+                "a domain whose network access the schema does not state",
+                DOMAIN,
+                json!({"AuthMode": "IAM", "AppNetworkAccessType": "BadAccessType"}),
+                Some((
+                    &["AppNetworkAccessType"],
+                    "AppNetworkAccessType",
+                    "BadAccessType",
+                )),
+            ),
+            (
+                "a network access differing from one the schema states only in case",
+                DOMAIN,
+                json!({"AuthMode": "IAM", "AppNetworkAccessType": "vpconly"}),
+                Some((&["AppNetworkAccessType"], "AppNetworkAccessType", "vpconly")),
+            ),
+            (
+                // Both values that set admits, the second the one the report leading here did
+                // not cite.
+                "a domain whose apps are confined to its VPC",
+                DOMAIN,
+                json!({"AuthMode": "IAM", "AppNetworkAccessType": "VpcOnly"}),
+                None,
+            ),
+            (
+                "a domain whose apps reach the internet directly",
+                DOMAIN,
+                json!({"AuthMode": "IAM", "AppNetworkAccessType": "PublicInternetOnly"}),
+                None,
+            ),
+            (
+                "a domain stating no network access at all",
+                DOMAIN,
+                json!({"AuthMode": "IAM", "VpcId": "vpc-00000000000000042"}),
+                None,
+            ),
+            (
+                "a domain whose network access has not landed yet",
+                DOMAIN,
+                json!({"AuthMode": "IAM", "AppNetworkAccessType": {"Ref": "Access"}}),
+                None,
+            ),
+            (
+                "a domain whose security-group management the schema does not state",
+                DOMAIN,
+                json!({"AuthMode": "IAM", "AppSecurityGroupManagement": "Managed"}),
+                Some((
+                    &["AppSecurityGroupManagement"],
+                    "AppSecurityGroupManagement",
+                    "Managed",
+                )),
+            ),
+            (
+                "a domain whose home file system creation the schema does not state",
+                DOMAIN,
+                json!({"AuthMode": "IAM", "HomeEfsFileSystemCreation": "DISABLED"}),
+                Some((
+                    &["HomeEfsFileSystemCreation"],
+                    "HomeEfsFileSystemCreation",
+                    "DISABLED",
+                )),
+            ),
+            (
+                "a domain whose tag propagation the schema does not state",
+                DOMAIN,
+                json!({"AuthMode": "IAM", "TagPropagation": "Enabled"}),
+                Some((&["TagPropagation"], "TagPropagation", "Enabled")),
+            ),
+            (
+                "a domain whose settings carry an identity configuration the schema does not \
+                 state",
+                DOMAIN,
+                json!({"AuthMode": "IAM", "DomainSettings": {
+                    "SecurityGroupIds": ["sg-00000000000000042"],
+                    "ExecutionRoleIdentityConfig": "USER_PROFILE_ARN",
+                }}),
+                Some((
+                    &["DomainSettings", "ExecutionRoleIdentityConfig"],
+                    "DomainSettings/ExecutionRoleIdentityConfig",
+                    "USER_PROFILE_ARN",
+                )),
+            ),
+            (
+                "a domain stating every one of those members inside the sets its schema states",
+                DOMAIN,
+                json!({"AuthMode": "IAM", "AppNetworkAccessType": "VpcOnly",
+                       "AppSecurityGroupManagement": "Customer",
+                       "HomeEfsFileSystemCreation": "Disabled", "TagPropagation": "DISABLED",
+                       "DomainSettings": {"ExecutionRoleIdentityConfig": "USER_PROFILE_NAME"}}),
                 None,
             ),
         ];
