@@ -62,3 +62,59 @@ Boot the emulator and replay emr.termination-protection-blocks-terminate-job-flo
 7. For ~180 s, every emr.describe_cluster must still report State `WAITING`; afterwards Cluster.TerminationProtected must still be True and Cluster.Status.StateChangeReason must not carry Code "USER_REQUEST".
 8. emr.set_termination_protection(JobFlowIds=[<id>], TerminationProtected=False); poll until Cluster.TerminationProtected is False; emr.terminate_job_flows(JobFlowIds=[<id>]) must now succeed; poll emr.describe_cluster to `TERMINATED` and assert Cluster.Status.StateChangeReason == {"Code": "USER_REQUEST", "Message": "Terminated by user request"}.
 9. Re-replay emr.termination-protection-blocks-terminate-job-flows to confirm the fix.
+
+## Resolution: cause 1 is DECLINED — the differential is served end to end; what the check runs out of is its own client-side sleep budget
+
+Driven by hand on this checkout, every step of the sequence above is served, and in seconds:
+
+* a cluster `RunJobFlow` accepted is answered `STARTING`, reaches `BOOTSTRAPPING` one
+  `crate::state::CLUSTER_PHASE_SPAN` later and — being kept alive with no steps — `WAITING` one span
+  after that, each move owed at a stored instant and materialised by the next report or by the
+  service's own clock pump, with no call of the caller's needed in between
+  (`src/ops/run_job_flow.rs` writes the two due instants; `ClusterRecord::advance_to` in
+  `src/state.rs` applies them);
+* `SetTerminationProtection(TerminationProtected=true)` writes the lock and the very next
+  `DescribeCluster` reports `TerminationProtected: true`;
+* `TerminateJobFlows` naming that cluster is refused with HTTP 400 on the `ValidationException`
+  channel carrying exactly `Could not shut down one or more job flows since they are termination
+  protected.` — constant text, nothing of the request or of the state interpolated and no SDK
+  trailer appended (`src/ops/terminate_job_flows.rs`, `crate::state::termination_protected_message`)
+  — and shuts nothing down: the cluster keeps `WAITING`, keeps reporting the lock, records no
+  `StateChangeReason` at all and carries no `EndDateTime`, for as long as the lock is set and
+  however long its `AutoTerminationPolicy` idle timeout has been elapsed;
+* `SetTerminationProtection(TerminationProtected=false)` round-trips to false and the IDENTICAL
+  `TerminateJobFlows` is then served, taking the cluster to `TERMINATED` with
+  `StateChangeReason` `{Code: USER_REQUEST, Message: Terminated by user request}`.
+
+That whole sequence — with the Amazon EC2 subnet and the IAM service role / instance profile a real
+client builds first — is pinned over the wire by
+`core/router/tests/all/emr_termination_protection_lifecycle.rs` (two rows: locked by the launch, and
+locked by `SetTerminationProtection` once the cluster was up), which passes on this checkout; the
+refusal's channel, batch and cluster-state semantics by
+`services/service-com-amazonaws-emr-elasticmapreduce/tests/all/terminate_job_flows_protection.rs`;
+the lock's round trip and the unlock-then-terminate repair by `tests/all/termination_protection.rs`;
+the idle-timer half of the same lock, across two full idle timeouts, by
+`tests/all/protected_idle_cluster_shutdown.rs`; and the bring-up a coarse client observes by
+`tests/all/launched_cluster_bring_up.rs` and `tests/all/cluster_settles_for_a_coarse_client.rs`.
+
+So the stated cause — "a cluster accepted by RunJobFlow never becomes a usable (post-STARTING)
+cluster inside a window a client can poll for" — does not hold here, and this replay's own numbers
+say so too: 224 of 239 `emr` checks passed in it, including every one that first waits for a cluster
+to come up. What the failing check exhausts is BUDGET, not progress. Its client-side sleeps are, in
+order, a poll to leave `STARTING`/`BOOTSTRAPPING` at a 20 s interval, a poll for
+`TerminationProtected` at a 5 s interval, the refused `TerminateJobFlows`, a CONTINUOUS 180 s
+absent-effect window at a 15 s interval, then the cleared-protection control terminate polled at a
+15 s interval — at least 195 s of the client's own sleeping against this suite's 60 s per-check
+ceiling, so the check cannot reach a verdict however fast or faithful the emulator is. No emulator
+change shortens a sleep the client takes.
+
+The frame the check is killed in is itself evidence that the emulator was answering correctly at
+every read it managed: the replay key is `_held` stopped at `time.sleep(interval_s)`, i.e. the
+absent-effect window's predicate was still holding when the budget expired. The same helper raises
+`stopped holding` the moment it does not, and that is the key this check carried back when the
+emulator really did shut a protected cluster down
+(`issues/things-that-now-work/20261101T225156Z-emr-terminatejobflows-answers-200-for-a-termination-protected.md`).
+
+This report is therefore closed on evidence rather than on a behaviour change, as its two
+predecessors were — `20261118T180105Z-...` and `20261126T220251Z-...`, which record the same
+arithmetic. The replay verdict for this check stays `Check timed out after 60.0s`.
