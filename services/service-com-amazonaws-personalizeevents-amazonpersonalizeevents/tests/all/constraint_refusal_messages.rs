@@ -17,8 +17,8 @@
 //!
 //! The tests are tables whose rows differ along what that rule generalises over: the
 //! operation, the constraint class (absent member, pattern, each length bound), the number
-//! of members one request breaks, and the form absence takes (an omitted key, an explicit
-//! JSON `null`, no body at all).
+//! of members one request breaks, the depth in the body the broken member sits at, and the
+//! form absence takes (an omitted key, an explicit JSON `null`, no body at all).
 
 use std::sync::Arc;
 
@@ -192,28 +192,43 @@ fn max_length_clause(member: &str, max: usize) -> String {
 struct Route {
     path: &'static str,
     required: &'static [&'static str],
+    /// The input member carrying the records of the session, and the members each of
+    /// those records requires — `smithy_query(query="shape",
+    /// shape="ActionInteraction,Action,Event,Item,User")`.
+    records: &'static str,
+    record_required: &'static [&'static str],
 }
 
 const ROUTES: &[Route] = &[
     Route {
         path: "/action-interactions",
         required: &["actionInteractions", "trackingId"],
+        records: "actionInteractions",
+        record_required: &["actionId", "eventType", "sessionId", "timestamp"],
     },
     Route {
         path: "/actions",
         required: &["actions", "datasetArn"],
+        records: "actions",
+        record_required: &["actionId"],
     },
     Route {
         path: "/events",
         required: &["eventList", "sessionId", "trackingId"],
+        records: "eventList",
+        record_required: &["eventType", "sentAt"],
     },
     Route {
         path: "/items",
         required: &["datasetArn", "items"],
+        records: "items",
+        record_required: &["itemId"],
     },
     Route {
         path: "/users",
         required: &["datasetArn", "users"],
+        records: "users",
+        record_required: &["userId"],
     },
 ];
 
@@ -268,6 +283,52 @@ fn body_with(route: &str, member: &str, value: Value) -> Value {
         .expect("a request body is a JSON object")
         .insert(member.to_string(), value);
     body
+}
+
+/// The path a member of the `position`-th record of `collection` is named at: the
+/// collection, the record's 1-based position, the step into a collection's element, then
+/// the member — the spelling the framework itself builds
+/// (`aws_smithy_schema_server::constraints::path`).
+fn element_path(collection: &str, position: usize, member: &str) -> String {
+    format!("{collection}.{position}.member.{member}")
+}
+
+/// The one record `valid_body` carries for `route`: a record holding exactly the members
+/// its own shape requires.
+fn valid_record(route: &Route) -> Value {
+    valid_body(route.path)
+        .get(route.records)
+        .and_then(Value::as_array)
+        .and_then(|records| records.first())
+        .cloned()
+        .unwrap_or_else(|| panic!("{} carries a record under {}", route.path, route.records))
+}
+
+/// `valid_record(route)` with `member` removed, or replaced by `value` when one is given.
+fn record_with(route: &Route, member: &str, value: Option<Value>) -> Value {
+    let mut record = valid_record(route);
+    let members = record.as_object_mut().expect("a record is a JSON object");
+    match value {
+        Some(value) => {
+            members.insert(member.to_string(), value);
+        }
+        None => {
+            members
+                .remove(member)
+                .unwrap_or_else(|| panic!("{} carries {member} in its record", route.path));
+        }
+    }
+    record
+}
+
+/// The envelope the absent members at `paths` are stated in: one clause per path, ordered
+/// by the path it names, as this service orders every refusal.
+fn absent_envelope(paths: &[String]) -> String {
+    let mut ordered: Vec<String> = paths.to_vec();
+    ordered.sort();
+    let clauses: Vec<String> = ordered.iter().map(|path| absent_clause(path)).collect();
+    let borrowed: Vec<&str> = clauses.iter().map(String::as_str).collect();
+    envelope(&borrowed)
 }
 
 fn assert_refused(case: &str, reply: &Reply, expected: &str) {
@@ -343,10 +404,117 @@ async fn every_member_a_request_left_out_is_stated_in_one_counted_envelope() {
     }
 }
 
+/// RULE: a required member left out of a record NESTED in a request body is stated too, at
+/// the path that record sits at, in the same counted envelope as every other member the
+/// request left out — the rule spans every depth of a body, not the input's own members
+/// only.
+///
+/// The rows differ along what the rule generalises over: the operation and the record
+/// shape it carries, how many members one record left out, which element of the list the
+/// incomplete record is, how many records a body carries, the form absence takes (an
+/// omitted key or an explicit `null`), and whether the body also left a top-level member
+/// out.
+#[tokio::test]
+async fn every_member_a_nested_record_left_out_is_stated_at_its_own_path() {
+    let emulator = Emulator::new();
+
+    // (case, route, body, the paths expected to be stated)
+    let mut rows: Vec<(String, &str, Value, Vec<String>)> = Vec::new();
+    for route in ROUTES {
+        let within = |position: usize, members: &[&str]| -> Vec<String> {
+            members
+                .iter()
+                .map(|member| element_path(route.records, position, member))
+                .collect()
+        };
+
+        // One record carrying nothing: every member its own shape requires is stated.
+        rows.push((
+            format!("{} with one record carrying nothing", route.path),
+            route.path,
+            body_with(route.path, route.records, json!([{}])),
+            within(1, route.record_required),
+        ));
+        // Two such records: each is named by its own position.
+        rows.push((
+            format!("{} with two records carrying nothing", route.path),
+            route.path,
+            body_with(route.path, route.records, json!([{}, {}])),
+            [within(1, route.record_required), within(2, route.record_required)].concat(),
+        ));
+        // A complete record followed by an empty one: only the second is stated.
+        rows.push((
+            format!("{} with a complete record and an empty one", route.path),
+            route.path,
+            body_with(
+                route.path,
+                route.records,
+                json!([valid_record(route), {}]),
+            ),
+            within(2, route.record_required),
+        ));
+        // Each member of the record left out on its own, as an omitted key and as an
+        // explicit null: one clause, naming that member inside its record.
+        for member in route.record_required {
+            for (form, value) in [("omitted", None), ("null", Some(Value::Null))] {
+                rows.push((
+                    format!("{} with a record whose {member} is {form}", route.path),
+                    route.path,
+                    body_with(
+                        route.path,
+                        route.records,
+                        json!([record_with(route, member, value)]),
+                    ),
+                    within(1, &[member]),
+                ));
+            }
+        }
+        // A body carrying nothing but an empty record: the input's own members and the
+        // record's are stated together, in one counted envelope.
+        let top_level: Vec<String> = route
+            .required
+            .iter()
+            .filter(|member| **member != route.records)
+            .map(|member| (*member).to_string())
+            .collect();
+        let mut only_records = serde_json::Map::new();
+        only_records.insert(route.records.to_string(), json!([{}]));
+        rows.push((
+            format!("{} with an empty record and nothing else", route.path),
+            route.path,
+            Value::Object(only_records),
+            [top_level, within(1, route.record_required)].concat(),
+        ));
+    }
+
+    // A record nested under a record: `Event$metricAttribution` is a structure whose
+    // `eventAttributionSource` the model requires.
+    rows.push((
+        "/events with a metric attribution carrying nothing".to_string(),
+        "/events",
+        body_with(
+            "/events",
+            "eventList",
+            json!([{
+                "eventType": "click",
+                "sentAt": 1_764_000_000.0,
+                "metricAttribution": {},
+            }]),
+        ),
+        vec!["eventList.1.member.metricAttribution.eventAttributionSource".to_string()],
+    ));
+
+    for (case, path, body, paths) in rows {
+        let reply = emulator.post(path, &body).await;
+        assert_refused(&case, &reply, &absent_envelope(&paths));
+    }
+}
+
 /// RULE: a request carrying every required member is not refused for absence — it reaches
 /// the handler, which serves it.
 ///
-/// The non-vacuity guard for the test above: a gate that refused everything would pass it.
+/// The non-vacuity guard for the two tests above: a gate that refused everything would
+/// pass them.
 #[tokio::test]
 async fn a_request_carrying_every_required_member_reaches_the_handler() {
     let emulator = Emulator::new();

@@ -1222,6 +1222,10 @@ pub mod submitted_collections;
 /// member its checked-in Smithy model does not declare — the success-body sibling of
 /// [`error_detail_member::with_error_body_members`].
 pub mod success_body_members;
+/// The ONE reading of a member a request STATES WITH NULL as a member it does not state, for
+/// every service whose refusals say so — the request rebuilt without them, at every depth of
+/// its body, so the framework's own machinery reports the absence.
+pub mod stated_nulls;
 /// The ONE list of SQL functions caller SQL may call, for every data plane that runs it on
 /// the in-process SQLite engine.
 pub mod sqlite_confinement;

@@ -22,16 +22,26 @@
 //! * a `@pattern` requirement is quoted WITHOUT the `^`/`$` a whole-value pattern is
 //!   written with, so a caller that lifts the expression out of the message and
 //!   pre-validates its own input compiles the expression the service advertises;
-//! * EVERY violated member is stated, in member-path order, and the count the envelope
-//!   opens with is the number of clauses that follow.
+//! * EVERY violated member is stated, at the member path it sits at however deep in the
+//!   body that is, in member-path order, and the count the envelope opens with is the
+//!   number of clauses that follow.
 //!
 //! Only the last of those needs more than the framework's own refusal: absence is found
 //! while READING a request, and the generated deserializer stops at the first `@required`
 //! member it cannot fill (`missing_member` in the generated `deserialize`), so a request
-//! that left two members out reaches the refusal seam describing one. [`AbsentMemberGate`]
-//! is what closes that: it reads the members the request's body carries BEFORE the
-//! operation runs, states every required one of them that carries no value, and hands a
-//! request that left none out straight to the generated handler.
+//! that left two members out reaches the refusal seam describing one — which is handed the
+//! violations alone and so cannot find the rest. [`AbsentMemberGate`] is what closes that:
+//! before the operation runs it asks the tree's own re-reading walk
+//! ([`service_common::unstated_members`]) for every member the request left unstated, at
+//! every depth of the body, and hands a request hiding nothing behind the first absence
+//! straight to the generated handler. Which members a shape requires and how a position is
+//! spelled are the generated deserializer's throughout: nothing of the model is restated
+//! here.
+//!
+//! One reading of a request is this service's own: a member the body states with JSON
+//! `null` states no value for it, so the request is read as the one that leaves that member
+//! unstated ([`service_common::stated_nulls`]) — the framework's codec reads a null leaf as
+//! a value of the wrong type and fails the whole read, which names no member at all.
 //!
 //! The envelope, the clause, the member paths and the `@pattern` rendering are
 //! [`service_common::validation_message`]'s and the framework's, so nothing about them can
@@ -40,46 +50,10 @@
 
 use std::marker::PhantomData;
 
-use aws_smithy_schema::Schema;
-use aws_smithy_schema_server::constraints::path;
 use aws_smithy_schema_server::ProtocolError;
 use smithy_server_runtime::{
     BoxFuture, ErasedOperation, Operation, OperationContext, Refusal, Refused, Service, Violation,
-    ViolationKind,
 };
-
-/// The `@required` input members of each operation of this service, in the spelling a
-/// validation path uses, from
-/// `smithy_query(query="operation",operation="PutActionInteractions,PutActions,PutEvents,PutItems,PutUsers",model_path="services/service-com-amazonaws-personalizeevents-amazonpersonalizeevents/smithy-model/com-amazonaws-personalizeevents-amazonpersonalizeevents.json")`
-/// — the same sets the crate root's generated `OPERATIONS.md` lists as `required`.
-///
-/// Stated here because `@required` has NO runtime surface to read it off: codegen consumes
-/// the trait into the generated input struct's field (a required member is a bare field,
-/// an optional one an `Option`), and the member schemas the framework carries hold the
-/// CONSTRAINT traits only (`@length`, `@pattern`, …). So the one thing a body check needs
-/// — which members a request must carry — is restated, and [`crate::service`]'s own
-/// integration suite pins every row of it against the generated deserializer: a body
-/// omitting just one listed member is refused naming exactly that member, and a body
-/// carrying all of them is never refused for absence.
-const REQUIRED_MEMBERS: &[(&str, &[&str])] = &[
-    (
-        "PutActionInteractions",
-        &["actionInteractions", "trackingId"],
-    ),
-    ("PutActions", &["actions", "datasetArn"]),
-    ("PutEvents", &["eventList", "sessionId", "trackingId"]),
-    ("PutItems", &["datasetArn", "items"]),
-    ("PutUsers", &["datasetArn", "users"]),
-];
-
-/// The required members of `operation`, or an empty slice for an operation this service
-/// does not serve.
-fn required_members(operation: &str) -> &'static [&'static str] {
-    REQUIRED_MEMBERS
-        .iter()
-        .find(|(named, _)| *named == operation)
-        .map_or(&[], |(_, members)| *members)
-}
 
 /// How this service states `refusal`, or `None` to keep the framework's wording.
 ///
@@ -118,91 +92,36 @@ fn in_member_path_order(violations: &[Violation]) -> Vec<Violation> {
     ordered
 }
 
-/// Every `@required` member of `O` that `req`'s body carries no value for, as the
-/// violations a refusal is stated over.
+/// Every `@required` member `req` leaves unstated about `O`'s input — at every depth of the
+/// body, not only at its own members — as the violations a refusal is stated over, and
+/// `None` for a request the framework's own sequence already states in full.
 ///
-/// Empty for a request that carries all of them — including a request whose body is not a
-/// JSON object at all, which is a failure to READ the body rather than a member left out,
-/// and is the framework's to word.
+/// Nothing here decides which members are required or how a position is spelled. The
+/// violations are collected by the tree's one collecting half of a pre-handler refusal
+/// ([`service_common::validation::refusing_violations`]), which drives the framework's own
+/// machinery, so this gate cannot find a different set from the walk that follows it; and
+/// where a read that stopped at the FIRST absent member may be hiding the rest, the tree's
+/// one re-reading walk is asked for them ([`service_common::unstated_members`]), which
+/// drives the operation's OWN generated deserializer, supplying a placeholder for every
+/// member an earlier pass reported, and is bounded in passes and in positions by that crate.
 ///
-/// A member the model binds to the URI or to a header is not carried in the body, so it is
-/// not looked for there ([`carried_in_body`]); every input member of this service is a
-/// plain body member, so today the check spans them all.
-fn absent_required_members<O: Operation>(
+/// A request with one absence is answered by the framework's own refusal, worded by
+/// [`refused`] through [`Service::override_refusal`] — the same answer, so only a request
+/// hiding members behind the first is refused here.
+async fn unstated_required_members<O: Operation>(
+    protocol: &dyn smithy_server_runtime::ServerHttpProtocol,
     req: &aws_smithy_runtime_api::http::Request,
-) -> Vec<Violation> {
-    let required = required_members(O::NAME);
-    if required.is_empty() {
-        return Vec::new();
+) -> Option<Vec<Violation>> {
+    let violations = service_common::validation::refusing_violations::<O>(protocol, req);
+    if !service_common::unstated_members::worth_walking(&violations) {
+        return None;
     }
-    // The body the router buffered for this request, which is what the protocol itself
-    // reads: a body it could not hold is one `deserialize_input` already refused.
-    let body = req.body().bytes().unwrap_or_default();
-    let Some(carried) = carried_members(body) else {
-        return Vec::new();
-    };
-    required
-        .iter()
-        .filter(|member| !carries_value(&carried, O::INPUT_SCHEMA, member))
-        .map(|member| Violation {
-            path: path::member(member),
-            kind: ViolationKind::MissingRequiredMember,
-            value: None,
-            sensitive: false,
-        })
-        .collect()
-}
-
-/// The top-level members `body` carries, or `None` when `body` is not an object of them.
-///
-/// A body of nothing but whitespace — the request a caller sends when it supplies no
-/// members at all — is the object that carries none, rather than a body that could not be
-/// read: every member is then absent, which is what AWS reports for it.
-fn carried_members(body: &[u8]) -> Option<serde_json::Map<String, serde_json::Value>> {
-    if body.iter().all(u8::is_ascii_whitespace) {
-        return Some(serde_json::Map::new());
-    }
-    match serde_json::from_slice::<serde_json::Value>(body) {
-        Ok(serde_json::Value::Object(members)) => Some(members),
-        _ => None,
-    }
-}
-
-/// Whether `carried` holds a value for `member`.
-///
-/// The key a member is carried under is the model's: its `@jsonName` where one is
-/// declared, else the member name, read off `input_schema` so nothing about the wire form
-/// is spelled here. A member present as JSON `null` carries no value — the requirement it
-/// breaks is that the member must not be null — so it is reported exactly as an omitted
-/// one is.
-fn carries_value(
-    carried: &serde_json::Map<String, serde_json::Value>,
-    input_schema: &'static Schema,
-    member: &str,
-) -> bool {
-    let declared = input_schema
-        .members()
-        .iter()
-        .copied()
-        .find(|declared| declared.member_name() == Some(member));
-    let Some(declared) = declared.filter(|declared| carried_in_body(declared)) else {
-        // A member this operation's input does not declare as a body member is not one a
-        // body check can answer for; treating it as carried leaves it to the framework.
-        return true;
-    };
-    let key = declared.json_name().map_or(member, |json| json.value());
-    carried.get(key).is_some_and(|value| !value.is_null())
-}
-
-/// Whether `member` is carried as a key of the request's JSON body object: a member the
-/// model binds to the URI, to a header or to the whole payload is not.
-fn carried_in_body(member: &Schema) -> bool {
-    member.http_label().is_none()
-        && member.http_query().is_none()
-        && member.http_query_params().is_none()
-        && member.http_header().is_none()
-        && member.http_prefix_headers().is_none()
-        && member.http_payload().is_none()
+    let unstated = service_common::unstated_members::unstated_members::<O>(protocol, req).await;
+    let stated =
+        service_common::unstated_members::stating_every_absence(violations, &unstated.omitted);
+    // One absence is what the framework reports for itself; more than one is what only the
+    // walk above can state.
+    (stated.len() > 1).then_some(stated)
 }
 
 /// The status a constraint refusal is answered with: the one the protocol gives a
@@ -211,14 +130,15 @@ fn carried_in_body(member: &Schema) -> bool {
 /// telemetry row below, which is recorded beside the response rather than read off it.
 const REFUSAL_STATUS: u16 = 400;
 
-/// States every `@required` member of `O` the request left out, before `O`'s handler runs,
-/// and hands a request that left none out to the generated handler untouched.
+/// States every `@required` member of `O` the request left unstated, before `O`'s handler
+/// runs, and hands a request that left none out to the generated handler untouched.
 ///
 /// Why it exists: absence is found while READING the request, and the generated
 /// deserializer returns at the FIRST required member it cannot fill, so the refusal seam
 /// sees one absent member however many the request omitted — and a caller told about one
-/// of two missing members fixes one and is refused again. The body is read here instead,
-/// where every member the request carries is visible at once.
+/// of two missing members fixes one and is refused again. The members behind the first are
+/// found by the tree's own re-reading walk ([`unstated_required_members`]), which the
+/// refusal-wording seam cannot ask for because it is handed the violations alone.
 ///
 /// Nothing about the WORDS is decided here: the violations it states go through the same
 /// [`refused`] this service words every boundary refusal with, and the response is
@@ -226,9 +146,9 @@ const REFUSAL_STATUS: u16 = 400;
 /// ([`smithy_server_runtime::ErasedServiceDefinition::refusal_response`]), so a refusal
 /// stated here and one the framework's own walk states are the same answer.
 pub(crate) struct AbsentMemberGate<O> {
-    /// The operation whose required members are checked; its `NAME` and `INPUT_SCHEMA` are
-    /// all that is used, so no instance of it is held — the generated routing table owns
-    /// the one instance built from the shared engine.
+    /// The operation whose required members are checked; its `NAME`, `Input` and
+    /// `INPUT_SCHEMA` are all that is used, so no instance of it is held — the generated
+    /// routing table owns the one instance built from the shared engine.
     operation: PhantomData<fn() -> O>,
 }
 
@@ -249,26 +169,35 @@ impl<O: Operation> ErasedOperation for AbsentMemberGate<O> {
     ) -> BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
         Box::pin(async move {
             let started = std::time::Instant::now();
-            let absent = absent_required_members::<O>(req);
-            if let Some(stated) = refused(&Refusal::Invalid(absent.clone())) {
-                tracing::debug!(
-                    operation = O::NAME,
-                    violations = absent.len(),
-                    "refused a request that left a required member out"
-                );
-                // The row the framework sequence would have recorded for this request, so
-                // a refused one is not a hole in the telemetry series.
-                record_refusal::<O>(ctx, started.elapsed(), &stated.code);
-                return svc
-                    .definition()
-                    .refusal_response(ProtocolError::Invalid(absent), Some(stated), req);
+            let protocol = svc.definition().protocol();
+            // A member the body states with NULL states no value for it, so the request is
+            // read as the one that leaves it unstated — by the walk below and by the
+            // operation that serves it, which is the same request either way.
+            let unstated = service_common::stated_nulls::with_nulls_unstated(req);
+            let req = unstated.as_ref().unwrap_or(req);
+            if let Some(absent) = unstated_required_members::<O>(protocol, req).await {
+                if let Some(stated) = refused(&Refusal::Invalid(absent.clone())) {
+                    tracing::debug!(
+                        operation = O::NAME,
+                        violations = absent.len(),
+                        "refused a request that left required members out"
+                    );
+                    // The row the framework sequence would have recorded for this request,
+                    // so a refused one is not a hole in the telemetry series.
+                    record_refusal::<O>(ctx, started.elapsed(), &stated.code);
+                    return svc.definition().refusal_response(
+                        ProtocolError::Invalid(absent),
+                        Some(stated),
+                        req,
+                    );
+                }
             }
-            // The request carries every required member: the generated handler serves it,
-            // which runs the whole framework sequence (deserialize, validate, handle,
-            // serialize) plus its telemetry over the same bytes — and words any refusal of
-            // a VALUE through this service's own `override_refusal`. Reached through the
-            // routing table rather than through `override_operation`, which would route
-            // straight back here.
+            // Nothing hidden behind a first absence: the generated handler serves the
+            // request, which runs the whole framework sequence (deserialize, validate,
+            // handle, serialize) plus its telemetry over the same bytes — and words any
+            // refusal, of a value or of a single absent member, through this service's own
+            // `override_refusal`. Reached through the routing table rather than through
+            // `override_operation`, which would route straight back here.
             match svc.definition().routing_table().get(O::NAME) {
                 Some(operation) => operation.run(svc, req, ctx).await,
                 None => svc.definition().framework_error_response(
@@ -309,6 +238,8 @@ fn record_refusal<O: Operation>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use smithy_server_runtime::ViolationKind;
 
     /// RULE: every clause states the member and the requirement and no value, the envelope
     /// counts the clauses, and the clauses are ordered by member path.
@@ -403,53 +334,5 @@ mod tests {
             "expected no violations to state nothing"
         );
     }
-
-    /// RULE: the required members this module states are the ones the model declares, in
-    /// the spelling a validation path uses, and every one of them is declared by the input
-    /// shape of the operation it is listed under.
-    #[test]
-    fn every_required_member_is_a_member_of_that_operations_input() {
-        // The input schema of each operation, paired here so the catalog above can be
-        // checked against the model's own member list.
-        let schemas: [(&str, &'static Schema); 5] = [
-            (
-                "PutActionInteractions",
-                crate::ops::types::PUT_ACTION_INTERACTIONS_INPUT_SCHEMA,
-            ),
-            ("PutActions", crate::ops::types::PUT_ACTIONS_INPUT_SCHEMA),
-            ("PutEvents", crate::ops::types::PUT_EVENTS_INPUT_SCHEMA),
-            ("PutItems", crate::ops::types::PUT_ITEMS_INPUT_SCHEMA),
-            ("PutUsers", crate::ops::types::PUT_USERS_INPUT_SCHEMA),
-        ];
-        for (operation, schema) in schemas {
-            let members = required_members(operation);
-            assert!(
-                !members.is_empty(),
-                "case {operation:?}: expected the catalog to list this operation's required \
-                 members, got none"
-            );
-            for member in members {
-                let declared = schema
-                    .members()
-                    .iter()
-                    .any(|declared| declared.member_name() == Some(*member));
-                assert!(
-                    declared,
-                    "case {operation:?}: expected {member:?} to be a member of the input shape, \
-                     whose members are {:?}",
-                    schema
-                        .members()
-                        .iter()
-                        .map(|declared| declared.member_name())
-                        .collect::<Vec<_>>()
-                );
-                assert_eq!(
-                    path::member(member),
-                    *member,
-                    "case {operation:?}: expected {member:?} to be spelled as a validation path \
-                     spells it"
-                );
-            }
-        }
-    }
 }
+
