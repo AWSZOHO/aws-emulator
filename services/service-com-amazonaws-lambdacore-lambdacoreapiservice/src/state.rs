@@ -174,13 +174,14 @@ pub const MAX_IDEMPOTENCY_TOKENS: usize = 1_000;
 /// the documentation prescribes — `GetNetworkConnector` is the read a client is told to poll
 /// "until it reaches `ACTIVE`", so that poll has to converge.
 ///
-/// Its length is the emulator's own, and it is WIDER THAN THE REQUESTS A CLIENT MAKES NEXT
-/// ([`ASYNCHRONOUS_WORK_TAKES`]), so the call a client issues after the one that started the
-/// work still meets the resource in its transient state and reaches everything the model states
-/// over it, while a client that "polls the connector state until it reaches `ACTIVE`" still sees
-/// that loop converge well inside the budget it gives it. A deletion in flight
-/// ([`DELETION_COMPLETES_AFTER`]) is owed over the same span, for the arm of that operation the
-/// model states over its window.
+/// Its length is the emulator's own, and it is fixed at both ends by REQUESTS rather than by
+/// anything AWS takes ([`ASYNCHRONOUS_WORK_TAKES`]): wider than the calls a client issues after
+/// the one that started the work, so those calls still meet the resource in its transient state
+/// and reach everything the model states over it, and narrower than the budget a client gives
+/// the loop it is told to run, so a client that "polls the connector state until it reaches
+/// `ACTIVE`" sees that loop converge inside the budget — however short that budget is and
+/// whatever interval it probes at. A deletion in flight ([`DELETION_COMPLETES_AFTER`]) is owed
+/// over the same span, for the arm of that operation the model states over its window.
 ///
 /// Nothing sleeps, and no read advances anything: the instant is stored on the record and
 /// materialised by whichever later call reports it ([`NetworkConnector::settle`]), so the
@@ -196,24 +197,31 @@ pub fn settles_at(started: SystemTime) -> SystemTime {
 /// no document states a duration for it. What the model DOES state is the CLIENT'S side of the
 /// window — "use `GetNetworkConnector` to poll the connector state until it reaches `ACTIVE`",
 /// and an update's status "transitions through `InProgress` to `Successful`" — and that is a
-/// loop the span may not outlast: the look a client takes after the call that started the work
-/// has to report the state that work reached, whatever interval the client polls at and however
-/// small the budget it gives the loop. A wider window leaves the convergence the documentation
-/// promises unreachable, and with it everything stated over the state it converges on (attaching
-/// the connector to a compute resource, updating it, deleting it).
+/// loop the span may not outlast: a client that polls the documented read has to see it report
+/// the state the work reached, whatever interval the client probes at and however small the
+/// budget it gives the loop.
 ///
-/// So the window spans the REQUESTS A CLIENT MAKES NEXT rather than a single one of them: a
-/// client's call costs a network round trip, a workflow issues several of them back to back, and
-/// a window narrower than that sequence is one no request can arrive inside — which would leave
-/// the transient state the model exposes, and the refusals it states over that state, as values
-/// nothing can observe even though the service is documented to answer them. A few seconds is
-/// therefore the order the span sits at: wide enough that the create's `PENDING`, the update's
-/// `InProgress` and a deletion in flight are all still reported to the calls that follow, and
-/// small enough that the documented poll converges long before any client's budget for it runs
-/// out. Nothing waits for it: the span is arithmetic on a stored instant
+/// Both ends of the span are therefore measured in the REQUESTS a client sends, and the
+/// narrower of the two decides it:
+///
+/// * The CEILING is the budget a client gives that loop, and the budget is the CLIENT'S: a
+///   workflow that creates a connector and polls it before using it may allow the convergence
+///   no more than a second, and a poll that expires against the transient leaves everything
+///   stated over the state it converges on (attaching the connector to a compute resource,
+///   updating it, deleting it) unreachable. The span is a FRACTION of that second, so the loop
+///   converges inside it whatever interval the client probes at.
+/// * The FLOOR is the calls the client makes NEXT: one of them costs a network round trip and a
+///   workflow issues several back to back, so a window narrower than that exchange is one no
+///   request can arrive inside — which would leave the transient state the model exposes, and
+///   the refusals it states over that state, as values nothing can observe even though the
+///   service is documented to answer them. Half a second is two orders of magnitude above one
+///   such round trip, so a client's whole next exchange — the read it takes, and the update and
+///   the delete the model refuses while the work is in flight — still lands inside the window.
+///
+/// Nothing waits for it: the span is arithmetic on a stored instant
 /// ([`PendingTransition::due`]), so a caller that wants the reached state polls for it and one
 /// that wants the transient simply asks.
-pub const ASYNCHRONOUS_WORK_TAKES: Duration = Duration::from_secs(3);
+pub const ASYNCHRONOUS_WORK_TAKES: Duration = Duration::from_millis(500);
 
 /// How long a connector a delete has been accepted for stays in the store before the clock
 /// forgets the record — the `DELETING` -> the-record-is-gone transition.

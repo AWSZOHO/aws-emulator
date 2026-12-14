@@ -68,9 +68,10 @@ use crate::network_connector_lifecycle::{
 /// to provision ENIs in a VPC — so what the rule fixes are its two ends. The CEILING is the loop
 /// the documentation prescribes: a client told to "poll the connector state until it reaches
 /// `ACTIVE`" has to see that loop converge, so the window may not outlast the budget a client
-/// gives it, and a poll budget is counted in minutes. A few seconds is therefore the order the
-/// ceiling sits at: anything wider is a window a client's poll can outlast.
-const CLOSES_WITHIN: Duration = Duration::from_secs(5);
+/// gives it — and that budget is the CLIENT'S, which a workflow that polls a connector before
+/// using it may set as low as a second. A second is therefore the ceiling: anything wider is a
+/// window such a client's poll outlasts, leaving it with no terminal state at all.
+const CLOSES_WITHIN: Duration = Duration::from_secs(1);
 
 /// How far past the call that arms it the window has to STILL BE OPEN.
 ///
@@ -80,9 +81,10 @@ const CLOSES_WITHIN: Duration = Duration::from_secs(5);
 /// client a network round trip and which a workflow follows with several more. A window narrower
 /// than that sequence is one no request can arrive inside, so every behaviour stated over the
 /// transient would be unobservable however promptly a client called. The floor is therefore a
-/// client exchange rather than a single hop: a second past the call that armed the work, with the
-/// service's own span (a few seconds) leaving generous room above it.
-const STAYS_OPEN_FOR: Duration = Duration::from_secs(1);
+/// client exchange rather than a single hop: a tenth of a second past the call that armed the
+/// work, which is many round trips of the calls a client sends next, with the service's own span
+/// leaving generous room above it and the ceiling above ([`CLOSES_WITHIN`]) fixing the other end.
+const STAYS_OPEN_FOR: Duration = Duration::from_millis(100);
 
 /// The connector a connector row works on.
 const CONNECTOR: &str = "owed-transitions";
