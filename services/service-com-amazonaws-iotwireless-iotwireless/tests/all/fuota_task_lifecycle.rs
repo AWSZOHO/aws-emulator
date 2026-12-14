@@ -45,6 +45,7 @@ use service_com_amazonaws_iotwireless_iotwireless::state::{
 use super::destination_and_wireless_device_lifecycle::{
     call, error_code, is_uuid_shaped, router, ACCOUNT, REGION,
 };
+use super::fuota_fragment_interval_quantisation::stored_fragmentation_value;
 use super::multicast_group_lifecycle::call_signed_for;
 
 /// `SupportedRfRegion`'s modelled values — the model-generated constant, so the suite
@@ -255,9 +256,10 @@ async fn a_fuota_task_round_trips_through_get() {
                 fetched.get(*member)
             );
         }
-        // A fragmentation member the create pinned reads back as it was pinned; one it
-        // omitted reads back as the default the service applied, so the task always
-        // reports a complete transfer plan.
+        // A fragmentation member the create pinned reads back as the service STORED it —
+        // the interval at the whole second it is quantised to, every other member as it
+        // was pinned; one the create omitted reads back as the default the service
+        // applied, so the task always reports a complete transfer plan.
         for member in [
             ("RedundancyPercent", DEFAULT_FUOTA_REDUNDANCY_PERCENT),
             ("FragmentSizeBytes", DEFAULT_FUOTA_FRAGMENT_SIZE_BYTES),
@@ -267,7 +269,7 @@ async fn a_fuota_task_round_trips_through_get() {
             let expected = case
                 .body
                 .get(member)
-                .cloned()
+                .map(|pinned| stored_fragmentation_value(member, pinned))
                 .unwrap_or_else(|| json!(default));
             assert_eq!(
                 fetched.get(member),
@@ -502,9 +504,12 @@ async fn a_value_outside_its_published_constraint_is_refused() {
                 StatusCode::OK,
                 "case {case:?}: expected 200 from the read, got {status} {fetched}"
             );
+            // A value inside its constraint is accepted and read back AS STORED — which for
+            // the fragment interval is the whole second it is quantised to.
+            let expected = stored_fragmentation_value(member, &value);
             assert_eq!(
-                fetched[member], value,
-                "case {case:?}: expected {member} read back as {value}, got {:?}",
+                fetched[member], expected,
+                "case {case:?}: expected {member} read back as {expected}, got {:?}",
                 fetched[member]
             );
         } else {

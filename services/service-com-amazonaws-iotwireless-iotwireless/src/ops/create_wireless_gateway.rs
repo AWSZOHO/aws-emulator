@@ -169,19 +169,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // `Name`'s model doc excludes a fixed set of special characters, which no
-        // modelled trait carries, so it is checked here.
-        if let Some(name) = input.name.as_deref() {
-            if let Some(rejected) = crate::state::forbidden_name_char(name) {
-                return Err(CreateWirelessGatewayErrorModeled::ValidationException(
-                    ValidationException {
-                        message: Some(format!(
-                            "Name must not contain any of {:?}, got {rejected:?} in {name:?}",
-                            crate::state::FORBIDDEN_NAME_CHARS
-                        )),
-                    },
-                )
-                .into());
-            }
+        // modelled trait carries, so it is checked here — before anything is written,
+        // worded by the one helper every operation that takes such a `Name` refuses
+        // through.
+        if let Some(rejected) = crate::state::refused_resource_name(
+            crate::state::WIRELESS_GATEWAY_KIND,
+            input.name.as_deref(),
+        ) {
+            return Err(
+                CreateWirelessGatewayErrorModeled::ValidationException(rejected).into(),
+            );
         }
 
         let region = crate::state::request_region(ctx.parts());
@@ -221,19 +218,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `GetWirelessGateway?identifierType=GatewayEui` resolves by it, so a second
         // gateway claiming one already provisioned is the inconsistent state
         // `ConflictException` names rather than a silent re-point of the existing
-        // identifier — which is the duplication this operation's doc describes.
+        // identifier — which is the duplication this operation's doc describes. The
+        // refusal names the identifier THE REQUEST carried, worded by the one helper
+        // every already-exists refusal of this service goes through.
         let gateway_eui = input.lo_ra_wan.gateway_eui.clone();
         if let Some(gateway_eui) = gateway_eui.as_deref() {
-            if let Some(owner) = store.gateway_eui_index.get(gateway_eui) {
+            if store.gateway_eui_index.contains_key(gateway_eui) {
                 return Err(CreateWirelessGatewayErrorModeled::ConflictException(
-                    ConflictException {
-                        message: Some(format!(
-                            "GatewayEui {gateway_eui} is already registered to wireless \
-                             gateway {owner}"
-                        )),
-                        resource_id: Some(owner.clone()),
-                        resource_type: Some("WirelessGateway".to_string()),
-                    },
+                    crate::state::resource_already_exists(
+                        crate::state::WIRELESS_GATEWAY_RESOURCE_TYPE,
+                        gateway_eui,
+                    ),
                 )
                 .into());
             }

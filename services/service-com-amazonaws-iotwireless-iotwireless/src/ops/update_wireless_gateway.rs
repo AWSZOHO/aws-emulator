@@ -154,19 +154,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `Name`'s model doc excludes a fixed set of special characters, which no
         // modelled trait carries, so it is checked here — the same exclusion the create
-        // enforces, since it is the same member being written.
-        if let Some(name) = input.name.as_deref() {
-            if let Some(rejected) = crate::state::forbidden_name_char(name) {
-                return Err(UpdateWirelessGatewayErrorModeled::ValidationException(
-                    ValidationException {
-                        message: Some(format!(
-                            "Name must not contain any of {:?}, got {rejected:?} in {name:?}",
-                            crate::state::FORBIDDEN_NAME_CHARS
-                        )),
-                    },
-                )
-                .into());
-            }
+        // enforces, since it is the same member being written, and before any state is
+        // written, so a refused rename leaves the stored name standing.
+        if let Some(rejected) = crate::state::refused_resource_name(
+            crate::state::WIRELESS_GATEWAY_KIND,
+            input.name.as_deref(),
+        ) {
+            return Err(
+                UpdateWirelessGatewayErrorModeled::ValidationException(rejected).into(),
+            );
         }
 
         let mut store = state.lock();

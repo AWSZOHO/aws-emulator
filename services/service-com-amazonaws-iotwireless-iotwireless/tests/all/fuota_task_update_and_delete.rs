@@ -41,6 +41,7 @@ use service_com_amazonaws_iotwireless_iotwireless::state::{
 use super::destination_and_wireless_device_lifecycle::{
     call, error_code, request_signed_for, router, REGION,
 };
+use super::fuota_fragment_interval_quantisation::stored_fragmentation_value;
 
 /// The two required members of a FUOTA task, reused by every case.
 const IMAGE: &str = "s3://fuota-images/update-and-delete.bin";
@@ -314,7 +315,10 @@ async fn a_created_task_reports_its_effective_fragmentation_plan() {
         );
 
         for (member, default) in fragmentation_defaults() {
-            let expected = pinned.get(member).cloned().unwrap_or(json!(default));
+            let expected = pinned
+                .get(member)
+                .map(|pinned| stored_fragmentation_value(member, pinned))
+                .unwrap_or(json!(default));
             assert_eq!(
                 fetched.get(member),
                 Some(&expected),
@@ -489,10 +493,13 @@ async fn an_update_applies_its_members_and_leaves_the_others_standing() {
             "FragmentIntervalMS",
             "Descriptor",
         ] {
-            let expected = patch.get(member).or_else(|| seed.get(member));
+            let expected = patch
+                .get(member)
+                .or_else(|| seed.get(member))
+                .map(|value| stored_fragmentation_value(member, value));
             assert_eq!(
                 fetched.get(member),
-                expected,
+                expected.as_ref(),
                 "case {case:?}: expected {member} = {expected:?}, got {:?}",
                 fetched.get(member)
             );

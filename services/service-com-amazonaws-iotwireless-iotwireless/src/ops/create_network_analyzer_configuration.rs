@@ -217,18 +217,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // `Name` is this resource's key, so a second claimant is refused rather than
-        // overwriting the first.
+        // overwriting the first, worded by the one helper every already-exists refusal of
+        // this service goes through.
         if store.network_analyzer_configurations.contains_key(&input.name) {
             return Err(
                 CreateNetworkAnalyzerConfigurationErrorModeled::ConflictException(
-                    ConflictException {
-                        message: Some(format!(
-                            "NetworkAnalyzerConfiguration {} already exists",
-                            input.name
-                        )),
-                        resource_id: Some(input.name.clone()),
-                        resource_type: Some("NetworkAnalyzerConfiguration".to_string()),
-                    },
+                    crate::state::resource_already_exists(
+                        crate::state::NETWORK_ANALYZER_CONFIGURATION_RESOURCE_TYPE,
+                        &input.name,
+                    ),
                 )
                 .into(),
             );

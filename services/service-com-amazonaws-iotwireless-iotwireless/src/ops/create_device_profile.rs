@@ -186,19 +186,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // `Name`'s model doc excludes a fixed set of special characters, which no
-        // modelled trait carries, so it is checked here.
-        if let Some(name) = input.name.as_deref() {
-            if let Some(rejected) = crate::state::forbidden_name_char(name) {
-                return Err(CreateDeviceProfileErrorModeled::ValidationException(
-                    ValidationException {
-                        message: Some(format!(
-                            "Name must not contain any of {:?}, got {rejected:?} in {name:?}",
-                            crate::state::FORBIDDEN_NAME_CHARS
-                        )),
-                    },
-                )
-                .into());
-            }
+        // modelled trait carries, so it is checked here, worded by the one helper every
+        // operation that takes such a `Name` refuses through.
+        if let Some(rejected) = crate::state::refused_resource_name(
+            crate::state::DEVICE_PROFILE_KIND,
+            input.name.as_deref(),
+        ) {
+            return Err(CreateDeviceProfileErrorModeled::ValidationException(rejected).into());
         }
 
         // A device profile is of exactly ONE `DeviceProfileType`, named by the

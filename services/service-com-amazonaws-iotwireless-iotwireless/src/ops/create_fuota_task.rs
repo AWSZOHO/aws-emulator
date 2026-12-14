@@ -246,16 +246,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `RedundancyPercent`, `FragmentSizeBytes` and `FragmentIntervalMS` are
             // optional and the model declares no `@default` for them, so the service
             // applies ITS OWN default for each one the request omits: a created task
-            // always has a complete transfer plan for its reader to report.
+            // always has a complete transfer plan for its reader to report. The interval
+            // is stored at the whole-second granularity the member is scheduled at
+            // ([`crate::state::stored_fragment_interval_ms`]), whether it came from the
+            // request or from the default.
             redundancy_percent: input
                 .redundancy_percent
                 .unwrap_or(crate::state::DEFAULT_FUOTA_REDUNDANCY_PERCENT),
             fragment_size_bytes: input
                 .fragment_size_bytes
                 .unwrap_or(crate::state::DEFAULT_FUOTA_FRAGMENT_SIZE_BYTES),
-            fragment_interval_ms: input
-                .fragment_interval_ms
-                .unwrap_or(crate::state::DEFAULT_FUOTA_FRAGMENT_INTERVAL_MS),
+            fragment_interval_ms: crate::state::stored_fragment_interval_ms(
+                input
+                    .fragment_interval_ms
+                    .unwrap_or(crate::state::DEFAULT_FUOTA_FRAGMENT_INTERVAL_MS),
+            ),
             descriptor: input.descriptor.clone(),
             tags: input.tags.clone().unwrap_or_default(),
             // A created task is waiting for its session to be asked for; it leaves this

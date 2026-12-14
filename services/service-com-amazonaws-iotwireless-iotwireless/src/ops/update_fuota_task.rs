@@ -203,7 +203,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             task.fragment_size_bytes = fragment_size_bytes;
         }
         if let Some(fragment_interval_ms) = input.fragment_interval_ms {
-            task.fragment_interval_ms = fragment_interval_ms;
+            // Stored at the whole-second granularity the fragment schedule runs at, the
+            // same quantisation the create applies.
+            task.fragment_interval_ms =
+                crate::state::stored_fragment_interval_ms(fragment_interval_ms);
         }
         if let Some(descriptor) = input.descriptor {
             task.descriptor = Some(descriptor);

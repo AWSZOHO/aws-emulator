@@ -227,13 +227,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // `Name` is this resource's key, so a second claimant is refused rather than
+        // overwriting the first, worded by the one helper every already-exists refusal of
+        // this service goes through.
         if store.destinations.contains_key(&input.name) {
             return Err(
-                CreateDestinationErrorModeled::ConflictException(ConflictException {
-                    message: Some(format!("Destination {} already exists", input.name)),
-                    resource_id: Some(input.name.clone()),
-                    resource_type: Some("Destination".to_string()),
-                })
+                CreateDestinationErrorModeled::ConflictException(
+                    crate::state::resource_already_exists(
+                        crate::state::DESTINATION_RESOURCE_TYPE,
+                        &input.name,
+                    ),
+                )
                 .into(),
             );
         }

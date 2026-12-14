@@ -153,6 +153,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
+        // `Name`'s model doc excludes a fixed set of special characters, which no
+        // modelled trait carries, so it is checked here — before any state is written, so
+        // a refused rename leaves the stored name standing — worded by the one helper
+        // every operation that takes such a `Name` refuses through.
+        if let Some(rejected) = crate::state::refused_resource_name(
+            crate::state::WIRELESS_DEVICE_KIND,
+            input.name.as_deref(),
+        ) {
+            return Err(
+                UpdateWirelessDeviceErrorModeled::ValidationException(rejected).into(),
+            );
+        }
+
         if let Some(rejected) = input
             .positioning
             .as_deref()

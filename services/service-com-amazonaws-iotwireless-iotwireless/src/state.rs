@@ -183,6 +183,54 @@ pub fn forbidden_name_char(name: &str) -> Option<char> {
     name.chars().find(|c| FORBIDDEN_NAME_CHARS.contains(c))
 }
 
+/// How this service NAMES a kind of resource inside a `Name` refusal: the kind in display
+/// form, spelled as this service spells a resource kind in a sentence
+/// ([`event_configuration_not_found`] spells the first two the same way).
+pub const WIRELESS_DEVICE_KIND: &str = "Wireless Device";
+/// The display form of a wireless gateway; see [`WIRELESS_DEVICE_KIND`].
+pub const WIRELESS_GATEWAY_KIND: &str = "Wireless Gateway";
+/// The display form of a device profile; see [`WIRELESS_DEVICE_KIND`].
+pub const DEVICE_PROFILE_KIND: &str = "Device Profile";
+/// The display form of a service profile; see [`WIRELESS_DEVICE_KIND`].
+pub const SERVICE_PROFILE_KIND: &str = "Service Profile";
+
+/// The `ValidationException` body this service refuses a `Name` carrying one of
+/// [`FORBIDDEN_NAME_CHARS`] with: the kind of resource whose name was refused, then the
+/// fixed sentence that states the whole excluded set — the set itself being the only part
+/// built from anything, and built from the one list this service holds it in rather than
+/// written out again.
+///
+/// The sentence names neither the submitted name nor which character of it was refused:
+/// it states the rule, so a caller fixes its name from the clause alone. The missing space
+/// after the first period is how the service words it.
+///
+/// One function, so every operation that takes such a `Name` — the creates and the updates
+/// alike — refuses an excluded character with the same sentence, differing only in the kind
+/// of resource it names.
+pub fn invalid_resource_name(resource_kind: &str) -> ValidationException {
+    let excluded: String = FORBIDDEN_NAME_CHARS.iter().collect();
+    ValidationException {
+        message: Some(format!(
+            "{resource_kind} name contains invalid characters.The following special \
+             characters are not allowed: {excluded}"
+        )),
+    }
+}
+
+/// The refusal a `Name` earns when it carries one of [`FORBIDDEN_NAME_CHARS`], and `None`
+/// for a name every character of which this service accepts — including the absent name an
+/// update that renames nothing carries.
+///
+/// The pairing of the scan and the sentence, so a caller of this one function cannot check
+/// the rule and then word the refusal some other way.
+pub fn refused_resource_name(
+    resource_kind: &str,
+    name: Option<&str>,
+) -> Option<ValidationException> {
+    name.filter(|name| forbidden_name_char(name).is_some())
+        .map(|_| invalid_resource_name(resource_kind))
+}
+
 /// The marker every `NextToken` this service mints carries, so a well-formed string a
 /// client made up cannot pass as a resume point.
 const PAGE_TOKEN_MARKER: &str = "iotwireless/v1/";
@@ -1170,6 +1218,28 @@ pub fn resource_not_found(resource_type: &str, resource_id: &str) -> ResourceNot
     }
 }
 
+/// The `ConflictException` body for a create refused because the resource it asks for
+/// already exists: the sentence this service words for that error class — the sibling of
+/// the not-found sentence [`resource_not_found`] words, in the same type-and-id form — with
+/// the resource kind and the identifier THE REQUEST carried interpolated, and both optional
+/// members carrying those same two values.
+///
+/// `resource_id` is always an identifier the caller itself submitted, never the internal id
+/// of the resource that holds it: a refusal names back what the request asked for, and the
+/// holder's own id is something the caller may not be entitled to read.
+///
+/// One function, so every create whose refusal takes this form words it identically.
+pub fn resource_already_exists(resource_type: &str, resource_id: &str) -> ConflictException {
+    ConflictException {
+        message: Some(format!(
+            "Cannot complete the step because resource already exists, with resource type \
+             {resource_type}, resource Id {resource_id}"
+        )),
+        resource_id: Some(resource_id.to_string()),
+        resource_type: Some(resource_type.to_string()),
+    }
+}
+
 /// The `ValidationException` body for a request that left out a member this service
 /// requires, whatever the model marks `@required`: the sentence the service words for
 /// this error class, whose only variable part is the name of the omitted member as the
@@ -1594,6 +1664,33 @@ pub const DEFAULT_FUOTA_FRAGMENT_SIZE_BYTES: i32 = 50;
 /// documentation gives it ("rounded to the nearest second").
 pub const DEFAULT_FUOTA_FRAGMENT_INTERVAL_MS: i32 = 1_000;
 
+/// The milliseconds in the whole second `FragmentIntervalMS` is expressed in multiples of.
+const MS_PER_SECOND: i32 = 1_000;
+
+/// `FragmentIntervalMS` as a FUOTA task STORES it: the interval the request asked for,
+/// quantised to the nearest whole second.
+///
+/// The member is a fragment interval "in milliseconds, rounded to the nearest second"
+/// (`smithy_query(query="doc", shape="FragmentIntervalMS")`), so a whole second is the
+/// granularity the transfer plan is scheduled at and the sub-second part of a submitted
+/// interval is not part of the plan that gets stored. A half second rounds up, away from
+/// zero, as rounding to the nearest unit does when the two neighbours are equally near.
+///
+/// The result is never below one second: `FragmentIntervalMS` is published `range min 1`,
+/// so the stored interval — which every reader reports back under that same member — has
+/// to stay inside the range the member declares, and the nearest whole second to an
+/// interval under half a second would not. It is likewise never above the largest whole
+/// second the member's 32-bit width can carry.
+///
+/// One function, so the create and the update quantise alike and every reader of a stored
+/// task projects one quantised value.
+pub fn stored_fragment_interval_ms(requested: i32) -> i32 {
+    let ms_per_second = i64::from(MS_PER_SECOND);
+    let ceiling = i64::from(i32::MAX) / ms_per_second * ms_per_second;
+    let rounded = (i64::from(requested) + ms_per_second / 2) / ms_per_second * ms_per_second;
+    rounded.clamp(ms_per_second, ceiling) as i32
+}
+
 /// The `FuotaDeviceStatus` a wireless device carries the moment it joins a FUOTA task:
 /// it is a member, and no FUOTA session has sent it a fragment yet.
 ///
@@ -1608,6 +1705,17 @@ pub const WIRELESS_DEVICE_NOT_FOUND_MESSAGE: &str = "WirelessDevice record not f
 
 /// The `ResourceType` a wireless device's refusals name.
 pub const WIRELESS_DEVICE_RESOURCE_TYPE: &str = "WirelessDevice";
+
+/// The `ResourceType` a wireless gateway's refusals name, as the shape the model declares
+/// for the resource is spelled (`smithy_query(query="shape", shape="WirelessGatewayId")`'s
+/// resource).
+pub const WIRELESS_GATEWAY_RESOURCE_TYPE: &str = "WirelessGateway";
+
+/// The `ResourceType` a destination's refusals name.
+pub const DESTINATION_RESOURCE_TYPE: &str = "Destination";
+
+/// The `ResourceType` a network analyzer configuration's refusals name.
+pub const NETWORK_ANALYZER_CONFIGURATION_RESOURCE_TYPE: &str = "NetworkAnalyzerConfiguration";
 
 /// The `ResourceNotFoundException` body for a wireless device the account does not hold,
 /// as the operations that address a device by its own identifier word that failure.
