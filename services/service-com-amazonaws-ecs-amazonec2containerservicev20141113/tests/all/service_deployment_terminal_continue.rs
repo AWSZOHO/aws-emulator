@@ -10,9 +10,11 @@
 //! standing in a terminal `ServiceDeploymentStatus` has neither a next stage to go on to nor a
 //! release to undo, and the call is refused `InvalidParameterException` with the one sentence
 //! that states it. That is a property of the rollout rather than of any hook within it, so it
-//! is answered whatever the `hookId` beside it spells — including the id of the very hook
+//! is answered whatever hook the `hookId` beside it names — including the id of the very hook
 //! whose action took that rollout to its end, which is the request a client makes when it
-//! repeats a continue it is not sure landed.
+//! repeats a continue it is not sure landed. A `hookId` spelled as no id this API hands out is
+//! judged before that, since the FORM of the value is a property of the request rather than of
+//! the rollout.
 //!
 //! The table spans the terminal statuses by the WAY each is reached — a rollout that reached
 //! the steady state it was deploying, one a later release replaced, and one a rollback undid —
@@ -53,6 +55,15 @@ const INVALID_PARAMETER: &str = "InvalidParameterException";
 /// neither the rollout nor the hook the request carried.
 const TERMINAL_STATES: &str = "Continuing a service deployment is not allowed for service \
                                deployment in terminal states.";
+
+/// The whole sentence a `hookId` outside the form every hook id is spelled in earns, which is
+/// about the VALUE and so is answered before the rollout's state is read.
+const HOOK_ID_FORMAT_MESSAGE: &str = "Invalid hookId: hookId must follow the format: \
+                                      ecs-{hookType}-{id}";
+
+/// A `hookId` of the form this service hands one out in that belongs to no hook of any
+/// rollout.
+const UNMINTED_HOOK_ID: &str = "ecs-pause-00000000-0000-0000-0000-0000000000ff";
 
 /// The `ServiceDeploymentLifecycleStage` the rollouts below pause at.
 const STAGE: &str = "POST_SCALE_UP";
@@ -248,7 +259,7 @@ async fn a_continue_on_a_rollout_in_a_terminal_status_is_refused() {
         (
             "an ended rollout named with a hookId of no hook at all",
             &superseded,
-            "not-a-paused-hook",
+            UNMINTED_HOOK_ID,
             Some("CONTINUE"),
         ),
     ];
@@ -264,6 +275,27 @@ async fn a_continue_on_a_rollout_in_a_terminal_status_is_refused() {
             "case {row:?}: expected the terminal-state refusal, got {code} with {message:?}"
         );
     }
+
+    // A `hookId` the API could never have handed out is judged before the rollout's state: the
+    // form of the value is the request's own property, so the same ended rollout answers about
+    // the identifier rather than about where it stands.
+    let row = "an ended rollout named with a hookId outside the minted form";
+    let (code, message) = refusal(
+        &router,
+        "ContinueServiceDeployment",
+        json!({
+            "serviceDeploymentArn": &superseded,
+            "hookId": "not-a-paused-hook",
+            "action": "CONTINUE",
+        }),
+        row,
+    )
+    .await;
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        (INVALID_PARAMETER, HOOK_ID_FORMAT_MESSAGE),
+        "case {row:?}: expected the hookId form refusal, got {code} with {message:?}"
+    );
 
     // And the refusals changed nothing: each rollout still reports the end it reached.
     for (row, arn, status) in [

@@ -13,8 +13,10 @@
 //! rollout is resolved before the `hookId` is read at all, and a rollout that has reached a
 //! terminal `ServiceDeploymentStatus` is refused for the state it stands in, since it has
 //! neither a next stage to go on to nor a release to undo — and a `hookId` that is not the
-//! hook waiting for an action is refused and changes nothing, with the one sentence that
-//! covers every way an id names no hook this call can act on. The state it reads and writes
+//! hook waiting for an action is refused and changes nothing: a value outside the FORM every
+//! hook id is spelled in is refused for its syntax, before the hooks the rollout holds are
+//! read at all, and one inside that form that names no hook this call can act on earns the one
+//! sentence that covers every way it names none. The state it reads and writes
 //! is the service deployment
 //! in [`crate::state`]; the waits themselves are the clock's
 //! (`state::ServiceDeploymentRecord`).
@@ -230,13 +232,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
-        // The rollout is there, so WHAT STATE it stands in is read next: this call continues
+        // The rollout is there, so the `hookId` beside it is read — its FORM first, which is a
+        // property of the VALUE rather than of the rollout: a hook id is the one a rollout
+        // REPORTS ([`crate::state::LIFECYCLE_HOOK_ID_FORMAT`]), so a value spelled as no id this
+        // API hands out names no hook of any rollout and is refused for what it is, before the
+        // hooks this rollout holds — or the state it stands in — are read at all. Nothing is
+        // written, so a refused request leaves the rollout exactly where it stood.
+        if let Some(message) = crate::state::lifecycle_hook_id_violation(&hook_id) {
+            return Err(
+                ContinueServiceDeploymentErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(message.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+        // The hook id is one this API could have handed out, so WHAT STATE the rollout stands
+        // in is read next: this call continues
         // or undoes a rollout that is still under way, and one that has reached a terminal
         // `ServiceDeploymentStatus` has neither a next stage to go on to nor a release to
         // undo ([`crate::state::ServiceDeploymentRecord::is_in_terminal_status`]). That is a
-        // property of the rollout the ARN names rather than of any hook within it, so it is
-        // answered before the `hookId` is read at all — and nothing is written, so a rollout
-        // that has ended keeps the end it reached.
+        // property of the rollout the ARN names rather than of any hook within it — and
+        // nothing is written, so a rollout that has ended keeps the end it reached.
         if deployment.is_in_terminal_status() {
             return Err(
                 ContinueServiceDeploymentErrorModeled::InvalidParameterException(
@@ -250,11 +268,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // The rollout is under way, so the hook id is read against the hooks it HOLDS. There
-        // is no separate syntax reading of it: Amazon ECS publishes no form a `hookId` has to
-        // take, so a value outside the form this service mints one in names none of those
-        // hooks exactly as a well-formed id of another rollout does, and both earn the one
-        // sentence that states it ([`crate::state::LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE`]).
+        // The rollout is under way, so the hook id is read against the hooks it HOLDS. Every
+        // value that reaches here is spelled as an id this API hands out, so what is left to
+        // say is that it names none of the hooks this call can act on — one that has already
+        // run, one of another rollout, or an id nothing was minted under — which is the one
+        // sentence that states exactly that ([`crate::state::LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE`]).
         let acted = guard.act_on_lifecycle_hook(&deployment_arn, &hook_id, &action, now);
         // An action that ROLLS the service back puts the previous revision's task set in
         // place, so this call has placed tasks: their launch steps are taken here, with the

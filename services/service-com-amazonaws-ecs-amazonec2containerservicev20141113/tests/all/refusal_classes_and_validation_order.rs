@@ -813,12 +813,18 @@ async fn managed_scaling_step_sizes_must_bound_each_other() {
 // 4. A hookId names the hook waiting for an action, and the action is taken once
 // ---------------------------------------------------------------------------
 
-/// The whole sentence a `hookId` that is not the hook waiting for an action earns — one
-/// fixed sentence covering every way a value names no hook this call can act on, echoing
-/// neither the id nor the rollout the request named (`state`'s
+/// The whole sentence a WELL-FORMED `hookId` that is not the hook waiting for an action earns
+/// — one fixed sentence covering every way an id this API could have handed out names no hook
+/// this call can act on, echoing neither the id nor the rollout the request named (`state`'s
 /// `LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE`).
 const HOOK_UNAVAILABLE: &str = "Provided hookId is either completed, unavailable, or not \
                                 associated with the given Resource ARN";
+
+/// The whole sentence a `hookId` outside the form every hook id is spelled in earns instead:
+/// fixed text naming the member and the FORM it has to take (`state`'s
+/// `LIFECYCLE_HOOK_ID_FORMAT_MESSAGE`).
+const HOOK_ID_FORMAT: &str = "Invalid hookId: hookId must follow the format: \
+                              ecs-{hookType}-{id}";
 
 #[tokio::test]
 async fn the_action_on_a_hook_is_taken_once_and_a_repeat_changes_nothing() {
@@ -903,23 +909,32 @@ async fn the_action_on_a_hook_is_taken_once_and_a_repeat_changes_nothing() {
         "case {case:?}: expected the refused action to leave the hook as its taken one did"
     );
 
-    // And every OTHER value of `hookId` earns that same one sentence: Amazon ECS publishes no
-    // form a hookId has to take here, so a value outside the form this service mints one in
-    // names none of the rollout's hooks exactly as a well-formed id of no hook does. The rows
-    // differ along what about the value is wrong — the minted form with an id of no hook, each
-    // segment of that form, and a value of no form at all.
-    for (case, hook_id) in [
+    // A `hookId` of the form every hook id is spelled in that names no hook of this rollout
+    // earns that same one sentence, while a value outside that form names no hook of ANY
+    // rollout and is refused for its FORM instead. The rows differ along what about the value
+    // is wrong — an id of no hook, then each segment of the form.
+    for (case, hook_id, expected) in [
         (
             "a well-formed id of no hook of this rollout",
             "ecs-pause-00000000-0000-0000-0000-0000000000ff",
+            HOOK_UNAVAILABLE,
         ),
-        ("an id segment that is not a UUID", "ecs-pause-not-a-real-hook-id"),
-        ("an id segment of one group", "ecs-pause-0001"),
-        ("an empty id segment", "ecs-pause-"),
-        ("only the literal segment", "ecs"),
-        ("another service's prefix", "lambda-pause-0001"),
-        ("no form at all", "not-a-paused-hook"),
-        ("an empty hookId", ""),
+        (
+            "a well-formed id of another hook type",
+            "ecs-aws_lambda-00000000-0000-0000-0000-0000000000ff",
+            HOOK_UNAVAILABLE,
+        ),
+        (
+            "an id segment that is not a UUID",
+            "ecs-pause-not-a-real-hook-id",
+            HOOK_ID_FORMAT,
+        ),
+        ("an id segment of one group", "ecs-pause-0001", HOOK_ID_FORMAT),
+        ("an empty id segment", "ecs-pause-", HOOK_ID_FORMAT),
+        ("only the literal segment", "ecs", HOOK_ID_FORMAT),
+        ("another service's prefix", "lambda-pause-0001", HOOK_ID_FORMAT),
+        ("no form at all", "not-a-paused-hook", HOOK_ID_FORMAT),
+        ("an empty hookId", "", HOOK_ID_FORMAT),
     ] {
         let (code, message) = refusal(
             &router,
@@ -930,9 +945,8 @@ async fn the_action_on_a_hook_is_taken_once_and_a_repeat_changes_nothing() {
         .await;
         assert_eq!(
             (code.as_str(), message.as_str()),
-            (INVALID_PARAMETER, HOOK_UNAVAILABLE),
-            "case {case:?}: expected the one sentence for a hookId naming no hook this call \
-             can act on, got {code} with {message:?}"
+            (INVALID_PARAMETER, expected),
+            "case {case:?}: expected {expected:?} for {hook_id:?}, got {code} with {message:?}"
         );
     }
 }

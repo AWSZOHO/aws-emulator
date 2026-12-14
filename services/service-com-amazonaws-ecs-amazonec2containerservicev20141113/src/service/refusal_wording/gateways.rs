@@ -16,8 +16,9 @@
 //! values the body carries from the one read). Where one request leaves out more than one, the
 //! read names the first, which is the one the caller has to fill in first. A member the body
 //! DOES carry is judged by its own member's rule — the FORM a `gateway` reference has to take
-//! ([`crate::state::gateway_reference_violation`]) and then, for a reference in one of those
-//! forms, the resolution the operation puts it through exactly as before.
+//! ([`crate::state::gateway_reference_violation`]) and the one a `cluster` reference of this
+//! surface has to take ([`crate::state::gateway_cluster_reference_violation`]) — and then, for
+//! references in those forms, the resolution the operation puts them through exactly as before.
 //!
 //! The refusals, and what each one is about:
 //!
@@ -55,16 +56,19 @@
 //! A member absent from the table below keeps exactly the refusal it had: there is no AWS
 //! sentence to put in its place.
 //!
-//! Beside those, the one rule about the `gateway` member every operation that takes one shares
-//! ([`gateway_reference_refusal`]): the value has to be one of the two FORMS that member
-//! documents — a gateway name or a complete gateway ARN — and a value that is neither names no
-//! gateway in any account, which Amazon ECS states as that same invalid identifier
-//! ([`crate::state::gateway_reference_violation`]). It is stated here, before dispatch, for the
-//! reason the sentences above are: it is ONE rule about ONE member, worded the same way
-//! whichever operation carried it, and the model declares no `@pattern` on the member for the
-//! framework's own walk to key it on. A value that IS one of the two forms is resolved by the
-//! operation exactly as before, so a gateway that is merely not there is still reported as
-//! absent rather than as a malformed identifier.
+//! Beside those, the rules about the two IDENTIFIER members every operation of this surface
+//! that takes one shares ([`gateway_member_refusal`]): a `gateway` has to be one of the two
+//! FORMS that member documents — a gateway name or a complete gateway ARN — and a `cluster`
+//! one of the two its own member documents — a cluster name or a complete cluster ARN. A value
+//! that is neither names no resource of that kind in any account, which Amazon ECS states as
+//! that identifier being invalid ([`crate::state::gateway_reference_violation`] and
+//! [`crate::state::gateway_cluster_reference_violation`]). They are stated here, before
+//! dispatch, for the
+//! reason the sentences above are: each is ONE rule about ONE member, worded the same way
+//! whichever operation carried it, and the model declares no `@pattern` on either for the
+//! framework's own walk to key it on. A value that IS one of the documented forms is resolved
+//! by the operation exactly as before, so a gateway or a cluster that is merely not there is
+//! still reported as absent rather than as a malformed identifier.
 
 use ::aws_smithy_runtime_api::http::Request as RtRequest;
 use ::smithy_server_runtime::ServerHttpProtocol;
@@ -127,13 +131,14 @@ const CROSS_ACCOUNT_PASS_ROLE_MESSAGE: &str = "Cross-account pass role is not al
 const GATEWAY_ACCESS_DENIED_STATUS: u16 = crate::state::GATEWAY_ACCESS_DENIED_STATUS;
 
 /// The refusal the gateway operation `operation` publishes for a member it requires and `req`
-/// leaves out, or for a `gateway` identifier `req` carries that is in neither form that member
-/// takes — and `None` when the request carries every required member and a well-formed
-/// identifier (and for every operation outside this surface).
+/// leaves out, or for a `gateway` or `cluster` identifier `req` carries that is in neither form
+/// that member takes — and `None` when the request carries every required member and
+/// well-formed identifiers (and for every operation outside this surface).
 ///
 /// A member the request leaves out is decided FIRST: a request that hands the operation no
 /// identifier at all is answered for the member it left out, whichever member that is, before
-/// the identifier it did carry is judged.
+/// the identifiers it did carry are judged. The gateway's own identifier is judged before the
+/// cluster's, since it is the gateway the operations of this surface act on.
 pub(super) fn gateway_member_refusal(
     operation: &str,
     protocol: &dyn ServerHttpProtocol,
@@ -141,8 +146,9 @@ pub(super) fn gateway_member_refusal(
 ) -> Option<WordedRefusal> {
     match gateway_request_read(operation, protocol, req) {
         GatewayRead::AbsentMember(member) => published_refusal(operation, &member),
-        GatewayRead::Reference(reference) => {
-            crate::state::gateway_reference_violation(reference.as_deref())
+        GatewayRead::References { gateway, cluster } => {
+            crate::state::gateway_reference_violation(gateway.as_deref())
+                .or_else(|| crate::state::gateway_cluster_reference_violation(cluster.as_deref()))
                 .map(WordedRefusal::invalid_parameter)
         }
         GatewayRead::Elsewhere => None,
@@ -153,16 +159,21 @@ pub(super) fn gateway_member_refusal(
 enum GatewayRead {
     /// A member the operation requires and the body leaves out.
     AbsentMember(String),
-    /// The `gateway` reference the body carries, and `None` for an operation of this surface
-    /// that takes no such reference or a listing whose filter the request leaves out.
-    Reference(Option<String>),
+    /// The `gateway` and `cluster` references the body carries, each `None` for an operation
+    /// of this surface that takes no such reference or a listing whose filter the request
+    /// leaves out.
+    References {
+        gateway: Option<String>,
+        cluster: Option<String>,
+    },
     /// Nothing this layer answers: an operation off this surface, or a body no read can take,
     /// which is the framework's own refusal rather than this layer's question.
     Elsewhere,
 }
 
 /// Read `req` ONCE as the input of `operation`, answering the required member it leaves out and
-/// the `gateway` reference it carries together ([`crate::service::read_input_or_absent`]) — one
+/// the `gateway` and `cluster` references it carries together
+/// ([`crate::service::read_input_or_absent`]) — one
 /// read of the body, and one instantiation of that input shape's deserializing walk, for both
 /// of the questions this layer asks.
 ///
@@ -181,11 +192,15 @@ fn gateway_request_read(
     req: &RtRequest,
 ) -> GatewayRead {
     /// One operation's read: the input shape, its generated schema — the same pair the dispatch
-    /// sequence will hand the handler — and the `gateway` reference the input carries.
+    /// sequence will hand the handler — and the `gateway` and `cluster` references the input
+    /// carries, in that order.
     macro_rules! read_of {
-        ($input:ty, $schema:expr, |$bound:tt| $reference:expr) => {
+        ($input:ty, $schema:expr, |$bound:tt| $references:expr) => {
             match read_input_or_absent::<$input>(protocol, $schema, req) {
-                InputRead::Input($bound) => GatewayRead::Reference($reference),
+                InputRead::Input($bound) => {
+                    let (gateway, cluster) = $references;
+                    GatewayRead::References { gateway, cluster }
+                }
                 InputRead::AbsentMember(member) => GatewayRead::AbsentMember(member),
                 InputRead::Unreadable => GatewayRead::Elsewhere,
             }
@@ -195,49 +210,52 @@ fn gateway_request_read(
         // The create carries no identifier of an existing gateway: the members it requires are
         // the gateway's name, the role Amazon ECS manages it as, and the configuration that
         // settles its type.
-        "CreateGateway" => read_of!(CreateGatewayInput, CREATE_GATEWAY_INPUT_SCHEMA, |_input| None),
-        "UpdateGateway" => read_of!(UpdateGatewayInput, UPDATE_GATEWAY_INPUT_SCHEMA, |input| Some(
-            input.gateway
+        "CreateGateway" => read_of!(CreateGatewayInput, CREATE_GATEWAY_INPUT_SCHEMA, |_input| (
+            None, None
+        )),
+        "UpdateGateway" => read_of!(UpdateGatewayInput, UPDATE_GATEWAY_INPUT_SCHEMA, |input| (
+            Some(input.gateway),
+            None
         )),
         "DescribeGateway" => read_of!(
             DescribeGatewayInput,
             DESCRIBE_GATEWAY_INPUT_SCHEMA,
-            |input| Some(input.gateway)
+            |input| (Some(input.gateway), None)
         ),
         "DescribeGatewayResources" => read_of!(
             DescribeGatewayResourcesInput,
             DESCRIBE_GATEWAY_RESOURCES_INPUT_SCHEMA,
-            |input| Some(input.gateway)
+            |input| (Some(input.gateway), None)
         ),
         "DeleteGateway" => read_of!(
             DeleteGatewayInput,
             DELETE_GATEWAY_INPUT_SCHEMA,
-            |input| Some(input.gateway)
+            |input| (Some(input.gateway), None)
         ),
         "AssociateGatewayWithCluster" => read_of!(
             AssociateGatewayWithClusterInput,
             ASSOCIATE_GATEWAY_WITH_CLUSTER_INPUT_SCHEMA,
-            |input| Some(input.gateway)
+            |input| (Some(input.gateway), Some(input.cluster))
         ),
         "DisassociateGatewayFromCluster" => read_of!(
             DisassociateGatewayFromClusterInput,
             DISASSOCIATE_GATEWAY_FROM_CLUSTER_INPUT_SCHEMA,
-            |input| Some(input.gateway)
+            |input| (Some(input.gateway), Some(input.cluster))
         ),
         "DescribeGatewayRoute" => read_of!(
             DescribeGatewayRouteInput,
             DESCRIBE_GATEWAY_ROUTE_INPUT_SCHEMA,
-            |_input| None
+            |_input| (None, None)
         ),
         "ListGatewayRoutes" => read_of!(
             ListGatewayRoutesInput,
             LIST_GATEWAY_ROUTES_INPUT_SCHEMA,
-            |input| input.gateway
+            |input| (input.gateway, None)
         ),
         "ListGatewayClusterAssociations" => read_of!(
             ListGatewayClusterAssociationsInput,
             LIST_GATEWAY_CLUSTER_ASSOCIATIONS_INPUT_SCHEMA,
-            |input| input.gateway
+            |input| (input.gateway, input.cluster)
         ),
         // Every other operation of this service requires no gateway of its own and publishes no
         // refusal of this surface's.

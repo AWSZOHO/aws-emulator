@@ -1829,15 +1829,16 @@ pub fn service_deployment_not_found_to_stop_message(arn: &str) -> String {
     format!("Service deployment: {arn}, not found")
 }
 
-/// The `InvalidParameterException` message for a `hookId` that is not the hook the rollout
-/// is waiting for an action at — one of its hooks that has already run, a hook of another
-/// rollout, and a value that names no hook of any rollout alike.
+/// The `InvalidParameterException` message for a WELL-FORMED `hookId` that is not the hook
+/// the rollout is waiting for an action at — one of its hooks that has already run, a hook of
+/// another rollout, and an id of the minted form that names no hook of any rollout alike.
 ///
-/// RECORDED wording: ONE fixed sentence covering every way the id fails to name a hook this
-/// call can act on, echoing neither the id nor the rollout the request named. Amazon ECS
-/// publishes no form a `hookId` has to take here, so a value outside the form this service
-/// MINTS one in ([`lifecycle_hook_id`]) is not reported as a syntax fault: it simply names
-/// none of the rollout's hooks, which is what this sentence says.
+/// RECORDED wording: ONE fixed sentence covering every way an id Amazon ECS can read as a
+/// hook id fails to name a hook this call can act on, echoing neither the id nor the rollout
+/// the request named. It is reserved for exactly that condition: a value outside the FORM
+/// every hook id is spelled in ([`LIFECYCLE_HOOK_ID_FORMAT`]) names no hook anywhere and is
+/// refused for its syntax instead ([`LIFECYCLE_HOOK_ID_FORMAT_MESSAGE`]), so a caller can tell
+/// a mis-assembled id from a hook that has moved on.
 pub const LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE: &str =
     "Provided hookId is either completed, unavailable, or not associated with the given \
      Resource ARN";
@@ -1872,10 +1873,11 @@ pub(super) const LIFECYCLE_HOOK_ID_PREFIX: &str = "ecs";
 /// type of the hook, and the id that makes one hook of that type distinct from another,
 /// joined by hyphens.
 ///
-/// What this service hands a client back. It is not a rule a request is held to: Amazon ECS
-/// publishes no syntax requirement for `ContinueServiceDeployment$hookId`, so a value outside
-/// this form is read as naming none of the rollout's hooks
-/// ([`LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE`]).
+/// What this service hands a client back ([`lifecycle_hook_id`]) AND the form every value a
+/// request sends back for a hook id is read against ([`is_lifecycle_hook_id`]): the id is the
+/// one a rollout reports, so a value shaped like no id this API hands out identifies no hook
+/// in any account and is refused for what it IS
+/// ([`LIFECYCLE_HOOK_ID_FORMAT_MESSAGE`]) rather than reported as a hook that has moved on.
 pub const LIFECYCLE_HOOK_ID_FORMAT: &str = "ecs-{hookType}-{id}";
 
 /// The id of ONE lifecycle hook of `hook_type`: the [`LIFECYCLE_HOOK_ID_FORMAT`] form, whose
@@ -1886,6 +1888,55 @@ pub fn lifecycle_hook_id(hook_type: &str, id: &str) -> String {
         "{LIFECYCLE_HOOK_ID_PREFIX}-{}-{id}",
         hook_type.to_ascii_lowercase()
     )
+}
+
+/// The `InvalidParameterException` message for a `hookId` outside the form every hook id is
+/// spelled in ([`LIFECYCLE_HOOK_ID_FORMAT`]).
+///
+/// RECORDED wording: the whole sentence is fixed text, naming the member at fault and the
+/// FORM it has to take — the braces and the names between them are part of the sentence,
+/// since it states the form rather than quoting the value the request carried.
+pub const LIFECYCLE_HOOK_ID_FORMAT_MESSAGE: &str =
+    "Invalid hookId: hookId must follow the format: ecs-{hookType}-{id}";
+
+/// Whether `hook_id` is spelled as an id of a lifecycle hook: the literal segment, the hook's
+/// type, and an id spelled as the UUID Amazon ECS spells an id of this kind in ([`is_uuid`]),
+/// joined by hyphens — the form [`lifecycle_hook_id`] mints one in.
+///
+/// The id is MINTED by the service, so a client cannot be asked to reproduce this store's
+/// counter — but it can be asked for an id of the FORM the service hands out, which is what
+/// makes the value an identifier of a hook at all. An id of that form that no hook of the
+/// rollout carries names a hook of this API all the same, so the call reports it as the hook
+/// it cannot act on ([`LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE`]); a value outside the form names
+/// no hook of ANY rollout, and the call is refused about the parameter that carried it. The
+/// hook-type segment is the hook's own type as an id spells it, so it carries no separator of
+/// its own.
+pub fn is_lifecycle_hook_id(hook_id: &str) -> bool {
+    let Some(after_prefix) = hook_id
+        .trim()
+        .strip_prefix(LIFECYCLE_HOOK_ID_PREFIX)
+        .and_then(|rest| rest.strip_prefix('-'))
+    else {
+        return false;
+    };
+    let Some((hook_type, id)) = after_prefix.split_once('-') else {
+        return false;
+    };
+    !hook_type.is_empty()
+        && hook_type
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        && is_uuid(id)
+}
+
+/// The refusal a `hookId` earns for its FORM, or `None` for a value spelled as an id of a
+/// lifecycle hook ([`is_lifecycle_hook_id`]).
+///
+/// Decided from the REQUEST alone — it is a property of the value and not of the rollout —
+/// so it is answered before the hooks a rollout holds are read, and whatever state that
+/// rollout stands in.
+pub fn lifecycle_hook_id_violation(hook_id: &str) -> Option<&'static str> {
+    (!is_lifecycle_hook_id(hook_id)).then_some(LIFECYCLE_HOOK_ID_FORMAT_MESSAGE)
 }
 
 /// The `InvalidParameterException` message for a ROLLBACK asked for on a rollout that has

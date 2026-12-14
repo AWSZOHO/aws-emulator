@@ -466,6 +466,34 @@ pub fn gateway_reference_violation(reference: Option<&str>) -> Option<&'static s
     (!is_gateway_reference(reference)).then_some(GATEWAY_IDENTIFIER_INVALID_MESSAGE)
 }
 
+/// `InvalidParameterException$message` for a `cluster` member of this surface whose value
+/// identifies no cluster at all.
+///
+/// RECORDED wording of this surface, with no trailing period: the whole sentence is fixed
+/// text, naming neither the member nor the value the request spelled — worded about the
+/// cluster's identifier exactly as this surface words the gateway's
+/// ([`GATEWAY_IDENTIFIER_INVALID_MESSAGE`]), because it is the same judgement about the other
+/// half of an association. The long-standing operations of this API state the condition in
+/// their own words instead ([`super::cluster_reference_violation`], which names the member,
+/// the pattern and the value), which is why this sentence belongs to the gateway surface.
+pub const GATEWAY_CLUSTER_IDENTIFIER_INVALID_MESSAGE: &str = "The cluster identifier is invalid";
+
+/// The refusal a `cluster` reference of this surface earns when it is NEITHER of the two
+/// forms that member documents ("The name or Amazon Resource Name (ARN) of a cluster",
+/// [`super::is_cluster_reference`]), or `None` for a value that is one of them and for a
+/// request that carries no cluster at all — a listing's FILTER the request leaves out holds
+/// the results to no cluster.
+///
+/// A value that is neither form names no cluster in any account, so there is nothing to
+/// resolve and nothing to report as absent either: Amazon ECS states it as the identifier
+/// being invalid rather than as a cluster that merely happens not to be there
+/// ([`super::CLUSTER_NOT_FOUND_MESSAGE`]). Decided from the REQUEST alone, so it is answered
+/// before the cluster is resolved and whatever this account holds.
+pub fn gateway_cluster_reference_violation(reference: Option<&str>) -> Option<&'static str> {
+    let reference = reference?.trim();
+    (!super::is_cluster_reference(reference)).then_some(GATEWAY_CLUSTER_IDENTIFIER_INVALID_MESSAGE)
+}
+
 /// The refusal a caller-supplied gateway `name` earns, or `None` for one this account could
 /// hold a gateway under.
 ///
