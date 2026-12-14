@@ -45,10 +45,13 @@ const WITHHOLDING_SUBJECT: &str = "Value of the input at";
 /// (`smithy_query(query="shape", shape="com.amazonaws.acm#Arn")`).
 const ARN_PATTERN: &str = r"arn:[\w+=/,.@-]+:acm:[\w+=/,.@-]*:[0-9]+:[\w+=,.@-]+(/[\w+=,.@-]+)*";
 
-/// The `@pattern` of `com.amazonaws.acm#CertificateArn`, which the model anchors at its
-/// HEAD only, so the reported expression keeps its trailing element
+/// The `@pattern` of `com.amazonaws.acm#CertificateArn` as a clause reports it. The model
+/// anchors this one at its HEAD only, so the expression describes a valid PREFIX and the
+/// clause states it end to end — the modelled expression followed by the any-text tail the
+/// model left implicit
 /// (`smithy_query(query="shape", shape="com.amazonaws.acm#CertificateArn")`).
-const CERTIFICATE_ARN_PATTERN: &str = r"arn:[\w+=/,.@-]+:acm:[\w+=/,.@-]*:[0-9]+:certificate/[\w+=,.@-]+";
+const CERTIFICATE_ARN_PATTERN: &str =
+    r"arn:[\w+=/,.@-]+:acm:[\w+=/,.@-]*:[0-9]+:certificate/[\w+=,.@-]+.*";
 
 /// The `@pattern` both tag shapes declare, as a clause reports it
 /// (`smithy_query(query="shape", shape="com.amazonaws.acm#TagKey,com.amazonaws.acm#TagValue")`).

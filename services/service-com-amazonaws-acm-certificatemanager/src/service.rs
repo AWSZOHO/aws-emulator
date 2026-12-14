@@ -99,6 +99,7 @@ use smithy_server_runtime::{
     http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service, Violation,
     ViolationKind,
 };
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use ::aws_smithy_schema_server::constraints::{
@@ -208,14 +209,15 @@ fn requirement(kind: &ViolationKind) -> Option<String> {
         ViolationKind::MaxValue(max) => {
             format!("Member must have value less than or equal to {max}")
         }
-        // The requirement reported is the expression a value must match, without
-        // the `^` / `$` the model spells it with: the anchoring makes the model's
-        // match total, it is not part of the expression the service advertises,
-        // so a client that re-validates locally with the pattern it read out of
-        // the message uses the one ACM documents.
+        // The requirement reported is the expression the WHOLE value must match,
+        // which is not the one the model declares: a `@pattern` is a FIND, so an
+        // end the model anchors loses its `^` / `$` and an end it leaves open
+        // admits any run of characters. Rendered by the cross-service owner of
+        // that dialect, so a client re-validating locally with the expression it
+        // read out of the message applies the one this service advertises.
         ViolationKind::Pattern(pattern) => format!(
             "Member must satisfy regular expression pattern: {}",
-            unanchored(pattern)
+            ::service_common::validation::whole_value_expression(pattern)
         ),
         // A "value set" is just that: the requirement is WHICH values the model
         // allows. The ORDER they are listed in is the service's own rather than
@@ -598,36 +600,78 @@ fn collection_element(path: &str) -> Option<&str> {
     (indexed && !collection.is_empty()).then_some(collection)
 }
 
-/// A `@pattern` expression without the anchors a model may spell it with. A `$`
-/// escaped by a backslash is a literal dollar sign inside the expression, not
-/// the end anchor, so it stays.
-fn unanchored(pattern: &str) -> &str {
-    // See the note on `requirement`: one of the rules
-    // `services/common/src/validation.rs` lists as still to migrate into it,
-    // inlined until it owns them.
-    let body = pattern.strip_prefix('^').unwrap_or(pattern);
-    match body.strip_suffix('$') {
-        Some(trimmed) => {
-            let backslashes = trimmed.len() - trimmed.trim_end_matches('\\').len();
-            if backslashes % 2 == 0 {
-                trimmed
-            } else {
-                body
-            }
-        }
-        None => body,
-    }
-}
-
 /// The AWS envelope a single-clause refusal message carries.
 fn one_error_envelope(clause: &str) -> String {
     format!("1 validation error detected: {clause}")
 }
 
+/// Where a clause about one input POSITION sits among the other clauses about that same
+/// position, for the layer serving the CERTIFICATE and tag operations
+/// ([`StatedBy::CertificateSurface`]): that layer states them by what each requirement is
+/// about, rather than in the order a validating walk happens to check the traits in.
+///
+/// A value can break several of one member's requirements at once (a string both outside a
+/// `@length` bound and outside its `@pattern`), and the sequence those clauses are reported
+/// in is part of the message a client matches. Recorded refusals of that surface word it
+/// the same way wherever two clauses name one position: the bound the value went PAST
+/// first, then the FORM it had to have (the expression it must match, the set it must be
+/// drawn from), then the bound it fell SHORT of. Positions themselves keep the order the
+/// request presented them in ([`ordered_violations`]), so this only decides the sequence
+/// within one of them.
+///
+/// A class with no second clause to sit beside (an absent required member is a member's
+/// only violation) takes the first rank, which no message can distinguish.
+fn clause_rank(kind: &ViolationKind) -> u8 {
+    match kind {
+        // A bound the value went past.
+        ViolationKind::MaxLength(_) | ViolationKind::MaxValue(_) => 0,
+        // The form the value had to have.
+        ViolationKind::Pattern(_) | ViolationKind::EnumValue(_) | ViolationKind::UniqueItems => 1,
+        // A bound the value fell short of.
+        ViolationKind::MinLength(_) | ViolationKind::MinValue(_) => 2,
+        _ => 0,
+    }
+}
+
+/// The violations of one refusal in the order the layer `stated_by` names states their
+/// clauses.
+///
+/// The POSITIONS keep the order the validating walk reached them in — which is the order
+/// the request presents its members in — under both layers. What the two differ on is the
+/// sequence of several clauses about ONE position: the certificate and tag operations'
+/// layer states those by what each requirement is about ([`clause_rank`]), while the layer
+/// in front of the ACME operations states them in the order it checked them, which is the
+/// order the walk recorded ([`StatedBy`] — the two layers word their refusals
+/// differently, and this sequence is part of that).
+///
+/// A position is ranked by where it FIRST appears, so every clause about one member stays
+/// together however many requirements that member broke, and a member that broke one
+/// requirement keeps its place among the others. The ranks are read once into a map, so
+/// ordering a refusal costs one pass over the violations however many of them the walk
+/// recorded.
+fn ordered_violations(violations: &[Violation], stated_by: StatedBy) -> Vec<&Violation> {
+    let mut ordered: Vec<&Violation> = violations.iter().collect();
+    if stated_by == StatedBy::AcmeSurface {
+        return ordered;
+    }
+    let mut first_at: HashMap<&str, usize> = HashMap::with_capacity(violations.len());
+    for (index, violation) in violations.iter().enumerate() {
+        first_at.entry(violation.path.as_str()).or_insert(index);
+    }
+    ordered.sort_by_key(|violation| {
+        let position = first_at
+            .get(violation.path.as_str())
+            .copied()
+            .unwrap_or(violations.len());
+        (position, clause_rank(&violation.kind))
+    });
+    ordered
+}
+
 /// The `ValidationException` message for a refusal: the AWS envelope
 /// (`N validation error(s) detected: `) over one clause per violation, in the
-/// order the validating walk found them, each clause worded by the layer `stated_by` names
-/// ([`StatedBy`]).
+/// order ACM states them ([`ordered_violations`]), each clause worded by the layer
+/// `stated_by` names ([`StatedBy`]).
 ///
 /// Two violations on the ELEMENTS of one collection member state the SAME clause — the
 /// member's whole element constraint set, reported at the member — so that clause is
@@ -637,9 +681,10 @@ fn one_error_envelope(clause: &str) -> String {
 /// `None` declines the whole refusal — see [`requirement`].
 fn constraint_envelope(violations: &[Violation], stated_by: StatedBy) -> Option<String> {
     let mut clauses: Vec<String> = Vec::new();
-    for violation in violations {
+    let mut stated: HashSet<String> = HashSet::new();
+    for violation in ordered_violations(violations, stated_by) {
         let clause = constraint_clause(violation, stated_by)?;
-        if !clauses.contains(&clause) {
+        if stated.insert(clause.clone()) {
             clauses.push(clause);
         }
     }

@@ -23,9 +23,9 @@
 //!
 //! The rows span both filter unions of `SearchCertificates` (every enum member of
 //! each), a top-level list member of `ListCertificates`, a list nested inside a
-//! structure, a plain structure member six steps deep, both clause forms (a member's own
-//! requirement and a collection element's nested constraint set), and the two enums
-//! whose stated order is published beside eight that have none.
+//! structure, a plain structure member six steps deep, a top-level sort key, both clause
+//! forms (a member's own requirement and a collection element's nested constraint set),
+//! and the three enums whose stated order is published beside eight that have none.
 //!
 //! The envelope itself (`N validation error(s) detected: `) and the other requirement
 //! classes have their own suite in [`crate::validation_message_rendering`].
@@ -128,6 +128,58 @@ const KEY_ALGORITHM: &[&str] = &[
 
 /// `com.amazonaws.acm#ComparisonOperator`, in declaration order.
 const COMPARISON_OPERATOR: &[&str] = &["CONTAINS", "EQUALS"];
+
+/// Every `SearchCertificatesSortBy` the model declares, in declaration order
+/// (`smithy_query(query="shape", shape="com.amazonaws.acm#SearchCertificatesSortBy")`).
+const SEARCH_CERTIFICATES_SORT_BY: &[&str] = &[
+    "CREATED_AT",
+    "NOT_AFTER",
+    "STATUS",
+    "RENEWAL_STATUS",
+    "EXPORTED",
+    "IN_USE",
+    "NOT_BEFORE",
+    "KEY_ALGORITHM",
+    "TYPE",
+    "CERTIFICATE_ARN",
+    "COMMON_NAME",
+    "REVOKED_AT",
+    "RENEWAL_ELIGIBILITY",
+    "ISSUED_AT",
+    "MANAGED_BY",
+    "EXPORT_OPTION",
+    "VALIDATION_METHOD",
+    "IMPORTED_AT",
+    "ACME_ENDPOINT_ARN",
+    "ACME_ACCOUNT_ID",
+    "CERTIFICATE_KEY_PAIR_ORIGIN",
+];
+
+/// The order ACM STATES `SearchCertificatesSortBy`'s value set in, recorded on its own
+/// refusal of a sort key outside the set.
+const STATED_SEARCH_CERTIFICATES_SORT_BY: &[&str] = &[
+    "EXPORT_OPTION",
+    "CERTIFICATE_KEY_PAIR_ORIGIN",
+    "RENEWAL_ELIGIBILITY",
+    "VALIDATION_METHOD",
+    "ISSUED_AT",
+    "CREATED_AT",
+    "NOT_BEFORE",
+    "IN_USE",
+    "IMPORTED_AT",
+    "KEY_ALGORITHM",
+    "NOT_AFTER",
+    "ACME_ACCOUNT_ID",
+    "STATUS",
+    "EXPORTED",
+    "REVOKED_AT",
+    "CERTIFICATE_ARN",
+    "MANAGED_BY",
+    "ACME_ENDPOINT_ARN",
+    "RENEWAL_STATUS",
+    "TYPE",
+    "COMMON_NAME",
+];
 
 /// Which clause form the requirement is stated in.
 #[derive(Clone, Copy)]
@@ -352,6 +404,18 @@ fn rows() -> Vec<Row> {
             stated: None,
             submitted: "",
         },
+        // A sort key: the third enum this service publishes an order for, on a
+        // TOP-LEVEL member of a different operation from the two above.
+        Row {
+            what: "a SortBy outside SearchCertificatesSortBy, a published order",
+            operation: "SearchCertificates",
+            body: |value| json!({ "SortBy": value }),
+            path: "sortBy",
+            form: Form::Member,
+            modelled: SEARCH_CERTIFICATES_SORT_BY,
+            stated: Some(STATED_SEARCH_CERTIFICATES_SORT_BY),
+            submitted: "NOT_A_SORT_KEY",
+        },
     ]
 }
 
@@ -525,9 +589,14 @@ async fn a_value_inside_the_set_is_served() {
 #[tokio::test]
 async fn a_published_order_re_orders_the_modelled_values() {
     // (the enum, the values the model declares, the order ACM states them in)
-    let rows: [(&str, &[&str], &[&str]); 2] = [
+    let rows: [(&str, &[&str], &[&str]); 3] = [
         ("CertificateStatus", CERTIFICATE_STATUS, STATED_CERTIFICATE_STATUS),
         ("CertificateType", CERTIFICATE_TYPE, STATED_CERTIFICATE_TYPE),
+        (
+            "SearchCertificatesSortBy",
+            SEARCH_CERTIFICATES_SORT_BY,
+            STATED_SEARCH_CERTIFICATES_SORT_BY,
+        ),
     ];
 
     for (name, modelled, stated) in rows {

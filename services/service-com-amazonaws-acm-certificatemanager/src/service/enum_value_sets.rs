@@ -37,13 +37,50 @@ pub(crate) const CERTIFICATE_STATUS_VALUE_SET: [&str; 7] = [
 /// them.
 pub(crate) const CERTIFICATE_TYPE_VALUE_SET: [&str; 3] = ["PRIVATE", "IMPORTED", "AMAZON_ISSUED"];
 
+/// The order ACM states `SearchCertificatesSortBy`'s value set in, on the same footing as
+/// the two above: the values of the model's `SearchCertificatesSortBy` enum
+/// (`crate::ops::types::SEARCH_CERTIFICATES_SORT_BY_VALUES`), in the order ACM's refusal
+/// of a sort key outside the set lists them.
+///
+/// The sibling listing operation states ITS accepted sort keys in an order of the same
+/// kind, which is carried with that operation's set
+/// (`crate::ops::list_certificates::SORT_KEYS`); neither is the model's declaration order,
+/// and the two sets differ, so each is stated as ACM states it rather than derived from
+/// the other.
+pub(crate) const SEARCH_CERTIFICATES_SORT_BY_VALUE_SET: [&str; 21] = [
+    "EXPORT_OPTION",
+    "CERTIFICATE_KEY_PAIR_ORIGIN",
+    "RENEWAL_ELIGIBILITY",
+    "VALIDATION_METHOD",
+    "ISSUED_AT",
+    "CREATED_AT",
+    "NOT_BEFORE",
+    "IN_USE",
+    "IMPORTED_AT",
+    "KEY_ALGORITHM",
+    "NOT_AFTER",
+    "ACME_ACCOUNT_ID",
+    "STATUS",
+    "EXPORTED",
+    "REVOKED_AT",
+    "CERTIFICATE_ARN",
+    "MANAGED_BY",
+    "ACME_ENDPOINT_ARN",
+    "RENEWAL_STATUS",
+    "TYPE",
+    "COMMON_NAME",
+];
+
 /// Every enum value set this service publishes an order for.
 ///
 /// One row per enum whose stated order is known to differ from the order it reaches a
 /// clause in; a value set absent from this table is stated as presented, because this
 /// service has shown no other order for it.
-const PUBLISHED_ENUM_VALUE_SETS: &[&[&str]] =
-    &[&CERTIFICATE_STATUS_VALUE_SET, &CERTIFICATE_TYPE_VALUE_SET];
+const PUBLISHED_ENUM_VALUE_SETS: &[&[&str]] = &[
+    &CERTIFICATE_STATUS_VALUE_SET,
+    &CERTIFICATE_TYPE_VALUE_SET,
+    &SEARCH_CERTIFICATES_SORT_BY_VALUE_SET,
+];
 
 /// The order this service states `presented` in, when `presented` is the value set of an
 /// enum whose order it publishes ([`PUBLISHED_ENUM_VALUE_SETS`]); `None` for any other

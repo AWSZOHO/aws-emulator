@@ -246,12 +246,15 @@ fn cases() -> Vec<Case<'static>> {
             operation: "UntagResource",
             body: json!({ "ResourceArn": "arn:aws:acm:x", "TagKeys": ["Env"] }),
             subject: Subject::Withheld,
+            // Both clauses name the one position, and this surface states them by what
+            // each requirement is about: the form the value had to have, then the
+            // minimum it fell short of.
             clauses: vec![
+                ("resourceArn", pattern_requirement(ARN_PATTERN)),
                 (
                     "resourceArn",
                     "Member must have length greater than or equal to 20".to_string(),
                 ),
-                ("resourceArn", pattern_requirement(ARN_PATTERN)),
             ],
             withheld: vec!["arn:aws:acm:x"],
         },
@@ -294,14 +297,16 @@ fn cases() -> Vec<Case<'static>> {
             // The empty text: the position is named and no token stands in for the value,
             // so nothing distinguishes this envelope from any other length refusal.
             subject: Subject::Withheld,
+            // The form first, then the minimum the value fell short of: the order this
+            // surface states two clauses about one position in.
             clauses: vec![
                 (
                     "idempotencyToken",
-                    "Member must have length greater than or equal to 1".to_string(),
+                    pattern_requirement(IDEMPOTENCY_TOKEN_PATTERN),
                 ),
                 (
                     "idempotencyToken",
-                    pattern_requirement(IDEMPOTENCY_TOKEN_PATTERN),
+                    "Member must have length greater than or equal to 1".to_string(),
                 ),
             ],
             withheld: vec![],
