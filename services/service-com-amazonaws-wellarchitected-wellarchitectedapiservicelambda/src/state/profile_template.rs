@@ -49,7 +49,7 @@ use super::official_lenses::midnight_utc;
 
 /// `ProfileTemplate$TemplateName`: the name the service publishes its one profile
 /// template under, within the modelled `ProfileName` `@length(3, 100)`.
-pub const PROFILE_TEMPLATE_NAME: &str = "Default Profile Template";
+pub const PROFILE_TEMPLATE_NAME: &str = "Wellarchitected Profile Template";
 
 /// The revision of the template content below, as a calendar day.
 ///

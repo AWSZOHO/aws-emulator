@@ -140,8 +140,8 @@ impl WorkloadRecord {
             .any(|associated| associated.profile_arn == profile_arn)
     }
 
-    /// Record the association of one profile, pinned at `profile_version`, with this
-    /// workload, and answer whether it added one.
+    /// Record the association of one profile with this workload, as `pinned` pinned it,
+    /// and answer whether it added one.
     ///
     /// Idempotent in the ARN: the ARN identifies the profile on its own
     /// ([`Self::associates_profile`]), so a profile the workload already holds is left
@@ -149,14 +149,11 @@ impl WorkloadRecord {
     /// Bounding the list is the CALLER's: a workload reports at most
     /// [`MAX_PROFILES_PER_WORKLOAD`] associations, so an operation that would push past
     /// that refuses before it writes.
-    pub fn associate_profile(&mut self, profile_arn: &str, profile_version: &str) -> bool {
-        if self.associates_profile(profile_arn) {
+    pub fn associate_profile(&mut self, pinned: WorkloadProfileRecord) -> bool {
+        if self.associates_profile(&pinned.profile_arn) {
             return false;
         }
-        self.profiles.push(WorkloadProfileRecord {
-            profile_arn: profile_arn.to_string(),
-            profile_version: profile_version.to_string(),
-        });
+        self.profiles.push(pinned);
         true
     }
 
@@ -186,6 +183,39 @@ impl WorkloadRecord {
                 .map(WorkloadProfileRecord::to_workload_profile)
                 .collect()
         })
+    }
+
+    /// Whether this workload is reviewed against a profile at all — what decides whether a
+    /// read of it reports a PRIORITIZED roll-up ([`Self::prioritized_risk_counts`]).
+    pub fn reviewed_against_a_profile(&self) -> bool {
+        !self.profiles.is_empty()
+    }
+
+    /// `counted` as the PRIORITIZED risk roll-up beside it: the same buckets for a workload
+    /// reviewed against a profile, and `None` for one that is not.
+    ///
+    /// A prioritized roll-up is the roll-up it sits beside restricted to the questions the
+    /// associated profile prioritizes — a profile is what "records your business
+    /// priorities" so that a review can be weighed against them — so it exists exactly
+    /// while a profile is associated: a workload with none has no prioritized review, and
+    /// reports no counts for one. Which questions of a lens a profile's own answered
+    /// profile questions prioritize is a mapping nothing this service publishes carries
+    /// (the profile template publishes its questions and choices, and no lens content
+    /// refers to them), so no question of a reviewed lens falls outside the prioritized
+    /// review and the counts are those of the review itself — the counts the recorded
+    /// service answers here too.
+    ///
+    /// Every prioritized member of this service is projected through this one place
+    /// ([`Self::to_workload`], [`Self::to_summary`], [`Self::to_lens_review`] and the
+    /// pillar summaries inside it), so a workload, its listing and its reviews cannot
+    /// disagree about what is prioritized. `counted` is taken lazily, so a read of a
+    /// workload with no profile counts nothing.
+    pub fn prioritized_risk_counts(
+        &self,
+        counted: impl FnOnce() -> BTreeMap<String, i32>,
+    ) -> Option<HashMap<String, i32>> {
+        self.reviewed_against_a_profile()
+            .then(|| risk_counts_to_map(&counted()))
     }
 
     /// The lens reviews this workload has, through the one place that rule lives
@@ -433,13 +463,12 @@ impl WorkloadRecord {
                         risk_counts: Some(risk_counts_to_map(
                             &self.pillar_risk_counts(lens, &pillar_id, content),
                         )),
-                        // The risk counts restricted to the questions a PROFILE
-                        // prioritises are not projected for a pillar: which questions
-                        // those are needs a mapping of the published profile template's
-                        // choices onto a lens's questions that nothing publishes (see
-                        // [`DEFAULT_QUESTION_TYPE`]), so no question of any workload is
-                        // prioritized.
-                        prioritized_risk_counts: None,
+                        // The same counts restricted to the questions the associated
+                        // profile prioritizes, through the one place that rule lives
+                        // ([`Self::prioritized_risk_counts`]).
+                        prioritized_risk_counts: self.prioritized_risk_counts(|| {
+                            self.pillar_risk_counts(lens, &pillar_id, content)
+                        }),
                         pillar_id: Some(pillar_id),
                         pillar_name,
                     })
@@ -467,7 +496,10 @@ impl WorkloadRecord {
             // so a review and a read of the workload cannot disagree about which profile
             // it is reviewed against.
             profiles: self.profiles_projection(),
-            prioritized_risk_counts: None,
+            // The roll-up over this lens's questions restricted to the ones the associated
+            // profile prioritizes, through the one place that rule lives.
+            prioritized_risk_counts: self
+                .prioritized_risk_counts(|| self.lens_risk_counts(lens, content)),
         }
     }
 
@@ -586,14 +618,11 @@ impl WorkloadRecord {
             discovery_config: Some(self.effective_discovery_config()),
             applications: Some(self.applications.clone()),
             // The profiles this workload is reviewed against, and the risk counts
-            // restricted to the questions a profile prioritises. The associations are
-            // projected from the record; the prioritised roll-up is NOT, because which
-            // questions a profile prioritises is read off that profile's own answered
-            // profile questions and this emulator holds no profile question catalog to
-            // read them against (see [`DEFAULT_QUESTION_TYPE`]) — so no question of any
-            // workload is prioritized and there is no prioritised roll-up to report.
+            // restricted to the questions the associated profile prioritizes — both
+            // projected from the one place each rule lives
+            // ([`Self::profiles_projection`], [`Self::prioritized_risk_counts`]).
             profiles: self.profiles_projection(),
-            prioritized_risk_counts: None,
+            prioritized_risk_counts: self.prioritized_risk_counts(|| self.risk_counts(content)),
             jira_configuration: self.jira_configuration.as_ref().map(|input| {
                 WorkloadJiraConfigurationOutput {
                     issue_management_status: input.issue_management_status.clone(),
@@ -617,10 +646,10 @@ impl WorkloadRecord {
             lenses: Some(self.lenses.clone()),
             risk_counts: Some(risk_counts_to_map(&self.risk_counts(content))),
             improvement_status: Some(self.improvement_status.clone()),
-            // As in [`Self::to_workload`]: the associations are projected from the
-            // record, the prioritised roll-up has nothing to compute it from.
+            // As in [`Self::to_workload`]: both are projected from the one place each of
+            // the two rules lives.
             profiles: self.profiles_projection(),
-            prioritized_risk_counts: None,
+            prioritized_risk_counts: self.prioritized_risk_counts(|| self.risk_counts(content)),
         }
     }
 

@@ -35,7 +35,7 @@ use serde_json::{json, Value};
 
 use super::workload_harness::{
     completed_answers, every_required_answer, is_profile_version, template_choice,
-    template_question, Answer, Client,
+    template_question, Answer, Client, PROFILE_DESCRIPTION,
 };
 
 use service_com_amazonaws_wellarchitected_wellarchitectedapiservicelambda::state;
@@ -99,7 +99,7 @@ pub(crate) fn names_what_it_refused(answer: &Answer, questions: &Value) -> bool 
 pub(crate) fn minimal_profile(name: &str, token: &str) -> Value {
     json!({
         "ProfileName": name,
-        "ProfileDescription": "a profile under test",
+        "ProfileDescription": PROFILE_DESCRIPTION,
         "ProfileQuestions": every_required_answer(),
         "ClientRequestToken": token,
     })

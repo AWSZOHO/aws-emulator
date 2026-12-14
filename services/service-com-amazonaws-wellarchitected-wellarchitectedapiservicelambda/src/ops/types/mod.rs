@@ -138,6 +138,11 @@ pub mod workload_projection_types;
 // at is outside the snapshot's `ProfileVersion` pattern, so `GetProfileInput` is generated
 // from that same overlay model.
 pub mod profile_version_read_types;
+// Hand-authored, not rendered, for the same reason: a workload's profile association
+// carries two members AWS answers and the upstream model does not declare, so
+// `WorkloadProfile` is generated from that same overlay model. It is the crate's only
+// declaration of the shape, so no explicit re-export is needed below.
+pub mod workload_profile_types;
 // Hand-authored, not rendered, for the same reason: a review template's answer carries one
 // member AWS answers and the upstream model does not declare, so `ReviewTemplateAnswer` is
 // generated from that same overlay model.
@@ -380,6 +385,8 @@ pub use profile_version_read_types::*;
 // EXPLICIT, for the same reason: this `GetProfileInput` is the one whose `ProfileVersion`
 // can carry the version the service mints.
 pub use profile_version_read_types::GetProfileInput;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use workload_profile_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use review_template_answer_types::*;
 // EXPLICIT, for the same reason: this `ReviewTemplateAnswer` — the one with the member AWS

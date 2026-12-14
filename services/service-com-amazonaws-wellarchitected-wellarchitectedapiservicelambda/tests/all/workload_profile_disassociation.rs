@@ -29,7 +29,7 @@ use serde_json::{json, Value};
 
 use super::workload_harness::{
     age_workload, assert_not_found, created_id, created_profile, lens_review_profiles,
-    minimal_create, profiles_of, updated_at_of, Answer, Client,
+    minimal_create, pinned_profile, profiles_of, updated_at_of, Answer, Client,
 };
 
 use service_com_amazonaws_wellarchitected_wellarchitectedapiservicelambda::state as state_crate;
@@ -57,7 +57,7 @@ async fn workload_with_profile(
     associate_profile(client, &workload_id, &arn, &version, &minted_version).await;
     assert_eq!(
         profiles_of(client, &workload_id, name).await,
-        vec![json!({ "ProfileArn": arn, "ProfileVersion": version })],
+        vec![pinned_profile(&arn, &version, name)],
         "case {name:?}: the workload must report the association it holds"
     );
     (workload_id, arn, version)
@@ -106,13 +106,21 @@ async fn associate_profile(
     }
     let state = client.store();
     let mut store = state.lock();
+    // The seeded association pins the profile AS IT STANDS — through the same
+    // `pinned_to` every handler records one through — at the version the row asks for, so
+    // only that version is the fixture's and everything else about it is the profile's own.
+    let profile = store
+        .profiles
+        .get(profile_arn)
+        .cloned()
+        .expect("the profile under test must exist");
     let workload = store
         .workloads
         .get_mut(workload_id)
         .expect("the workload under test must exist");
     workload.profiles.push(state_crate::WorkloadProfileRecord {
-        profile_arn: profile_arn.to_string(),
         profile_version: version.to_string(),
+        ..state_crate::WorkloadProfileRecord::pinned_to(&profile)
     });
 }
 
@@ -169,7 +177,7 @@ async fn disassociate_profiles_removes_every_named_association() {
         // The workload's review of its lens reports the same associations as the workload.
         assert_eq!(
             lens_review_profiles(&client, &workload_id, "wellarchitected", row.case).await,
-            vec![json!({ "ProfileArn": arn, "ProfileVersion": version })],
+            vec![pinned_profile(&arn, &version, row.name)],
             "case {:?}: a lens review must report the workload's association",
             row.case
         );
@@ -358,13 +366,13 @@ async fn disassociate_profiles_refuses_what_it_cannot_resolve_and_writes_nothing
         // association they held, so the walk resolved every ARN before writing any.
         assert_eq!(
             profiles_of(&client, &workload_id, row.case).await,
-            vec![json!({ "ProfileArn": own, "ProfileVersion": own_version })],
+            vec![pinned_profile(&own, &own_version, "profile-refusal-a")],
             "case {:?}: a refused request must leave the workload's association in place",
             row.case
         );
         assert_eq!(
             profiles_of(&client, &other_id, row.case).await,
-            vec![json!({ "ProfileArn": other, "ProfileVersion": other_version })],
+            vec![pinned_profile(&other, &other_version, "profile-refusal-b")],
             "case {:?}: a refused request must leave another workload's association in place",
             row.case
         );

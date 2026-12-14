@@ -226,11 +226,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // does not changes nothing: a half-applied association would leave the caller unable
         // to tell which half landed. The walk is over the distinct ARNs collected above, so
         // it costs at most `MAX_PROFILES_PER_WORKLOAD` lookups however long the request was.
-        // The version each association is PINNED at is the one the profile is at now —
-        // `WorkloadProfile` carries `ProfileVersion` beside the ARN, and
-        // `UpgradeProfileVersion` is what later moves a workload to a newer one — so it is
-        // read here rather than resolved again on every read of the workload.
-        let mut pinned: Vec<(&str, String)> =
+        // What each association is PINNED at — the version the profile is at now, and the
+        // name and description it carries at that version — is read here rather than
+        // resolved again on every read of the workload, through the one place a profile
+        // becomes an association (`crate::state::WorkloadProfileRecord::pinned_to`).
+        let mut pinned: Vec<crate::state::WorkloadProfileRecord> =
             Vec::with_capacity(crate::state::MAX_PROFILES_PER_WORKLOAD);
         for arn in &named {
             // A profile the workload ALREADY holds is not associated again, and its pinned
@@ -244,7 +244,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::profile_not_found(arn),
                 )
             })?;
-            pinned.push((arn, profile.profile_version.clone()));
+            pinned.push(crate::state::WorkloadProfileRecord::pinned_to(profile));
         }
 
         // The same bound again, now against what the workload ALREADY holds: a request
@@ -265,8 +265,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::workload_not_found(&input.workload_id),
             )
         })?;
-        for (arn, version) in &pinned {
-            workload.associate_profile(arn, version);
+        for association in pinned {
+            workload.associate_profile(association);
         }
         // The profiles are a member of the workload (`Workload$Profiles`), so associating
         // one changes the workload, and `Workload$UpdatedAt` — "the date and time recorded"

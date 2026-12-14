@@ -960,6 +960,12 @@ pub(crate) fn member<'a>(answer: &'a Answer, name: &str) -> &'a str {
     answer.body.get(name).and_then(Value::as_str).unwrap_or("")
 }
 
+/// The `ProfileDescription` [`minimal_profile`] carries, inside the modelled
+/// `@length(3, 100)` — named once, because the association a workload reports carries the
+/// description of the profile it is pinned to, so a suite asserting that association
+/// states the profile's own text rather than restating a literal.
+pub(crate) const PROFILE_DESCRIPTION: &str = "a profile under test";
+
 /// A minimal valid `CreateProfile` request: `ProfileName`, `ProfileDescription`,
 /// `ProfileQuestions` and `ClientRequestToken` are all `@required`
 /// (`smithy_query(query="operation", operation="CreateProfile")`). The one profile request
@@ -972,9 +978,25 @@ pub(crate) fn member<'a>(answer: &'a Answer, name: &str) -> &'a str {
 pub(crate) fn minimal_profile(name: &str) -> Value {
     json!({
         "ProfileName": name,
-        "ProfileDescription": "a profile under test",
+        "ProfileDescription": PROFILE_DESCRIPTION,
         "ProfileQuestions": every_required_answer(),
         "ClientRequestToken": format!("tok-{name}"),
+    })
+}
+
+/// The `WorkloadProfile` a read reports for the association of the profile [`created_profile`]
+/// minted under `name`, pinned at `version`: the four members the shape carries —
+/// `ProfileArn` and `ProfileVersion`, plus the associated profile's own `ProfileName` and
+/// `ProfileDescription`.
+///
+/// The one place a suite states an expected association, so `GetWorkload`, `ListWorkloads`,
+/// a lens review and a listed lens review are all asserted against the same four members.
+pub(crate) fn pinned_profile(arn: &str, version: &str, name: &str) -> Value {
+    json!({
+        "ProfileArn": arn,
+        "ProfileVersion": version,
+        "ProfileName": name,
+        "ProfileDescription": PROFILE_DESCRIPTION,
     })
 }
 

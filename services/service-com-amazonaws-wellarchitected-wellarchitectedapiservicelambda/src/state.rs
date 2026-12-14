@@ -1059,16 +1059,37 @@ pub const MAX_SHARES_PER_REVIEW_TEMPLATE: usize = 1_000;
 /// with the workload.
 pub const LENS_REVIEW_RESOURCE_TYPE: &str = "LENS_REVIEW";
 
-/// `AnswerSummary$QuestionType` for every question of a workload's lens review here.
+/// `AnswerSummary$QuestionType` for every question of a lens review NO profile is
+/// associated with.
 ///
 /// The enum publishes exactly `PRIORITIZED` and `NON_PRIORITIZED`
 /// (`smithy_query(query="shape", shape="QuestionType")`), and a question is prioritized
-/// because a PROFILE associated with the workload prioritises it. WHICH lens question a
-/// profile's answer prioritises is a MAPPING from the published profile template's choices
-/// onto a lens's questions, and neither the Smithy model nor the service docs publish one,
-/// so a profile associated with a workload prioritises no question of it and every question
-/// of every workload reports this type.
+/// because a PROFILE associated with the workload prioritises it — so a review with no
+/// profile prioritises nothing and reports this type for every question of it. A review
+/// that HAS one reports [`PRIORITIZED_QUESTION_TYPE`] instead
+/// ([`question_type_of`]). The same holds for a REVIEW TEMPLATE's answers, which no
+/// profile is ever associated with: a template records no association, so every question
+/// of one carries this type.
 pub const DEFAULT_QUESTION_TYPE: &str = "NON_PRIORITIZED";
+
+/// The `QuestionType` a question of a lens review carries, by whether a profile is
+/// associated with the workload under review
+/// ([`WorkloadRecord::reviewed_against_a_profile`]).
+///
+/// A profile prioritises the review it is associated with, and WHICH question of a lens a
+/// profile's own answered profile questions single out is a mapping from the published
+/// profile template's choices onto a lens's questions that nothing this service publishes
+/// carries — so no question of a review a profile is associated with falls outside what
+/// that profile prioritises, which is the same rule the prioritized risk roll-up is
+/// counted by ([`WorkloadRecord::prioritized_risk_counts`]). One mapping, here, so the
+/// type a question reports and the roll-up over the prioritized review cannot disagree.
+pub fn question_type_of(reviewed_against_a_profile: bool) -> &'static str {
+    if reviewed_against_a_profile {
+        PRIORITIZED_QUESTION_TYPE
+    } else {
+        DEFAULT_QUESTION_TYPE
+    }
+}
 
 /// The `QuestionType` a question is prioritized with, the counterpart of
 /// [`DEFAULT_QUESTION_TYPE`] (`smithy_query(query="shape", shape="QuestionType")`).
@@ -2200,19 +2221,49 @@ pub fn tag_structure_refusal(
 /// A workload is reviewed against ONE VERSION of the profile — `WorkloadProfile` carries
 /// `ProfileVersion` beside `ProfileArn`, and `UpgradeProfileVersion` is what moves a
 /// workload to a later one — so the association records the version it is pinned at
-/// rather than resolving the profile's current one on every read.
-#[derive(Debug, Clone)]
+/// rather than resolving the profile's current one on every read. The profile's own name
+/// and description are pinned with it, for two reasons: they are the text of the version
+/// the review is against, which a later revision of the profile does not change, and the
+/// association OUTLIVES the profile — a deleted profile leaves the workload reviewed
+/// against it — so a read resolved against the live profile would lose them.
+///
+/// Every writer builds the record through [`Self::pinned_to`], the one place a profile
+/// becomes an association, so no read can find an association that names a profile and
+/// reports nothing about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkloadProfileRecord {
     pub profile_arn: String,
     pub profile_version: String,
+    /// `ProfileName` as the associated profile carried it when the association was pinned.
+    pub profile_name: String,
+    /// `ProfileDescription`, pinned the same way.
+    pub profile_description: String,
 }
 
 impl WorkloadProfileRecord {
+    /// The association of `profile` with a workload, pinned at the version, the name and
+    /// the description that profile is at NOW.
+    ///
+    /// The one place an association is built from a profile, shared by every operation
+    /// that records one (`AssociateProfiles`, a `CreateWorkload` that names a profile, and
+    /// the re-pin `UpgradeProfileVersion` performs), so the four members a read reports
+    /// cannot disagree about which profile, or which version of it, the review is against.
+    pub fn pinned_to(profile: &ProfileRecord) -> Self {
+        Self {
+            profile_arn: profile.profile_arn.clone(),
+            profile_version: profile.profile_version.clone(),
+            profile_name: profile.profile_name.clone(),
+            profile_description: profile.profile_description.clone(),
+        }
+    }
+
     /// The `WorkloadProfile` projection a workload read reports this association by.
     pub fn to_workload_profile(&self) -> crate::ops::types::WorkloadProfile {
         crate::ops::types::WorkloadProfile {
             profile_arn: Some(self.profile_arn.clone()),
             profile_version: Some(self.profile_version.clone()),
+            profile_name: Some(self.profile_name.clone()),
+            profile_description: Some(self.profile_description.clone()),
         }
     }
 }

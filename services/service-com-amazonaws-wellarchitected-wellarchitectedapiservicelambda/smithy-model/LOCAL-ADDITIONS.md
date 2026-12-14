@@ -7,9 +7,10 @@ update wrote it: it is a third-party artefact consumed at build time by
 the crate's source and lost on the next refresh.
 
 AWS answers the workload reads with one member that snapshot does not declare,
-puts a profile at a version its `ProfileVersion` pattern cannot carry, and answers
-a review template's answer with one member the snapshot does not declare either.
-All three are declared in this crate's own source instead, from the small overlay
+puts a profile at a version its `ProfileVersion` pattern cannot carry, answers
+a review template's answer with one member the snapshot does not declare either,
+and answers a workload's profile association with two more it does not declare.
+All four are declared in this crate's own source instead, from the small overlay
 model `local-additions.json` beside the snapshot, so each declaration is generated
 the same way every modelled shape is — one member list, one set of constraint
 traits, no hand-written schema or serializer. The same mechanism is used by
@@ -100,3 +101,31 @@ give way to the modelled shape.
 for every answer of an upgraded lens review of a template, and absent while
 nothing has upgraded that review. If the snapshot is ever refreshed with the
 member, the local declaration should give way to the modelled shape.
+
+## `WorkloadProfile$ProfileName` and `$ProfileDescription`
+
+- **What AWS does**: every read that reports a workload's profile association —
+  `GetWorkload`, `UpdateWorkload`, `ListWorkloads`, `GetLensReview`,
+  `UpdateLensReview`, `ListLensReviews` and the workload a milestone froze —
+  reports the associated profile's own `ProfileName` and `ProfileDescription`
+  beside its `ProfileArn` and the `ProfileVersion` the association is pinned at,
+  so a client naming a workload's profile needs no second `GetProfile`.
+- **What the snapshot declares**:
+  `com.amazonaws.wellarchitected#WorkloadProfile` with exactly `ProfileArn` and
+  `ProfileVersion`. It does declare the two SHAPES the added members target —
+  `ProfileName` and `ProfileDescription`, both `@length(3, 100)`, which
+  `ProfileSummary` reports a profile by — so the added members carry the
+  snapshot's own constraints.
+- **Where it is declared**: `src/ops/types/workload_profile_types.rs`, whose
+  `WorkloadProfile` is the single type every read of this crate projects an
+  association through; `shared_types` declares no shape of that name, so there is
+  one declaration rather than a shadowed pair. It is generated from
+  `local-additions.json`, which restates the two modelled members at their own
+  targets and adds the two the snapshot lacks.
+- **How it reaches callers**: `src/ops/types/mod.rs` re-exports the module, and
+  every shape that carries an association (`Workload`, `WorkloadSummary`,
+  `LensReview`, `LensReviewSummary`) resolves this type through it.
+
+`tests/all/workload_profile_metadata.rs` pins both members on the wire for every
+read that reports an association. If the snapshot is ever refreshed with them, the
+local declaration should give way to the modelled shape.

@@ -254,11 +254,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // does here is SELECT the pillar's questions; `QuestionPriority` filters rather than
         // resolving anything, so a priority no question carries is an empty page.
         //
-        // Every question of a workload lens review here carries
-        // `crate::state::DEFAULT_QUESTION_TYPE`, so the priority filter selects all of
-        // them or none.
+        // The `QuestionType` the questions of THIS review carry: a profile associated with
+        // the workload prioritises the review, so the type follows that association through
+        // the one place that rule lives (`crate::state::question_type_of`), and the
+        // `QuestionPriority` filter selects by the very same value.
+        let question_type =
+            crate::state::question_type_of(workload.reviewed_against_a_profile());
         let priority_selects = input.question_priority.as_deref().is_none_or(|priority| {
-            priority == crate::state::question_priority_of(crate::state::DEFAULT_QUESTION_TYPE)
+            priority == crate::state::question_priority_of(question_type)
         });
         let questions = store.lens_review_questions(
             &input.lens_alias,
@@ -287,6 +290,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     workload.answer(&input.lens_alias, &question.question_id),
                     workload
                         .question_jira_configuration(&input.lens_alias, &question.question_id),
+                    question_type,
                 )
             })
             .collect();
@@ -312,11 +316,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 ///
 /// A question with NO stored answer is `UNANSWERED` and applicable, with nothing
 /// selected — that is what an unanswered question of an attached lens means, and it is
-/// also what the workload's risk roll-up counts it as.
+/// also what the workload's risk roll-up counts it as. `question_type` is the priority the
+/// review's questions carry (`crate::state::question_type_of`), decided once for the whole
+/// review because it follows the workload's profile association rather than the question.
 fn answer_summary(
     question: &crate::state::ReviewQuestion,
     answer: Option<&crate::state::AnswerRecord>,
     jira_configuration: Option<JiraConfiguration>,
+    question_type: &str,
 ) -> AnswerSummary {
     AnswerSummary {
         question_id: Some(question.question_id.clone()),
@@ -341,7 +348,7 @@ fn answer_summary(
         ),
         // `Reason` exists only once an answer gives one.
         reason: answer.and_then(|answer| answer.reason.clone()),
-        question_type: Some(crate::state::DEFAULT_QUESTION_TYPE.to_string()),
+        question_type: Some(question_type.to_string()),
         // The integration state of this question's issue in the integrated service,
         // which exists once a sync has recorded one
         // (`crate::state::WorkloadRecord::question_jira_configuration`, the one place

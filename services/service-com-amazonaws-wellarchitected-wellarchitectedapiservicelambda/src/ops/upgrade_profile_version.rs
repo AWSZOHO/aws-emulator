@@ -264,13 +264,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The version to move to is the one the PROFILE is at — the latest version of it,
         // which is what `ProfileNotificationSummary$LatestProfileVersion` reports a
         // workload as being behind — so it is read off the stored profile rather than
-        // computed here. A profile that is no longer stored has no version to move to: an
+        // computed here, through the one place a profile becomes an association
+        // (`crate::state::WorkloadProfileRecord::pinned_to`): the upgrade re-pins the whole
+        // association, so the name and description it reports are the ones that version
+        // carries. A profile that is no longer stored has no version to move to: an
         // association outlives the profile a delete removed, and nothing can upgrade to a
         // version of a resource that is gone.
-        let latest_version = store
+        let latest = store
             .profiles
             .get(&input.profile_arn)
-            .map(|profile| profile.profile_version.clone())
+            .map(crate::state::WorkloadProfileRecord::pinned_to)
             .ok_or_else(|| {
                 UpgradeProfileVersionErrorModeled::ResourceNotFoundException(
                     crate::state::profile_not_found(&input.profile_arn),
@@ -315,8 +318,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .iter_mut()
             .filter(|associated| associated.profile_arn == input.profile_arn)
         {
-            if associated.profile_version != latest_version {
-                associated.profile_version = latest_version.clone();
+            if *associated != latest {
+                *associated = latest.clone();
                 upgraded = true;
             }
         }

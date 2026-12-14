@@ -30,7 +30,7 @@ use serde_json::{json, Value};
 
 use super::workload_harness::{
     age_workload, assert_not_found, created_id, created_profile, encode_path_segment, member,
-    minimal_create, profiles_of, updated_at_of, Answer, Client,
+    minimal_create, pinned_profile, profiles_of, updated_at_of, Answer, Client,
 };
 
 /// The Region the shared harness signs every request for, and so the Region an ARN built
@@ -163,7 +163,7 @@ async fn fixture(
     );
     assert_eq!(
         profiles_of(client, &workload_id, name).await,
-        vec![json!({ "ProfileArn": profile_arn, "ProfileVersion": pinned })],
+        vec![pinned_profile(&profile_arn, &pinned, name)],
         "case {name:?}: associating pins the association at the version the profile is at"
     );
     if let Some(latest) = latest {
@@ -267,7 +267,7 @@ async fn upgrade_repins_the_association_at_the_profile_version() {
         // that was already there is the version it already held.
         assert_eq!(
             profiles_of(&client, &workload_id, row.case).await,
-            vec![json!({ "ProfileArn": profile_arn, "ProfileVersion": current })],
+            vec![pinned_profile(&profile_arn, &current, row.name)],
             "case {:?}: the association must be pinned at the profile's version",
             row.case
         );
@@ -329,7 +329,7 @@ async fn upgrade_repins_the_association_at_the_profile_version() {
                         .and_then(Value::as_array)
                         .cloned()
                         .unwrap_or_default(),
-                    vec![json!({ "ProfileArn": profile_arn, "ProfileVersion": pinned })],
+                    vec![pinned_profile(&profile_arn, &pinned, row.name)],
                     "case {:?}: the milestone must report the pre-upgrade association, got \
                      {recorded:?}",
                     row.case
@@ -460,13 +460,13 @@ async fn upgrade_refuses_what_it_cannot_resolve_and_writes_nothing() {
         // in either workload.
         assert_eq!(
             profiles_of(&client, &workload_id, row.case).await,
-            vec![json!({ "ProfileArn": own, "ProfileVersion": pinned })],
+            vec![pinned_profile(&own, &pinned, "upgrade-refusal-a")],
             "case {:?}: a refused request must leave the association where it was",
             row.case
         );
         assert_eq!(
             profiles_of(&client, &other_id, row.case).await,
-            vec![json!({ "ProfileArn": other, "ProfileVersion": other_pinned })],
+            vec![pinned_profile(&other, &other_pinned, "upgrade-refusal-b")],
             "case {:?}: a refused request must leave another workload's association alone",
             row.case
         );
@@ -500,7 +500,7 @@ async fn upgrade_refuses_what_it_cannot_resolve_and_writes_nothing() {
     );
     assert_eq!(
         profiles_of(&client, &workload_id, "after the refusals").await,
-        vec![json!({ "ProfileArn": own, "ProfileVersion": current })],
+        vec![pinned_profile(&own, &current, "upgrade-refusal-a")],
         "the resolved upgrade must pin the association at the profile's version"
     );
 }
@@ -637,7 +637,7 @@ async fn upgrade_performs_one_token_once() {
     // first upgrade moved it to.
     assert_eq!(
         profiles_of(&client, &workload_id, case).await,
-        vec![json!({ "ProfileArn": profile_arn, "ProfileVersion": current })],
+        vec![pinned_profile(&profile_arn, &current, "upgrade-idempotent")],
         "case {case:?}: the association must stay at the profile's version"
     );
 }
@@ -698,7 +698,7 @@ async fn upgrade_refuses_a_milestone_past_the_workload_ceiling() {
     );
     assert_eq!(
         profiles_of(&client, &workload_id, case).await,
-        vec![json!({ "ProfileArn": profile_arn, "ProfileVersion": pinned })],
+        vec![pinned_profile(&profile_arn, &pinned, "upgrade-milestone-quota")],
         "case {case:?}: a refused request upgrades nothing"
     );
 
@@ -710,7 +710,7 @@ async fn upgrade_refuses_a_milestone_past_the_workload_ceiling() {
     );
     assert_eq!(
         profiles_of(&client, &workload_id, case).await,
-        vec![json!({ "ProfileArn": profile_arn, "ProfileVersion": current })],
+        vec![pinned_profile(&profile_arn, &current, "upgrade-milestone-quota")],
         "case {case:?}: that upgrade pins the association at the profile's version"
     );
 }
@@ -758,7 +758,7 @@ async fn upgrade_refuses_a_request_the_model_does_not_allow() {
         );
         assert_eq!(
             profiles_of(&client, &workload_id, case).await,
-            vec![json!({ "ProfileArn": profile_arn, "ProfileVersion": pinned })],
+            vec![pinned_profile(&profile_arn, &pinned, "upgrade-validation")],
             "case {case:?}: a refused request upgrades nothing"
         );
     }

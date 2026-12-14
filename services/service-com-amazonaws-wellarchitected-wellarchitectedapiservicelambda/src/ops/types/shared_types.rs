@@ -335,12 +335,11 @@ pub struct SelectedPillar {
     pub selected_question_ids: Option<Vec<String>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.wellarchitected#WorkloadProfile")]
-#[derive(Debug, Clone, Default)]
-pub struct WorkloadProfile {
-    pub profile_arn: Option<String>,
-    pub profile_version: Option<String>,
-}
+// `WorkloadProfile` is NOT declared here: AWS answers a workload's profile association
+// with two members the snapshot does not declare, so the shape is generated from the
+// overlay model beside it, in `workload_profile_types`
+// (`smithy-model/LOCAL-ADDITIONS.md`). Every shape below that carries an association
+// resolves that one through `types/mod.rs`.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.wellarchitected#Workload")]
 #[derive(Debug, Clone, Default)]

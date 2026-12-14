@@ -524,8 +524,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `@length(max: 1)` here, so the boundary validator has already held the list at
         // [`crate::state::MAX_PROFILES_PER_WORKLOAD`], and each ARN has to name a stored
         // profile — resolved before the workload is minted, so a create never mints an
-        // association no profile resolves. The version each association is pinned at is
-        // the one the profile is at now, as `AssociateProfiles` pins it.
+        // association no profile resolves. What each association is pinned at is what the
+        // profile is at now, through the one place a profile becomes an association
+        // (`crate::state::WorkloadProfileRecord::pinned_to`), exactly as
+        // `AssociateProfiles` pins it.
         let mut profiles = Vec::with_capacity(profile_arns.len());
         for arn in &profile_arns {
             let profile = store.profiles.get(arn).ok_or_else(|| {
@@ -533,10 +535,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::profile_not_found(arn),
                 )
             })?;
-            profiles.push(crate::state::WorkloadProfileRecord {
-                profile_arn: arn.clone(),
-                profile_version: profile.profile_version.clone(),
-            });
+            profiles.push(crate::state::WorkloadProfileRecord::pinned_to(profile));
         }
 
         // The lens reviews the created workload carries: one per associated lens, each

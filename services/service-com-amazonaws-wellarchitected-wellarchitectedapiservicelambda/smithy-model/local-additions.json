@@ -224,8 +224,18 @@
       "type": "structure",
       "members": {
         "ProfileArn": { "target": "com.amazonaws.wellarchitected#ProfileArn" },
-        "ProfileVersion": { "target": "com.amazonaws.wellarchitected#ProfileVersion" }
+        "ProfileVersion": { "target": "com.amazonaws.wellarchitected#ProfileVersion" },
+        "ProfileName": { "target": "com.amazonaws.wellarchitected#ProfileName" },
+        "ProfileDescription": { "target": "com.amazonaws.wellarchitected#ProfileDescription" }
       }
+    },
+    "com.amazonaws.wellarchitected#ProfileName": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 3, "max": 100 } }
+    },
+    "com.amazonaws.wellarchitected#ProfileDescription": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 3, "max": 100 } }
     },
     "com.amazonaws.wellarchitected#ProfileArn": {
       "type": "string",

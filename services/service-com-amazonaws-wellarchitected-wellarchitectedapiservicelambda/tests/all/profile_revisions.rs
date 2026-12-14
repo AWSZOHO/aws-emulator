@@ -43,7 +43,7 @@ use super::profile_lifecycle::{
 };
 use super::workload_harness::{
     age_profile, assert_not_found, assert_not_found_by_id, created_id, minimal_create,
-    template_choice, template_question, Client,
+    pinned_profile, template_choice, template_question, Client,
 };
 
 use service_com_amazonaws_wellarchitected_wellarchitectedapiservicelambda::state;
@@ -606,7 +606,7 @@ async fn a_revision_moves_the_version_a_read_and_an_upgrade_resolve_at() {
     let before = client.get(&workload_id).await;
     assert_eq!(
         workload_profiles(&before.body),
-        vec![json!({ "ProfileArn": arn, "ProfileVersion": pinned })],
+        vec![pinned_profile(&arn, &pinned, case)],
         "case {case:?}: revising a profile must not move a workload's association, got {before:?}"
     );
 
@@ -627,7 +627,7 @@ async fn a_revision_moves_the_version_a_read_and_an_upgrade_resolve_at() {
     let after = client.get(&workload_id).await;
     assert_eq!(
         workload_profiles(&after.body),
-        vec![json!({ "ProfileArn": arn, "ProfileVersion": latest })],
+        vec![pinned_profile(&arn, &latest, case)],
         "case {case:?}: the upgrade must re-pin the association at {latest:?}, got {after:?}"
     );
 }

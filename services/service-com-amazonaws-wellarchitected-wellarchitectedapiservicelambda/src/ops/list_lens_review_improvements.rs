@@ -261,11 +261,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // does here is SELECT the pillar's questions; `QuestionPriority` filters rather than
         // resolving anything, so a priority no question carries is an empty page.
         //
-        // Every question of a workload lens review here carries
-        // `crate::state::DEFAULT_QUESTION_TYPE`, so the priority filter selects all of
-        // them or none.
+        // The `QuestionType` the questions of THIS review carry: a profile associated with
+        // the workload prioritises the review, so the filter selects by that association
+        // through the one place that rule lives (`crate::state::question_type_of`), the
+        // same value `ListAnswers` reports each question's priority as.
         let priority_selects = input.question_priority.as_deref().is_none_or(|priority| {
-            priority == crate::state::question_priority_of(crate::state::DEFAULT_QUESTION_TYPE)
+            priority
+                == crate::state::question_priority_of(crate::state::question_type_of(
+                    workload.reviewed_against_a_profile(),
+                ))
         });
         let mut questions = store.lens_review_questions(
             &input.lens_alias,

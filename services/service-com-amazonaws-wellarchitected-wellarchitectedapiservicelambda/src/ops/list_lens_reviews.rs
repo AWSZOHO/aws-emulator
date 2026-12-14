@@ -300,13 +300,12 @@ fn lens_review_summary(
         // and a read of this review report, projected from the one place
         // (`WorkloadRecord::profiles_projection`), so a listed review cannot disagree with
         // either about which profile the workload is reviewed against. The risk counts
-        // restricted to the questions a profile prioritises are NOT projected: which
-        // questions those are needs a mapping of the published profile template's choices
-        // onto a lens's questions that nothing publishes
-        // (`crate::state::DEFAULT_QUESTION_TYPE`), so no question of any workload is
-        // prioritized.
+        // restricted to the questions the associated profile prioritizes are projected the
+        // same way (`WorkloadRecord::prioritized_risk_counts`), so a listed review and a
+        // read of it cannot disagree about the prioritized review either.
         profiles: workload.profiles_projection(),
-        prioritized_risk_counts: None,
+        prioritized_risk_counts: workload
+            .prioritized_risk_counts(|| workload.lens_risk_counts(lens, content)),
     }
 }
 

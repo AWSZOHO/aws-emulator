@@ -33,7 +33,8 @@ use serde_json::{json, Value};
 
 use super::workload_harness::{
     age_workload, assert_not_found, assert_not_found_by_id, created_id, created_profile,
-    lens_review_profiles, member, minimal_create, profiles_of, updated_at_of, Answer, Client,
+    lens_review_profiles, member, minimal_create, pinned_profile, profiles_of, updated_at_of,
+    Answer, Client,
 };
 
 /// The Region the shared harness signs every request for, and so the Region an ARN built
@@ -150,7 +151,7 @@ async fn associate_profiles_records_the_named_association() {
         // as sent and at the version `CreateProfile` put the profile at.
         assert_eq!(
             profiles_of(&client, &workload_id, row.case).await,
-            vec![json!({ "ProfileArn": arn, "ProfileVersion": version })],
+            vec![pinned_profile(&arn, &version, row.name)],
             "case {:?}: the workload must report exactly the association it was given",
             row.case
         );
@@ -158,7 +159,7 @@ async fn associate_profiles_records_the_named_association() {
         for lens in row.lenses {
             assert_eq!(
                 lens_review_profiles(&client, &workload_id, lens, row.case).await,
-                vec![json!({ "ProfileArn": arn, "ProfileVersion": version })],
+                vec![pinned_profile(&arn, &version, row.name)],
                 "case {:?}: the review of lens {lens:?} must report the workload's \
                  association",
                 row.case
@@ -189,7 +190,7 @@ async fn associate_profiles_records_the_named_association() {
         for summary in &summaries {
             assert_eq!(
                 summary.get("Profiles"),
-                Some(&json!([{ "ProfileArn": arn, "ProfileVersion": version }])),
+                Some(&json!([pinned_profile(&arn, &version, row.name)])),
                 "case {:?}: a listed review must report the workload's association, got \
                  {summary:?}",
                 row.case
@@ -243,7 +244,7 @@ async fn associating_the_same_profile_twice_changes_nothing() {
         first.status, 200,
         "case {case:?}: expected the first AssociateProfiles to answer 200, got {first:?}"
     );
-    let association = vec![json!({ "ProfileArn": arn, "ProfileVersion": version })];
+    let association = vec![pinned_profile(&arn, &version, "profile-repeat-associate")];
     assert_eq!(
         profiles_of(&client, &workload_id, case).await,
         association,
@@ -560,7 +561,7 @@ async fn a_workload_is_associated_with_at_most_the_modelled_number_of_profiles()
         );
         assert_eq!(
             profiles_of(&client, &workload_id, case).await,
-            vec![json!({ "ProfileArn": held, "ProfileVersion": held_version })],
+            vec![pinned_profile(&held, &held_version, "profile-bound-conflict-held")],
             "case {case:?} ({label}): the workload must keep exactly the association it held"
         );
         assert_eq!(
@@ -670,7 +671,7 @@ async fn a_profile_arns_list_past_the_per_request_quota_is_refused_on_its_length
     );
     assert_eq!(
         profiles_of(&client, &workload_id, "on the quota").await,
-        vec![json!({ "ProfileArn": arn, "ProfileVersion": version })],
+        vec![pinned_profile(&arn, &version, "profile-arns-quota")],
         "case \"{QUOTA} ARNs\": the workload must report the one association"
     );
 
@@ -716,7 +717,7 @@ async fn a_profile_arns_list_past_the_per_request_quota_is_refused_on_its_length
     // Nothing the refused requests named was added or removed.
     assert_eq!(
         profiles_of(&client, &workload_id, "after the refusals").await,
-        vec![json!({ "ProfileArn": arn, "ProfileVersion": version })],
+        vec![pinned_profile(&arn, &version, "profile-arns-quota")],
         "a refused request must leave the workload's association exactly as it stood"
     );
 }
@@ -756,12 +757,12 @@ async fn creating_a_workload_with_a_profile_associates_it() {
         let workload_id = created_id(&answer, case);
         assert_eq!(
             profiles_of(&client, &workload_id, case).await,
-            vec![json!({ "ProfileArn": arn, "ProfileVersion": version })],
+            vec![pinned_profile(&arn, &version, "profile-at-create")],
             "case {case:?}: a created workload must report the association it was given"
         );
         assert_eq!(
             lens_review_profiles(&client, &workload_id, "wellarchitected", case).await,
-            vec![json!({ "ProfileArn": arn, "ProfileVersion": version })],
+            vec![pinned_profile(&arn, &version, "profile-at-create")],
             "case {case:?}: its lens review must report the same association"
         );
         // The association survives a disassociation of something else being impossible:
