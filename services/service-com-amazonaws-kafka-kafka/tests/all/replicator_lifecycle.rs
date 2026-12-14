@@ -52,7 +52,8 @@ const INVALID_CLUSTER_MESSAGE: &str =
 /// serving endpoint, neither the region that looked nor the ARN itself, in the text.
 /// Written out here rather than built from the handler's own helper, so the form is
 /// pinned by the suite instead of by the code under test.
-const NOT_FOUND_MESSAGE: &str = "The requested resource doesn\u{2019}t exist.";
+const NOT_FOUND_MESSAGE: &str =
+    "Invalid parameter replicatorArn: The requested resource doesn\u{2019}t exist.";
 
 /// Sleep past the emulator's own `CREATING` -> `RUNNING` span, so a later read sees
 /// a settled replicator. `std::thread::sleep` because the workspace's tokio carries

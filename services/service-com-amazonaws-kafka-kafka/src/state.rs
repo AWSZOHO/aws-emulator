@@ -1095,11 +1095,11 @@ pub const DEFAULT_NETWORK_TYPE: &str = "IPV4";
 /// It is the sentence every refusal of this condition states, on every resource
 /// family of this service — a cluster, a topic, a channel, a VPC connection, a
 /// cluster policy, a replicator: the resource is missing, and the sentence says so
-/// and nothing else. It is the WHOLE message on EVERY family, the replicator
-/// surface included ([`replicator_resolves_to_nothing`]): the
-/// `Invalid parameter <member>: ` framing that surface puts in front of a
-/// parameter it could not ACT on frames its `BadRequestException`s, not the
-/// absence of the resource a well-formed reference names.
+/// and nothing else. On the REPLICATOR surface it is the TAIL of the message and
+/// not the whole of it ([`replicator_resolves_to_nothing`]): that surface states
+/// everything it refuses about one of its own parameters behind the
+/// `Invalid parameter <member>: ` framing ([`parameter_fault_sentence`]), the
+/// absence a well-formed `replicatorArn` names included.
 pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "The requested resource doesn\u{2019}t exist.";
 
 /// The message Amazon MSK answers an update whose `CurrentVersion` is not the
@@ -1165,22 +1165,25 @@ pub fn resource_not_found(member: &str) -> crate::ops::types::NotFoundException 
     }
 }
 
-/// The same refusal for a REPLICATOR reference, named so the three operations that
+/// The same refusal for a REPLICATOR reference, named so the operations that
 /// resolve a replicator by ARN cannot word it three ways and so the member they
 /// name is spelled once.
 ///
 /// The same condition as every other resource family's, and the same fixed sentence
-/// ([`RESOURCE_NOT_FOUND_MESSAGE`]) as its WHOLE message: a resource reference this
-/// endpoint resolves nothing for is the absence of a resource, not a parameter the
-/// surface could not act on, so it carries none of the
-/// `Invalid parameter <member>: ` framing ([`parameter_fault_sentence`]) that frames
-/// what this surface refuses about a parameter. The member that carried the reference
-/// travels where the model puts that attribution
-/// (`NotFoundException$InvalidParameter`), so a reader that wants to know which
-/// reference missed still gets its answer, and no ARN, id or other value of the
-/// request reaches the text.
+/// ([`RESOURCE_NOT_FOUND_MESSAGE`]) — stated, as everything this surface refuses
+/// about one of its own parameters is, behind the `Invalid parameter <member>: `
+/// framing ([`parameter_fault_sentence`]) naming the member the reference arrived
+/// in, which is also where the model puts that attribution
+/// (`NotFoundException$InvalidParameter`). No ARN, id or other value of the request
+/// reaches the text: the whole message is fixed for this surface.
 pub fn replicator_resolves_to_nothing() -> crate::ops::types::NotFoundException {
-    resource_not_found(REPLICATOR_ARN_MEMBER)
+    crate::ops::types::NotFoundException {
+        invalid_parameter: Some(REPLICATOR_ARN_MEMBER.to_string()),
+        message: Some(parameter_fault_sentence(
+            REPLICATOR_ARN_MEMBER,
+            RESOURCE_NOT_FOUND_MESSAGE,
+        )),
+    }
 }
 
 /// `sentence` behind the `Invalid parameter <member>: ` framing the REPLICATOR
@@ -1191,12 +1194,10 @@ pub fn replicator_resolves_to_nothing() -> crate::ops::types::NotFoundException 
 /// the WIRE carries it ([`REPLICATOR_ARN_MEMBER`] and its siblings), and no part
 /// of the request's own value reaches the text.
 ///
-/// It frames every refusal that surface states about a parameter it could not act on —
-/// the stale version a replicator call quotes
-/// ([`REPLICATOR_VERSION_NOT_CURRENT_MESSAGE`]) and the state a replicator is in. It
-/// does NOT frame the absence of the resource a well-formed reference names, which is
-/// the service's one fixed not-found sentence end to end
-/// ([`replicator_resolves_to_nothing`]).
+/// It frames every refusal that surface states about one of its parameters — the
+/// stale version a replicator call quotes
+/// ([`REPLICATOR_VERSION_NOT_CURRENT_MESSAGE`]), the state a replicator is in, and
+/// the absence a well-formed reference names ([`replicator_resolves_to_nothing`]).
 pub fn parameter_fault_sentence(member: &str, sentence: &str) -> String {
     format!("Invalid parameter {member}: {sentence}")
 }

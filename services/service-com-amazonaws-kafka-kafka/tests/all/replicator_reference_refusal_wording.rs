@@ -4,10 +4,10 @@
 //! to end over the same router the emulator serves from (the shared `kafka_harness`).
 //!
 //! RULE: a replicator reference that resolves to nothing is HTTP 404 `NotFoundException`
-//! whose message is the service's one fixed not-found sentence and nothing else — the
-//! resource is missing, which is not a statement about a parameter, so none of the
-//! `Invalid parameter <member>: ` framing this surface puts in front of what it says about a
-//! parameter it could not act on introduces it — with the input member that carried
+//! whose message is the service's one fixed not-found sentence behind this surface's
+//! `Invalid parameter <member>: ` framing of the parameter at fault — the replicator
+//! operations state what they refuse about their own `replicatorArn` behind that framing,
+//! the absence a well-formed reference names included — with the input member that carried
 //! the reference in
 //! `invalidParameter`, which is where the model puts the attribution, and nothing of the
 //! request's own value in the text. How a well-formed replicator ARN
@@ -29,6 +29,8 @@
 //! The second test is the other end of that generalisation: one replicator this endpoint
 //! really held, released by its own delete, whose ARN is of exactly the form the first test's
 //! rows take — answered in the same words, so the release changes nothing about the wording.
+//! The third is the rule's BOUNDARY: the same absence reached through another surface's
+//! member answers the sentence bare, so the framing is this parameter's and not a wrapper.
 
 use serde_json::json;
 
@@ -61,11 +63,11 @@ fn replicator_arn(region: &str, account: &str, name: &str, identifier: &str) -> 
 }
 
 /// The whole message every one of these refusals carries: the service's one fixed not-found
-/// sentence end to end, with the member at fault travelling in `invalidParameter`. The
-/// `Invalid parameter <member>: ` framing the REPLICATOR surface puts in front of a
-/// parameter it could not ACT on does not frame the absence of a resource.
+/// sentence behind the `Invalid parameter <member>: ` framing the REPLICATOR surface states
+/// what it refuses about one of its own parameters with, naming the member the reference
+/// arrived in — which travels in `invalidParameter` too.
 fn expected_message() -> String {
-    RESOURCE_NOT_FOUND.to_string()
+    format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {RESOURCE_NOT_FOUND}")
 }
 
 /// Assert `reply` is the 404 the rule calls for: that one message, the member at fault
@@ -289,4 +291,80 @@ async fn a_replicator_this_endpoint_released_is_worded_the_same_way() {
         &held,
     )
     .await;
+}
+
+/// The BOUNDARY of the rule: the framing belongs to the parameter the REPLICATOR surface
+/// could not act on, so the same condition reached through a member of another surface — a
+/// cluster ARN, the cluster a topic or a channel hangs off — is answered in the bare
+/// sentence. Read side by side in one test, so the two wordings cannot be pinned apart.
+#[tokio::test]
+async fn the_framing_belongs_to_the_replicator_parameter_alone() {
+    let emulator = Emulator::new();
+    let replicator = replicator_arn(REGION, ACCOUNT, "boundary-never-minted", ISSUED_IDENTIFIER);
+    let cluster =
+        format!("arn:aws:kafka:{REGION}:{ACCOUNT}:cluster/boundary-never-minted/{ISSUED_IDENTIFIER}");
+    let channel =
+        format!("arn:aws:kafka:{REGION}:{ACCOUNT}:channel/boundary-never-minted/{ISSUED_IDENTIFIER}");
+
+    // The rows differ along the SURFACE the reference arrived on and the operation that
+    // resolves it, as `(case, method, URI, the member at fault, the whole message)`: the two
+    // replicator readers against the cluster-keyed delete paths the same absence reaches.
+    let rows: Vec<(&str, &str, String, &str, String)> = vec![
+        (
+            "DescribeReplicator",
+            "GET",
+            format!("/replication/v1/replicators/{}", pct(&replicator)),
+            REPLICATOR_ARN_MEMBER,
+            expected_message(),
+        ),
+        (
+            "DeleteReplicator",
+            "DELETE",
+            format!("/replication/v1/replicators/{}", pct(&replicator)),
+            REPLICATOR_ARN_MEMBER,
+            expected_message(),
+        ),
+        (
+            "DeleteCluster",
+            "DELETE",
+            format!("/v1/clusters/{}", pct(&cluster)),
+            "clusterArn",
+            RESOURCE_NOT_FOUND.to_string(),
+        ),
+        (
+            "DeleteTopic",
+            "DELETE",
+            format!("/v1/clusters/{}/topics/boundary", pct(&cluster)),
+            "clusterArn",
+            RESOURCE_NOT_FOUND.to_string(),
+        ),
+        (
+            "DeleteChannel",
+            "DELETE",
+            format!(
+                "/v1/clusters/{}/channels/{}",
+                pct(&cluster),
+                pct(&channel)
+            ),
+            "clusterArn",
+            RESOURCE_NOT_FOUND.to_string(),
+        ),
+    ];
+
+    for (case, method, uri, member, expected) in &rows {
+        let reply = emulator.call(method, uri, None).await;
+        assert_eq!(
+            (reply.status, reply.error_code(), reply.error_message()),
+            (404, "NotFoundException", expected.as_str()),
+            "case {case}: expected 404 NotFoundException {expected:?}, got {} {}",
+            reply.status,
+            reply.body
+        );
+        assert_eq!(
+            reply.at("/invalidParameter").as_str(),
+            Some(*member),
+            "case {case}: expected the refusal to name {member:?} at fault, got {}",
+            reply.body
+        );
+    }
 }

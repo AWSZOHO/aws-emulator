@@ -9,9 +9,9 @@
 //! about the resource and nothing of the request, whatever family the ARN names; the input
 //! member that carried the reference is reported in `invalidParameter`, which is the member
 //! the model declares for naming it. One condition, one sentence, with the attribution where
-//! the model puts it — on EVERY family, the REPLICATOR surface included: the
-//! `Invalid parameter <member>: ` framing that surface puts in front of a parameter it could
-//! not ACT on frames its bad-request refusals, not the absence of a resource.
+//! the model puts it — on EVERY family; on the REPLICATOR surface that sentence is stated
+//! behind the `Invalid parameter <member>: ` framing that surface states everything it
+//! refuses about one of its own parameters with, and bare on every other family.
 //!
 //! The rows span what the rule generalises over: the resource family the ARN names
 //! (cluster, replicator), the operation that resolves it (both cluster readers, both
@@ -34,6 +34,12 @@ const CLUSTER_ARN_MEMBER: &str = "clusterArn";
 
 /// The wire name of the member a REPLICATOR call carries its target's ARN in.
 const REPLICATOR_ARN_MEMBER: &str = "replicatorArn";
+
+/// The whole message the REPLICATOR surface states that condition with: the same sentence
+/// behind that surface's framing of the parameter at fault.
+fn replicator_not_found() -> String {
+    format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {RESOURCE_NOT_FOUND}")
+}
 
 /// The identifier form Amazon MSK assigns a resource: a UUID, then the ordinal of the
 /// resource within the registry.
@@ -95,7 +101,7 @@ fn rows() -> Vec<Row> {
             body: None,
             member: REPLICATOR_ARN_MEMBER,
             reference: replicator.clone(),
-            message: RESOURCE_NOT_FOUND.to_string(),
+            message: replicator_not_found(),
         });
         rows.push(Row {
             case: format!("DeleteReplicator on a replicator ARN of {region}"),
@@ -104,7 +110,7 @@ fn rows() -> Vec<Row> {
             body: None,
             member: REPLICATOR_ARN_MEMBER,
             reference: replicator.clone(),
-            message: RESOURCE_NOT_FOUND.to_string(),
+            message: replicator_not_found(),
         });
         // `UpdateReplicationInfo` is NOT a row: it addresses the replicator together
         // with the version quoted over it, so an ARN it resolves nothing under leaves
@@ -237,6 +243,6 @@ async fn a_released_replicator_is_worded_like_one_never_minted() {
         "DescribeReplicator on a replicator this endpoint released",
         REPLICATOR_ARN_MEMBER,
         &held,
-        RESOURCE_NOT_FOUND,
+        &replicator_not_found(),
     );
 }

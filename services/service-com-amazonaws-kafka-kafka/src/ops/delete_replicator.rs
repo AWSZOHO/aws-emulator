@@ -194,8 +194,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) else {
             // A reference this endpoint resolves nothing for is reported as the
             // absence it is, in the service's ONE fixed not-found sentence whatever
-            // family the reference names, with the member at fault named in
-            // `invalidParameter`.
+            // family the reference names, stated behind the framing this surface
+            // states everything it refuses about one of its own parameters with, and
+            // with that member named in `invalidParameter` too.
             return Err(DeleteReplicatorErrorModeled::NotFoundException(
                 crate::state::replicator_resolves_to_nothing(),
             )

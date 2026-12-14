@@ -16,13 +16,13 @@
 //! rests on that same kind of document and so is not among rule 1's operations
 //! (`connectivity_absent_cluster_refusal` owns it).
 //!
-//! RULE 2 — the REPLICATOR surface states every refusal about a parameter it could not
-//! act on behind the `Invalid parameter <member>: ` framing: a `CurrentVersion` the
+//! RULE 2 — the REPLICATOR surface states every refusal it makes about one of its own
+//! parameters behind the `Invalid parameter <member>: ` framing: a `CurrentVersion` the
 //! replicator has moved past, and the one an unresolvable `ReplicatorArn` leaves naming
-//! no version of anything. A reference that resolves to no replicator AT ALL is not one
-//! of those — the resource is missing rather than a parameter unreadable — so the
-//! surface's two READERS answer it in the service's one bare sentence, as every other
-//! family does.
+//! no version of anything. A reference that resolves to no replicator AT ALL is one of
+//! those too — it is the surface's own `replicatorArn` that could not be acted on — so
+//! its two READERS answer it in the service's one sentence behind that framing, where
+//! every other family answers the sentence bare.
 //!
 //! The rows differ along what each rule generalises over: for rule 1, the OPERATION that
 //! resolves the cluster (both readers, the updates that reshape the brokers, the
@@ -88,7 +88,6 @@ fn kafka_arn(region: &str, account: &str, resource: &str) -> String {
 const CURRENT_VERSION_MEMBER: &str = "currentVersion";
 
 /// The message the framing of rule 2 states `sentence` about `member` with.
-#[allow(dead_code)]
 fn parameter_fault(member: &str, sentence: &str) -> String {
     format!("Invalid parameter {member}: {sentence}")
 }
@@ -458,10 +457,10 @@ fn replication_update_body(region: &str, account: &str) -> Value {
 async fn the_replicator_surface_frames_the_parameter_it_could_not_act_on() {
     let emulator = Emulator::new();
     let unreadable_version = parameter_fault_only(CURRENT_VERSION_MEMBER);
-    // The absence of the replicator the ARN names, which is that sentence end to end: the
-    // framing above is about a parameter the surface could not act on, not about a
-    // resource that is not there.
-    let absent = RESOURCE_NOT_FOUND.to_string();
+    // The absence of the replicator the ARN names, stated behind that same framing: this
+    // surface frames everything it refuses about one of its own parameters, the reference
+    // it could not resolve included.
+    let absent = parameter_fault(REPLICATOR_ARN_MEMBER, RESOURCE_NOT_FOUND);
 
     // Every way a well-formed replicator ARN can name no replicator of the endpoint
     // asked, as `(case, ARN, the endpoint's Region, the account the ARN names)`.

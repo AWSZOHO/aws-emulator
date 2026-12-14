@@ -10,7 +10,7 @@
 //! carried the
 //! reference reported in `invalidParameter`, the member the model declares for that
 //! attribution, and nothing of the request's own value in the text — the replicator
-//! surface included, a missing resource being no statement about a parameter.
+//! surface stating that sentence behind its own framing of the parameter at fault.
 //!
 //! RULE 2 — which refusal an absent cluster draws follows WHAT could grant the call. A
 //! mutation of the cluster's BROKERS rests on the CALLER's own identity-based documents,
@@ -45,6 +45,12 @@ const NOT_FOUND_CODE: &str = "NotFoundException";
 /// The whole message it carries: the service's one fixed sentence (the apostrophe is the
 /// TYPOGRAPHIC one, U+2019, as the service writes it).
 const NOT_FOUND_SENTENCE: &str = "The requested resource doesn\u{2019}t exist.";
+
+/// The whole message the REPLICATOR surface states that condition with: the same sentence
+/// behind that surface's `Invalid parameter <member>: ` framing of the parameter at fault.
+fn replicator_not_found() -> String {
+    format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {NOT_FOUND_SENTENCE}")
+}
 
 /// The status and wire code of the authorization refusal rule 2 calls for.
 const ACCESS_DENIED_STATUS: u16 = 403;
@@ -207,7 +213,7 @@ async fn an_absent_replicator_is_reported_in_the_services_one_sentence() {
                 &format!("{reference_case}/{operation}"),
                 REPLICATOR_ARN_MEMBER,
                 reference,
-                NOT_FOUND_SENTENCE,
+                &replicator_not_found(),
             );
         }
     }

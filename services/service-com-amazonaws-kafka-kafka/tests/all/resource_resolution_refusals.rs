@@ -18,7 +18,9 @@
 //!    operation whose own union does not list it widens it in and answers the
 //!    same payload (`vpc_connection_target_resolution.rs`). Every
 //!    resource family of this service states that one sentence, whether or not
-//!    this endpoint ever held one — the replicator surface included.
+//!    this endpoint ever held one; on the REPLICATOR surface it is stated behind the
+//!    `Invalid parameter <member>: ` framing that surface states everything it refuses
+//!    about one of its own parameters with.
 //! 2. A reference is resolved BEFORE the rest of the body is read, so a request
 //!    that both names a resource this endpoint holds none of and carries a member
 //!    the service would not accept is answered about the RESOURCE.
@@ -49,13 +51,21 @@ const RESOURCE_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
 
 /// The WHOLE message a refusal that resolved nothing carries: the service's one fixed
 /// sentence about the resource, for every family of it, with the member at fault reported
-/// in `invalidParameter` rather than in the text — the REPLICATOR surface included: the
-/// `Invalid parameter <member>: ` framing it puts in front of a parameter it could not ACT
-/// on does not frame the absence of a resource. Stated
+/// in `invalidParameter` rather than in the text — and, on the REPLICATOR surface, that
+/// sentence stated behind the `Invalid parameter <member>: ` framing that surface states
+/// everything it refuses about one of its own parameters with. Stated
 /// here rather than read from the code under test.
-fn not_found_message() -> String {
-    RESOURCE_NOT_FOUND.to_string()
+fn not_found_message(member: &str) -> String {
+    if member == REPLICATOR_ARN_MEMBER {
+        format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {RESOURCE_NOT_FOUND}")
+    } else {
+        RESOURCE_NOT_FOUND.to_string()
+    }
 }
+
+/// The wire name of the member every replicator operation carries its target's ARN in — the
+/// parameter that surface frames what it refuses about.
+const REPLICATOR_ARN_MEMBER: &str = "replicatorArn";
 
 /// The whole message the tagging operations answer a well-formed `ResourceArn` they cannot
 /// accept as the ARN of a taggable MSK resource with. Also fixed end to end.
@@ -101,7 +111,7 @@ fn ghost_replicator(name: &str) -> String {
 /// parameter at fault and carrying NOTHING of `reference` — the reference itself,
 /// the region or the account — in its message.
 fn assert_not_found(reply: &Reply, case: &str, member: &str, reference: &str) {
-    let expected = not_found_message();
+    let expected = not_found_message(member);
     assert_eq!(
         (reply.status, reply.error_code()),
         (404, "NotFoundException"),
@@ -265,8 +275,9 @@ async fn an_unresolvable_resource_reference_is_one_fixed_not_found_refusal() {
 }
 
 /// RULE 1, on the replicator surface: the replicator APIs word every reference
-/// they resolve nothing for the same way — the service's one fixed sentence, with
-/// `replicatorArn` reported in `invalidParameter` and no qualifier in the text —
+/// they resolve nothing for the same way — the service's one fixed sentence behind this
+/// surface's framing of the parameter at fault, with `replicatorArn` reported in
+/// `invalidParameter` as well —
 /// whether
 /// the ARN names a replicator this region HELD and released or one it never
 /// minted. Both are the same 404 `NotFoundException`, both name `replicatorArn`
@@ -325,7 +336,7 @@ async fn a_released_replicator_is_worded_like_one_that_never_existed() {
     // resolve nothing for, with no part of the ARN in it — and the version refusal the
     // UPDATE answers for one, which addresses the replicator together with the version
     // quoted over it.
-    let released_message = not_found_message();
+    let released_message = not_found_message(REPLICATOR_ARN_MEMBER);
     let unreadable_version = "Invalid parameter currentVersion.";
 
     // The rows differ along which operation addresses the released replicator —

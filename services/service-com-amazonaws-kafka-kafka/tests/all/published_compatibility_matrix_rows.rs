@@ -28,11 +28,11 @@
 //! RULE 3 — a reference that resolves to NO resource is one condition across this
 //! service: HTTP 404 `NotFoundException` whose message is the service's single
 //! fixed sentence, with the member that carried the reference
-//! reported in `invalidParameter`. Every family answers that sentence bare, the
-//! REPLICATOR surface included: the `Invalid parameter <member>: ` framing that
-//! surface puts in front of a parameter it could not ACT on carries its state and
+//! reported in `invalidParameter`. Every family answers that sentence bare except the
+//! REPLICATOR surface, which states it behind the `Invalid parameter <member>: ` framing
+//! it states everything it refuses about one of its own parameters with — its state and
 //! version refusals, which `guarded_update_sequences.rs` and
-//! `create_and_update_input_gates.rs` pin, and not the absence of a resource.
+//! `create_and_update_input_gates.rs` pin, and the reference it could not resolve.
 //!
 //! The rows of each test differ along what its rule generalises over: for rule 1,
 //! every row of the published table (the input space is the table itself), the
@@ -526,9 +526,10 @@ async fn a_connectivity_mutation_of_an_absent_cluster_reports_the_absence() {
 
 /// RULE 3: every replicator operation that resolves its target by ARN answers a
 /// reference it resolves no replicator for in the service's one fixed sentence — whatever
-/// the ARN spells, whichever Region and account it names — as every other resource family
-/// does. The UPDATE is not among them: it addresses the replicator together with the
-/// version quoted over it, so it answers that version instead
+/// the ARN spells, whichever Region and account it names — stated, as everything that
+/// surface refuses about one of its own parameters is, behind its
+/// `Invalid parameter <member>: ` framing. The UPDATE is not among them: it addresses the
+/// replicator together with the version quoted over it, so it answers that version instead
 /// (`replication_info_update` owns that rule).
 #[tokio::test]
 async fn a_replicator_reference_that_resolves_to_nothing_is_the_one_fixed_sentence() {
@@ -589,7 +590,7 @@ async fn a_replicator_reference_that_resolves_to_nothing_is_the_one_fixed_senten
                 &format!("{reference_case}/{operation}"),
                 "replicatorArn",
                 reference,
-                RESOURCE_NOT_FOUND,
+                &format!("Invalid parameter replicatorArn: {RESOURCE_NOT_FOUND}"),
             );
         }
     }
