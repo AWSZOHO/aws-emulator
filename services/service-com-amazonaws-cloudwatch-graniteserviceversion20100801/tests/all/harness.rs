@@ -827,16 +827,31 @@ impl AlarmKind {
     }
 }
 
-/// The ONE member a decision record (`StateReasonData`) names an alarm's statistic under,
-/// whichever of the two alarm members configured it: "you must specify either Statistic or
-/// ExtendedStatistic but not both"
-/// (`smithy_query(query="doc",shape="PutMetricAlarmInput",member="Statistic")`), and the record
-/// reports the one statistic the windows were folded by.
+/// The member a decision record (`StateReasonData`) names a BASIC statistic under: the lower
+/// camel case of `MetricAlarm$Statistic`, whose values are the five the `Statistic` enum
+/// declares (`smithy_query(query="shape",shape="Statistic")`).
 pub const REASON_STATISTIC_MEMBER: &str = "statistic";
 
-/// The ONE member an alarm-history snapshot states a statistic under, whichever alarm member
-/// configured it.
+/// The member an alarm-history snapshot states a statistic under, whichever alarm member
+/// configured it — and the member a decision record names a PERCENTILE under: the lower camel
+/// case of `MetricAlarm$ExtendedStatistic`.
 pub const HISTORY_STATISTIC_MEMBER: &str = "extendedStatistic";
+
+/// The member a decision record (`StateReasonData`) names the statistic of an alarm that
+/// configured it on the request member `configured_on` under.
+///
+/// "you must specify either Statistic or ExtendedStatistic but not both"
+/// (`smithy_query(query="doc",shape="PutMetricAlarmInput",member="Statistic")`) — two DISTINCT
+/// modelled members, of which only `Statistic` is the enum of the basic five — so a record names
+/// the statistic under the lower camel case of the member the alarm is defined on, and a
+/// percentile is never stated under the basic member.
+pub fn reason_statistic_member(configured_on: &str) -> &'static str {
+    if configured_on == "ExtendedStatistic" {
+        HISTORY_STATISTIC_MEMBER
+    } else {
+        REASON_STATISTIC_MEMBER
+    }
+}
 
 /// The statistic an alarm-history snapshot states for an alarm that configured `statistic` on
 /// the request member `configured_on`: the alarm-history serialisation spells one of the basic

@@ -46,7 +46,10 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{build_router, document_instant_secs, graded_window_stamp, ok, LOOK_INTERVAL};
+use crate::harness::{
+    build_router, document_instant_secs, graded_window_stamp, ok, reason_statistic_member,
+    LOOK_INTERVAL,
+};
 
 /// The customer namespace every row publishes into.
 const NAMESPACE: &str = "Custom/FramePipeline";
@@ -552,12 +555,14 @@ async fn a_percentile_alarms_state_rests_on_its_period_wide_buckets() {
         let record = reason_data(case, &reported);
 
         // The document says which statistic folded each bucket and how wide a bucket was, so a
-        // reader can hold the verdict against the series itself.
+        // reader can hold the verdict against the series itself. A percentile is named under the
+        // member the alarm is defined on, `ExtendedStatistic`.
+        let member = reason_statistic_member("ExtendedStatistic");
         assert_eq!(
-            record.get("statistic").and_then(Value::as_str),
+            record.get(member).and_then(Value::as_str),
             Some(row.percentile),
-            "case {case:?}: the record must name the statistic the buckets were folded by, got \
-             {record}"
+            "case {case:?}: the record must name the statistic the buckets were folded by under \
+             {member}, got {record}"
         );
         assert_eq!(
             record.get("period").and_then(Value::as_f64),

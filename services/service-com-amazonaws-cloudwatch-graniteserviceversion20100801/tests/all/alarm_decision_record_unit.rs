@@ -29,7 +29,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    build_router, graded_window_stamp, ok, LOOK_INTERVAL, REASON_STATISTIC_MEMBER, WORK_WAIT,
+    build_router, graded_window_stamp, ok, reason_statistic_member, LOOK_INTERVAL, WORK_WAIT,
 };
 
 /// The namespace every alarm of this suite watches.
@@ -159,18 +159,18 @@ fn stated_unit(case: &str, raw: &str) -> Option<Value> {
 
 /// Assert that `raw` writes the unit between the span the evaluation read and the statistic it
 /// folded that span by, which is where a record of this service states it.
-fn assert_unit_position(case: &str, raw: &str) {
+fn assert_unit_position(case: &str, raw: &str, configured_on: &str) {
     let at = |member: &str| {
         raw.find(&format!("\"{member}\":"))
             .unwrap_or_else(|| panic!("case {case:?}: expected {member:?} in {raw}"))
     };
     let unit = at("unit");
     let start_date = at("startDate");
-    let statistic = at(REASON_STATISTIC_MEMBER);
+    let member = reason_statistic_member(configured_on);
+    let statistic = at(member);
     assert!(
         start_date < unit && unit < statistic,
-        "case {case:?}: expected the unit between startDate and {REASON_STATISTIC_MEMBER}, got \
-         {raw}"
+        "case {case:?}: expected the unit between startDate and {member}, got {raw}"
     );
 }
 
@@ -269,7 +269,7 @@ async fn a_decision_record_states_the_unit_the_alarm_selected_its_datapoints_by(
             "case {case:?}: expected the record to state the unit {expected:?}, got {raw}"
         );
         if row.unit.is_some() {
-            assert_unit_position(case, &raw);
+            assert_unit_position(case, &raw, row.configured_on);
         }
 
         // The metric-scoped read reports the record the evaluation stored, so it carries the

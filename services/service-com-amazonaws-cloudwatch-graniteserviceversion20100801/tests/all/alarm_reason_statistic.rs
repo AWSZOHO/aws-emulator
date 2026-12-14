@@ -5,12 +5,13 @@
 //! ONE rule, asserted over a table: the machine-readable explanation of a state an evaluation
 //! computed ("An explanation for the alarm state, in JSON format.",
 //! `smithy_query(query="shape",shape="StateReasonData")`) names the statistic the evaluation
-//! folded each window by under ONE member, `statistic`, carrying the name the alarm was
-//! configured with — whichever of the two statistic members it arrived on, since "you must
-//! specify either Statistic or ExtendedStatistic but not both"
-//! (`smithy_query(query="doc",shape="PutMetricAlarmInput",member="Statistic")`). So a client
-//! that reconstructs an alarm's decision reads the statistic from the same place for a basic
-//! statistic and for a percentile, and an alarm whose statistic nothing folds names none.
+//! folded each window by under the lower camel case of the MODELLED member the alarm is defined
+//! on — `statistic` for one of the five the `Statistic` enum declares, `extendedStatistic` for
+//! the percentile form — since "you must specify either Statistic or ExtendedStatistic but not
+//! both" (`smithy_query(query="doc",shape="PutMetricAlarmInput",member="Statistic")`) makes the
+//! two distinct members and a percentile no value of `Statistic`. So a client that reconstructs
+//! an alarm's decision reads which statistic drove it AND which member it is defined on off the
+//! record, and an alarm whose statistic nothing folds names none.
 //!
 //! The rows differ along what the rule generalises over: which member carried the statistic,
 //! which statistic it names, the value that statistic folds the same window to, and the
@@ -18,13 +19,22 @@
 //! document the evaluation rests on — the window of values it had (`recentDatapoints`) and the
 //! datapoints the verdict rests on, each with the instant of its window and how many
 //! observations that window held.
+//!
+//! The same keying is then asserted on every read path that serves the document — the
+//! name-scoped read, the metric-scoped read, and the state-transition history item that embeds
+//! it — because the record is composed once, by the evaluation that computed it, and only
+//! projected by each read.
+
+use std::time::Instant;
 
 use serde_json::{json, Value};
+use smithy_server_runtime::MultiServiceRouter;
 
 use crate::alarm_evaluation::{datum, patched, publish};
 use crate::harness::{
-    build_router, document_instant_secs, now_secs, ok, wait_for_evaluation,
-    HISTORY_STATISTIC_MEMBER, REASON_STATISTIC_MEMBER,
+    build_router, document_instant_secs, now_secs, ok, reason_statistic_member,
+    wait_for_evaluation, HISTORY_STATISTIC_MEMBER, LOOK_INTERVAL, REASON_STATISTIC_MEMBER,
+    WORK_WAIT,
 };
 
 /// The values every row publishes into its own series, inside ONE window: a distribution whose
@@ -58,9 +68,11 @@ const EVALUATION_RANGE_PERIODS: f64 = 3.0;
 struct Row {
     /// What this row is about, named by every assertion it makes.
     case: &'static str,
+    /// The request member this row's statistic arrives on.
+    configured_on: &'static str,
     /// The statistic members this row sets on the base alarm.
     patch: Value,
-    /// The name the document must report under `statistic`.
+    /// The name the document must report under the member the alarm is defined on.
     statistic: &'static str,
     /// The value the statistic takes over [`PUBLISHED`].
     value: f64,
@@ -70,6 +82,7 @@ struct Row {
 fn basic(case: &'static str, statistic: &'static str, value: f64) -> Row {
     Row {
         case,
+        configured_on: "Statistic",
         patch: json!({"Statistic": statistic, "Threshold": THRESHOLD}),
         statistic,
         value,
@@ -81,6 +94,7 @@ fn basic(case: &'static str, statistic: &'static str, value: f64) -> Row {
 fn percentile(case: &'static str, statistic: &'static str, value: f64) -> Row {
     Row {
         case,
+        configured_on: "ExtendedStatistic",
         patch: json!({
             "Statistic": Value::Null,
             "ExtendedStatistic": statistic,
@@ -162,18 +176,9 @@ async fn an_evaluated_reason_document_names_the_statistic_it_folded_the_window_b
         );
 
         let document = reason_data(case, reported);
-        // ONE member carries the statistic, whichever member the alarm named it on.
-        assert_eq!(
-            document.get(REASON_STATISTIC_MEMBER).and_then(Value::as_str),
-            Some(row.statistic),
-            "case {case:?}: expected {REASON_STATISTIC_MEMBER} {:?} in the reason document, got \
-             {document}",
-            row.statistic
-        );
-        assert!(
-            document.get(HISTORY_STATISTIC_MEMBER).is_none(),
-            "case {case:?}: the statistic is reported under one member only, got {document}"
-        );
+        // The statistic is carried by the member the alarm is DEFINED on, and by that member
+        // alone: a percentile is not a value the basic-statistic member can hold.
+        assert_keyed(case, row.configured_on, row.statistic, &document);
         assert_eq!(
             document.get("period").and_then(Value::as_f64),
             Some(PERIOD_SECS),
@@ -287,4 +292,130 @@ async fn a_statistic_no_fold_describes_leaves_the_alarm_unevaluated_and_names_no
         None,
         "an unevaluated alarm reports no reason document, got {reported}"
     );
+}
+
+/// Look again until the alarm `name` reports `ALARM` with the record that explains it, or until
+/// a generous deadline passes — the wait is for the CONDITION, so it does not depend on how fast
+/// the host runs.
+async fn until_explained(router: &MultiServiceRouter, case: &str, name: &str) -> String {
+    let deadline = Instant::now() + WORK_WAIT;
+    loop {
+        let body = ok(router, "DescribeAlarms", &json!({"AlarmNames": [name]})).await;
+        let alarm = body.pointer("/MetricAlarms/0").cloned().unwrap_or(Value::Null);
+        if alarm.get("StateValue").and_then(Value::as_str) == Some("ALARM") {
+            if let Some(record) = alarm.get("StateReasonData").and_then(Value::as_str) {
+                return record.to_string();
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected {name:?} to reach ALARM with a reason document, got {alarm}"
+        );
+        tokio::time::sleep(LOOK_INTERVAL).await;
+    }
+}
+
+/// The member the statistic is NOT named under, for an alarm defined on `configured_on`.
+fn other_statistic_member(configured_on: &str) -> &'static str {
+    if reason_statistic_member(configured_on) == REASON_STATISTIC_MEMBER {
+        HISTORY_STATISTIC_MEMBER
+    } else {
+        REASON_STATISTIC_MEMBER
+    }
+}
+
+/// Assert that `document` names `statistic` under the member an alarm defined on
+/// `configured_on` reports it under, and under that member alone.
+fn assert_keyed(case: &str, configured_on: &str, statistic: &str, document: &Value) {
+    let member = reason_statistic_member(configured_on);
+    assert_eq!(
+        document.get(member).and_then(Value::as_str),
+        Some(statistic),
+        "case {case:?}: an alarm defined on {configured_on} reports its statistic under \
+         {member}, got {document}"
+    );
+    let other = other_statistic_member(configured_on);
+    assert!(
+        document.get(other).is_none(),
+        "case {case:?}: the statistic is reported under one member only, got {document}"
+    );
+}
+
+#[tokio::test]
+async fn every_read_path_keys_the_statistic_by_the_member_the_alarm_is_defined_on() {
+    // The rows differ along the member the statistic arrives on and along the statistic itself,
+    // over a look-back the series held NOTHING over — the state is decided by the missing-data
+    // treatment, so every row's record reports an empty window and rests on no measurement, and
+    // what the record still has to say is WHICH statistic the alarm is defined on and where.
+    let rows = [
+        ("a percentile", "ExtendedStatistic", "p90"),
+        ("a fractional percentile", "ExtendedStatistic", "p99.9"),
+        ("the upper bound of the percentile range", "ExtendedStatistic", "p100"),
+        ("a basic statistic", "Statistic", "Maximum"),
+        ("the sample count", "Statistic", "SampleCount"),
+    ];
+
+    // Every row watches a series of its own, so the rows share one emulator and each row's
+    // evaluation is waited out by polling for its own record.
+    let router = build_router();
+    let mut configured: Vec<(String, Value)> = Vec::with_capacity(rows.len());
+    for (index, (_, configured_on, statistic)) in rows.iter().enumerate() {
+        let name = format!("keyed-{index}");
+        let mut patch = json!({
+            "Statistic": Value::Null,
+            "Period": 60,
+            "EvaluationPeriods": 3,
+            "TreatMissingData": "breaching",
+        });
+        patch[*configured_on] = json!(statistic);
+        let request = patched(&name, &patch);
+        ok(&router, "PutMetricAlarm", &request).await;
+        configured.push((name, request));
+    }
+
+    for ((case, configured_on, statistic), (name, request)) in rows.iter().zip(&configured) {
+        let raw = until_explained(&router, case, name).await;
+        let document: Value = serde_json::from_str(&raw)
+            .unwrap_or_else(|error| panic!("case {case:?}: the record is not JSON: {error}"));
+        assert_keyed(case, configured_on, statistic, &document);
+
+        // The metric-scoped read serves the same document for the same alarm, so it keys the
+        // statistic the same way.
+        let mut for_metric_request = json!({
+            "Namespace": request["Namespace"].clone(),
+            "MetricName": request["MetricName"].clone(),
+            "Dimensions": request["Dimensions"].clone(),
+            "Period": request["Period"].clone(),
+        });
+        for_metric_request[*configured_on] = json!(statistic);
+        let for_metric = ok(&router, "DescribeAlarmsForMetric", &for_metric_request).await;
+        let served = for_metric
+            .pointer("/MetricAlarms/0/StateReasonData")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("case {case:?}: expected the alarm, got {for_metric}"));
+        assert_eq!(
+            served, raw,
+            "case {case:?}: the metric-scoped read serves the record the evaluation stored, got \
+             {for_metric}"
+        );
+
+        // …and so does the state-transition history item that embeds it.
+        let history = ok(
+            &router,
+            "DescribeAlarmHistory",
+            &json!({"AlarmName": name, "HistoryItemType": "StateUpdate"}),
+        )
+        .await;
+        let item = history
+            .pointer("/AlarmHistoryItems/0/HistoryData")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("case {case:?}: expected a transition item, got {history}"));
+        let recorded: Value = serde_json::from_str(item)
+            .unwrap_or_else(|error| panic!("case {case:?}: HistoryData is not JSON: {error}"));
+        let embedded = recorded
+            .pointer("/newState/stateReasonData")
+            .cloned()
+            .unwrap_or_else(|| panic!("case {case:?}: expected the embedded record, got {item}"));
+        assert_keyed(case, configured_on, statistic, &embedded);
+    }
 }

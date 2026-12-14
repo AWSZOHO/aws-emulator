@@ -27,8 +27,8 @@
 use serde_json::{json, Value};
 
 use crate::harness::{
-    alarm_history_items, build_router, graded_window_stamp, now_secs, ok, wait_for_evaluation,
-    AlarmKind, REASON_STATISTIC_MEMBER,
+    alarm_history_items, build_router, graded_window_stamp, now_secs, ok, reason_statistic_member,
+    wait_for_evaluation, AlarmKind,
 };
 
 /// The namespace every row publishes into and watches.
@@ -397,11 +397,12 @@ async fn a_percentile_alarm_withholds_its_state_only_below_the_published_sample_
             "case {case:?}: a moved alarm records one {STATE_UPDATE} item, got {history:?}"
         );
         let document = reason_data(case, reported);
+        let member = reason_statistic_member(row.statistic.0);
         assert_eq!(
-            document.get(REASON_STATISTIC_MEMBER).and_then(Value::as_str),
+            document.get(member).and_then(Value::as_str),
             Some(row.statistic.1),
             "case {case:?}: expected the document to name the statistic it folded under \
-             {REASON_STATISTIC_MEMBER}, got {document}"
+             {member}, got {document}"
         );
         let evaluated = document
             .get("evaluatedDatapoints")

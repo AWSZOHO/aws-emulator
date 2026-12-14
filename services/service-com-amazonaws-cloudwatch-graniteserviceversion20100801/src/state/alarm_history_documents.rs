@@ -25,6 +25,11 @@ pub(super) const CONFIGURATION_CREATE: &str = "Create";
 /// A history document's `type` for an alarm the call OVERWROTE.
 pub(super) const CONFIGURATION_UPDATE: &str = "Update";
 
+/// The member a JSON document of this service names an alarm's BASIC statistic under: the lower
+/// camel case of `MetricAlarm$Statistic`, whose values are the five the `Statistic` enum
+/// declares.
+pub(super) const STATISTIC_MEMBER: &str = "statistic";
+
 /// The member a JSON document of this service names an alarm's EXTENDED statistic under: the
 /// lower camel case of `MetricAlarm$ExtendedStatistic`.
 pub(super) const EXTENDED_STATISTIC_MEMBER: &str = "extendedStatistic";
@@ -708,7 +713,7 @@ fn metric_alarm_document(alarm: &MetricAlarm, style: AlarmDocument) -> Value {
         // The configuration record states the two statistic members the way the model lists
         // them, each under its own name.
         AlarmDocument::Configuration => {
-            insert_member(&mut config, "statistic", json_text(&alarm.statistic));
+            insert_member(&mut config, STATISTIC_MEMBER, json_text(&alarm.statistic));
             insert_member(
                 &mut config,
                 EXTENDED_STATISTIC_MEMBER,
