@@ -252,11 +252,12 @@ async fn seed_network(ec2: &::aws_sdk_ec2::Client) -> Network {
     }
 }
 
-/// What one row's load balancer published: its ARN, the `DNSName` a client is handed and the
-/// name Elastic Load Balancing's own form gives it — both of which a client resolves.
+/// What one row's load balancer published: its ARN and the name Elastic Load Balancing's own
+/// form gives it, which is the value a client RESOLVES. (The `DNSName` beside it is the address
+/// this emulator serves the load balancer at, which a client dials rather than resolves; the
+/// form of that member is `load_balancer_dns_name_form`'s and `published_dns_name_is_a_host_name`'s.)
 struct Published {
     arn: String,
-    dns_name: String,
     published_host: String,
 }
 
@@ -292,7 +293,6 @@ async fn create(
             .text("LoadBalancerArn")
             .unwrap_or_else(|| panic!("case {:?}: no LoadBalancerArn in {}", row.case, created.body)),
         published_host: crate::load_balancer_dns_name_form::published_host(engine, &dns_name),
-        dns_name,
     }
 }
 
@@ -431,10 +431,11 @@ async fn a_node_holds_one_ipv6_of_its_subnet_when_the_address_type_gives_it_one(
             addresses.ipv6
         );
 
-        // And every value the load balancer publishes resolves to exactly those addresses,
-        // whichever spelling a client holds.
+        // And every NAME the load balancer publishes resolves to exactly those addresses,
+        // whichever spelling a client holds. The `DNSName` the control plane handed the client
+        // is the address this emulator serves the load balancer AT — a `host:port` a client
+        // dials as it stands — so it is no name any resolver answers.
         for spelling in [
-            publication.dns_name.clone(),
             publication.published_host.clone(),
             format!("{}.", publication.published_host),
             publication.published_host.to_ascii_uppercase(),
@@ -452,9 +453,9 @@ async fn a_node_holds_one_ipv6_of_its_subnet_when_the_address_type_gives_it_one(
     }
 }
 
-/// RULE over the wire, from where a client sits: the value the control plane published answers
-/// `A` with the IPv4 addresses of the load balancer's nodes and `AAAA` with their IPv6
-/// addresses, each record under the name that was asked about and of the asked type alone.
+/// RULE over the wire, from where a client sits: the NAME the load balancer published answers
+/// `A` with the IPv4 addresses of its nodes and `AAAA` with their IPv6 addresses, each record
+/// under the name that was asked about and of the asked type alone.
 ///
 /// The exchange is a real DNS message, answered by the resolver an execution environment
 /// publishes to the programs that run in it — the server a program reads out of its own
@@ -481,12 +482,10 @@ async fn the_published_value_answers_a_with_node_ipv4_and_aaaa_with_node_ipv6() 
         addresses.ipv6
     );
 
-    // Both values a client may have been handed: the published `DNSName` and the name Elastic
-    // Load Balancing's own form gives the load balancer.
-    for asked in [
-        publication.dns_name.clone(),
-        publication.published_host.clone(),
-    ] {
+    // The NAME a client resolves: the one Elastic Load Balancing's own form gives the load
+    // balancer. The `DNSName` beside it carries the port this emulator serves the load balancer
+    // at, so it is dialled rather than asked about.
+    for asked in [publication.published_host.clone()] {
         for (kind, expected) in [
             (TYPE::A, addresses.ipv4.clone()),
             (TYPE::AAAA, addresses.ipv6.clone()),
@@ -593,13 +592,13 @@ async fn setting_the_address_type_later_changes_what_the_nodes_hold() {
             addresses.ipv6
         );
         let answered: BTreeSet<IpAddr> = register
-            .addresses_of(&publication.dns_name)
+            .addresses_of(&publication.published_host)
             .into_iter()
             .collect();
         assert_eq!(
             answered,
             addresses.all(),
-            "case {case:?}: expected the published value to resolve to the nodes' addresses at \
+            "case {case:?}: expected the published name to resolve to the nodes' addresses at \
              {ip_address_type}, got {answered:?}"
         );
     }

@@ -10,8 +10,9 @@
 //! partitioned the same way — and anything else (a token another listing of this
 //! service minted, one minted for another index or another bucket, a truncated or
 //! corrupted token, a value nothing ever minted) names no position and is refused with
-//! the modelled `ValidationException` and this service's sentence for that error class
-//! ([`INVALID_PAGE_TOKEN`]).
+//! the modelled `ValidationException`, this service's sentence for that error class
+//! ([`INVALID_PAGE_TOKEN`]) and one `fieldList` entry naming the input member the token
+//! was submitted in ([`PAGE_TOKEN_PATH`]).
 //!
 //! The alternative — reading the token as the cursor value itself — makes every string
 //! a position: a token that names nothing in the walk being paged silently restarts it
@@ -34,11 +35,24 @@ use ::sha2::{Digest as _, Sha256};
 /// rejected value is not echoed back and no cursor form is disclosed.
 pub const INVALID_PAGE_TOKEN: &str = "Invalid page token";
 
-/// The refusal for such a token: the modelled 400 for this error class, with
-/// [`INVALID_PAGE_TOKEN`] as its whole body. The sentence is about the request's
-/// pagination rather than about a member's own form, so it names no `fieldList` entry.
+/// The input member a submitted page token reaches this service in, which is the member
+/// a refusal of that token is about: every `@paginated` operation of this service names
+/// `nextToken` as its `inputToken` (`smithy_query(query="operation",
+/// operation="ListVectors,ListIndexes,ListVectorBuckets,QueryVectors")` reports
+/// `paginated.inputToken = nextToken` for each), so the member a refusal names is the
+/// same for all of them.
+pub const PAGE_TOKEN_PATH: &str = "nextToken";
+
+/// The refusal for such a token: the modelled 400 for this error class, carrying
+/// [`INVALID_PAGE_TOKEN`] as its top-level sentence AND one `fieldList` entry naming the
+/// input member the token arrived in ([`PAGE_TOKEN_PATH`]) with that same sentence.
+///
+/// A refusal is attributed to an input member so a client can read WHICH member it must
+/// fix off `fieldList[].path` instead of parsing the sentence; the token is about the
+/// request's pagination member and nothing else, so that member is the one entry, and the
+/// rejected value itself is still not echoed.
 pub fn invalid_page_token() -> super::LookupError {
-    super::LookupError::invalid_request(INVALID_PAGE_TOKEN)
+    super::LookupError::invalid(PAGE_TOKEN_PATH, INVALID_PAGE_TOKEN)
 }
 
 /// How a token this module mints is laid out, so a later layout can be told from this
@@ -304,6 +318,50 @@ mod tests {
                 !token.contains(internal),
                 "case {case:?}: {internal:?} must not be readable in {token:?}"
             );
+        }
+    }
+
+    /// However a value fails to be a token this walk minted, the refusal it earns is the
+    /// same modelled body: the fixed sentence at the top level AND one `fieldList` entry
+    /// naming the input member the token was submitted in, carrying that same sentence.
+    #[test]
+    fn a_refused_token_is_attributed_to_the_pagination_member() {
+        // A token of a walk no row above describes, so it is foreign to every one of them.
+        let minted_elsewhere = Cursor::new("ListVectors", &["elsewhere", "elsewhere", "1", "0"])
+            .mint(Some("v0001"))
+            .expect("a token");
+        for (case, cursor) in walks() {
+            let tokens = [
+                ("a bare record key", "v0001".to_string()),
+                ("a value outside the alphabet", "*not base64*".to_string()),
+                ("the empty value", String::new()),
+                ("a token another walk minted", minted_elsewhere.clone()),
+            ];
+            for (form, token) in tokens {
+                let Err(refused) = cursor.resume_after(Some(&token)) else {
+                    panic!("case {case:?} / {form:?}: {token:?} must be refused");
+                };
+                let answered = refused.validation_exception();
+                let fields: Vec<(String, String)> = answered
+                    .field_list
+                    .iter()
+                    .flatten()
+                    .map(|field| (field.path.clone(), field.message.clone()))
+                    .collect();
+                assert_eq!(
+                    (answered.message.as_str(), fields.as_slice()),
+                    (
+                        INVALID_PAGE_TOKEN,
+                        [(
+                            PAGE_TOKEN_PATH.to_string(),
+                            INVALID_PAGE_TOKEN.to_string()
+                        )]
+                        .as_slice()
+                    ),
+                    "case {case:?} / {form:?}: the refusal must name the pagination member, \
+                     got {answered:?}"
+                );
+            }
         }
     }
 

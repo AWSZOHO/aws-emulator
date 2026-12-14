@@ -8,8 +8,10 @@
 //! partitioned as that call asked. A paged read resumes only from a token it minted for
 //! that very walk; a token another listing or query of this service minted, and a value
 //! nothing minted at all, name no position and are refused with HTTP 400
-//! `ValidationException` whose whole message is the service's fixed sentence for that
-//! error class. A refusal costs the issuing walk nothing: its own token still resumes it.
+//! `ValidationException` whose message is the service's fixed sentence for that error
+//! class and whose `fieldList` carries one entry naming the input member the token was
+//! submitted in, with that same sentence. A refusal costs the issuing walk nothing: its
+//! own token still resumes it.
 //!
 //! The rows span what the rule generalises over: every paginated operation of the service
 //! (`ListVectors`, `QueryVectors`, `ListIndexes`, `ListVectorBuckets`), each part of a walk
@@ -28,6 +30,12 @@ use crate::vector_lifecycle::{
 /// The sentence the service answers for a token it did not mint, which has no variable
 /// part: the rejected token is not echoed and no cursor form is disclosed.
 const INVALID_PAGE_TOKEN: &str = "Invalid page token";
+
+/// The input member a page token is submitted in, which the refusal names in its
+/// `fieldList`: the `inputToken` every `@paginated` operation of this service declares
+/// (`smithy_query(query="operation", operation="ListVectors,QueryVectors,ListIndexes,
+/// ListVectorBuckets")`).
+const PAGE_TOKEN_MEMBER: &str = "nextToken";
 
 const VALIDATION_EXCEPTION: &str = "ValidationException";
 
@@ -187,8 +195,12 @@ async fn refused(router: &MultiServiceRouter, case: &str, operation: &str, reque
     );
     assert_eq!(
         field_list(&body),
-        Vec::new(),
-        "case {case:?}: a sentence naming no member has no fieldList, got {body}"
+        vec![(
+            PAGE_TOKEN_MEMBER.to_string(),
+            INVALID_PAGE_TOKEN.to_string()
+        )],
+        "case {case:?}: {operation} must attribute the refusal to the pagination member, \
+         got {body}"
     );
     assert!(
         !body.to_string().contains(token),
