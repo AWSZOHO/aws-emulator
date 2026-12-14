@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListFirewallRuleTypes
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListFirewallRuleTypes`'s real behaviour. Implement it here — this is
+//! SCAFFOLD REPLACED: implemented. Pages over the rule-type variant + value
+//! combinations DNS Firewall publishes for a rule's `FirewallRuleType`
+//! ([`crate::state::published_firewall_rule_types`]), narrowed to the one
+//! variant a `RuleType` filter names, one `@paginated` page at a time. This is
 //! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListFirewallRuleTypes::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -172,18 +168,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListFirewallRuleTypes` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListFirewallRuleTypesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListFirewallRuleTypes"))
+        // "Retrieves the rule-type variants that can be used in the
+        // `FirewallRuleType` field": the variants and their values are the
+        // SERVICE's, published to every account — no record of this account's
+        // takes part in them and none is written, so this reads the published
+        // catalog and the store is not reached at all (`self.engine` stays
+        // unused), exactly as the published entries `ListFirewallDomainLists`
+        // reports are computed rather than stored.
+        let _ = &self.engine;
+
+        // "An optional filter that restricts the response to a single
+        // `FirewallRuleType` variant. Supported values: ...". The variant names
+        // are a closed vocabulary, so one outside it is refused rather than
+        // answered with an empty page.
+        if let Some(rule_type) = input.rule_type.as_deref() {
+            if !crate::state::FIREWALL_RULE_TYPE_NAMES.contains(&rule_type) {
+                return Err(ListFirewallRuleTypesErrorModeled::ValidationException(
+                    crate::state::unsupported_rule_type_filter(),
+                )
+                .into());
+            }
+        }
+
+        let definitions = crate::state::published_firewall_rule_types(input.rule_type.as_deref());
+
+        // The catalog is a fixed collection in a fixed order, and the cursor is
+        // a pure function of the offset inside the variant the query selects, so
+        // nothing a later caller sees changes and a resume lands where the
+        // previous page stopped.
+        let Some(page) = crate::state::paginate(
+            definitions,
+            &crate::state::firewall_rule_type_list_scope(input.rule_type.as_deref()),
+            input.max_results,
+            input.next_token.as_deref(),
+        ) else {
+            // A cursor this service never minted for this query is refused with
+            // its coded sentence for that fault, rather than being read as
+            // "start from the beginning" and silently repeating page one. This
+            // operation models no `InvalidNextTokenException`, so the refusal
+            // travels as the `ValidationException` it does model — the same way
+            // `ListFirewallDomainLists` reports it.
+            return Err(ListFirewallRuleTypesErrorModeled::ValidationException(
+                crate::state::coded_next_token_validation(
+                    input.next_token.as_deref().unwrap_or_default(),
+                    &crate::state::request_trace_root(&ctx.parts().headers),
+                ),
+            )
+            .into());
+        };
+
+        Ok(ListFirewallRuleTypesOutput {
+            // "A list of the available rule type definitions": a page is always
+            // reported as a list, so a caller iterating it needs no special case
+            // for a variant that publishes none.
+            firewall_rule_types: Some(page.items),
+            next_token: page.next_token,
+        })
     }
 }

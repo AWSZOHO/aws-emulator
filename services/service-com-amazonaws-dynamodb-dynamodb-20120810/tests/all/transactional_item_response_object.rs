@@ -5,9 +5,9 @@
 //!
 //! RULE under test: `smithy_query(query="shape", shape="ItemResponse")` is one OPTIONAL `Item`
 //! member and nothing else, and WHICH reads answer with that member is one rule for both
-//! readers: the member is there wherever the slot's key RETRIEVED an item — so an item whose
-//! projection named no location of it carries it holding nothing, and only a key that retrieved no
-//! item is the object with no member in it. The two therefore agree on every outcome: the pairs,
+//! readers: the member is there wherever the slot's read came to at least one name-value pair — so
+//! an item whose projection named no location of it is the object with no member in it, exactly as
+//! a key that retrieved no item is. The two therefore agree on every outcome: the pairs,
 //! the found-but-unprojected read, and the key that holds nothing.
 //!
 //! Each reader's own axis is driven by a suite of its own — every reason a get comes to no
@@ -67,15 +67,15 @@ fn rows() -> Vec<Row> {
             case: "none of the named attributes",
             attributes: "absent",
             partition: "seed",
-            got: json!({"Item": {}}),
-            selected: json!({"Item": {}}),
+            got: json!({}),
+            selected: json!({}),
         },
         Row {
             case: "none of two named attributes",
             attributes: "absent, vanished",
             partition: "seed",
-            got: json!({"Item": {}}),
-            selected: json!({"Item": {}}),
+            got: json!({}),
+            selected: json!({}),
         },
         Row {
             case: "an attribute of a key that holds no item",

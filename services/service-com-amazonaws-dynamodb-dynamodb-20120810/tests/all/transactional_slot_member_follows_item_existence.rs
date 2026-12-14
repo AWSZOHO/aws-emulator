@@ -5,9 +5,10 @@
 //!
 //! RULE under test: an `ItemResponse` carries one optional `Item` and nothing else
 //! (`smithy_query(query="shape", shape="ItemResponse")`), and both readers that answer in that
-//! envelope leave it out on the same fact: it is there exactly where the slot's key RETRIEVED an
-//! item — holding the pairs it projected, the map with nothing in it included — and absent only
-//! where the key retrieved none.
+//! envelope leave it out on the same fact: it is there exactly where the slot's read came to at
+//! least one name-value PAIR — holding the pairs it projected — and absent where it came to none,
+//! a key that retrieved no item and an item whose projection named no location of it alike. So the
+//! member's presence says that attributes were projected, and not that the key holds an item.
 //!
 //! What this suite pins is each of those facts — asserted against the store itself rather
 //! than against a table of expected bodies: each row's key is read with `GetItem` first, both
@@ -188,7 +189,8 @@ fn statement(row: &Row) -> Value {
 
 /// Whether the store holds an item at `partition`, read through the single-item reader: "If
 /// there is no matching item, GetItem does not return any data and there will be no Item element
-/// in the response" (`GetItem`), which is the fact either reader's member has to follow.
+/// in the response" (`GetItem`), which is the fact THAT reader's member follows — read here to
+/// show that a slot of this envelope does not follow it.
 async fn holds_an_item(router: &MultiServiceRouter, partition: &str) -> bool {
     ok(
         router,
@@ -202,7 +204,7 @@ async fn holds_an_item(router: &MultiServiceRouter, partition: &str) -> bool {
 }
 
 /// Whether this row's read comes to at least one PAIR, read through the single-item reader under
-/// the row's own projection: the fact the CONTENTS of either reader's member have to follow.
+/// the row's own projection: the fact either reader's member has to follow.
 async fn comes_to_a_pair(router: &MultiServiceRouter, row: &Row) -> bool {
     let mut request = json!({
         "TableName": TABLE,
@@ -301,11 +303,11 @@ async fn a_slot_carries_its_item_member_exactly_where_the_rule_calls_for_it() {
 
     for row in rows() {
         // What the rule is keyed on, read off the single-item reader rather than assumed: whether
-        // the key HELD an item, which is what decides the member. Whether the read came to a PAIR
-        // is read beside it, because that decides the member's CONTENTS.
+        // the read came to a PAIR, which is what decides the member. Whether the key HELD an item
+        // is read beside it, because that is the fact the member does NOT follow here.
         let held = holds_an_item(&router, row.partition).await;
         let productive = comes_to_a_pair(&router, &row).await;
-        let carries = held;
+        let carries = productive;
         assert!(
             held || !productive,
             "case {:?}: a key that holds no item can come to no pair",
@@ -346,7 +348,7 @@ async fn a_slot_carries_its_item_member_exactly_where_the_rule_calls_for_it() {
                 (
                     "ExecuteTransaction",
                     selected(&router, statements).await,
-                    held,
+                    carries,
                 ),
             ] {
                 let case = format!("{} ({position}, {reader})", row.case);

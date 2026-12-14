@@ -67,6 +67,10 @@ mod endpoint_lifecycle;
 /// each onto the shape every endpoint operation answers with.
 mod endpoint_records;
 mod firewall_associations;
+/// The rule-type variants and values DNS Firewall publishes for a rule's
+/// `FirewallRuleType`: the catalog `ListFirewallRuleTypes` reports, and which a
+/// rule's value is admitted out of.
+mod firewall_rule_types;
 mod firewall_rules;
 /// How a listing refuses a KEY it does not define — a `Filters[].Name` outside the
 /// vocabulary it selects on, a `SortBy` outside the elements it orders by — and the
@@ -102,6 +106,7 @@ pub use endpoint_ip_addresses::*;
 pub use endpoint_lifecycle::*;
 pub use endpoint_records::*;
 pub use firewall_associations::*;
+pub use firewall_rule_types::*;
 pub use firewall_rules::*;
 pub use listing_keys::*;
 pub use page_token_refusals::*;

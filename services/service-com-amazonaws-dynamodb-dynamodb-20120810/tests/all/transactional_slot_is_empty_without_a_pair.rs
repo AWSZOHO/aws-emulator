@@ -6,12 +6,12 @@
 //! RULE under test: an `ItemResponse` carries one optional `Item` member and nothing else
 //! (`smithy_query(query="shape", shape="ItemResponse")`), holding the pairs that slot's read
 //! projected to, and which reads leave it out is ONE rule for both readers of that envelope: it is
-//! left out wherever the read's key RETRIEVED no item — a key that holds none and a statement that
-//! matched no row — while an item that WAS retrieved whose projection named nothing of it carries
-//! the member holding nothing ("If a
+//! left out wherever the read came to NO name-value pair — a key that holds no item, a statement
+//! that matched no row, and an item that WAS retrieved whose projection named nothing of it alike
+//! ("If a
 //! requested item could not be retrieved, the corresponding ItemResponse object is Null, or if the
 //! requested item has no projected attributes, the corresponding ItemResponse object is an empty
-//! Map", `TransactGetItems$Responses`: two clauses, two shapes).
+//! Map", `TransactGetItems$Responses`: two clauses, one wire shape).
 //!
 //! The rows differ along what the rules generalise over: why the read came to no pair (a key that
 //! holds no item, an attribute the item does not hold, that attribute behind an alias, a path
@@ -65,21 +65,14 @@ struct Row {
     projection: &'static str,
     /// The aliases the projection is stated through, where it is stated through any.
     names: Option<Value>,
-    /// Whether the key this row addresses HOLDS an item — which is what both readers of this
-    /// envelope decide their member by.
-    held: bool,
 }
 
 impl Row {
-    /// The whole `ItemResponse` this row's read earns from `TransactGetItems`: the member holding
-    /// nothing for an item it retrieved and projected nothing of, and no member at all for a key
-    /// that retrieved no item.
+    /// The whole `ItemResponse` this row's read earns from `TransactGetItems`: no member at all,
+    /// because the read came to no name-value pair — whether the key retrieved no item or the
+    /// projection named nothing of the item it did retrieve.
     fn envelope(&self) -> Value {
-        if self.held {
-            json!({"Item": {}})
-        } else {
-            json!({})
-        }
+        json!({})
     }
 
     /// The whole `ItemResponse` this row's read earns from the PartiQL read transaction: the same
@@ -97,56 +90,48 @@ fn rows() -> Vec<Row> {
             partition: "nothing",
             projection: "note",
             names: None,
-            held: false,
         },
         Row {
             case: "a key that holds no item, projected on an attribute no item holds",
             partition: "nothing",
             projection: "absent",
             names: None,
-            held: false,
         },
         Row {
             case: "an attribute the item does not hold",
             partition: "seed",
             projection: "absent",
             names: None,
-            held: true,
         },
         Row {
             case: "that attribute behind an alias",
             partition: "seed",
             projection: "#a",
             names: Some(json!({"#a": "absent"})),
-            held: true,
         },
         Row {
             case: "a path into a map that holds nothing there",
             partition: "seed",
             projection: "doc.gap",
             names: None,
-            held: true,
         },
         Row {
             case: "a path past the end of a stored list",
             partition: "seed",
             projection: "parts[9]",
             names: None,
-            held: true,
         },
         Row {
             case: "a path through a scalar, which holds no member",
             partition: "seed",
             projection: "note.gap",
             names: None,
-            held: true,
         },
         Row {
             case: "several paths that all come to nothing",
             partition: "seed",
             projection: "absent, doc.gap, parts[9]",
             names: None,
-            held: true,
         },
     ]
 }

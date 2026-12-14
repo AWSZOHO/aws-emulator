@@ -10,12 +10,12 @@
 //! holding no item reports no member at all.
 //!
 //! A TRANSACTIONAL GET hands its item back in the one optional `Item` member of an
-//! `ItemResponse`, and there the member follows the same fact — "if a
+//! `ItemResponse`, and there the member follows the PAIRS instead — "if a
 //! requested item could not be retrieved, the corresponding ItemResponse object is Null, or if
 //! the requested item has no projected attributes, the corresponding ItemResponse object is an
-//! empty Map" (`TransactGetItems$Responses`) is two wire shapes, one per clause: the slot with no
-//! member for a key that retrieved no item, and the member holding the map with nothing in it for
-//! an item whose projection named no location of it, exactly as the single-item reader answers it.
+//! empty Map" (`TransactGetItems$Responses`) is two clauses for ONE wire shape: the slot with no
+//! member, both for a key that retrieved no item and for an item whose projection named no
+//! location of it. That is the one read where the two readers part.
 //! (The PartiQL read transaction answers that same envelope under that same slot rule;
 //! see `item_response_projected_pairs`.)
 //!
@@ -291,11 +291,13 @@ async fn an_element_of_a_transactional_read_reports_the_map_its_read_projected()
         );
         let reported = read["Responses"][0].get("Item").cloned();
         // The `Item` member of a transactional slot holds the pairs the element projected, and it
-        // is there wherever the element's key RETRIEVED an item — so a projection that matched
-        // nothing of the item it found carries the map with nothing in it, and only a key that
-        // retrieved no item is the slot with no member at all, which is the same member the
-        // single-item reader of that key reports.
-        let expected = row.reported.clone();
+        // is there wherever the element came to at least one of them — so a projection that
+        // matched nothing of the item it found is the slot with no member, exactly as a key that
+        // retrieved no item is, which is where this envelope parts from the single-item reader.
+        let expected = row
+            .reported
+            .clone()
+            .filter(|map| map.as_object().is_none_or(|pairs| !pairs.is_empty()));
         assert_eq!(
             reported, expected,
             "case {:?} (TransactGetItems): expected {expected:?}, got {read}",

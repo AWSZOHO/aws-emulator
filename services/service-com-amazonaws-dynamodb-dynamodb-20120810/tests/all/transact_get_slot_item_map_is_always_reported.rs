@@ -6,14 +6,14 @@
 //! RULE under test: a served `TransactGetItems` reports one `ItemResponse` per get whatever that
 //! get came to, and that envelope carries its one optional `Item` member
 //! (`smithy_query(query="shape", shape="ItemResponse")` is that member and nothing else) wherever
-//! its key RETRIEVED an item, holding the map its projection came to — the map with nothing in it
-//! included, for a projection that named no location of the item it found — while a get whose key
-//! retrieved no item is the object with no member at all ("If a requested item could not be
+//! its read came to at least one name-value pair, holding the map its projection came to, while a
+//! get that came to none — a key that retrieved no item, and an item whose projection named no
+//! location of it — is the object with no member at all ("If a requested item could not be
 //! retrieved, the corresponding ItemResponse object is Null, or if the requested item has no
 //! projected attributes, the corresponding ItemResponse object is an empty Map",
-//! `TransactGetItems$Responses`: two clauses, two shapes). So a client pairing
-//! `Responses` with its `TransactItems` reads a slot whose key held an item from one whose did
-//! not, and the map it carries says what the projection came to.
+//! `TransactGetItems$Responses`: two clauses, one shape). So a client pairing
+//! `Responses` with its `TransactItems` reads a slot that produced attributes from one that
+//! produced none, and the map it carries says what the projection came to.
 //!
 //! The rows span what the rule generalises over: what the addressed key holds (an item, an item
 //! written and then deleted, a key never written), the key SCHEMA it is addressed by (a partition
@@ -117,14 +117,14 @@ fn rows() -> Vec<Row> {
             table: SOLO,
             key: solo_key("present"),
             projection: Some("absent"),
-            reported: Some(json!({})),
+            reported: None,
         },
         Row {
             case: "a key holding an item, projected on a path into a map that holds nothing there",
             table: SOLO,
             key: solo_key("present"),
             projection: Some("doc.gap"),
-            reported: Some(json!({})),
+            reported: None,
         },
         Row {
             case: "a key that was never written",
@@ -202,7 +202,7 @@ fn assert_slot_reports(case: &str, responses: &Value, at: usize, expected: &Opti
     let Some(expected) = expected else {
         assert!(
             members.is_empty(),
-            "case {case:?}: slot {at} retrieved no item, so its ItemResponse \
+            "case {case:?}: slot {at} came to no name-value pair, so its ItemResponse \
              carries no member, got {slot}"
         );
         return;
@@ -238,9 +238,9 @@ async fn every_slot_reports_the_item_map_its_own_get_came_to() {
 async fn every_position_and_count_reports_its_own_slot() {
     let router = seeded().await;
 
-    // A slot whose key retrieved no item beside one that did, in every position of a two- and a
-    // three-element transaction: each addresses its own key, because "Transaction requests cannot
-    // include multiple operations on one item".
+    // A slot whose read came to no pair beside one that came to its pair, in every position of a
+    // two- and a three-element transaction: each addresses its own key, because "Transaction
+    // requests cannot include multiple operations on one item".
     let beside = Row {
         case: "the neighbour, which comes to its pair",
         table: SOLO,

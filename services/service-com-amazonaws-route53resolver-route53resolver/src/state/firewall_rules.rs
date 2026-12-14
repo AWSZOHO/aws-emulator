@@ -366,22 +366,64 @@ pub fn firewall_rule_settings_fault(
             });
         }
         if let Some(detector) = &rule_type.dns_threat_protection {
-            for (member, value, values) in [
-                (
-                    "FirewallRuleType.DnsThreatProtection.Value",
-                    detector.value.as_str(),
-                    crate::ops::types::DNS_THREAT_PROTECTION_VALUES,
-                ),
-                (
-                    "FirewallRuleType.DnsThreatProtection.ConfidenceThreshold",
-                    detector.confidence_threshold.as_str(),
-                    crate::ops::types::CONFIDENCE_THRESHOLD_VALUES,
-                ),
-            ] {
-                if !values.contains(&value) {
-                    return Some(ValidationException {
-                        message: Some(format!("{member} must be one of {values:?}")),
-                    });
+            // The threshold a detector rule reads at is a setting of the rule and
+            // not one of the values the catalog publishes, so it is refused
+            // against its own modelled enum; the detector VALUE is checked
+            // below, with the other variants' values.
+            let threshold = detector.confidence_threshold.as_str();
+            if !crate::ops::types::CONFIDENCE_THRESHOLD_VALUES.contains(&threshold) {
+                return Some(ValidationException {
+                    message: Some(format!(
+                        "FirewallRuleType.DnsThreatProtection.ConfidenceThreshold must be one of \
+                         {:?}",
+                        crate::ops::types::CONFIDENCE_THRESHOLD_VALUES
+                    )),
+                });
+            }
+        }
+
+        // A value one of the variants matches on is one DNS Firewall
+        // PUBLISHES: "To retrieve the list of available content categories,
+        // call `ListFirewallRuleTypes` with `RuleType` set to
+        // `FirewallAdvancedContentCategory`", the same for a threat category,
+        // and the built-in detectors are published for their variant too. So a
+        // value is admitted only when the catalog that listing reports carries
+        // it for that variant ([`published_rule_type_values`]) — one value means
+        // one definition throughout the service, rather than the listing
+        // reporting one set and a create admitting another — and whichever
+        // variant it arrived in, the refusal is the one sentence the service
+        // words for the class ([`unpublished_rule_type_value`]).
+        //
+        // `PartnerThreatProtection` is NOT checked here, because a product the
+        // account holds no subscription to is not refused: the rule is created
+        // and reports the provisioning failure that states the missing
+        // subscription ([`partner_subscription_missing`]).
+        for (variant, value) in [
+            (
+                FIREWALL_RULE_TYPE_CONTENT_CATEGORY,
+                rule_type
+                    .firewall_advanced_content_category
+                    .as_ref()
+                    .map(|config| config.category.as_str()),
+            ),
+            (
+                FIREWALL_RULE_TYPE_THREAT_CATEGORY,
+                rule_type
+                    .firewall_advanced_threat_category
+                    .as_ref()
+                    .map(|config| config.category.as_str()),
+            ),
+            (
+                FIREWALL_RULE_TYPE_DNS_THREAT_PROTECTION,
+                rule_type
+                    .dns_threat_protection
+                    .as_ref()
+                    .map(|config| config.value.as_str()),
+            ),
+        ] {
+            if let Some(value) = value {
+                if !published_rule_type_values(variant).contains(&value) {
+                    return Some(unpublished_rule_type_value(value));
                 }
             }
         }

@@ -6,13 +6,14 @@
 //! RULE under test: the one optional `Item` member of an `ItemResponse`
 //! (`smithy_query(query="shape",shape="ItemResponse")`) holds the map that slot's read
 //! projected to, and WHEN there is no member at all is ONE rule for both readers of that envelope:
-//! the member is carried wherever the slot's key RETRIEVED an item — a projection that named no
-//! location of the item it found included, which carries the map with nothing in it — and omitted
-//! wherever the key retrieved no item. The single-item reader states that same fact in its own
-//! member, which it
+//! the member is carried wherever the slot's read came to at least one name-value pair, and
+//! omitted wherever it came to none — a key that retrieved no item and a projection that named no
+//! location of the item it found alike. The single-item reader puts its own member on the ITEM
+//! instead, which it
 //! carries for every item it FOUND ("If there is no matching item, GetItem does not return any
 //! data and there will be no Item element in the response"), so it is the reference the slots in
-//! every position are held to.
+//! every position are held to — and the one row where the two readers part is the item whose
+//! projection came to nothing.
 //!
 //! The rows differ along what the rule generalises over: what the key holds (an item with the
 //! projected attribute, an item without it, no item at all), the FORM of the projection that
@@ -69,18 +70,20 @@ struct Row {
 
 impl Row {
     /// The `Item` member a slot of `TransactGetItems` must report for this row: the map the read
-    /// projected to wherever its key RETRIEVED an item, and nothing at all wherever it retrieved
-    /// none — which is exactly the single-item reader's own member.
+    /// projected to wherever that map holds at least one pair, and nothing at all wherever it
+    /// holds none — which is where this envelope's rule parts from the single-item reader's,
+    /// whose member follows the ITEM its key retrieved.
     fn in_envelope(&self) -> Option<Value> {
-        self.reported.clone()
+        self.reported
+            .clone()
+            .filter(|map| map.as_object().is_none_or(|pairs| !pairs.is_empty()))
     }
 
     /// The `Item` member a slot of the PartiQL READ TRANSACTION must report for this row: the
-    /// member wherever the statement MATCHED an item — the map it projected to, the empty map
-    /// included — and none wherever it matched nothing, which is the single-item reader's own
-    /// member unchanged.
+    /// same slot, both readers of this envelope deciding the member on the pairs their read came
+    /// to.
     fn in_selected_envelope(&self) -> Option<Value> {
-        self.reported.clone()
+        self.in_envelope()
     }
 }
 
@@ -198,8 +201,8 @@ async fn every_slot_reports_the_member_its_own_read_decides() {
             "case {:?} (TransactGetItems): expected Item {in_envelope:?}, got {responses}",
             row.case,
         );
-        // The envelope carries that one member and nothing else wherever the key retrieved an
-        // item, and no member at all wherever it retrieved none.
+        // The envelope carries that one member and nothing else wherever the read came to a pair,
+        // and no member at all wherever it came to none.
         assert_eq!(
             responses[0].as_object().map(serde_json::Map::len),
             Some(usize::from(in_envelope.is_some())),
@@ -265,12 +268,12 @@ async fn a_slot_reports_its_own_member_whatever_its_neighbours_report() {
 }
 
 #[tokio::test]
-async fn the_partiql_read_transaction_reports_the_member_its_match_decides() {
+async fn the_partiql_read_transaction_reports_the_member_its_read_decides() {
     let router = seeded().await;
 
-    // The other reader of this envelope answers on that same slot rule: a statement that MATCHED a
-    // row carries the member it projected to — the empty map where the projection named nothing
-    // of that row — and only a key that held no item carries no member at all.
+    // The other reader of this envelope answers on that same slot rule: a statement carries the
+    // member where its read came to at least one pair, and none where it came to none — a row it
+    // projected nothing of and a key that held no item alike.
     for row in rows() {
         let projection = row.projection.unwrap_or("*");
         let answered = ok(

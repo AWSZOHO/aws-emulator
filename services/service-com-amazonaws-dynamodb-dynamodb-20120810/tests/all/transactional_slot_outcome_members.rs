@@ -5,12 +5,11 @@
 //!
 //! RULE under test: the optional `Item` member of an `ItemResponse` holds the map that slot's
 //! read projected to, and which reads leave it out is ONE rule for both readers of that envelope:
-//! the member is carried wherever the slot's key RETRIEVED an item — so the sparse hit carries it
-//! holding the map with nothing in it — and is absent wherever the key retrieved none. A client
-//! indexing `Responses` reads that member as the signal for whether its key held an item at all,
-//! and the MAP it carries as what the projection came to. Both are what the
-//! single-item reader reports for the same key — `GetItem` is the reference here, deciding its own
-//! member on that same fact.
+//! the member is carried wherever the slot's read came to at least one name-value pair — so the
+//! sparse hit carries none of it, exactly as the absent key does. A client
+//! indexing `Responses` reads that member as the signal for whether its read projected anything,
+//! and the MAP it carries as what the projection came to. The single-item reader states the same
+//! pairs — `GetItem` is the reference here, though it puts its own member on the ITEM it found.
 //!
 //! What is pinned here is the INVARIANT per slot, over rows that span EVERY composition of
 //! the three outcomes across three slots (27 of them) — so no position, neighbour or count
@@ -147,19 +146,23 @@ async fn selected(router: &MultiServiceRouter, keys: &[String]) -> Value {
 }
 
 /// What each slot of a `TransactGetItems` answer must carry, over the members the single-item
-/// reader reported: that same map wherever its key retrieved an item — the sparse hit's map with
-/// nothing in it included — and no member at all wherever the key retrieved none, which is what
-/// that reader reports too.
+/// reader reported: that same map wherever it holds at least one pair — so the sparse hit's map
+/// with nothing in it becomes no member at all — and no member wherever that reader reported none.
 fn in_envelope(reported: &[Option<Value>]) -> Vec<Option<Value>> {
-    reported.to_vec()
+    reported
+        .iter()
+        .map(|member| {
+            member
+                .clone()
+                .filter(|map| map.as_object().is_none_or(|pairs| !pairs.is_empty()))
+        })
+        .collect()
 }
 
-/// What each slot of a PartiQL READ TRANSACTION's answer must carry: the single-item reader's
-/// members unchanged — that reader carries one for every key that HOLDS an item, which is the same
-/// fact this one decides its member by — so the sparse hit's map with nothing in it is carried and
-/// only the absent key answers no member.
+/// What each slot of a PartiQL READ TRANSACTION's answer must carry: the same slots, both readers
+/// of this envelope deciding their member on the pairs the read came to.
 fn in_selected_envelope(reported: &[Option<Value>]) -> Vec<Option<Value>> {
-    reported.to_vec()
+    in_envelope(reported)
 }
 
 #[tokio::test]

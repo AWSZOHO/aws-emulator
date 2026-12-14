@@ -3,15 +3,15 @@
 //! Testing whether a key holds an item through a PROJECTING transactional read, driven end
 //! to end over the wire.
 //!
-//! RULE under test: the `Item` member of an `ItemResponse` is the MAP the read projected to, and
-//! a PartiQL read transaction carries that member wherever its statement MATCHED a row
-//! (`smithy_query(query="shape", shape="ItemResponse")` is one OPTIONAL `Item` and nothing
-//! else, with no `@required` and no `@default`, so present-holding-nothing and absent are two
-//! different wire values). So an item the projection named something of reports those pairs, an
-//! item whose projection named nothing of it reports the member holding the map with nothing in
-//! it, and only a key that held no item reports the slot with no member at all. A client asking
-//! "does this key hold an item" therefore reads the answer off the member's PRESENCE, whatever it
-//! projected — which is what makes a projecting read transaction an existence probe.
+//! RULE under test: the `Item` member of an `ItemResponse` is the MAP the read projected to, and a
+//! PartiQL read transaction carries that member wherever its statement came to at least one
+//! name-value pair (`smithy_query(query="shape", shape="ItemResponse")` is one OPTIONAL `Item` and
+//! nothing else, with no `@required` and no `@default`, so a member holding a map and no member at
+//! all are two different wire values). So an item the projection named something of reports those
+//! pairs, while an item whose projection named nothing of it and a key that held no item alike
+//! report the slot with no member at all. A client asking "does this key hold an item" therefore
+//! reads the answer off the member's PRESENCE only where it projects something every item holds —
+//! an attribute of the key — which is what makes such a read transaction an existence probe.
 //! (`TransactGetItems` answers the same envelope on that same slot rule, so a transactional get is
 //! that same probe.)
 //!
@@ -143,10 +143,9 @@ async fn a_projecting_read_transaction_reports_the_member_its_read_decides() {
         .await;
         assert_eq!(
             answered,
-            json!([{"Item": carried}, {"Item": {}}, {}]),
-            "case {case:?}: expected the hit to carry its pairs, the item that projected nothing \
-             the member holding an empty map, and the key that held nothing the slot with no \
-             member in it, got {answered}"
+            json!([{"Item": carried}, {}, {}]),
+            "case {case:?}: expected the hit to carry its pairs, and both the item that projected \
+             nothing and the key that held nothing the slot with no member in it, got {answered}"
         );
     }
 
@@ -163,13 +162,13 @@ async fn a_projecting_read_transaction_reports_the_member_its_read_decides() {
     .await;
     assert_eq!(
         answered,
-        json!([{}, {"Item": {}}, {"Item": {"attr": {"S": "v1"}}}]),
+        json!([{}, {}, {"Item": {"attr": {"S": "v1"}}}]),
         "the slots are answered in the order the statements were sent, got {answered}"
     );
 
-    // `SELECT *` over the same keys reports the whole item for the stored row, so the member's
-    // CONTENTS tell the sparse row from the one carrying the attribute while its PRESENCE already
-    // told both from the key that holds nothing.
+    // `SELECT *` over the same keys reports the whole item for the stored row, so a projection
+    // every item answers — the key attribute each row holds — is what tells the sparse row from the
+    // key that holds nothing.
     let answered = responses(
         &router,
         vec![

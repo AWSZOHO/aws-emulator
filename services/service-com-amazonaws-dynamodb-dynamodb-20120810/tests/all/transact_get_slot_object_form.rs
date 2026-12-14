@@ -5,9 +5,9 @@
 //!
 //! RULE under test: the optional `Item` member of an `ItemResponse` holds the map that slot's
 //! read projected to, and both readers of that envelope decide WHEN there is no member at all on
-//! the same fact: the member is carried wherever the slot's key RETRIEVED an item, so a get whose
-//! projection named no location of the item it FOUND carries it holding nothing, and only a key
-//! that retrieved no item is the object with no member. One transaction answers every slot shape
+//! the same fact: the member is carried wherever the slot's read came to at least one name-value
+//! pair, so a get whose projection named no location of the item it FOUND is the object with no
+//! member, exactly as a key that retrieved no item is. One transaction answers every slot shape
 //! at once.
 //!
 //! The suites beside this one pin each shape per reader
@@ -86,10 +86,10 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
     let router = seeded().await;
 
     let pairs = json!({"Item": {"note": {"S": "hello"}}});
-    // The slot BOTH readers report for an item they RETRIEVED and projected no location of: the
-    // member, holding the map with nothing in it.
-    let unprojected_get = json!({"Item": {}});
-    let unprojected_statement = json!({"Item": {}});
+    // The slot BOTH readers report for an item they RETRIEVED and projected no location of: no
+    // member at all, because that read came to no name-value pair.
+    let unprojected_get = json!({});
+    let unprojected_statement = json!({});
     // The slot BOTH readers report for a key that holds no item: nothing was retrieved, so neither
     // carries the member.
     let no_item = json!({});
