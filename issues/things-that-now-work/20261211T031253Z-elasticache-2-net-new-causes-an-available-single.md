@@ -102,3 +102,34 @@ Cause 2 of 2 (check elasticache.elasticache-cluster-mode-slot-routing-moved-and-
 8. Poll DescribeReplicationGroups(ReplicationGroupId=<id>) on a short interval. EXPECT the id to stop resolving within the teardown span (the crate owes the removal 3 s after the delete): the call must be refused HTTP 404 with error code `ReplicationGroupNotFound` and message exactly `ReplicationGroup <id> not found.` (fixed text around the id as the request spelled it). OBSERVE HTTP 200 with the group still present, Status='deleting', and every NodeGroup 'deleting'.
 9. Confirm the owed removal is materialised by the READER's settle pass (describe_replication_groups.rs `settle_all` → `purge_deleted_replication_groups`), not only by a later mutation, and that the member cache clusters stop resolving with it.
 10. Re-replay all three check ids: elasticache.elasticache-concurrent-incr-on-one-key-loses-no-increments, elasticache.elasticache-redis-maxmemory-policy-evicts-under-pressure and elasticache.elasticache-cluster-mode-slot-routing-moved-and-crossslot must all pass end to end, including the slot-routing check's teardown legs.
+
+## What was fixed, and what still diverges
+
+Cause 1 no longer reproduces on this checkout: a standalone Redis cache cluster that reports
+`available` publishes the pair its OWN socket answers at — the port the core assigned that socket,
+at the address the core says it is dialable at, spelled as that endpoint's own loopback address only
+where the bind accepts a connection there — and the socket is opened by the create before any reader
+can report an endpoint. Both of this issue's replay keys for it now pass end to end and grade their
+own engine assertions (single-key `INCR` serialisation, and `allkeys-*` eviction under memory
+pressure). `tests/all/single_node_cluster_usable_end_to_end.rs`,
+`tests/all/published_cache_endpoint_is_a_pair_a_client_dials.rs` and
+`tests/all/published_cache_endpoint_answers_a_host_socket.rs` pin it.
+
+Cause 2 is not a divergence of this service, and no code of it needed changing. The removal a
+`DeleteReplicationGroup` owes is due one transition span after the delete; whichever call arrives
+first once it has fallen due materialises it, including every REPORT (through the store's
+`settle_all`), and the by-id read is then refused HTTP 404 `ReplicationGroupNotFoundFault` with
+`ReplicationGroup <id> not found.`, the member cache clusters stop resolving with it, and the
+sockets they were served on close. What the recording caught is the emulator's answer INSIDE that
+span — the `deleting` status the shape documents for exactly that phase — because the check reads
+the id back less than one span after its own delete, its bounded poll being budgeted from what its
+per-check ceiling has left after waits that poll on 15-20 s intervals. A caller acting straight
+after an accepted delete HAS to meet `deleting` and the state errors of that phase, which this
+crate's suites and other checks require, so the span is not removable.
+
+What this change adds is the one shape of the recorded check the teardown suite did not already
+drive: `tests/all/replication_group_teardown_completes.rs` now also tears down an unpartitioned
+group and a cluster-mode group of three shards, both placed in the account's VPC, while every
+member of them is serving a live in-VPC RESP session opened on the endpoint the control plane
+published for that node — so the report that materialises the removal does so with clients still
+attached, and each published pair stops being an address this emulator serves a cache at.

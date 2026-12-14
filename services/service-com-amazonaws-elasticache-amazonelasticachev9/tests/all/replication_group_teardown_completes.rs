@@ -24,7 +24,8 @@
 //! (one, two, three), how many members each shard holds, whether the keyspace is partitioned at
 //! all, whether the group was placed in the account's VPC, whether the delete KEEPS one of the
 //! member clusters (`RetainPrimaryCluster`) — which is what shows the teardown removes exactly
-//! what the delete took and nothing else — and WHICH operation is the first to arrive once the
+//! what the delete took and nothing else — WHETHER a client is still connected to the group's
+//! data plane while the teardown runs, and WHICH operation is the first to arrive once the
 //! removal is due (a report, a catalogue read, a settings change, a second delete, a snapshot,
 //! the three tagging calls, and the creates that reuse the freed identifier).
 //!
@@ -32,8 +33,10 @@
 //! production router, read back as HTTP status plus XML body.
 
 use service_com_amazonaws_elasticache_amazonelasticachev9::{service, state};
+use service_common::dialable_data_planes::DialablePlanes;
 
 use crate::cache_cluster_lifecycle::{account_subnet_ids, subnet_group_params};
+use crate::cache_data_plane::{command, node_endpoint, open_in_vpc, Resp};
 use crate::harness::{
     assert_refusal, cluster_create_params, params, poll_until, release_pending_changes,
     settle_pending_changes, Emulator, Reply, REGION, TEST_NODE_TYPE,
@@ -297,6 +300,153 @@ async fn an_accepted_delete_removes_the_group_and_its_members_on_the_services_ow
                 row.case, again.status, again.body
             );
         }
+    }
+}
+
+/// The groups whose members hold a LIVE client when the delete is accepted — the shape a
+/// client that was using the cache tears it down in.
+///
+/// The same rows as above in what the create sends, so the teardown is asked of an
+/// unpartitioned group and of a partitioned one; what they add is that every member of them is
+/// serving a RESP session, opened on the endpoint the control plane published for that node,
+/// when the delete arrives and for the whole poll that follows it.
+const CONNECTED: &[Row] = &[
+    Row {
+        case: "an unpartitioned group with a client on its one node",
+        id: "teardown-connected-one",
+        extra: &[("Engine", "redis")],
+        placed: true,
+        members: 1,
+        delete_extra: &[],
+        survivors: 0,
+    },
+    Row {
+        case: "three shards each holding a client of its own",
+        id: "teardown-connected-three",
+        extra: &[
+            ("Engine", "redis"),
+            ("ClusterMode", "enabled"),
+            ("NumNodeGroups", "3"),
+            ("ReplicasPerNodeGroup", "0"),
+        ],
+        placed: true,
+        members: 3,
+        delete_extra: &[("RetainPrimaryCluster", "false")],
+        survivors: 0,
+    },
+];
+
+#[tokio::test]
+async fn a_report_completes_the_teardown_while_clients_are_still_connected() {
+    // The other half of the rule, and the shape a client really deletes a cache in: the
+    // removal the clock owes is materialised by the first REPORT that arrives once it has
+    // fallen due, whatever is still attached to the group's data plane — so a teardown loop
+    // that holds a session open, or whose connections the operating system has not torn down
+    // yet, converges exactly as one that closed them first does. And the sockets those
+    // sessions were served on go with the group: the pair the control plane published stops
+    // being an address this emulator serves a cache at.
+    let emulator = Emulator::new();
+    let subnets = account_subnet_ids(&emulator).await;
+    let created = emulator
+        .call(
+            "CreateCacheSubnetGroup",
+            &subnet_group_params(
+                SUBNET_GROUP,
+                "the subnets the connected groups of this suite sit in",
+                &subnets[..2],
+            ),
+        )
+        .await;
+    assert_eq!(
+        created.status, 200,
+        "setup: the cache subnet group must be created, got {} {}",
+        created.status, created.body
+    );
+
+    for row in CONNECTED {
+        let members = available_group(&emulator, row).await;
+
+        // A client on every member's own published endpoint, proved to be served there before
+        // anything is deleted, and held open from here to the end of the teardown poll.
+        let mut sessions = Vec::new();
+        let mut endpoints: Vec<(String, String)> = Vec::new();
+        for member in &members {
+            let (address, port) = node_endpoint(&emulator, row.case, member).await;
+            let mut session = open_in_vpc(&emulator, row.case, &address, &port).await;
+            let answered = command(row.case, &mut session, &["PING"]).await;
+            assert!(
+                matches!(&answered, Resp::Status(reply) if reply == "PONG"),
+                "case {:?}: {address}:{port} must answer PING for {member}, got {answered:?}",
+                row.case
+            );
+            sessions.push(session);
+            endpoints.push((address, port));
+        }
+
+        let mut pairs = params(&[("ReplicationGroupId", row.id)]);
+        pairs.extend(params(row.delete_extra));
+        let deleted = emulator.call("DeleteReplicationGroup", &pairs).await;
+        assert_eq!(
+            (deleted.status, deleted.text("ReplicationGroup/Status")),
+            (200, Some(state::STATUS_DELETING)),
+            "case {:?}: the delete must answer the group going away, got {} {}",
+            row.case,
+            deleted.status,
+            deleted.body
+        );
+
+        // Nothing but the REPORT runs from here: the removal is the clock's, so the poll a
+        // teardown script runs is what materialises it.
+        let gone = poll_until(
+            &emulator,
+            REGION,
+            row.case,
+            "the deleted group ceasing to exist while its clients are connected",
+            "DescribeReplicationGroups",
+            &params(&[("ReplicationGroupId", row.id)]),
+            |reply| reply.status != 200,
+        )
+        .await;
+        assert_refusal(
+            row.case,
+            &gone,
+            404,
+            "ReplicationGroupNotFoundFault",
+            &state::replication_group_not_found_message(row.id),
+        );
+
+        // Every member cluster went with the group, as it does for a client that held none.
+        for member in &members {
+            let cluster = describe_cluster(&emulator, member).await;
+            assert_refusal(
+                row.case,
+                &cluster,
+                404,
+                "CacheClusterNotFound",
+                &state::cache_cluster_not_found_message(member),
+            );
+        }
+
+        // And so did the socket each session was being served on: the published pair is no
+        // longer an address this emulator serves a cache at, so a client that dials what it
+        // was handed reaches nothing rather than a cache that is gone.
+        let planes = DialablePlanes::of(&**emulator.engine())
+            .expect("the engine vends the register of served data planes");
+        for (address, port) in &endpoints {
+            let port: u16 = port.parse().unwrap_or_else(|_| {
+                panic!("case {:?}: the published port must be a port, got {port:?}", row.case)
+            });
+            let authority =
+                ::service_common::data_plane_addressing::host_port_authority(address, port);
+            let served = planes.served_by(&authority);
+            assert_eq!(
+                served, None,
+                "case {:?}: {authority} must stop being served once the group is gone, got \
+                 {served:?}",
+                row.case
+            );
+        }
+        drop(sessions);
     }
 }
 
