@@ -126,7 +126,13 @@ const WITHHELD_WINDOW: Duration = Duration::from_secs(5);
 
 /// The key pair this process publishes once request authentication is on, which every call
 /// below is signed with.
-struct Signer {
+///
+/// This harness — the signer, [`Answer`] and [`Emulator`] — is the ONE copy the Glue
+/// job-state-change suites of this target share: `glue_job_state_change_delivery_per_queue_policy`
+/// and `glue_job_state_change_long_poll_drain` drive the same signed router through it and add
+/// only the helpers their own rows need, so this target compiles one body per call rather than
+/// one per suite.
+pub(crate) struct Signer {
     key_id: String,
     secret: String,
 }
@@ -178,27 +184,27 @@ impl Signer {
 }
 
 /// What one call answered.
-struct Answer {
-    status: u16,
-    body: String,
+pub(crate) struct Answer {
+    pub(crate) status: u16,
+    pub(crate) body: String,
 }
 
 impl Answer {
     /// The body as JSON, or `Value::Null` for one that is not.
-    fn json(&self) -> Value {
+    pub(crate) fn json(&self) -> Value {
         serde_json::from_str(&self.body).unwrap_or(Value::Null)
     }
 }
 
 /// The emulator this suite drives: the whole router over one engine, serving as it serves
 /// traffic — with request authentication ON.
-struct Emulator {
-    router: MultiServiceRouter,
+pub(crate) struct Emulator {
+    pub(crate) router: MultiServiceRouter,
     signer: Signer,
 }
 
 impl Emulator {
-    fn start() -> Self {
+    pub(crate) fn start() -> Self {
         let engine = aws_emulator_router::new_engine();
         let mut router = aws_emulator_router::build_router(Arc::clone(&engine));
         router.set_request_authentication(true);
@@ -214,7 +220,7 @@ impl Emulator {
     }
 
     /// Dispatch one signed request as it arrives on the wire.
-    async fn send(
+    pub(crate) async fn send(
         &self,
         method: &str,
         host: &str,
@@ -248,7 +254,7 @@ impl Emulator {
     }
 
     /// One Amazon S3 REST call, path-style as the emulator serves it, which must answer 200.
-    async fn s3(&self, what: &str, method: &str, path: &str, body: &str) -> Answer {
+    pub(crate) async fn s3(&self, what: &str, method: &str, path: &str, body: &str) -> Answer {
         let host = format!("s3.{REGION}.amazonaws.com");
         let answered = self.send(method, &host, "s3", path, &[], body).await;
         assert_eq!(
@@ -260,7 +266,7 @@ impl Emulator {
     }
 
     /// One IAM `awsQuery` call, which must answer 200.
-    async fn iam(&self, what: &str, action: &str, params: &[(&str, &str)]) -> Answer {
+    pub(crate) async fn iam(&self, what: &str, action: &str, params: &[(&str, &str)]) -> Answer {
         let mut body = format!("Action={action}&Version=2010-05-08");
         for (name, value) in params {
             body.push('&');
@@ -287,7 +293,7 @@ impl Emulator {
     }
 
     /// One `X-Amz-Target` RPC call, which must answer 200.
-    async fn rpc(
+    pub(crate) async fn rpc(
         &self,
         what: &str,
         signing: &str,
@@ -315,7 +321,7 @@ impl Emulator {
     }
 
     /// One AWS Glue `awsJson1_1` call.
-    async fn glue(&self, what: &str, operation: &str, body: &Value) -> Value {
+    pub(crate) async fn glue(&self, what: &str, operation: &str, body: &Value) -> Value {
         self.rpc(
             what,
             "glue",
@@ -327,7 +333,7 @@ impl Emulator {
     }
 
     /// One EventBridge `awsJson1_1` call.
-    async fn events(&self, what: &str, operation: &str, body: &Value) -> Value {
+    pub(crate) async fn events(&self, what: &str, operation: &str, body: &Value) -> Value {
         self.rpc(
             what,
             "events",
@@ -339,7 +345,7 @@ impl Emulator {
     }
 
     /// One Amazon SQS `awsJson1_0` call.
-    async fn sqs(&self, what: &str, operation: &str, body: &Value) -> Value {
+    pub(crate) async fn sqs(&self, what: &str, operation: &str, body: &Value) -> Value {
         self.rpc(
             what,
             "sqs",
@@ -351,7 +357,7 @@ impl Emulator {
     }
 
     /// A queue called `name`: its url and the ARN a rule names it by.
-    async fn given_queue(&self, case: &str, name: &str) -> (String, String) {
+    pub(crate) async fn given_queue(&self, case: &str, name: &str) -> (String, String) {
         let created = self
             .sqs(case, "CreateQueue", &json!({ "QueueName": name }))
             .await;
@@ -371,6 +377,17 @@ impl Emulator {
             .unwrap_or_else(|| panic!("case {case:?}: expected a QueueArn in {attributes}"))
             .to_string();
         (url, arn)
+    }
+
+    /// Install `policy` on the queue at `url` as its `Policy` attribute: the queue's own
+    /// resource policy, as a client writes one for an EventBridge target.
+    pub(crate) async fn set_policy(&self, case: &str, url: &str, policy: &Value) {
+        self.sqs(
+            case,
+            "SetQueueAttributes",
+            &json!({ "QueueUrl": url, "Attributes": { "Policy": policy.to_string() } }),
+        )
+        .await;
     }
 
     /// Grant `events.amazonaws.com` the send a rule's target needs on the queue at `url`,
@@ -400,7 +417,7 @@ impl Emulator {
     ///
     /// Each message received is DELETED, so a message this answered with cannot come back when
     /// its visibility timeout lapses and be read as a second delivery of the same event.
-    async fn drain(&self, case: &str, url: &str) -> Vec<Value> {
+    pub(crate) async fn drain(&self, case: &str, url: &str) -> Vec<Value> {
         let received = self
             .sqs(
                 case,
@@ -429,7 +446,7 @@ impl Emulator {
 
     /// Poll `GetJobRun` until the run comes to rest, exactly as a client waits for one, and
     /// answer the `JobRun` it then reports.
-    async fn run_at_rest(&self, case: &str, job: &str, run_id: &str) -> Value {
+    pub(crate) async fn run_at_rest(&self, case: &str, job: &str, run_id: &str) -> Value {
         let deadline = Instant::now() + SETTLE_DEADLINE;
         loop {
             let reported = self

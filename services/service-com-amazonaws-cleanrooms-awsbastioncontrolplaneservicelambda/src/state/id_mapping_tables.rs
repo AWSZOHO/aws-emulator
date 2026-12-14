@@ -81,41 +81,41 @@ pub fn id_mapping_table_exists_message(id_mapping_table_id: &str, membership_id:
 /// The message every operation that addresses a stored ID mapping table reports when the
 /// identifier names none under the membership in the path.
 ///
-/// One sentence in the frame this service states a missing membership sub-resource in — the
-/// frame [`analysis_template_not_found_message`] carries for the same kind of miss, a
-/// sub-resource addressed by its own id under the membership that holds it: `No <resource>
-/// found with id <id> for membership <id>`, with no trailing period. Composed from the
-/// request's two identifiers, verbatim: a table is a sub-resource of ONE membership, so the
+/// The sentence names the resource class, then the membership the lookup was scoped to, and
+/// closes with the remediation that would let the call through: `The ID mapping table: <id>
+/// does not exist for membership: <id>. Confirm the ID mapping table exists and try again.`
+/// Everything but the two identifiers is fixed text, and the two are the request's own
+/// identifiers, verbatim, in that order: a table is a sub-resource of ONE membership, so the
 /// membership is what says the lookup failed in that membership's namespace rather than that
 /// the id exists nowhere. Shared by the read and the delete of the same resource, so both
 /// report the same thing.
 pub fn id_mapping_table_not_found_message(id_mapping_table_id: &str, membership_id: &str) -> String {
     format!(
-        "No ID mapping table found with id {id_mapping_table_id} for membership {membership_id}"
+        "The ID mapping table: {id_mapping_table_id} does not exist for membership: \
+         {membership_id}. Confirm the ID mapping table exists and try again."
     )
 }
 
 /// The message `CreateIdMappingTable` reports when an ID namespace the referenced workflow
 /// maps is not one the caller's collaboration holds an association for.
 ///
-/// Stated in the frame this service states its other cross-resource refusals in: the subject
-/// that fails the rule, the resource it fails it for, then the remediation that would let the
-/// call through, closing with `, and try again.`. The variable parts are the namespace that
-/// could not be resolved — its type, where the workflow or Entity Resolution declares one for
-/// it, and the ARN the workflow names it by — and the collaboration the lookup was scoped to,
-/// because a table's input sources ARE that collaboration's ID namespace associations.
-pub fn id_namespace_not_associated_message(
-    id_namespace_arn: &str,
-    id_namespace_type: Option<&str>,
-    collaboration_id: &str,
-) -> String {
+/// The refusal is about the ASSOCIATION of the workflow with the collaboration, so it is
+/// stated as such: `You can't associate an ID mapping workflow to the collaboration because
+/// the referenced <role> ID namespace is not associated to the collaboration.` The sentence
+/// interpolates nothing from the request — not the namespace ARN, not the collaboration —
+/// because the one thing that varies is WHICH of the two namespaces the workflow maps was
+/// not associated, named by the role it plays in the mapping (the model's `IdNamespaceType`
+/// catalog, `smithy_query(query="shape",shape="IdNamespaceType")`: SOURCE | TARGET). A
+/// namespace neither the workflow nor Entity Resolution declares a role for is named as the
+/// referenced ID namespace, with no role, rather than claiming one of the two it is not.
+pub fn id_namespace_not_associated_message(id_namespace_type: Option<&str>) -> String {
     let namespace = match id_namespace_type {
         Some(id_namespace_type) => format!("{id_namespace_type} ID namespace"),
         None => "ID namespace".to_string(),
     };
     format!(
-        "The {namespace} {id_namespace_arn} isn't associated with collaboration \
-         {collaboration_id}. Associate the ID namespace with the collaboration, and try again."
+        "You can't associate an ID mapping workflow to the collaboration because the \
+         referenced {namespace} is not associated to the collaboration."
     )
 }
 
@@ -874,8 +874,9 @@ mod tests {
 
     /// RULE: a table's input sources ARE the collaboration's ID namespace associations, so a
     /// create whose referenced workflow maps an ID namespace the collaboration holds no
-    /// association for is refused — HTTP 400 `ValidationException`, naming the namespace that
-    /// is in no association of it — and nothing is stored for it.
+    /// association for is refused — HTTP 400 `ValidationException`, naming the role the
+    /// namespace that is in no association of it plays in the mapping — and nothing is stored
+    /// for it.
     ///
     /// The rows span which of the workflow's namespaces is missing (the target, the source,
     /// both) and a namespace that IS associated, but with ANOTHER collaboration — an
@@ -883,13 +884,13 @@ mod tests {
     #[tokio::test]
     async fn a_namespace_the_collaboration_has_not_associated_is_refused() {
         let emulator = Emulator::new();
-        let (collaboration_id, membership_id) =
+        let (_, membership_id) =
             collaboration_and_membership(&emulator, "unassociated-namespaces").await;
         // A second collaboration, whose own associations are not this one's.
         let (_, other_membership_id) =
             collaboration_and_membership(&emulator, "other-collaboration").await;
 
-        let mut rows: Vec<(&str, String, String, &str)> = Vec::new();
+        let mut rows: Vec<(&str, String, &str)> = Vec::new();
         for (label, associated_source, associated_target, elsewhere) in [
             ("the target is not associated", true, false, false),
             ("the source is not associated", false, true, false),
@@ -933,21 +934,17 @@ mod tests {
             }
             // The first namespace the workflow maps that the collaboration has no
             // association for is the one the refusal names.
-            let (missing_arn, missing_type) = if associated_source {
-                (target.clone(), "TARGET")
-            } else {
-                (source.clone(), "SOURCE")
-            };
+            let missing_type = if associated_source { "TARGET" } else { "SOURCE" };
             let workflow_arn = id_mapping_workflow(
                 &emulator,
                 &format!("workflow-{suffix}"),
                 &[(source, Some("SOURCE")), (target, Some("TARGET"))],
             )
             .await;
-            rows.push((label, workflow_arn, missing_arn, missing_type));
+            rows.push((label, workflow_arn, missing_type));
         }
 
-        for (label, workflow_arn, missing_arn, missing_type) in rows {
+        for (label, workflow_arn, missing_type) in rows {
             let (status, answered) = emulator
                 .cleanrooms(
                     "POST",
@@ -965,11 +962,7 @@ mod tests {
                 "case {label:?}: expected ValidationException, got {code:?}"
             );
             let stated = error_message(&answered);
-            let expected = super::id_namespace_not_associated_message(
-                &missing_arn,
-                Some(missing_type),
-                &collaboration_id,
-            );
+            let expected = super::id_namespace_not_associated_message(Some(missing_type));
             assert_eq!(
                 stated, expected,
                 "case {label:?}: expected {expected:?}, got {stated:?}"
@@ -1052,5 +1045,231 @@ mod tests {
             listed(&emulator, &membership_id).await.is_empty(),
             "a membership that holds no table must serve an empty listing"
         );
+    }
+
+    /// Create one ID mapping table in `membership_id`, over a workflow of two freshly
+    /// associated ID namespaces named with `suffix`, and answer its id.
+    async fn table_in(emulator: &Emulator, membership_id: &str, suffix: &str) -> String {
+        let source = id_namespace(emulator, &format!("wording-source-{suffix}"), "SOURCE").await;
+        let target = id_namespace(emulator, &format!("wording-target-{suffix}"), "TARGET").await;
+        associate(
+            emulator,
+            membership_id,
+            &format!("wording-link-source-{suffix}"),
+            &source,
+        )
+        .await;
+        associate(
+            emulator,
+            membership_id,
+            &format!("wording-link-target-{suffix}"),
+            &target,
+        )
+        .await;
+        let workflow_arn = id_mapping_workflow(
+            emulator,
+            &format!("wording-workflow-{suffix}"),
+            &[(source, Some("SOURCE")), (target, Some("TARGET"))],
+        )
+        .await;
+        let (status, created) = emulator
+            .cleanrooms(
+                "POST",
+                &format!("/memberships/{membership_id}/idmappingtables"),
+                Some(table("people", &workflow_arn, None)),
+            )
+            .await;
+        assert_eq!(status, 200, "CreateIdMappingTable answered {created}");
+        at(&created, "/idMappingTable/id").to_string()
+    }
+
+    /// RULE: an identifier that names no ID mapping table under the membership in the path is
+    /// refused with the one sentence the service states that miss in — `The ID mapping table:
+    /// <table id> does not exist for membership: <membership id>. Confirm the ID mapping
+    /// table exists and try again.` — whose only variable parts are the request path's two
+    /// identifiers, verbatim and in that order, and which closes with its remediation
+    /// sentence and the period that ends it.
+    ///
+    /// The rows span the ways an identifier reaches no table of the membership — one nothing
+    /// ever created, one a delete removed, and one that names a table of ANOTHER membership —
+    /// crossed with every operation that addresses a table by its identifier.
+    #[tokio::test]
+    async fn an_identifier_that_names_no_table_is_refused_in_the_service_wording() {
+        let emulator = Emulator::new();
+        let (_, membership_id) = collaboration_and_membership(&emulator, "wording-held").await;
+        let (_, other_membership_id) =
+            collaboration_and_membership(&emulator, "wording-other").await;
+
+        // A table of another membership, which must stay readable there.
+        let elsewhere = table_in(&emulator, &other_membership_id, "elsewhere").await;
+        // A table of THIS membership that a delete removed.
+        let deleted = table_in(&emulator, &membership_id, "deleted").await;
+        let (status, answered) = emulator
+            .cleanrooms(
+                "DELETE",
+                &format!("/memberships/{membership_id}/idmappingtables/{deleted}"),
+                None,
+            )
+            .await;
+        assert_eq!(
+            status, 204,
+            "DeleteIdMappingTable answered {status}: {answered}"
+        );
+
+        let rows: [(&str, String); 3] = [
+            (
+                "an identifier nothing created",
+                "3fa85f64-5717-4562-b3fc-2c963f66afa6".to_string(),
+            ),
+            ("the identifier of a deleted table", deleted),
+            ("the identifier of another membership's table", elsewhere),
+        ];
+
+        for (row, id_mapping_table_id) in rows {
+            // The sentence as the service words it, written out here rather than asked of
+            // the code under test.
+            let expected = format!(
+                "The ID mapping table: {id_mapping_table_id} does not exist for membership: \
+                 {membership_id}. Confirm the ID mapping table exists and try again."
+            );
+            for method in ["GET", "DELETE"] {
+                let case = format!("{row}, {method}");
+                let (status, answered) = emulator
+                    .cleanrooms(
+                        method,
+                        &format!(
+                            "/memberships/{membership_id}/idmappingtables/{id_mapping_table_id}"
+                        ),
+                        None,
+                    )
+                    .await;
+                assert_eq!(
+                    status, 404,
+                    "case {case:?}: expected HTTP 404, got {status}: {answered}"
+                );
+                let code = error_code(&answered);
+                assert_eq!(
+                    code, "ResourceNotFoundException",
+                    "case {case:?}: expected ResourceNotFoundException, got {code:?}"
+                );
+                let stated = error_message(&answered);
+                assert_eq!(
+                    stated, expected,
+                    "case {case:?}: expected {expected:?}, got {stated:?}"
+                );
+            }
+        }
+
+        // A refusal about another membership's table leaves that table where it is.
+        let served = listed(&emulator, &other_membership_id).await;
+        assert_eq!(
+            served.len(),
+            1,
+            "the other membership must still hold its table, got {served:?}"
+        );
+    }
+
+    /// The sentence `CreateIdMappingTable` reports when the unassociated ID namespace is the
+    /// TARGET of the referenced mapping, verbatim.
+    const UNASSOCIATED_TARGET: &str = "You can't associate an ID mapping workflow to the \
+         collaboration because the referenced TARGET ID namespace is not associated to the \
+         collaboration.";
+
+    /// The same sentence when it is the SOURCE namespace that the collaboration holds no
+    /// association for.
+    const UNASSOCIATED_SOURCE: &str = "You can't associate an ID mapping workflow to the \
+         collaboration because the referenced SOURCE ID namespace is not associated to the \
+         collaboration.";
+
+    /// RULE: the refusal of a create whose referenced workflow maps an ID namespace the
+    /// collaboration holds no association for is FIXED text that names only the role that
+    /// namespace plays in the mapping — nothing of the request (the namespace ARN, the
+    /// collaboration, the table name) appears in it, so two creates that fail this way for
+    /// the same role report the identical sentence.
+    ///
+    /// The rows span the role of the unassociated namespace (TARGET, SOURCE) crossed with the
+    /// collaboration the create is scoped to, which the sentence must not vary with.
+    #[tokio::test]
+    async fn the_unassociated_namespace_refusal_is_one_fixed_sentence() {
+        let emulator = Emulator::new();
+        let (_, first) = collaboration_and_membership(&emulator, "fixed-sentence-one").await;
+        let (_, second) = collaboration_and_membership(&emulator, "fixed-sentence-two").await;
+
+        let mut rows: Vec<(&str, String, String, &str)> = Vec::new();
+        for (label, membership_id, associate_source, expected) in [
+            (
+                "the target is unassociated, one collaboration",
+                &first,
+                true,
+                UNASSOCIATED_TARGET,
+            ),
+            (
+                "the source is unassociated, one collaboration",
+                &first,
+                false,
+                UNASSOCIATED_SOURCE,
+            ),
+            (
+                "the target is unassociated, another collaboration",
+                &second,
+                true,
+                UNASSOCIATED_TARGET,
+            ),
+            (
+                "the source is unassociated, another collaboration",
+                &second,
+                false,
+                UNASSOCIATED_SOURCE,
+            ),
+        ] {
+            let suffix = rows.len();
+            let source = id_namespace(&emulator, &format!("fixed-source-{suffix}"), "SOURCE").await;
+            let target = id_namespace(&emulator, &format!("fixed-target-{suffix}"), "TARGET").await;
+            // Exactly one of the two namespaces enters the collaboration, so the other is the
+            // one the workflow maps that no association of it brought in.
+            let associated = if associate_source { &source } else { &target };
+            associate(
+                &emulator,
+                membership_id,
+                &format!("fixed-link-{suffix}"),
+                associated,
+            )
+            .await;
+            let workflow_arn = id_mapping_workflow(
+                &emulator,
+                &format!("fixed-workflow-{suffix}"),
+                &[(source, Some("SOURCE")), (target, Some("TARGET"))],
+            )
+            .await;
+            rows.push((label, membership_id.clone(), workflow_arn, expected));
+        }
+
+        for (case, membership_id, workflow_arn, expected) in rows {
+            let (status, answered) = emulator
+                .cleanrooms(
+                    "POST",
+                    &format!("/memberships/{membership_id}/idmappingtables"),
+                    Some(table("people", &workflow_arn, None)),
+                )
+                .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected HTTP 400, got {status}: {answered}"
+            );
+            let code = error_code(&answered);
+            assert_eq!(
+                code, "ValidationException",
+                "case {case:?}: expected ValidationException, got {code:?}"
+            );
+            let stated = error_message(&answered);
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+            assert!(
+                emulator.store().lock().id_mapping_tables.is_empty(),
+                "case {case:?}: a refused create must store nothing"
+            );
+        }
     }
 }

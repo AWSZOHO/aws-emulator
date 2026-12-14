@@ -259,9 +259,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(CreateIdMappingTableErrorModeled::ValidationException(
                     ValidationException {
                         message: Some(st::id_namespace_not_associated_message(
-                            &unassociated.id_namespace_arn,
                             unassociated.id_namespace_type.as_deref(),
-                            &membership.collaboration_id,
                         )),
                         reason: Some(st::VALIDATION_REASON_INVALID_CONFIGURATION.to_string()),
                         field_list: None,

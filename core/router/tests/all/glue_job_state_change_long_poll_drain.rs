@@ -42,16 +42,11 @@
 //! Assembling the whole router costs stack (see `boot_serve.rs`), so it is built — and the
 //! requests driven — on an explicitly sized thread.
 
-use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
-use aws_credential_types::Credentials;
-use aws_sigv4::http_request::{sign, SignableBody, SignableRequest, SigningSettings};
-use aws_sigv4::sign::v4::SigningParams;
 use serde_json::{json, Value};
-use smithy_server_runtime::MultiServiceRouter;
 
-use crate::query_wire::{element, form_encode};
+use crate::query_wire::element;
 
 /// Keep this at or above the size `boot_serve.rs` uses: the same assembly runs here.
 const BOOT_STACK_SIZE: usize = 64 * 1024 * 1024;
@@ -109,21 +104,11 @@ const GLUE_SERVICE_ROLE_POLICY: &str = "arn:aws:iam::aws:policy/service-role/AWS
 /// (`smithy_query(query="shape",shape="JobRunState",model_path="services/service-com-amazonaws-glue-awsglue/smithy-model/com-amazonaws-glue-awsglue.json")`
 /// — `STARTING | RUNNING | STOPPING | STOPPED | SUCCEEDED | FAILED | TIMEOUT | ERROR | WAITING
 /// | EXPIRED`), the ones that name a finished run; the other four each still owe a further
-/// state. The same six the sibling suite waits on, spelled out rather than imported so a wrong
-/// constant in the implementation cannot make this suite pass.
-const TERMINAL_RUN_STATES: [&str; 6] = [
-    "STOPPED",
-    SUCCEEDED,
-    "FAILED",
-    "TIMEOUT",
-    "ERROR",
-    "EXPIRED",
-];
-
-/// How long the run is waited for, how long the deliveries are waited for, and how often the
-/// run is looked at. Generous: what is asserted is that each one happens at all, never how
-/// fast the host runs.
-const SETTLE_DEADLINE: Duration = Duration::from_secs(180);
+/// state. The six a run is waited on at rest are the shared harness's
+/// (`glue_failed_job_run_event_target_policy`), which is where that wait lives.
+///
+/// How long the deliveries are waited for, and how often each round looks again. Generous:
+/// what is asserted is that each one happens at all, never how fast the host runs.
 const DELIVERY_DEADLINE: Duration = Duration::from_secs(120);
 const LOOK_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -140,265 +125,13 @@ const ABSENCE_WAIT_SPANS: [i64; 2] = [0, 2];
 /// for the delivery rather than spinning on the store.
 const ARRIVAL_WAIT_SPAN: i64 = 2;
 
-/// What one call answered.
-struct Answer {
-    status: u16,
-    body: String,
-}
-
-impl Answer {
-    /// The body as JSON, or `Value::Null` for one that is not.
-    fn json(&self) -> Value {
-        serde_json::from_str(&self.body).unwrap_or(Value::Null)
-    }
-}
-
-/// The key pair this process publishes once request authentication is on, which every call
-/// below is signed with.
-struct Signer {
-    key_id: String,
-    secret: String,
-}
-
-impl Signer {
-    /// Sign `request` for `signing_name` in [`REGION`], in the `Authorization` header an SDK
-    /// request carries.
-    fn sign(
-        &self,
-        mut request: http::Request<Vec<u8>>,
-        signing_name: &str,
-    ) -> http::Request<Vec<u8>> {
-        let identity = Credentials::new(&self.key_id, &self.secret, None, None, "test").into();
-        let params = SigningParams::builder()
-            .identity(&identity)
-            .region(REGION)
-            .name(signing_name)
-            .time(SystemTime::now())
-            .settings(SigningSettings::default())
-            .build()
-            .expect("the signing parameters are complete")
-            .into();
-        let (method, uri) = (request.method().to_string(), request.uri().to_string());
-        let headers: Vec<(String, String)> = request
-            .headers()
-            .iter()
-            .map(|(name, value)| {
-                (
-                    name.as_str().to_string(),
-                    value.to_str().expect("a text header").to_string(),
-                )
-            })
-            .collect();
-        let signable = SignableRequest::new(
-            &method,
-            &uri,
-            headers
-                .iter()
-                .map(|(name, value)| (name.as_str(), value.as_str())),
-            SignableBody::Bytes(request.body()),
-        )
-        .expect("the request is signable");
-        let (instructions, _) = sign(signable, &params)
-            .expect("the request signs")
-            .into_parts();
-        instructions.apply_to_request_http1x(&mut request);
-        request
-    }
-}
-
-/// The emulator this suite drives: the whole router over one engine, serving as it serves
-/// traffic — with request authentication ON.
-struct Emulator {
-    router: MultiServiceRouter,
-    signer: Signer,
-}
+/// The harness this suite drives the signed router through — [`Answer`] and [`Emulator`], with
+/// the signer behind them — is the ONE copy the Glue job-state-change suites of this target
+/// share (`glue_failed_job_run_event_target_policy`); only the helpers this suite's own rows
+/// need are added to it below.
+use crate::glue_failed_job_run_event_target_policy::Emulator;
 
 impl Emulator {
-    fn start() -> Self {
-        let engine = aws_emulator_router::new_engine();
-        let mut router = aws_emulator_router::build_router(Arc::clone(&engine));
-        router.set_request_authentication(true);
-        let published = ::emulator_server::SigV4Authenticator::minted_credentials()
-            .expect("turning authentication on publishes this process's keys");
-        Self {
-            signer: Signer {
-                key_id: published.access_key_id.clone(),
-                secret: published.secret_access_key.clone(),
-            },
-            router,
-        }
-    }
-
-    /// Dispatch one signed request as it arrives on the wire.
-    async fn send(
-        &self,
-        method: &str,
-        host: &str,
-        signing: &str,
-        path: &str,
-        headers: &[(&str, &str)],
-        body: &str,
-    ) -> Answer {
-        let mut builder = http::Request::builder()
-            .method(method)
-            .uri(format!("https://{host}{path}"))
-            .header("host", host);
-        for (name, value) in headers {
-            builder = builder.header(*name, *value);
-        }
-        let built = builder
-            .body(body.as_bytes().to_vec())
-            .expect("a well-formed request");
-        let (parts, payload) = self.signer.sign(built, signing).into_parts();
-        let response = self
-            .router
-            .dispatch(http::Request::from_parts(
-                parts,
-                bytes::Bytes::from(payload),
-            ))
-            .await;
-        Answer {
-            status: response.status().as_u16(),
-            body: String::from_utf8_lossy(response.body()).into_owned(),
-        }
-    }
-
-    /// One Amazon S3 REST call, path-style as the emulator serves it, which must answer 200.
-    async fn s3(&self, what: &str, method: &str, path: &str, body: &str) -> Answer {
-        let host = format!("s3.{REGION}.amazonaws.com");
-        let answered = self.send(method, &host, "s3", path, &[], body).await;
-        assert_eq!(
-            answered.status, 200,
-            "setup: {what} must answer 200, got {} with {}",
-            answered.status, answered.body
-        );
-        answered
-    }
-
-    /// One IAM `awsQuery` call, which must answer 200.
-    async fn iam(&self, what: &str, action: &str, params: &[(&str, &str)]) -> Answer {
-        let mut body = format!("Action={action}&Version=2010-05-08");
-        for (name, value) in params {
-            body.push('&');
-            body.push_str(&form_encode(name));
-            body.push('=');
-            body.push_str(&form_encode(value));
-        }
-        let answered = self
-            .send(
-                "POST",
-                "iam.amazonaws.com",
-                "iam",
-                "/",
-                &[("content-type", "application/x-www-form-urlencoded")],
-                &body,
-            )
-            .await;
-        assert_eq!(
-            answered.status, 200,
-            "setup: {what} must answer 200, got {} with {}",
-            answered.status, answered.body
-        );
-        answered
-    }
-
-    /// One `X-Amz-Target` RPC call, which must answer 200.
-    async fn rpc(
-        &self,
-        what: &str,
-        signing: &str,
-        content_type: &str,
-        target: &str,
-        body: &Value,
-    ) -> Value {
-        let host = format!("{signing}.{REGION}.amazonaws.com");
-        let answered = self
-            .send(
-                "POST",
-                &host,
-                signing,
-                "/",
-                &[("content-type", content_type), ("x-amz-target", target)],
-                &body.to_string(),
-            )
-            .await;
-        assert_eq!(
-            answered.status, 200,
-            "{what}: {target} must answer 200, got {} with {}",
-            answered.status, answered.body
-        );
-        answered.json()
-    }
-
-    /// One AWS Glue `awsJson1_1` call.
-    async fn glue(&self, what: &str, operation: &str, body: &Value) -> Value {
-        self.rpc(
-            what,
-            "glue",
-            "application/x-amz-json-1.1",
-            &format!("AWSGlue.{operation}"),
-            body,
-        )
-        .await
-    }
-
-    /// One EventBridge `awsJson1_1` call.
-    async fn events(&self, what: &str, operation: &str, body: &Value) -> Value {
-        self.rpc(
-            what,
-            "events",
-            "application/x-amz-json-1.1",
-            &format!("AWSEvents.{operation}"),
-            body,
-        )
-        .await
-    }
-
-    /// One Amazon SQS `awsJson1_0` call.
-    async fn sqs(&self, what: &str, operation: &str, body: &Value) -> Value {
-        self.rpc(
-            what,
-            "sqs",
-            "application/x-amz-json-1.0",
-            &format!("AmazonSQS.{operation}"),
-            body,
-        )
-        .await
-    }
-
-    /// A queue called `name`: its url and the ARN a rule names it by.
-    async fn given_queue(&self, case: &str, name: &str) -> (String, String) {
-        let created = self
-            .sqs(case, "CreateQueue", &json!({ "QueueName": name }))
-            .await;
-        let url = created["QueueUrl"]
-            .as_str()
-            .unwrap_or_else(|| panic!("case {case:?}: expected a QueueUrl in {created}"))
-            .to_string();
-        let attributes = self
-            .sqs(
-                case,
-                "GetQueueAttributes",
-                &json!({ "QueueUrl": &url, "AttributeNames": ["QueueArn"] }),
-            )
-            .await;
-        let arn = attributes["Attributes"]["QueueArn"]
-            .as_str()
-            .unwrap_or_else(|| panic!("case {case:?}: expected a QueueArn in {attributes}"))
-            .to_string();
-        (url, arn)
-    }
-
-    /// Install `document` on the queue at `url` as its `Policy` attribute.
-    async fn set_policy(&self, case: &str, url: &str, document: &Value) {
-        self.sqs(
-            case,
-            "SetQueueAttributes",
-            &json!({ "QueueUrl": url, "Attributes": { "Policy": document.to_string() } }),
-        )
-        .await;
-    }
-
     /// ONE long-poll receive of the queue at `url`, waiting `wait` seconds for a message, and
     /// the parsed body of everything it handed over.
     ///
@@ -444,24 +177,6 @@ impl Emulator {
         )
         .await["JobRun"]
             .clone()
-    }
-
-    /// Poll `GetJobRun` until the run comes to rest, exactly as a client waits for one, and
-    /// answer the `JobRun` it then reports.
-    async fn run_at_rest(&self, case: &str, job: &str, run_id: &str) -> Value {
-        let deadline = Instant::now() + SETTLE_DEADLINE;
-        loop {
-            let run = self.job_run(case, job, run_id).await;
-            let state = run["JobRunState"].as_str().unwrap_or_default().to_string();
-            if TERMINAL_RUN_STATES.contains(&state.as_str()) {
-                return run;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "case {case:?}: the run never came to rest; it reports {run}"
-            );
-            tokio::time::sleep(LOOK_INTERVAL).await;
-        }
     }
 }
 
