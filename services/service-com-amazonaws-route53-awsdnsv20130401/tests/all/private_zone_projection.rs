@@ -15,7 +15,8 @@
 //! recovery, which "cannot be configured" on a private zone, Change History, and the change
 //! guardrails that check what a zone publishes into that namespace. A private hosted zone is
 //! outside all of them, so its container is reported EMPTY, while a public zone of the same
-//! account reports a status for each.
+//! account reports a status for each feature it HOLDS one for — which, for the
+//! accelerated-recovery status, means none until an accepted update has configured it.
 //!
 //! One zone read by one operation is ONE row of that class, so the table below spans it:
 //! private zones differing in label count, in the Region their VPC was created in and in
@@ -31,9 +32,7 @@
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_route53_awsdnsv20130401::state::change_history::CHANGE_HISTORY_DISABLED;
-use service_com_amazonaws_route53_awsdnsv20130401::state::{
-    ACCELERATED_RECOVERY_DISABLED, HOSTED_ZONE_TIER_STANDARD,
-};
+use service_com_amazonaws_route53_awsdnsv20130401::state::HOSTED_ZONE_TIER_STANDARD;
 
 use crate::hosted_zone_features_envelope::{expected_guardrail_set, update_comment};
 use crate::hosted_zone_records::{call, create_zone_body, router, Reply};
@@ -161,11 +160,13 @@ fn assert_projection(case: &str, reader: &str, reply: &Reply, row: &ZoneRow) {
         reply.body
     );
     let accelerated = reply.first("Features/AcceleratedRecoveryStatus");
-    let expected_accelerated = (!row.private).then_some(ACCELERATED_RECOVERY_DISABLED);
+    // No zone of this table has had the feature configured, so none of them reports its
+    // status: every value the member carries is a state an accepted
+    // `UpdateHostedZoneFeatures` puts the zone into.
     assert_eq!(
-        accelerated, expected_accelerated,
-        "case {label:?}: expected the accelerated-recovery status {expected_accelerated:?}, \
-         got {accelerated:?} with body {}",
+        accelerated, None,
+        "case {label:?}: expected no accelerated-recovery status for a zone nothing \
+         configured the feature on, got {accelerated:?} with body {}",
         reply.body
     );
     let reported = reported_guardrails(reply);

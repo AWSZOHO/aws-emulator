@@ -5,11 +5,13 @@
 //!
 //! RULE under test: each `ItemResponse` of `Responses` carries its one optional `Item` member
 //! (`smithy_query(query="shape", shape="ItemResponse")` declares that member and nothing else,
-//! neither `@required` nor `@default`) exactly where ITS OWN get came to a name-value pair, and is
-//! the object with no member in it where that get came to none — "If a requested item could not be
-//! retrieved, the corresponding ItemResponse object is Null, or if the requested item has no
-//! projected attributes, the corresponding ItemResponse object is an empty Map"
-//! (`TransactGetItems$Responses`), both clauses being that one wire shape. Nothing else about the
+//! neither `@required` nor `@default`) exactly where ITS OWN get RETRIEVED an item, holding the map
+//! that get's projection came to — the map with nothing in it where the projection named no
+//! location of the item it found — and is the object with no member at all where the get's key
+//! retrieved none: "If a requested item could not be retrieved, the corresponding ItemResponse
+//! object is Null, or if the requested item has no projected attributes, the corresponding
+//! ItemResponse object is an empty Map" (`TransactGetItems$Responses`), two clauses and the two
+//! wire shapes the sibling suites pin. Nothing else about the
 //! call moves it: not the capacity report the request asked for ("A value of TOTAL causes consumed
 //! capacity information to be returned, and a value of NONE prevents that information from being
 //! returned", `TransactGetItems$ReturnConsumedCapacity`), and not which of the tables the
@@ -126,14 +128,15 @@ fn reads() -> Vec<Read> {
 }
 
 /// The `Responses` body those gets must answer with, whatever else the call reports: the member
-/// where the get came to a pair, holding the map it projected, and the object with nothing in it
-/// everywhere else.
+/// where the get's key retrieved an item, holding the map that get projected — the map with
+/// nothing in it where its projection named no location of that item — and the object with no
+/// member at all where the key retrieved none.
 fn expected_responses() -> Value {
     json!([
         {"Item": {"note": {"S": "hello"}}},
-        {},
-        {},
-        {},
+        {"Item": {}},
+        {"Item": {}},
+        {"Item": {}},
         {},
         {},
     ])

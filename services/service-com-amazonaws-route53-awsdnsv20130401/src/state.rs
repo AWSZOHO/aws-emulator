@@ -1098,9 +1098,9 @@ pub struct StoredZone {
     ///
     /// `None` for a zone nobody has configured the feature on, which is how
     /// every zone is created: `CreateHostedZone` carries no features input, so a
-    /// new zone has no accelerated-recovery status to report and the feature is
-    /// OFF for it. Held ON the zone, like the signing flag and the
-    /// tags beside it, so deleting the zone takes its features with it and no
+    /// new zone has no accelerated-recovery status to report at all, while the
+    /// feature behaves as OFF for it. Held ON the zone, like the signing flag and
+    /// the tags beside it, so deleting the zone takes its features with it and no
     /// second record can disagree about them.
     pub accelerated_recovery: Option<AcceleratedRecovery>,
     /// Whether public DNS fallback is turned on for this zone — the state a
@@ -1281,10 +1281,8 @@ impl StoredZone {
     /// and no accelerated-recovery status, for an account none of whose zones had the
     /// feature configured; a row of a CONFIGURED zone reporting its status is the same rule
     /// — the row reports the state that zone holds — so a listing of a configured zone
-    /// decides it. The zone's OWN read reports more: it reports the feature's status for
-    /// every public zone, off until something turns it on
-    /// ([`StoredZone::accelerated_recovery_status`]), the way it reports the guardrail set
-    /// and the tier a row leaves out.
+    /// decides it. The zone's OWN read reports the SAME accelerated-recovery status, read
+    /// off the same setting, beside the guardrail set and the tier a row leaves out.
     pub fn listed_features(&self) -> Option<HostedZoneFeatures> {
         Some(HostedZoneFeatures {
             accelerated_recovery_status: self
@@ -1314,11 +1312,12 @@ impl StoredZone {
     ///
     /// `HostedZone$Features` carries "the features configuration for the hosted zone,
     /// including accelerated recovery settings and status information", and the configuration
-    /// of a feature a zone HAS is a status it is in rather than a value only a configured zone
-    /// has: the accelerated-recovery status, off until an accepted update moves it
-    /// ([`StoredZone::accelerated_recovery_status`]), the status of Change History, which the
-    /// zone's tier decides ([`change_history::feature`]), and the status of each change
-    /// guardrail of the service's catalog on this zone
+    /// of a feature a zone HAS is a status it is in wherever the zone has one: the
+    /// accelerated-recovery status of the setting an accepted update left, and NOTHING
+    /// while no update has configured the feature
+    /// ([`StoredZone::accelerated_recovery_setting_status`]), the status of Change History,
+    /// which the zone's tier decides ([`change_history::feature`]), and the status of each
+    /// change guardrail of the service's catalog on this zone
     /// ([`StoredZone::to_change_guardrails`]).
     ///
     /// A PRIVATE zone reports NONE of them. Every feature of this container is a feature of
@@ -1340,7 +1339,12 @@ impl StoredZone {
             return HostedZoneFeatures::default();
         }
         HostedZoneFeatures {
-            accelerated_recovery_status: self.accelerated_recovery_status().map(str::to_string),
+            // Read off the SETTING the zone holds, so the member is reported exactly where
+            // an accepted features update left a status to report and left out while the
+            // zone has none — the same rule, and the same accessor, a listing's row uses.
+            accelerated_recovery_status: self
+                .accelerated_recovery_setting_status()
+                .map(str::to_string),
             failure_reasons: None,
             public_dns_fallback_status: None,
             // The status of Change History, which the zone's TIER decides, and for a zone it
@@ -1350,38 +1354,27 @@ impl StoredZone {
         }
     }
 
-    /// The `AcceleratedRecoveryStatus` a SINGLE-ZONE projection reports for this zone: the
-    /// status of the setting the zone holds or is moving to, and the OFF status for a zone
-    /// nothing has configured the feature on yet.
-    ///
-    /// Accelerated recovery is a feature a zone HAS, on or off: it lets a caller
-    /// "update DNS records in your public hosted zone even when the us-east-1 region is
-    /// unavailable" (`UpdateHostedZoneFeatures`), and a zone that has never had it turned on
-    /// simply has it off — which is why asking that zone to disable it changes nothing and is
-    /// refused (`crate::ops::update_hosted_zone_features`). So a projection reports
-    /// `AcceleratedRecoveryStatus` rather than leaving the member out and making "the feature
-    /// is off" indistinguishable from "nothing was reported". Which zones report the
-    /// container at all is [`StoredZone::to_hosted_zone_features`]'s decision.
-    ///
-    /// Derived from the setting the last accepted update left and the clock (see
-    /// [`AcceleratedRecovery::status`]), so a zone still moving to its setting reports the
-    /// moving status without anyone advancing it.
-    pub fn accelerated_recovery_status(&self) -> Option<&'static str> {
-        Some(
-            self.accelerated_recovery_setting_status()
-                .unwrap_or(ACCELERATED_RECOVERY_DISABLED),
-        )
-    }
-
     /// The `AcceleratedRecoveryStatus` of the setting this zone HOLDS: the status of the
     /// setting the last accepted update left, and NOTHING while nothing has configured the
     /// feature on the zone.
     ///
-    /// This is the state itself, as opposed to what a single-zone projection reports for it
-    /// ([`StoredZone::accelerated_recovery_status`], which reports the OFF status for a zone
-    /// that holds no setting): it is what a row of the account-wide listing reports, which
-    /// carries the status of a feature something configured on that zone and nothing for the
-    /// rest ([`StoredZone::listed_features`]).
+    /// Every status the enum carries is a state a TOGGLE puts the zone into — it is moving
+    /// to a setting (`ENABLING`/`DISABLING`) or holding the one an accepted
+    /// `UpdateHostedZoneFeatures` left (`ENABLED`/`DISABLED`) — so a zone no features
+    /// request has touched has no status of the feature to report and the member is left
+    /// out. Its ABSENCE is what tells "this zone has never had accelerated recovery
+    /// configured" from "it is configured off"; that the feature then BEHAVES as off for
+    /// such a zone is the write path's rule, which is why asking that zone to disable it
+    /// changes nothing and is refused (`crate::ops::update_hosted_zone_features`).
+    ///
+    /// EVERY projection of the zone reports this one status — a single-zone read
+    /// ([`StoredZone::to_hosted_zone_features`]) and a row of the account-wide listing
+    /// ([`StoredZone::listed_features`]) alike — so no two readers can disagree about
+    /// whether the feature was ever configured.
+    ///
+    /// Derived from the setting the last accepted update left and the clock (see
+    /// [`AcceleratedRecovery::status`]), so a zone still moving to its setting reports the
+    /// moving status without anyone advancing it.
     pub fn accelerated_recovery_setting_status(&self) -> Option<&'static str> {
         self.accelerated_recovery
             .as_ref()

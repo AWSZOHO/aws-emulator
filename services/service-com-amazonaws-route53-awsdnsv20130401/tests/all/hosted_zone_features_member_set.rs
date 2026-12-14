@@ -7,8 +7,10 @@
 //! every projected zone carries the container, and what is INSIDE it is the status of each
 //! feature that applies to THAT zone:
 //!
-//! * a PUBLIC zone carries the accelerated-recovery status it is in, the Change History
-//!   status its tier decides and one entry per change guardrail of the service's catalog;
+//! * a PUBLIC zone carries the Change History status its tier decides and one entry per
+//!   change guardrail of the service's catalog, plus the accelerated-recovery status of the
+//!   setting an accepted `UpdateHostedZoneFeatures` left — which a zone no features request
+//!   has touched holds none of, so the member is left out of its container;
 //! * a PRIVATE zone — "visible only in the VPCs that you specify"
 //!   (`HostedZoneConfig$PrivateZone`), outside the public namespace every feature of the
 //!   container is about — carries the container EMPTY;
@@ -31,13 +33,14 @@ use crate::hosted_zone_features_envelope::{features_blocks, features_of, update_
 use crate::hosted_zone_records::{call, create_zone_body, router, Reply};
 use crate::vpc_associations::{bare_zone_id, get_zone};
 
-/// The members of `HostedZoneFeatures` a PUBLIC zone's container carries, in the order the
-/// model declares them.
-const PUBLIC_ZONE_MEMBERS: [&str; 3] = [
-    "AcceleratedRecoveryStatus",
-    "ChangeHistory",
-    "ChangeGuardrails",
-];
+/// The members of `HostedZoneFeatures` a PUBLIC zone's container carries whatever its
+/// features state, in the order the model declares them.
+const PUBLIC_ZONE_MEMBERS: [&str; 2] = ["ChangeHistory", "ChangeGuardrails"];
+
+/// The member of `HostedZoneFeatures` a container carries only once an accepted
+/// `UpdateHostedZoneFeatures` has configured that feature: every status it can carry is a
+/// state such an update puts the zone into, so a zone nothing configured reports none.
+const MEMBER_ONLY_A_CONFIGURED_ZONE_CARRIES: &str = "AcceleratedRecoveryStatus";
 
 /// The members of `HostedZoneFeatures` no single-zone projection carries: the fallback
 /// status the account-wide listing reports, and the failure reasons of a features change
@@ -103,7 +106,9 @@ async fn create_zone(router: &MultiServiceRouter, row: &ZoneRow, reference: &str
     .await
 }
 
-/// Assert one container carries exactly the members a zone of this kind reports.
+/// Assert one container carries exactly the members a zone of this kind reports. `private`
+/// is the zone's kind; no zone of the table has had a feature configured on it, so none
+/// carries [`MEMBER_ONLY_A_CONFIGURED_ZONE_CARRIES`].
 fn assert_member_set(case: &str, container: &str, private: bool) {
     for member in MEMBERS_NO_READER_CARRIES {
         assert!(
@@ -111,6 +116,11 @@ fn assert_member_set(case: &str, container: &str, private: bool) {
             "case {case:?}: no single-zone projection reports {member}, got {container:?}"
         );
     }
+    assert!(
+        !container.contains(&format!("<{MEMBER_ONLY_A_CONFIGURED_ZONE_CARRIES}>")),
+        "case {case:?}: nothing configured accelerated recovery on this zone, so its \
+         container reports no {MEMBER_ONLY_A_CONFIGURED_ZONE_CARRIES}, got {container:?}"
+    );
     for member in PUBLIC_ZONE_MEMBERS {
         let carried = container.contains(&format!("<{member}>"));
         assert_eq!(
