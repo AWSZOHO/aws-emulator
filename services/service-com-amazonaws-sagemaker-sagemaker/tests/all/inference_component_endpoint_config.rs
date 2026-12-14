@@ -317,6 +317,127 @@ async fn an_instance_type_the_hosting_supports_is_stored_and_read_back() {
     }
 }
 
+/// RULE: the refused create WRITES NOTHING, so the name it asked for holds afterwards
+/// exactly what it held before — for every reader of it, not only the describe: the lister
+/// does not report it, the deleter and a deployment from it report it absent when it held
+/// nothing, and when it already held a configuration an accepted create stored, that
+/// configuration is replayed unchanged, instance type included.
+#[tokio::test]
+async fn a_refused_create_leaves_the_name_exactly_as_it_found_it() {
+    for refused_type in burstable_instance_types() {
+        for (form, members, for_components) in variant_forms() {
+            if !for_components {
+                // A plain model-hosted variant earns no refusal, so there is nothing for
+                // this rule to say about it; the suite's first test stores and reads it back.
+                continue;
+            }
+            let case = format!("instance_type={refused_type} form={form:?}");
+            let name = "component-config";
+
+            // The name held NOTHING: after the refusal every reader still says so.
+            let emulator = Emulator::new();
+            given_model(&emulator).await;
+            let (status, refused) = emulator
+                .call(
+                    "CreateEndpointConfig",
+                    &config_body(name, refused_type, &members),
+                )
+                .await;
+            assert_eq!(
+                (status, error_code(&refused), message(&refused)),
+                (400, "ValidationException".to_string(), refusal(refused_type)),
+                "case {case}: expected the service's refusal, got {status} with {refused:?}"
+            );
+
+            let listed = emulator.ok("ListEndpointConfigs", &json!({})).await;
+            let summaries = listed["EndpointConfigs"].as_array();
+            assert_eq!(
+                summaries.map(Vec::len),
+                Some(0),
+                "case {case}: a refused create is listed nowhere, got {listed:?}"
+            );
+
+            let (status, undeletable) = emulator
+                .call(
+                    "DeleteEndpointConfig",
+                    &json!({ "EndpointConfigName": name }),
+                )
+                .await;
+            assert_eq!(
+                (status, error_code(&undeletable), message(&undeletable)),
+                (400, "ValidationException".to_string(), not_found(name)),
+                "case {case}: expected the delete refused as absent, got {status} with \
+                 {undeletable:?}"
+            );
+
+            let (status, undeployable) = emulator
+                .call(
+                    "CreateEndpoint",
+                    &json!({ "EndpointName": "component-endpoint", "EndpointConfigName": name }),
+                )
+                .await;
+            assert_eq!(
+                (status, error_code(&undeployable), message(&undeployable)),
+                (400, "ValidationException".to_string(), not_found(name)),
+                "case {case}: expected no endpoint deployable from the refused name, got \
+                 {status} with {undeployable:?}"
+            );
+
+            // The name HELD a configuration: the refusal neither replaces nor removes it.
+            let emulator = Emulator::new();
+            given_model(&emulator).await;
+            let stored_type = HOSTED_INSTANCE_TYPES[1];
+            emulator
+                .ok(
+                    "CreateEndpointConfig",
+                    &config_body(name, stored_type, &members),
+                )
+                .await;
+            let (status, refused) = emulator
+                .call(
+                    "CreateEndpointConfig",
+                    &config_body(name, refused_type, &members),
+                )
+                .await;
+            assert_eq!(
+                (status, error_code(&refused), message(&refused)),
+                (400, "ValidationException".to_string(), refusal(refused_type)),
+                "case {case}: expected the service's refusal over an occupied name, got \
+                 {status} with {refused:?}"
+            );
+
+            let described = emulator
+                .ok(
+                    "DescribeEndpointConfig",
+                    &json!({ "EndpointConfigName": name }),
+                )
+                .await;
+            let reported = described["ProductionVariants"][0]["InstanceType"].as_str();
+            assert_eq!(
+                reported,
+                Some(stored_type),
+                "case {case}: expected the configuration the accepted create stored, got \
+                 {reported:?}"
+            );
+            let listed = emulator.ok("ListEndpointConfigs", &json!({})).await;
+            let names: Vec<&str> = listed["EndpointConfigs"]
+                .as_array()
+                .map(|summaries| {
+                    summaries
+                        .iter()
+                        .filter_map(|summary| summary["EndpointConfigName"].as_str())
+                        .collect()
+                })
+                .unwrap_or_default();
+            assert_eq!(
+                names,
+                vec![name],
+                "case {case}: expected only the stored configuration listed, got {listed:?}"
+            );
+        }
+    }
+}
+
 /// RULE: the rule holds for EVERY variant list a configuration carries — a SHADOW variant
 /// configured for inference components that names a burstable instance type is refused with
 /// the same sentence and the configuration is stored nowhere, while a plain shadow variant
