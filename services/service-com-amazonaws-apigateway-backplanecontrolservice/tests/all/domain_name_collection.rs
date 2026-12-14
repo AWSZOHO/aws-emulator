@@ -355,16 +355,16 @@ async fn a_created_domain_name_is_persisted_and_read_back_for_every_endpoint_typ
         );
         if row.regional {
             let regional = string_member(&created, "regionalDomainName", case);
-            // The member is the DNS host name a client points its own DNS record AT, so what
-            // a regional record publishes is a name in the zone this emulator announces in,
-            // with no port — the address that name stands for is the socket the create opened
-            // for it. What that address serves is driven end to end by the
+            // The member is the ADDRESS a client of the record opens a connection to, so what
+            // a regional record publishes is the `host:port` of the socket the create opened
+            // for it — the name API Gateway's own form gives that endpoint is kept beside it.
+            // What that address serves is driven end to end by the
             // `regional_custom_domain_front_door` suite.
-            assert!(
-                crate::regional_custom_domain_front_door::names_a_regional_endpoint_host(
-                    &regional
-                ),
-                "case {case}: expected the endpoint's own host name, got {regional:?}"
+            crate::regional_custom_domain_front_door::assert_publishes_its_own_address(
+                case,
+                &gateway,
+                &domain_name,
+                &regional,
             );
         }
         assert_eq!(

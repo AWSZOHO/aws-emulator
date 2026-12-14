@@ -43,8 +43,8 @@ use serde_json::{json, Value};
 use crate::base_path_mapping::create_mapping;
 use crate::domain_name_collection::created_domain;
 use crate::regional_custom_domain_front_door::{
-    assert_forbidden, authority, client_identity, deployed_api, dialable_address,
-    is_reachable_authority, names_a_regional_endpoint_host, stage_truststore, tls_exchange,
+    assert_forbidden, assert_publishes_its_own_address, authority, client_identity, deployed_api,
+    stage_truststore, tls_exchange,
     STAGE_BODY, TRUSTSTORE_BUCKET, TRUSTSTORE_KEY,
 };
 use crate::rest_api_lifecycle::{gateway_with_acm_s3_and_dns, string_member, Gateway};
@@ -391,17 +391,8 @@ async fn an_issued_certificate_fronts_a_mutual_tls_custom_domain() {
             "case {case}: expected the record to report the issued certificate's own ARN, \
              got {created}"
         );
-        let published_host = string_member(&created, "regionalDomainName", case);
-        assert!(
-            names_a_regional_endpoint_host(&published_host),
-            "case {case}: expected the endpoint's own host name, got {published_host:?}"
-        );
-        // The ADDRESS that name stands for ([`dialable_address`]).
-        let published = dialable_address(&gateway, row.domain_name);
-        assert!(
-            is_reachable_authority(&published),
-            "case {case}: expected an address a client can dial, got {published:?}"
-        );
+        let published = string_member(&created, "regionalDomainName", case);
+        assert_publishes_its_own_address(case, &gateway, row.domain_name, &published);
 
         let answer = create_mapping(
             &gateway,

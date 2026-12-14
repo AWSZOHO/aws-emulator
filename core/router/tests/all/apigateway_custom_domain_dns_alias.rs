@@ -3,24 +3,26 @@
 //! A Route 53 ALIAS record set pointed at a REGIONAL custom domain name resolves to the
 //! ADDRESS that custom domain's front door answers on.
 //!
-//! The rule under test: **`DomainName$regionalDomainName` is "the domain name associated
-//! with the regional endpoint for this custom domain name. You set up this association by
-//! adding a DNS record that points the custom domain name to this regional domain name",
-//! and `RecordDataEntry` documents the answer for an alias to an Amazon Web Services
-//! resource as "an IP address or a domain name for the … resource" — so an `A` alias
-//! targeting what API Gateway published is answered by Route 53 with the IPv4 ADDRESS a
-//! client then reaches that custom domain at, and a request arriving there for a Host no
-//! base path mapping answers is refused `403`.** Two crates have to agree for that to hold
-//! (API Gateway publishes and serves the address, Route 53 resolves the alias), so the suite
-//! lives here rather than in either of them.
+//! The rule under test: **`DomainName$regionalDomainName` is the value a client of the record
+//! is handed to REACH it, so it is the `host:port` of the socket this emulator serves that
+//! record on; the NAME API Gateway's own form gives that endpoint ("you set up this
+//! association by adding a DNS record that points the custom domain name to this regional
+//! domain name") is kept beside it, because an alias target may carry neither a port nor an
+//! address literal. `RecordDataEntry` documents the answer for an alias to an Amazon Web
+//! Services resource as "an IP address or a domain name for the … resource" — so an `A` alias
+//! targeting that announced name is answered by Route 53 with the IPv4 ADDRESS a client then
+//! reaches the custom domain at, and a request arriving there for a Host no base path mapping
+//! answers is refused `403`.** Two crates have to agree for that to hold (API Gateway publishes
+//! and serves the address, Route 53 resolves the alias), so the suite lives here rather than in
+//! either of them.
 //!
-//! What this suite does NOT assert is the PORT: an `A` record carries an address and no
-//! port, so a client that dials the resolved address on the port `https` implies reaches
-//! this emulator only where the core assigned the front door that port — `Listeners` binds
-//! within the operator's own range (`EMULATOR_LISTENER_PORT_RANGE`, OS-assigned when unset)
-//! and takes no requested port. The address Route 53 answers with is therefore read here
-//! together with the port the control plane published, which is the whole of what a client
-//! on this machine needs to reach the front door.
+//! What this suite does NOT assert is the PORT a resolver carries: an `A` record carries an
+//! address and no port, so a client that dials the resolved address on the port `https`
+//! implies reaches this emulator only where the core assigned the front door that port —
+//! `Listeners` binds within the operator's own range (`EMULATOR_LISTENER_PORT_RANGE`,
+//! OS-assigned when unset) and takes no requested port. The address Route 53 answers with is
+//! therefore read here together with the port the control plane published, which is the whole
+//! of what a client on this machine needs to reach the front door.
 //!
 //! The rows differ along what the rule generalises over: how deep the custom domain's name
 //! is under the zone it is aliased from (a label under the apex, two labels, the apex
@@ -64,12 +66,12 @@ const INSYNC: &str = "INSYNC";
 const NOERROR: &str = "NOERROR";
 
 /// The emulator with the two services this suite exercises, mounted on ONE engine exactly as
-/// `core/router/src/lib.rs` mounts them — and that engine, so the suite can read the
-/// `host:port` this emulator SERVES a custom domain name at.
+/// `core/router/src/lib.rs` mounts them — and that engine, so the suite can read the NAME this
+/// emulator ANNOUNCES a custom domain name's endpoint under beside the address it publishes.
 ///
-/// What API Gateway PUBLISHES for the record is a DNS host name, which carries no port
-/// (`DomainName$regionalDomainName`), so the port a client on this machine dials is read from
-/// the socket the create opened for the record rather than from the published value.
+/// What API Gateway PUBLISHES for the record is the `host:port` of the socket the create
+/// opened; the name kept beside it is what an alias target may carry, since such a target
+/// carries neither a port nor an address literal.
 fn build_router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
@@ -85,10 +87,11 @@ fn build_router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     (router, engine)
 }
 
-/// The `host:port` this emulator SERVES the custom domain name `domain_name` at: the address
-/// the name the record published stands for, read out of the shared engine's own store, where
-/// the handle that keeps that socket open is held.
-fn served_authority(engine: &Arc<engine::InMemoryEngine>, domain_name: &str) -> String {
+/// The `host:port` this emulator SERVES the custom domain name `domain_name` at: the socket
+/// the create opened for it, read out of the shared engine's own store, where the handle that
+/// keeps that socket open is held — which is also the value the record publishes as its
+/// `regionalDomainName`.
+pub(crate) fn served_authority(engine: &Arc<engine::InMemoryEngine>, domain_name: &str) -> String {
     use service_com_amazonaws_apigateway_backplanecontrolservice::state::{
         domain_name_key, service_state,
     };
@@ -100,6 +103,22 @@ fn served_authority(engine: &Arc<engine::InMemoryEngine>, domain_name: &str) -> 
         .get(&domain_name_key(domain_name, None))
         .map(|endpoint| endpoint.authority().to_string())
         .unwrap_or_else(|| panic!("expected a socket to be open for {domain_name}"))
+}
+
+/// The NAME this emulator announces that record's endpoint under, kept beside the address the
+/// record publishes — the value an alias target carries, read out of the same store.
+pub(crate) fn announced_host(engine: &Arc<engine::InMemoryEngine>, domain_name: &str) -> String {
+    use service_com_amazonaws_apigateway_backplanecontrolservice::state::{
+        domain_name_key, service_state,
+    };
+
+    let state = service_state(&**engine).expect("the engine carries API Gateway's store");
+    let store = state.lock();
+    store
+        .domain_names
+        .get(&domain_name_key(domain_name, None))
+        .and_then(|record| record.published_host.clone())
+        .unwrap_or_else(|| panic!("expected an announced endpoint host for {domain_name}"))
 }
 
 /// A SigV4 `Authorization` header whose credential scope names `service`, which is what
@@ -260,21 +279,29 @@ async fn an_alias_to_a_regional_custom_domain_resolves_to_the_address_it_is_serv
             "case {case:?}: expected a regional hosted zone id to alias with, got \
              {hosted_zone_id:?}"
         );
-        // The published value is a DNS host NAME, so it carries no port and is no address:
-        // the address a client dials is the socket this emulator serves the record on.
-        assert!(
-            published.parse::<std::net::IpAddr>().is_err() && !published.contains(':'),
-            "case {case:?}: expected regionalDomainName to be a DNS host name with no port, \
-             got {published:?}"
+        // The published value is the ADDRESS this emulator serves the record on: what a client
+        // handed the member opens a connection to.
+        let served = served_authority(&engine, row.domain_name);
+        assert_eq!(
+            published, served,
+            "case {case:?}: expected regionalDomainName to be the address this emulator serves \
+             the record on ({served:?}), got {published:?}"
         );
-        let authority: std::net::SocketAddr = served_authority(&engine, row.domain_name)
-            .parse()
-            .unwrap_or_else(|error| {
-                panic!("case {case:?}: the served address is no address: {error}")
-            });
+        let authority: std::net::SocketAddr = served.parse().unwrap_or_else(|error| {
+            panic!("case {case:?}: the served address is no address: {error}")
+        });
+        // And the NAME kept beside it is what an alias target carries: a DNS host name, so it
+        // carries no port and is no address literal.
+        let announced = announced_host(&engine, row.domain_name);
+        assert!(
+            announced.parse::<std::net::IpAddr>().is_err() && !announced.contains(':'),
+            "case {case:?}: expected the announced endpoint host to be a DNS host name with no \
+             port, got {announced:?}"
+        );
 
-        // 2. The zone, and the ALIAS record set that points the custom domain at what API
-        //    Gateway published — exactly the record AWS documents for this association.
+        // 2. The zone, and the ALIAS record set that points the custom domain at the name API
+        //    Gateway announces for its endpoint — exactly the record AWS documents for this
+        //    association, whose target carries no port.
         let (status, zone) = route53(
             &router,
             "POST",
@@ -304,7 +331,7 @@ async fn an_alias_to_a_regional_custom_domain_resolves_to_the_address_it_is_serv
                  xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\"><ChangeBatch>\
                  <Changes><Change><Action>CREATE</Action><ResourceRecordSet>\
                  <Name>{}</Name><Type>A</Type><AliasTarget>\
-                 <HostedZoneId>{hosted_zone_id}</HostedZoneId><DNSName>{published}</DNSName>\
+                 <HostedZoneId>{hosted_zone_id}</HostedZoneId><DNSName>{announced}</DNSName>\
                  <EvaluateTargetHealth>false</EvaluateTargetHealth></AliasTarget>\
                  </ResourceRecordSet></Change></Changes></ChangeBatch>\
                  </ChangeResourceRecordSetsRequest>",

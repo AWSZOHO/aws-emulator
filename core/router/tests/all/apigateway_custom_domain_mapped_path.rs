@@ -10,10 +10,10 @@
 //! > domain name of the account is served by the `{restApiId, stage}` of the mapping that
 //! > answers its path — and WHICH api that is comes out of the account's own records, since
 //! > the request names neither. A custom domain name is reached at the name itself, which a
-//! > caller points a DNS record at, and at the address API Gateway published for that record
-//! > to target: `regionalDomainName` for a regional endpoint ("the domain name associated
-//! > with the regional endpoint … you set up this association by adding a DNS record that
-//! > points the custom domain name to this regional domain name") and
+//! > caller points a DNS record at, and at the address API Gateway published for the record:
+//! > `regionalDomainName` for a regional endpoint (the `host:port` of the socket this emulator
+//! > serves that record on, with the DNS host name AWS's own form gives the endpoint kept
+//! > beside it for a caller's DNS record to target) and
 //! > `distributionDomainName` for an edge-optimized one ("the domain name of the Amazon
 //! > CloudFront distribution associated with this custom domain name"). A client on the
 //! > machine this emulator runs on resolves none of those hosts, so it reaches the emulator's
@@ -43,6 +43,7 @@ use aws_emulator_router::{build_router, InMemoryEngine};
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use super::apigateway_custom_domain_dns_alias::{announced_host, served_authority};
 use super::apigateway_iam_authorized_invoke::{
     as_str, control_plane, credential_scope, dispatch, Answer, BOOT_STACK_SIZE, REGION,
 };
@@ -386,6 +387,7 @@ fn a_mapped_path_of_a_custom_domain_name_is_served_at_every_address_it_is_reache
                 .expect("build a current-thread runtime");
             runtime.block_on(async {
                 let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
+                let served_planes = Arc::clone(&engine);
                 let mut router = build_router(engine);
                 // Signature verification belongs to the emulator, not to this check: the rows
                 // are about WHICH stage answers a credential, not about SigV4 itself.
@@ -545,14 +547,22 @@ fn a_mapped_path_of_a_custom_domain_name_is_served_at_every_address_it_is_reache
 
                 // 5. And the published addresses really are the record's own: the member each
                 //    endpoint type publishes is the one the rows above addressed, and a
-                //    regional record publishes the DNS HOST NAME of its endpoint — a name a
-                //    caller points its own DNS record at, carrying no port.
+                //    regional record publishes the ADDRESS this emulator serves it on — what a
+                //    client handed the member opens a connection to — with the DNS host name
+                //    of its endpoint kept beside it for a caller's own DNS record to target.
+                let served = served_authority(&served_planes, REGIONAL_DOMAIN);
+                assert_eq!(
+                    regional_published, served,
+                    "expected regionalDomainName to be the address this emulator serves the \
+                     record on ({served:?}), got {regional_published:?}"
+                );
+                let announced = announced_host(&served_planes, REGIONAL_DOMAIN);
                 assert!(
-                    regional_published.parse::<std::net::IpAddr>().is_err()
-                        && !regional_published.contains(':')
-                        && regional_published.contains(".execute-api."),
-                    "expected regionalDomainName to be the endpoint's own host name, got \
-                     {regional_published:?}"
+                    announced.parse::<std::net::IpAddr>().is_err()
+                        && !announced.contains(':')
+                        && announced.contains(".execute-api."),
+                    "expected the endpoint's own host name beside that address, got \
+                     {announced:?}"
                 );
                 assert!(
                     edge_published.ends_with(".cloudfront.net"),

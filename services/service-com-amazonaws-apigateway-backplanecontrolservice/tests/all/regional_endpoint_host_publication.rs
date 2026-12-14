@@ -3,16 +3,15 @@
 //! WHAT a REGIONAL custom domain name publishes for the endpoint that serves it, and what that
 //! value stands for.
 //!
-//! RULE: `DomainName$regionalDomainName` is a DNS HOST NAME — "you set up this association by
-//! adding a DNS record that points the custom domain name to this regional domain name", and
-//! the record a caller then writes is a `CNAME` or a Route 53 ALIAS, whose target may carry
-//! neither a port nor an address literal. So the published value is a NAME: the endpoint's own
-//! id behind `d-`, the `execute-api` label and the Region the record was created in, written
-//! over the zone this emulator may announce a name of its own in — never the zone AWS publishes
-//! its own endpoints in, which resolves nowhere near this process. The ADDRESS that name stands
-//! for is this emulator's own: the socket the create opened for the record, which is recorded
-//! as the plane answering for the published name, so a Route 53 record pointed at it resolves
-//! here — and is withdrawn when the record is deleted.
+//! RULE: `DomainName$regionalDomainName` is the value a client of the record is handed, and
+//! what a client does with it is OPEN A CONNECTION — so it is the `host:port` of the socket
+//! this emulator serves the record at, an address dialable as it stands. The NAME API Gateway's
+//! own form gives that endpoint is kept beside it: the endpoint's own id behind `d-`, the
+//! `execute-api` label and the Region the record was created in, written over the zone this
+//! emulator may announce a name of its own in — never the zone AWS publishes its own endpoints
+//! in, which resolves nowhere near this process. That name is recorded as answered by the
+//! socket the create opened, so a Route 53 record pointed at it resolves here — and is
+//! withdrawn when the record is deleted.
 //!
 //! The rows differ along what the rule generalises over: the Region the create is signed for
 //! (which the name carries a label of), how many records one account holds (each publishes its
@@ -31,7 +30,7 @@ use service_com_amazonaws_apigateway_backplanecontrolservice::state::{
     domain_name_key, service_state,
 };
 
-use crate::regional_custom_domain_front_door::{dial, dialable_address};
+use crate::regional_custom_domain_front_door::{announced_endpoint_host, dial, dialable_address};
 use crate::rest_api_lifecycle::{string_member, Gateway};
 
 /// The zone an emulator reached at an ADDRESS announces its own names in: a request of this
@@ -97,40 +96,41 @@ fn labels(published: &str) -> Option<[String; 4]> {
     ])
 }
 
-/// Assert that `published` is the DNS host name of the endpoint that serves a record created in
-/// `region`: the form the rule states, with nothing of AWS's own zone in it.
-fn assert_endpoint_host(case: &str, published: &str, region: &str) {
+/// Assert that `announced` is the DNS host name this emulator announces for the endpoint that
+/// serves a record created in `region`: the form the rule states, with nothing of AWS's own
+/// zone in it.
+fn assert_endpoint_host(case: &str, announced: &str, region: &str) {
     assert!(
-        !published.contains(':'),
-        "case {case}: a published domain name carries no port, got {published:?}"
+        !announced.contains(':'),
+        "case {case}: an announced domain name carries no port, got {announced:?}"
     );
     assert!(
-        published.parse::<std::net::IpAddr>().is_err(),
-        "case {case}: a published domain name is no address literal, got {published:?}"
+        announced.parse::<std::net::IpAddr>().is_err(),
+        "case {case}: an announced domain name is no address literal, got {announced:?}"
     );
     assert!(
-        !published.contains("amazonaws.com"),
+        !announced.contains("amazonaws.com"),
         "case {case}: expected a zone this emulator answers for rather than AWS's own, got \
-         {published:?}"
+         {announced:?}"
     );
-    let Some([first, endpoint, carried_region, zone]) = labels(published) else {
-        panic!("case {case}: expected four labels in {published:?}");
+    let Some([first, endpoint, carried_region, zone]) = labels(announced) else {
+        panic!("case {case}: expected four labels in {announced:?}");
     };
     assert!(
         first.starts_with("d-") && first.len() > 2,
-        "case {case}: expected the endpoint's own id behind `d-`, got {published:?}"
+        "case {case}: expected the endpoint's own id behind `d-`, got {announced:?}"
     );
     assert_eq!(
         endpoint, ENDPOINT_LABEL,
-        "case {case}: expected the {ENDPOINT_LABEL} label, got {published:?}"
+        "case {case}: expected the {ENDPOINT_LABEL} label, got {announced:?}"
     );
     assert_eq!(
         carried_region, region,
-        "case {case}: expected the Region the record was created in, got {published:?}"
+        "case {case}: expected the Region the record was created in, got {announced:?}"
     );
     assert_eq!(
         zone, ANNOUNCED_ZONE,
-        "case {case}: expected the zone this emulator announces in, got {published:?}"
+        "case {case}: expected the zone this emulator announces in, got {announced:?}"
     );
 }
 
@@ -151,9 +151,9 @@ struct Row {
     domain_name: &'static str,
 }
 
-/// RULE: every regional record publishes the DNS host name of its own endpoint, in the Region
-/// it was created in and in the zone this emulator announces in; every reader reports that one
-/// name; and the name stands for the address this emulator serves the record at.
+/// RULE: every regional record publishes the address this emulator serves it at, every reader
+/// reports that one value, and the name kept beside it is the host name of its own endpoint, in
+/// the Region it was created in and in the zone this emulator announces in.
 #[tokio::test]
 async fn a_regional_record_publishes_the_host_name_of_its_own_endpoint() {
     let gateway = Gateway::new();
@@ -198,7 +198,16 @@ async fn a_regional_record_publishes_the_host_name_of_its_own_endpoint() {
         )
         .await;
         let published = string_member(&created, "regionalDomainName", case);
-        assert_endpoint_host(case, &published, row.region);
+        // The ADDRESS the record is reached at is what the member carries, and the NAME kept
+        // beside it is the host name announced for its endpoint.
+        let served = dialable_address(&gateway, row.domain_name);
+        assert_eq!(
+            published, served,
+            "case {case}: expected the address this emulator serves the record at ({served:?}) \
+             in regionalDomainName, got {published:?}"
+        );
+        let announced = announced_endpoint_host(&gateway, row.domain_name);
+        assert_endpoint_host(case, &announced, row.region);
 
         // Every reader reports the one name the create assigned: it is stored, not minted per
         // read.
@@ -217,9 +226,7 @@ async fn a_regional_record_publishes_the_host_name_of_its_own_endpoint() {
             read.body["regionalDomainName"]
         );
 
-        // The name stands for the address this emulator SERVES the record at, and that address
-        // accepts a connection.
-        let served = dialable_address(&gateway, row.domain_name);
+        // The address the member carries accepts a connection.
         assert!(
             served.parse::<std::net::SocketAddr>().is_ok(),
             "case {case}: expected the record to be served at an address a client can dial, \
@@ -227,13 +234,13 @@ async fn a_regional_record_publishes_the_host_name_of_its_own_endpoint() {
         );
         drop(dial(case, &served).await);
 
-        // And the name is recorded as one this emulator answers at, which is how a Route 53
-        // record pointed at it resolves to that address.
+        // And the name kept beside it is recorded as one this emulator answers at, which is how
+        // a Route 53 record pointed at it resolves to that address.
         assert_eq!(
-            answering_service(&gateway, &published).as_deref(),
+            answering_service(&gateway, &announced).as_deref(),
             Some(INVOKE_SIGNING_NAME),
-            "case {case}: expected the published name to be announced as this emulator's, got \
-             nothing for {published:?}"
+            "case {case}: expected the announced name to be announced as this emulator's, got \
+             nothing for {announced:?}"
         );
         published_names.push(published);
     }
@@ -250,8 +257,9 @@ async fn a_regional_record_publishes_the_host_name_of_its_own_endpoint() {
 }
 
 /// RULE (the other path that assigns the member, and the boundary): an update that MIGRATES a
-/// record onto a regional endpoint publishes a name of the same form, an edge-optimized record
-/// publishes none at all, and a DELETE withdraws the name this emulator answered for.
+/// record onto a regional endpoint publishes the address this emulator serves it at and
+/// announces a name of the same form beside it, an edge-optimized record publishes none at all,
+/// and a DELETE withdraws the name this emulator answered for.
 #[tokio::test]
 async fn a_migration_publishes_the_same_form_and_a_delete_withdraws_it() {
     let gateway = Gateway::new();
@@ -295,12 +303,19 @@ async fn a_migration_publishes_the_same_form_and_a_delete_withdraws_it() {
         patched.status, patched.body
     );
     let published = string_member(&patched.body, "regionalDomainName", "the migration");
-    assert_endpoint_host("the migration", &published, "us-east-1");
+    let served = dialable_address(&gateway, domain_name);
     assert_eq!(
-        answering_service(&gateway, &published).as_deref(),
+        published, served,
+        "case the migration: expected the address this emulator serves the record at \
+         ({served:?}) in regionalDomainName, got {published:?}"
+    );
+    let announced = announced_endpoint_host(&gateway, domain_name);
+    assert_endpoint_host("the migration", &announced, "us-east-1");
+    assert_eq!(
+        answering_service(&gateway, &announced).as_deref(),
         Some(INVOKE_SIGNING_NAME),
-        "expected the migrated record's published name to be announced as this emulator's, got \
-         nothing for {published:?}"
+        "expected the migrated record's announced name to be announced as this emulator's, got \
+         nothing for {announced:?}"
     );
 
     // The delete takes the socket and the name with it: nothing of this emulator answers for a
@@ -322,9 +337,9 @@ async fn a_migration_publishes_the_same_form_and_a_delete_withdraws_it() {
         "expected the deleted record to hold no socket"
     );
     assert_eq!(
-        answering_service(&gateway, &published),
+        answering_service(&gateway, &announced),
         None,
         "expected the deleted record's name to be withdrawn, got a plane still answering for \
-         {published:?}"
+         {announced:?}"
     );
 }

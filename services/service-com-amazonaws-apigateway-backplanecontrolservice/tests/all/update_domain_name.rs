@@ -913,16 +913,15 @@ async fn an_endpoint_type_migration_reassigns_the_endpoint_and_moves_the_status(
         "regionalDomainName",
         "migrate EDGE to REGIONAL",
     );
-    // `regionalDomainName` is the DNS host name a client points its own DNS record AT, so a
-    // migrated record publishes a name in the zone this emulator announces in, carrying no
-    // port — the address it stands for is the socket the update opened for it. The front door
-    // at that address is driven end to end by the `regional_custom_domain_front_door` suite.
-    assert!(
-        crate::regional_custom_domain_front_door::names_a_regional_endpoint_host(
-            &regional_domain_name
-        ),
-        "case migrate EDGE to REGIONAL: expected the endpoint's own host name, got \
-         {regional_domain_name:?}"
+    // `regionalDomainName` is the ADDRESS a client of the record opens a connection to, so a
+    // migrated record publishes the `host:port` of the socket the update opened for it, with
+    // the endpoint's own host name kept beside it. The front door at that address is driven end
+    // to end by the `regional_custom_domain_front_door` suite.
+    crate::regional_custom_domain_front_door::assert_publishes_its_own_address(
+        "migrate EDGE to REGIONAL",
+        &gateway,
+        name,
+        &regional_domain_name,
     );
 
     // The migration is a transition the CLOCK owes: inside the span the record reports it,

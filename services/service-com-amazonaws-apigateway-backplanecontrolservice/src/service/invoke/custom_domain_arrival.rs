@@ -144,11 +144,13 @@ fn carried_host<'p>(store: &ApiGatewayState, path: &'p str) -> Option<(&'p str, 
 ///
 /// * the domain NAME itself — what a client states in `Host` after pointing its own DNS record
 ///   at the published host, read case-insensitively as a host is;
-/// * the host the record PUBLISHED for that DNS record to point at: the DNS host name of its
-///   regional endpoint, or the distribution name API Gateway assigned an edge-optimized record;
-/// * the ADDRESS that published host stands for, which is the `host:port` of the socket this
-///   emulator SERVES the record at ([`crate::state::CustomDomainEndpoint`]) — what a client
-///   that resolves no name at all dials and states.
+/// * the host the record PUBLISHED for that DNS record to point at: the name kept beside the
+///   address of its regional endpoint, or the distribution name API Gateway assigned an
+///   edge-optimized record;
+/// * the ADDRESS that name stands for, which is the `host:port` of the socket this
+///   emulator SERVES the record at ([`crate::state::CustomDomainEndpoint`]) and what a
+///   regional record publishes as its `regionalDomainName` — what a client that resolves no
+///   name at all dials and states.
 ///
 /// Each is matched both as the whole authority and as the host within it.
 ///
@@ -190,13 +192,16 @@ pub(crate) fn addressed_record<'s>(
         .map(|(_key, record)| record)
 }
 
-/// The addresses `record` PUBLISHED for a caller to point its own DNS record at: the DNS host
-/// name of its regional endpoint and the edge-optimized record's distribution name, whichever
-/// the record's endpoint type gave it (`DomainName$regionalDomainName`,
-/// `DomainName$distributionDomainName`).
+/// The addresses `record` is reached at, beside its own domain name: the ADDRESS a regional
+/// record publishes (`DomainName$regionalDomainName`, the `host:port` of the socket this
+/// emulator serves it at), the NAME kept beside that address
+/// ([`crate::state::DomainNameEntry::published_host`], which is what a caller points its own
+/// DNS record at and what a resolver of this emulator answers), and the edge-optimized
+/// record's distribution name (`DomainName$distributionDomainName`).
 fn published_addresses(record: &DomainNameEntry) -> impl Iterator<Item = &str> {
     [
         record.regional_domain_name.as_deref(),
+        record.published_host.as_deref(),
         record.distribution_domain_name.as_deref(),
     ]
     .into_iter()

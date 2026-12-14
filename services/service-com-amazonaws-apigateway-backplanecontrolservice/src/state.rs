@@ -1620,7 +1620,23 @@ pub struct DomainNameEntry {
     /// When the certificate this domain name uses was uploaded: the instant the record
     /// was created, and only for a record created WITH a certificate.
     pub certificate_upload_date: Option<::aws_smithy_types::DateTime>,
+    /// What a REGIONAL record publishes as its `regionalDomainName`: the `host:port` of the
+    /// socket this emulator serves the record at ([`CustomDomainEndpoint::authority`]), which
+    /// is the one address a client handed the member can open a connection to. See
+    /// [`published_regional_domain_name`] for why the address and not the name, and
+    /// [`DomainNameEntry::published_host`] for the name itself.
     pub regional_domain_name: Option<String>,
+    /// The NAME this emulator announces for the endpoint that serves a REGIONAL record,
+    /// kept BESIDE the address the member publishes ([`regional_endpoint_domain_name`]):
+    /// `d-<id>.execute-api.<region>` over the zone this emulator may announce a name of its
+    /// own in. It is what a resolver of this emulator answers with the socket's interface
+    /// (`::service_common::published_data_planes`, which is where Route 53 reads whether an
+    /// alias or a `CNAME` target names a plane of this emulator) and what a request carrying
+    /// it as its host is answered by (`crate::service::invoke::custom_domain_arrival`); what
+    /// it is not is a value a client outside this process can dial.
+    ///
+    /// Absent for every record that publishes no regional endpoint at all.
+    pub published_host: Option<String>,
     /// The Region's API Gateway endpoint hosted zone for a regional domain name, absent
     /// otherwise; see [`regional_endpoint_hosted_zone_id`].
     pub regional_hosted_zone_id: Option<String>,
@@ -1946,14 +1962,19 @@ pub fn edge_distribution_domain_name(id: &str) -> String {
     format!("d{id}.cloudfront.net")
 }
 
-/// The `regionalDomainName` of a regional custom domain name: the DNS host name of the
-/// endpoint that serves it, which the member documents as "returned by API Gateway when you
-/// create a regional endpoint" and which a caller points a DNS record at.
+/// The NAME this emulator announces for the endpoint that serves a regional custom domain
+/// name: the host the member documents as "returned by API Gateway when you create a regional
+/// endpoint", which a caller points a DNS record at.
 ///
 /// A NAME and never an address: composed by the tree's one composer of it
 /// ([`::service_common::regional_custom_domain_host`], shared with API Gateway V2's
 /// `ApiGatewayDomainName`), over the `zone` this emulator may announce a name of its own in.
 /// The host label is minted and stored the way [`edge_distribution_domain_name`]'s is.
+///
+/// It is kept BESIDE the address the record publishes ([`DomainNameEntry::published_host`],
+/// [`published_regional_domain_name`]): nothing outside this process resolves it, so it is
+/// what a resolver OF this emulator answers and what a request carrying it as its host is
+/// answered by — not the value a client dials.
 pub fn regional_endpoint_domain_name(id: &str, region: &str, zone: &str) -> String {
     ::service_common::regional_custom_domain_host::minted_regional_endpoint_host(id, region, zone)
 }

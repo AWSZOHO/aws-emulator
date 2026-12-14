@@ -5,11 +5,28 @@
 //!
 //! `DomainName$regionalDomainName` is "the domain name associated with the regional
 //! endpoint for this custom domain name. You set up this association by adding a DNS record
-//! that points the custom domain name to this regional domain name" — a DNS HOST NAME the
-//! caller then points a `CNAME` or a Route 53 ALIAS at, which is why it is composed as a name
-//! in a zone this emulator answers for and carries no port
-//! ([`::service_common::regional_custom_domain_host`]), rather than as the `host:port` of the
-//! socket below.
+//! that points the custom domain name to this regional domain name" — the value a CLIENT is
+//! handed, and what a client does with it is OPEN A CONNECTION. So the value published is the
+//! `host:port` of a socket of THIS RECORD's own ([`CustomDomainEndpoint::authority`],
+//! [`published_regional_domain_name`]), the tree's one reading of the address a service
+//! publishes for a plane it serves on a core listener of its own
+//! (`::service_common::data_plane_addressing::listener_authority`, and
+//! `services/service-com-amazonaws-elasticloadbalancingv2-elasticloadbalancing-v10/src/state/load_balancer_endpoint.rs`
+//! for the same reading of `LoadBalancer$DNSName`). Its host is then an interface THIS
+//! EMULATOR is reached at, which is the only kind of host a listener of this process answers
+//! on, and the port is this socket's own because the core assigns the port of every socket it
+//! opens and nothing outside this process would otherwise know it.
+//!
+//! The NAME API Gateway's own form gives that endpoint is not lost: it is composed by the
+//! tree's one composer of it ([`::service_common::regional_custom_domain_host`]) and kept
+//! beside the address ([`super::DomainNameEntry::published_host`]), it is what every resolver
+//! of this emulator answers with this record's socket ([`CustomDomainEndpoint::announces`],
+//! which is where Route 53 reads whether an alias or a `CNAME` target names a plane of this
+//! emulator) and what a request carrying it as its host is answered by
+//! ([`crate::service::invoke::custom_domain_arrival`]). What it is not is the value a client
+//! DIALS: nothing on the machine a client outside this process runs on resolves a name of
+//! this emulator's own, so a record that published one published an address no client could
+//! reach, while the control plane reported the domain name AVAILABLE.
 //!
 //! That name has to STAND FOR something, so each regional custom domain name also gets a
 //! socket of the EMULATOR's own, opened through the core
@@ -17,10 +34,10 @@
 //! port range and the connection caps) on the interface the published name resolves to.
 //! Everything the front door of a custom domain exists for — the TLS handshake under the
 //! certificate the domain names, the mutual TLS its truststore enforces, and the stage a base
-//! path mapping routes to — is served there. The address is this emulator's to know and the
-//! NAME is what the record publishes ([`CustomDomainEndpoint::announces`], which records that
-//! name as one this emulator answers at, so a Route 53 record aliased or pointed at it
-//! resolves to the interface the socket is bound on).
+//! path mapping routes to — is served there. A record of an engine that vends no listener at
+//! all has no socket to publish, and then the name this service minted is published instead:
+//! a value of the modelled shape, naming the record's own endpoint, for an emulator that can
+//! hand out no dialable address of any kind.
 //!
 //! Only a REGIONAL record gets one: an edge-optimized domain name is served by the
 //! CloudFront distribution API Gateway puts in front of it (`distributionDomainName`) and a
@@ -38,6 +55,21 @@
 //! closes the port and severs every connection in flight on it.
 
 use ::smithy_server_runtime::EmbeddedEmulator;
+
+/// What a REGIONAL record PUBLISHES as its `regionalDomainName`: the address this emulator
+/// SERVES it at where it has one, and the name minted for its endpoint where this emulator
+/// could open no socket at all.
+///
+/// THE one reading of that choice, so the create and the migration cannot drift on it.
+/// `served` is the `host:port` of the record's own socket
+/// ([`CustomDomainEndpoint::authority`]) and `minted_host` the name composed for its endpoint
+/// ([`super::regional_endpoint_domain_name`]), which is kept beside the published value either
+/// way ([`super::DomainNameEntry::published_host`]) — see the module docs for why the address
+/// is what a client is handed.
+#[must_use]
+pub fn published_regional_domain_name(served: Option<&str>, minted_host: &str) -> String {
+    served.unwrap_or(minted_host).to_string()
+}
 
 /// Whether `record` is served by the Region's API Gateway endpoint — the one kind of custom
 /// domain name that publishes a `regionalDomainName` and so the one that gets an address of
@@ -126,25 +158,27 @@ impl ::std::fmt::Debug for CustomDomainEndpoint {
 
 impl CustomDomainEndpoint {
     /// The `host:port` this emulator SERVES this custom domain name at: the address the
-    /// socket answers on, which is the address the name the record publishes stands for.
+    /// socket answers on, which is what the record PUBLISHES as its `regionalDomainName`
+    /// ([`published_regional_domain_name`]) and the address the name kept beside it stands
+    /// for.
     #[must_use]
     pub fn authority(&self) -> &str {
         &self.authority
     }
 
-    /// Record `published` — the value the create composed for this record's
-    /// `regionalDomainName` ([`::service_common::regional_custom_domain_host`]) — as a name
-    /// this emulator ANSWERS at, so a caller that does what the member's own documentation
-    /// says and points a DNS record at it is answered the address this socket is bound on
+    /// Record `announced` — the NAME composed for this record's endpoint
+    /// ([`::service_common::regional_custom_domain_host`], kept beside the address the member
+    /// publishes) — as a name this emulator ANSWERS at, so a caller that points a DNS record
+    /// at it is answered the address this socket is bound on
     /// (`::service_common::published_data_planes`, which is where Route 53 reads whether an
     /// alias or a `CNAME` target names a plane of this emulator).
     ///
     /// Held for exactly as long as this socket: the record is withdrawn when this handle
     /// drops, which is when the domain name is deleted or migrated to another endpoint type,
     /// so a name nothing answers at resolves to nothing again.
-    pub fn announces(&mut self, published: &str) {
+    pub fn announces(&mut self, announced: &str) {
         self._announced = self.planes.as_ref().map(|planes| {
-            planes.announcing(published, crate::service::invoke::EXECUTE_API_LABEL)
+            planes.announcing(announced, crate::service::invoke::EXECUTE_API_LABEL)
         });
     }
 }
