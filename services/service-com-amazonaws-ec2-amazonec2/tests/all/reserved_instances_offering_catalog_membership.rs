@@ -4,29 +4,33 @@
 //! `DescribeReservedInstancesOfferings` publishes, and what the operations that resolve one of
 //! its ids do with an id the catalog does not hold.
 //!
-//! The rule under test: a Reserved Instance is the right "to launch instances for a period of
-//! time" of the instance type it covers in the place it covers, so a Region publishes an
-//! offering only where that place OFFERS that type — the same fact
-//! `DescribeInstanceTypeOfferings` reports and a launch into the place is held to. Membership
-//! therefore follows from where the type is offered and from nothing else: not from the
-//! family, the generation or the processor architecture of the type. Two consequences, both
-//! asserted here:
+//! The rule under test: an offering is a published price-list entry, so a Region publishes a
+//! Reserved Instances offering of an instance type only where BOTH hold — the Reserved
+//! Instances catalog still sells that type, and the place the offering names offers it, the
+//! same fact `DescribeInstanceTypeOfferings` reports and a launch into the place is held to.
+//! Three consequences, all asserted here:
 //!
-//! 1. For every instance type a Region offers, a query filtered to it reports the whole
-//!    published product for it — each place that offers it, on each payment option, for each
-//!    term — with each offering echoing what the request named.
-//! 2. For an instance type the Region offers in NO location, the identical query answers HTTP
-//!    200 with an EMPTY list rather than a catalog the Region does not have, and an offering
-//!    id carrying such terms names no offering: `DescribeReservedInstancesOfferings`,
-//!    `PurchaseReservedInstancesOffering`, `GetReservedInstancesExchangeQuote` and
-//!    `AcceptReservedInstancesExchangeQuote` all answer the one refusal an id this service
-//!    publishes no offering under gets, and the two writers mint nothing.
+//! 1. For every instance type the catalog sells that a Region offers, a query filtered to it
+//!    reports the whole published product for it — each place that offers it, on each payment
+//!    option, for each term — with each offering echoing what the request named.
+//! 2. For an instance type the catalog does NOT publish an offering of — one the Region offers
+//!    in no location, one of a current-generation family, whose Reserved Instances the catalog
+//!    no longer publishes, and one whose instances run only on a Dedicated Host, whose
+//!    reservation `DescribeHostReservationOfferings` publishes instead — the identical query
+//!    answers HTTP
+//!    200 with an EMPTY list rather than a catalog AWS does not publish. Being offered for
+//!    LAUNCHING is not enough: the last two kinds are reported by
+//!    `DescribeInstanceTypeOfferings` and sold by no offering.
+//! 3. An offering id carrying the terms of an offering the catalog does not publish names no
+//!    offering: `DescribeReservedInstancesOfferings`, `PurchaseReservedInstancesOffering`,
+//!    `GetReservedInstancesExchangeQuote` and `AcceptReservedInstancesExchangeQuote` all
+//!    answer the one refusal such an id gets, and the two writers mint nothing.
 //!
 //! Every call goes over the wire the service actually speaks (`ec2Query`: an
 //! `application/x-www-form-urlencoded` POST answered with XML) through the crate's shared
-//! [`super::ec2_query`] harness, and WHICH types a Region offers is read from
+//! [`super::ec2_query`] harness, and WHICH types a Region offers for launching is read from
 //! `DescribeInstanceTypeOfferings` rather than from a list written here, so the two operations
-//! are held to one answer.
+//! are held to one answer about the places.
 
 use std::collections::BTreeSet;
 use std::time::SystemTime;
@@ -75,37 +79,72 @@ const TERMS: [i64; 2] = [31_536_000, 94_608_000];
 const PRICE: f32 = 100.0;
 
 /// The instance types the catalog's membership is read for, spanning what the rule
-/// generalises over: the family, the generation (AWS's "Previous generation instances" list)
-/// and the processor architecture. Only the first two are cited by the issue this suite
-/// closes.
+/// generalises over among the types the catalog SELLS: the family, the processor architecture
+/// and the size (the smallest a family has, a wide one and a whole-host one). Only one of them
+/// is cited by the issue this suite closes.
 const CATALOG_TYPES: [&str; 6] = [
-    // A previous-generation AWS Graviton type.
+    // An AWS Graviton type.
     "a1.large",
-    // A current-generation x86 type.
-    "m5.large",
-    // A current-generation Graviton type, at the smallest size its family has.
-    "m6g.medium",
-    // A whole-host size of a current-generation x86 family.
-    "c5.metal",
-    // The oldest previous generation there is, which every zone of a Region offers.
+    // An x86 type of another family.
+    "m3.large",
+    // The smallest size the oldest family of the catalog has, which every zone offers.
     "m1.small",
+    // A wide size of a compute optimized family.
+    "c3.8xlarge",
+    // A whole-host size.
+    "a1.metal",
     // A burstable type.
-    "t3.micro",
+    "t1.micro",
 ];
 
-/// The instance types the publication rule is read over, as a CLASS: each is either offered by
-/// this Region or offered by none of its locations, and whichever it is decides whether the
-/// catalog holds offerings of it. Which side a row falls on is read from
-/// `DescribeInstanceTypeOfferings` rather than asserted here, and the test refuses a table
-/// that covers only one side.
-const PUBLICATION_TYPES: [&str; 5] = [
-    "a1.large",
-    "m5.large",
-    "m1.small",
-    // Whole-host sizes no published offering set of this emulator names.
-    "i3.metal",
-    "u-6tb1.metal",
+/// One row of the publication table: an instance type, whether the catalog publishes offerings
+/// of it, and whether this Region offers it for LAUNCHING — the two being different questions
+/// is the whole of what the table shows.
+#[derive(Debug, Clone, Copy)]
+struct PublicationRow {
+    /// The type the row is about.
+    instance_type: &'static str,
+    /// Whether `DescribeReservedInstancesOfferings` publishes any offering of it.
+    published: bool,
+    /// Whether `DescribeInstanceTypeOfferings` reports this Region offering it.
+    offered: bool,
+}
+
+/// The instance types the publication rule is read over, as a CLASS: each is published or not
+/// for one of the reasons the rule names, and the table covers every reason — a type the
+/// catalog sells that a place offers, one it sells that this Region offers in no location, one
+/// of a current-generation family, whose Reserved Instances the catalog no longer publishes,
+/// and one whose instances run only on a Dedicated Host. The last two kinds are offered for
+/// LAUNCHING all the same, which is what shows the two questions apart.
+const PUBLICATION_ROWS: [PublicationRow; 8] = [
+    // Sold and offered: a Graviton type, an x86 one of another family and the oldest family of
+    // the catalog.
+    PublicationRow { instance_type: "a1.large", published: true, offered: true },
+    PublicationRow { instance_type: "m3.large", published: true, offered: true },
+    PublicationRow { instance_type: "m1.small", published: true, offered: true },
+    // Whole-host sizes no published offering set of this emulator names, so no place offers
+    // them and no offering of them is published either.
+    PublicationRow { instance_type: "i3.metal", published: false, offered: false },
+    PublicationRow { instance_type: "u-6tb1.metal", published: false, offered: false },
+    // Types of CURRENT-generation families, whose Reserved Instances the catalog no longer
+    // publishes (`ec2::state::instance_type_sold_as_reserved_instances`): the Region offers
+    // them for launching, and the catalog sells no reservation of them. One is the family the
+    // issue cites; the burstable one beside it is not.
+    PublicationRow { instance_type: "m5.large", published: false, offered: true },
+    PublicationRow { instance_type: "t3.micro", published: false, offered: true },
+    // A type whose instances run only on a Dedicated Host, whose reservation
+    // `DescribeHostReservationOfferings` publishes instead of this catalog.
+    PublicationRow { instance_type: "mac1.metal", published: false, offered: true },
 ];
+
+/// The types no offering is published of, as the table above records them: what an id carrying
+/// such terms names, and what the operations that resolve one of those ids answer.
+fn unpublished_rows() -> Vec<PublicationRow> {
+    PUBLICATION_ROWS
+        .into_iter()
+        .filter(|row| !row.published)
+        .collect()
+}
 
 /// One offering as a response carries it, reduced to what membership is about.
 #[derive(Debug, Clone, PartialEq)]
@@ -249,10 +288,11 @@ async fn expected_keys(
 // What the catalog holds for a type the Region offers
 // ---------------------------------------------------------------------------
 
-/// A query filtered to an instance type the Region OFFERS reports the whole published product
-/// for it, whatever family, generation or architecture that type belongs to: each place that
-/// offers the type, on each payment option, for each term, every offering echoing the type,
-/// the class and the product description the request named and carrying an id of its own.
+/// A query filtered to an instance type the catalog sells that the Region OFFERS reports the
+/// whole published product for it, whatever family, generation or architecture that type
+/// belongs to: each place that offers the type, on each payment option, for each term, every
+/// offering echoing the type, the class and the product description the request named and
+/// carrying an id of its own.
 #[tokio::test]
 async fn every_instance_type_the_region_offers_has_its_published_offerings() {
     let (router, _engine) = super::ec2_query::emulator();
@@ -309,36 +349,48 @@ async fn every_instance_type_the_region_offers_has_its_published_offerings() {
     }
 }
 
-/// The catalog holds offerings of an instance type EXACTLY when the Region offers that type:
-/// the same query that reports the published product for an offered type reports an empty list
-/// — a 200, not a refusal — for a type the Region offers in no location.
+/// The catalog holds offerings of an instance type exactly when it SELLS that type and the
+/// place offers it: the same query that reports the published product for such a type reports
+/// an empty list — a 200, not a refusal — for a type the Region offers in no location, for one
+/// of a current-generation family and for one sold only as a Dedicated Host reservation. The
+/// last two are reported by `DescribeInstanceTypeOfferings` all the same, so what decides
+/// publication is the catalog and not only the place.
 #[tokio::test]
-async fn offerings_exist_exactly_where_the_region_offers_the_instance_type() {
+async fn offerings_exist_exactly_where_the_catalog_sells_the_type_and_the_place_offers_it() {
     let (router, _engine) = super::ec2_query::emulator();
 
-    let mut offered_rows = 0usize;
-    let mut unoffered_rows = 0usize;
-    for instance_type in PUBLICATION_TYPES {
+    let mut published_rows = 0usize;
+    let mut withdrawn_though_offered = 0usize;
+    for row in PUBLICATION_ROWS {
+        let instance_type = row.instance_type;
         let case = format!("the catalog for {instance_type}");
-        let offered = region_offers(&router, &case, instance_type).await;
+        assert_eq!(
+            region_offers(&router, &case, instance_type).await,
+            row.offered,
+            "case {case:?}: expected DescribeInstanceTypeOfferings to report this type offered: \
+             {offered}",
+            offered = row.offered
+        );
         let reported_offerings = reported(&router, &case, &one_type(instance_type, STANDARD)).await;
         assert_eq!(
             !reported_offerings.is_empty(),
-            offered,
-            "case {case:?}: DescribeInstanceTypeOfferings reports this type offered: {offered}, \
-             so the catalog must hold offerings of it: {offered} — got {} offering(s)",
-            reported_offerings.len()
+            row.published,
+            "case {case:?}: expected the catalog to publish offerings of this type: {published} \
+             — got {count} offering(s)",
+            published = row.published,
+            count = reported_offerings.len()
         );
-        if offered {
-            offered_rows += 1;
-        } else {
-            unoffered_rows += 1;
+        if row.published {
+            published_rows += 1;
+        } else if row.offered {
+            withdrawn_though_offered += 1;
         }
     }
     assert!(
-        offered_rows > 0 && unoffered_rows > 0,
-        "the rule has two sides, so the table must cover both: {offered_rows} offered row(s) \
-         and {unoffered_rows} unoffered one(s)"
+        published_rows > 0 && withdrawn_though_offered > 0,
+        "the rule has both sides, so the table must cover them: {published_rows} published \
+         row(s) and {withdrawn_though_offered} row(s) the Region offers for launching and the \
+         catalog sells no reservation of"
     );
 }
 
@@ -346,20 +398,9 @@ async fn offerings_exist_exactly_where_the_region_offers_the_instance_type() {
 // What an id the catalog does not hold names
 // ---------------------------------------------------------------------------
 
-/// An instance type this Region offers in no location, taken from [`PUBLICATION_TYPES`] by
-/// asking `DescribeInstanceTypeOfferings` — so the refusal rows below are about a type the
-/// Region really does not offer rather than one named here as if it did.
-async fn unoffered_instance_type(router: &MultiServiceRouter, case: &str) -> String {
-    for instance_type in PUBLICATION_TYPES {
-        if !region_offers(router, case, instance_type).await {
-            return instance_type.to_string();
-        }
-    }
-    panic!("case {case:?}: this Region offers every type of {PUBLICATION_TYPES:?}, so there is no unpublished offering to name")
-}
-
 /// The terms of one offering of `instance_type`, of Regional scope: a place every Region has,
-/// so what decides whether the offering exists is whether the Region offers the type.
+/// so what decides whether the offering exists is whether the catalog publishes one of the
+/// type.
 fn regional_terms(instance_type: &str, offering_class: &str) -> ReservedInstancesOfferingTerms {
     ReservedInstancesOfferingTerms {
         instance_type: instance_type.to_string(),
@@ -409,6 +450,10 @@ async fn held_reserved_instances(router: &MultiServiceRouter, case: &str) -> Vec
 
 /// Seed one Convertible Reserved Instance that is in effect and worth nothing to give up, and
 /// answer its id: what the exchange operations need before they look at a target offering.
+///
+/// Its type is one of a family the catalog no longer sells, which is deliberate: a withdrawal
+/// is of the OFFERINGS, so a purchase the account already holds is still held and still
+/// exchangeable — what the catalog decides is only what it can be exchanged INTO.
 fn seed_convertible(engine: &engine::InMemoryEngine) -> String {
     engine
         .state::<Ec2State>()
@@ -437,54 +482,57 @@ async fn published_offering_id(
     case: &str,
     offering_class: &str,
 ) -> String {
-    let reported_offerings = reported(router, case, &one_type("m5.large", offering_class)).await;
+    let reported_offerings = reported(router, case, &one_type("m3.large", offering_class)).await;
     reported_offerings
         .into_iter()
         .find(|offering| offering.availability_zone.is_none())
         .unwrap_or_else(|| {
-            panic!("case {case:?}: the catalog publishes a Regional offering of m5.large")
+            panic!("case {case:?}: the catalog publishes a Regional offering of m3.large")
         })
         .offering_id
 }
 
-/// A `ReservedInstancesOfferingId` carrying the terms of an offering the Region publishes no
-/// offering for names nothing: the describe refuses it, and so does the purchase — which mints
-/// no Reserved Instance for it — while the id of an offering the catalog really publishes is
-/// served and bought.
+/// A `ReservedInstancesOfferingId` carrying the terms of an offering the catalog publishes none
+/// of names nothing, for each reason it publishes none: the describe refuses it, and so does
+/// the purchase — which mints no Reserved Instance for it — while the id of an offering the
+/// catalog really publishes is served and bought.
 #[tokio::test]
-async fn an_id_for_a_type_the_region_does_not_offer_names_no_offering() {
+async fn an_id_the_catalog_publishes_no_offering_under_names_no_offering() {
     let (router, _engine) = super::ec2_query::emulator();
-    let case = "an offering id for a type the Region does not offer";
 
-    let instance_type = unoffered_instance_type(&router, case).await;
-    let unpublished = encode_reserved_instances_offering_id(&regional_terms(&instance_type, STANDARD));
+    for row in unpublished_rows() {
+        let case = format!("an offering id for {}", row.instance_type);
+        let unpublished =
+            encode_reserved_instances_offering_id(&regional_terms(row.instance_type, STANDARD));
 
-    // The describe resolves an id the same way it publishes the catalog, so an id it never
-    // reported is refused rather than echoed back as an offering.
-    let (status, body) = describe(&router, &[param("ReservedInstancesOfferingId.1", &unpublished)]).await;
-    assert_no_such_offering(case, status, &body, &unpublished);
+        // The describe resolves an id the same way it publishes the catalog, so an id it never
+        // reported is refused rather than echoed back as an offering.
+        let (status, body) =
+            describe(&router, &[param("ReservedInstancesOfferingId.1", &unpublished)]).await;
+        assert_no_such_offering(&case, status, &body, &unpublished);
 
-    // And the purchase buys nothing: a success here would hold a reservation for an offering
-    // no describe can report.
-    let (status, body) = call(
-        &router,
-        REGION,
-        "PurchaseReservedInstancesOffering",
-        &[
-            param("ReservedInstancesOfferingId", &unpublished),
-            param("InstanceCount", "1"),
-        ],
-    )
-    .await;
-    assert_no_such_offering(case, status, &body, &unpublished);
-    assert_eq!(
-        held_reserved_instances(&router, case).await,
-        Vec::<String>::new(),
-        "case {case:?}: a refused purchase must hold no Reserved Instance"
-    );
+        // And the purchase buys nothing: a success here would hold a reservation for an
+        // offering no describe can report.
+        let (status, body) = call(
+            &router,
+            REGION,
+            "PurchaseReservedInstancesOffering",
+            &[
+                param("ReservedInstancesOfferingId", &unpublished),
+                param("InstanceCount", "1"),
+            ],
+        )
+        .await;
+        assert_no_such_offering(&case, status, &body, &unpublished);
+        assert_eq!(
+            held_reserved_instances(&router, &case).await,
+            Vec::<String>::new(),
+            "case {case:?}: a refused purchase must hold no Reserved Instance"
+        );
+    }
 
     // The control: the id of an offering the catalog DOES publish is served and bought, so the
-    // refusal above is about what the Region offers rather than about the form of an id.
+    // refusals above are about what the catalog publishes rather than about the form of an id.
     let control = "an offering id the catalog publishes";
     let published = published_offering_id(&router, control, STANDARD).await;
     let reported_offerings = reported(
@@ -523,43 +571,43 @@ async fn an_id_for_a_type_the_region_does_not_offer_names_no_offering() {
 }
 
 /// The exchange operations resolve a target offering id through the same catalog: a quote
-/// cannot price an offering the Region publishes none of, and an accept mints nothing for one
+/// cannot price an offering the catalog publishes none of, and an accept mints nothing for one
 /// — while the id of an offering the catalog really publishes is quoted and accepted.
 #[tokio::test]
-async fn an_exchange_into_a_type_the_region_does_not_offer_names_no_offering() {
+async fn an_exchange_into_an_offering_the_catalog_does_not_publish_names_no_offering() {
     let (router, engine) = super::ec2_query::emulator();
-    let case = "an exchange into a type the Region does not offer";
 
     let held = seed_convertible(&engine);
-    let instance_type = unoffered_instance_type(&router, case).await;
-    let unpublished =
-        encode_reserved_instances_offering_id(&regional_terms(&instance_type, CONVERTIBLE));
-
-    for action in [
-        "GetReservedInstancesExchangeQuote",
-        "AcceptReservedInstancesExchangeQuote",
-    ] {
-        let case = format!("{case}, through {action}");
-        let (status, body) = call(
-            &router,
-            REGION,
-            action,
-            &[
-                param("ReservedInstanceId.1", &held),
-                param("TargetConfiguration.1.OfferingId", &unpublished),
-            ],
-        )
-        .await;
-        assert_no_such_offering(&case, status, &body, &unpublished);
-        assert_eq!(
-            held_reserved_instances(&router, &case).await,
-            vec![held.clone()],
-            "case {case:?}: a refused exchange leaves the account holding what it held"
-        );
+    for row in unpublished_rows() {
+        let unpublished =
+            encode_reserved_instances_offering_id(&regional_terms(row.instance_type, CONVERTIBLE));
+        for action in [
+            "GetReservedInstancesExchangeQuote",
+            "AcceptReservedInstancesExchangeQuote",
+        ] {
+            let case = format!("an exchange into {}, through {action}", row.instance_type);
+            let (status, body) = call(
+                &router,
+                REGION,
+                action,
+                &[
+                    param("ReservedInstanceId.1", &held),
+                    param("TargetConfiguration.1.OfferingId", &unpublished),
+                ],
+            )
+            .await;
+            assert_no_such_offering(&case, status, &body, &unpublished);
+            assert_eq!(
+                held_reserved_instances(&router, &case).await,
+                vec![held.clone()],
+                "case {case:?}: a refused exchange leaves the account holding what it held"
+            );
+        }
     }
 
     // The control: the same calls against an offering the catalog publishes are served, so the
-    // refusals above are about what the Region offers rather than about the exchange itself.
+    // refusals above are about what the catalog publishes rather than about the exchange
+    // itself.
     let control = "an exchange into an offering the catalog publishes";
     let published = published_offering_id(&router, control, CONVERTIBLE).await;
     for action in [

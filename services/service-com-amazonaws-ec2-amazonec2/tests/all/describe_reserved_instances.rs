@@ -877,7 +877,7 @@ async fn the_report_answers_with_what_a_writer_stored() {
     );
     // The offering it is exchanged into, named by the id its own terms derive.
     let target = ReservedInstancesOfferingTerms {
-        instance_type: "m5.xlarge".to_string(),
+        instance_type: "m3.xlarge".to_string(),
         availability_zone: Some("us-east-1b".to_string()),
         product_description: "Linux/UNIX".to_string(),
         offering_class: "convertible".to_string(),

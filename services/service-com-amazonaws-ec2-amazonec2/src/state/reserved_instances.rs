@@ -1267,6 +1267,11 @@ fn reserved_instances_offering_payload(terms: &ReservedInstancesOfferingTerms) -
 /// publishes no offering of it, of Regional scope or zonal, and an id carrying such terms
 /// names no offering a purchase or an exchange could buy.
 ///
+/// Being offered in the place is NECESSARY and not sufficient: an offering is a published
+/// price-list entry, so the type also has to be one the Reserved Instances catalog still
+/// sells ([`instance_type_sold_as_reserved_instances`]) — a type AWS offers for launching and
+/// no longer sells a reservation of has no offering in any of its places.
+///
 /// The ONE place that question is answered for an offering, so the catalog a describe
 /// publishes, the ids it reports and the operations that resolve one of those ids cannot
 /// disagree about which offerings a Region has.
@@ -1275,10 +1280,48 @@ pub fn offering_place_offers_instance_type(
     availability_zone: Option<&str>,
     instance_type: &str,
 ) -> bool {
+    if !instance_type_sold_as_reserved_instances(instance_type) {
+        return false;
+    }
     match availability_zone {
         Some(zone_name) => zone_offers_instance_type(zone_name, instance_type),
         None => region_offers_instance_type(region, instance_type),
     }
+}
+
+/// Whether the Reserved Instances catalog sells `instance_type` at all — whether ANY Region
+/// publishes a Reserved Instances offering of it.
+///
+/// Which types are sold is a fact of the published CATALOG rather than of the hardware: a
+/// Reserved Instance is "the right to launch instances for a period of time"
+/// (`DescribeReservedInstancesOfferings`) that AWS has to still be selling for the type, so a
+/// type it is not sold for is published in no place, whatever launches of it a Region admits.
+/// Two kinds of type are not sold, each read from a published list rather than from a value a
+/// request carried:
+///
+/// * one of a CURRENT-GENERATION family ([`InstanceTypeName::current_generation`], the
+///   complement of the families AWS's "Previous generation instances" page enumerates): the
+///   catalog answers the published product for a previous-generation family's types and an
+///   empty offering set for a current-generation family's, so the generation line AWS
+///   publishes is where its two sides fall. The line is per FAMILY, so every size of a family
+///   is answered alike;
+/// * one whose instances run only on a Dedicated Host ([`is_mac_instance_family`]), whatever
+///   its generation, because the reservation of such hardware is a Dedicated Host reservation
+///   — `DescribeHostReservationOfferings` publishes those, "including offerings that might not
+///   match the instance family and Region of your Dedicated Hosts" — and not a Reserved
+///   Instance.
+///
+/// A value that is not an instance type at all names no type the catalog could sell, so it is
+/// sold nowhere either.
+///
+/// A type the catalog does not sell is reported by no describe, and an id carrying its terms
+/// names no offering for a purchase or an exchange to resolve, which is the one consequence
+/// of this answer.
+pub fn instance_type_sold_as_reserved_instances(instance_type: &str) -> bool {
+    if is_mac_instance_family(instance_family_of(instance_type)) {
+        return false;
+    }
+    InstanceTypeName::parse(instance_type).is_some_and(|name| !name.current_generation())
 }
 
 /// The purchase an exchange into `terms` mints, holding `instance_count` reservations.

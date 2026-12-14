@@ -103,15 +103,16 @@ const LINUX_UNIX: &str = "Linux/UNIX";
 /// A Windows platform of the same enum, which carries an operating-system licence.
 const WINDOWS: &str = "Windows";
 
-/// The current-generation instance type the catalog table is read for.
-const M5_LARGE: &str = "m5.large";
+/// The instance type the catalog table is read for: one of a family the Reserved Instances
+/// catalog sells (`crate::state::instance_type_sold_as_reserved_instances`), since a type it
+/// does not sell is published in no place.
+const M3_LARGE: &str = "m3.large";
 
 /// The same family at twice the size: twice the vCPUs and twice the memory.
-const M5_XLARGE: &str = "m5.xlarge";
+const M3_XLARGE: &str = "m3.xlarge";
 
-/// A PREVIOUS-generation instance type, which every zone of a Region offers — unlike a
-/// current-generation one, which the Region's last zone does not
-/// (`crate::state::location_offers_instance_type`). Not cited by the issue this suite closes.
+/// Another instance type of the catalog, of a different family and at the smallest size that
+/// family has. Not cited by the issue this suite closes.
 const M1_SMALL: &str = "m1.small";
 
 /// How far two amounts this suite compares may differ: the prices are `Float` members, so a
@@ -368,7 +369,7 @@ async fn expected_keys(
 async fn the_catalog_is_every_place_class_payment_option_and_term() {
     let (router, _engine) = super::ec2_query::emulator();
 
-    for instance_type in [M5_LARGE, M1_SMALL] {
+    for instance_type in [M3_LARGE, M1_SMALL] {
         let case = format!("the catalog for {instance_type}");
         let reported_offerings =
             reported(&router, &case, &one_type_and_product(instance_type, LINUX_UNIX)).await;
@@ -509,7 +510,7 @@ async fn every_modelled_product_description_is_published_and_a_legacy_offering_t
         let reported_offerings = reported(
             &router,
             &case,
-            &one_type_and_product(M5_LARGE, product_description),
+            &one_type_and_product(M3_LARGE, product_description),
         )
         .await;
         assert!(
@@ -531,7 +532,7 @@ async fn every_modelled_product_description_is_published_and_a_legacy_offering_t
     // offering is published on one.
     for offering_type in ["Heavy Utilization", "Light Utilization", "Medium Utilization"] {
         let case = format!("the legacy offering type {offering_type}");
-        let mut params = one_type_and_product(M5_LARGE, LINUX_UNIX);
+        let mut params = one_type_and_product(M3_LARGE, LINUX_UNIX);
         params.push(param("OfferingType", offering_type));
         let reported_offerings = reported(&router, &case, &params).await;
         assert!(
@@ -554,7 +555,7 @@ async fn the_payment_option_splits_the_term_and_the_terms_set_the_total() {
     let (router, _engine) = super::ec2_query::emulator();
     let case = "the prices of one search";
     let reported_offerings =
-        reported(&router, case, &one_type_and_product(M5_LARGE, LINUX_UNIX)).await;
+        reported(&router, case, &one_type_and_product(M3_LARGE, LINUX_UNIX)).await;
 
     // The Regional offerings of that search, by (class, term, payment option): one place is
     // enough for the price rules, and the Region's own offerings are the ones every zone's
@@ -699,27 +700,27 @@ async fn the_price_follows_the_instance_type_and_the_platform() {
         offering.fixed_price
     }
 
-    let large = purchase_price(&router, "m5.large on Linux/UNIX", M5_LARGE, LINUX_UNIX).await;
-    let xlarge = purchase_price(&router, "m5.xlarge on Linux/UNIX", M5_XLARGE, LINUX_UNIX).await;
-    let windows = purchase_price(&router, "m5.large on Windows", M5_LARGE, WINDOWS).await;
+    let large = purchase_price(&router, "m3.large on Linux/UNIX", M3_LARGE, LINUX_UNIX).await;
+    let xlarge = purchase_price(&router, "m3.xlarge on Linux/UNIX", M3_XLARGE, LINUX_UNIX).await;
+    let windows = purchase_price(&router, "m3.large on Windows", M3_LARGE, WINDOWS).await;
     let linux_vpc = purchase_price(
         &router,
-        "m5.large on Linux/UNIX (Amazon VPC)",
-        M5_LARGE,
+        "m3.large on Linux/UNIX (Amazon VPC)",
+        M3_LARGE,
         "Linux/UNIX (Amazon VPC)",
     )
     .await;
     let windows_vpc = purchase_price(
         &router,
-        "m5.large on Windows (Amazon VPC)",
-        M5_LARGE,
+        "m3.large on Windows (Amazon VPC)",
+        M3_LARGE,
         "Windows (Amazon VPC)",
     )
     .await;
 
     assert!(
         (xlarge - large * 2.0).abs() <= AMOUNT_TOLERANCE.max(large * 0.001),
-        "case \"twice the hardware\": m5.xlarge has twice the vCPUs and memory of m5.large, so \
+        "case \"twice the hardware\": m3.xlarge has twice the vCPUs and memory of m3.large, so \
          it costs twice as much; got {xlarge} against {large}"
     );
     assert!(
@@ -755,7 +756,7 @@ async fn the_price_follows_the_instance_type_and_the_platform() {
 async fn what_the_request_names_narrows_the_catalog() {
     let (router, _engine) = super::ec2_query::emulator();
     let case = "the base search";
-    let base = reported(&router, case, &one_type_and_product(M5_LARGE, LINUX_UNIX)).await;
+    let base = reported(&router, case, &one_type_and_product(M3_LARGE, LINUX_UNIX)).await;
     assert!(
         base.len() > 12,
         "case {case:?}: the base search should cover several places and terms, got {}",
@@ -874,12 +875,12 @@ async fn what_the_request_names_narrows_the_catalog() {
         ),
         (
             "the instance-type filter",
-            filters(&[("instance-type", &[M5_LARGE])]),
+            filters(&[("instance-type", &[M3_LARGE])]),
             |_| true,
         ),
         (
             "the instance-type filter naming another type",
-            filters(&[("instance-type", &[M5_XLARGE])]),
+            filters(&[("instance-type", &[M3_XLARGE])]),
             |_| false,
         ),
         (
@@ -924,7 +925,7 @@ async fn what_the_request_names_narrows_the_catalog() {
     ];
 
     for (row, extra, admits) in rows {
-        let mut params = one_type_and_product(M5_LARGE, LINUX_UNIX);
+        let mut params = one_type_and_product(M3_LARGE, LINUX_UNIX);
         params.extend(extra);
         let actual: BTreeSet<(String, String, String, i64)> = reported(&router, row, &params)
             .await
@@ -977,7 +978,7 @@ async fn what_the_request_names_narrows_the_catalog() {
         ),
     ];
     for (row, extra, expected_count) in price_rows {
-        let mut params = one_type_and_product(M5_LARGE, LINUX_UNIX);
+        let mut params = one_type_and_product(M3_LARGE, LINUX_UNIX);
         params.extend(extra);
         let actual = reported(&router, &row, &params).await;
         assert_eq!(
@@ -1008,7 +1009,7 @@ async fn what_the_request_names_narrows_the_catalog() {
         ),
     ] {
         let row = format!("{member}={value}");
-        let mut params = one_type_and_product(M5_LARGE, LINUX_UNIX);
+        let mut params = one_type_and_product(M3_LARGE, LINUX_UNIX);
         params.push(param(member, &value));
         let actual = reported(&router, &row, &params).await;
         assert!(
@@ -1041,23 +1042,24 @@ async fn what_the_request_names_narrows_the_catalog() {
 /// The price read off one offering of a narrowed call is handed back as the only narrowing, so
 /// the filter is answered against every offering the Region publishes. The offering id is the
 /// other derived value, and it is long: the matcher charges per character of a filter value,
-/// so an id compared against the whole product passes this crate's one matching budget and is
-/// refused with `RequestLimitExceeded` — naming the offerings through
-/// `ReservedInstancesOfferingIds`, or narrowing the search first (the row of the table above),
-/// is the exact way to select by id.
+/// so the ids of one narrowed search, handed back as the only narrowing of an unnarrowed one,
+/// pass this crate's one matching budget and are refused with `RequestLimitExceeded` — naming
+/// the offerings through `ReservedInstancesOfferingIds`, or narrowing the search first (the
+/// row of the table above), is the exact way to select by id.
 #[tokio::test]
 async fn a_derived_filter_selects_over_the_whole_catalog() {
     let (router, _engine) = super::ec2_query::emulator();
     let case = "one offering to read a derived value off";
-    let sample = reported(&router, case, &one_type_and_product(M5_LARGE, LINUX_UNIX))
-        .await
-        .into_iter()
+    let narrowed = reported(&router, case, &one_type_and_product(M3_LARGE, LINUX_UNIX)).await;
+    let sample = narrowed
+        .iter()
         .find(|offering| {
             offering.availability_zone.is_none()
                 && offering.offering_class == STANDARD
                 && offering.offering_type == PARTIAL_UPFRONT
                 && offering.duration == ONE_YEAR_SECONDS
         })
+        .cloned()
         .unwrap_or_else(|| panic!("case {case:?}: expected a standard Partial Upfront offering"));
 
     let row = "the fixed-price filter over the whole catalog";
@@ -1084,12 +1086,18 @@ async fn a_derived_filter_selects_over_the_whole_catalog() {
     }
 
     let row = "the reserved-instances-offering-id filter over the whole catalog";
+    // The ids of ONE narrowed search, handed back as the only narrowing of a search over the
+    // whole catalog: each is long, and the matcher charges per character of every value it
+    // compares, so the comparisons this costs over the whole product are more than one request
+    // spends.
+    let ids: Vec<String> = narrowed
+        .iter()
+        .map(|offering| offering.offering_id.clone())
+        .collect();
+    let values: Vec<&str> = ids.iter().map(String::as_str).collect();
     let (status, body) = describe(
         &router,
-        &filters(&[(
-            "reserved-instances-offering-id",
-            &[sample.offering_id.as_str()],
-        )]),
+        &filters(&[("reserved-instances-offering-id", values.as_slice())]),
     )
     .await;
     assert_eq!(
@@ -1190,7 +1198,7 @@ async fn a_request_the_catalog_cannot_answer_is_refused() {
                 .flat_map(|index| {
                     [
                         param(&format!("Filter.{index}.Name"), "instance-type"),
-                        param(&format!("Filter.{index}.Value.1"), M5_LARGE),
+                        param(&format!("Filter.{index}.Value.1"), M3_LARGE),
                     ]
                 })
                 .collect(),
@@ -1297,7 +1305,7 @@ async fn a_request_the_catalog_cannot_answer_is_refused() {
 async fn a_token_from_another_search_is_refused() {
     let (router, _engine) = super::ec2_query::emulator();
     let case = "a token from another search";
-    let mut params = one_type_and_product(M5_LARGE, LINUX_UNIX);
+    let mut params = one_type_and_product(M3_LARGE, LINUX_UNIX);
     params.push(param("MaxResults", "2"));
     let (status, body) = describe(&router, &params).await;
     assert_eq!(
@@ -1309,7 +1317,7 @@ async fn a_token_from_another_search_is_refused() {
 
     // The same page size, a different search: the token names a position in the first search's
     // own product.
-    let mut other = one_type_and_product(M5_XLARGE, LINUX_UNIX);
+    let mut other = one_type_and_product(M3_XLARGE, LINUX_UNIX);
     other.push(param("MaxResults", "2"));
     other.push(param("NextToken", &token));
     let (status, body) = describe(&router, &other).await;
@@ -1335,7 +1343,7 @@ async fn a_token_from_another_search_is_refused() {
 async fn max_results_and_next_token_page_the_selected_offerings() {
     let (router, _engine) = super::ec2_query::emulator();
     let case = "the whole of one search";
-    let whole: BTreeSet<String> = reported(&router, case, &one_type_and_product(M5_LARGE, LINUX_UNIX))
+    let whole: BTreeSet<String> = reported(&router, case, &one_type_and_product(M3_LARGE, LINUX_UNIX))
         .await
         .into_iter()
         .map(|offering| offering.offering_id)
@@ -1348,7 +1356,7 @@ async fn max_results_and_next_token_page_the_selected_offerings() {
         let (walked, pages) = walk(
             &router,
             &row,
-            &one_type_and_product(M5_LARGE, LINUX_UNIX),
+            &one_type_and_product(M3_LARGE, LINUX_UNIX),
             Some(page_size),
         )
         .await;
@@ -1411,8 +1419,8 @@ async fn max_results_and_next_token_page_the_selected_offerings() {
 async fn the_describe_changes_nothing_and_its_ids_resolve_in_an_exchange() {
     let (router, engine) = super::ec2_query::emulator();
     let case = "a repeated read";
-    let first = reported(&router, case, &one_type_and_product(M5_LARGE, LINUX_UNIX)).await;
-    let second = reported(&router, case, &one_type_and_product(M5_LARGE, LINUX_UNIX)).await;
+    let first = reported(&router, case, &one_type_and_product(M3_LARGE, LINUX_UNIX)).await;
+    let second = reported(&router, case, &one_type_and_product(M3_LARGE, LINUX_UNIX)).await;
     assert_eq!(
         first, second,
         "case {case:?}: two reads must report the same offerings under the same ids"
@@ -1434,7 +1442,7 @@ async fn the_describe_changes_nothing_and_its_ids_resolve_in_an_exchange() {
         .state::<Ec2State>()
         .lock()
         .insert_reserved_instances(ReservedInstancesSpec {
-            instance_type: M5_LARGE.to_string(),
+            instance_type: M3_LARGE.to_string(),
             availability_zone: Some("us-east-1a".to_string()),
             region: REGION.to_string(),
             instance_count: 1,

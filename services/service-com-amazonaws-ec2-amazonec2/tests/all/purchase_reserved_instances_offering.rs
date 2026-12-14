@@ -202,7 +202,7 @@ struct OfferingRow {
 /// `Linux/UNIX` of `R_I_PRODUCT_DESCRIPTION_VALUES` and an `InstanceType` of
 /// `INSTANCE_TYPE_VALUES`.
 const ZONAL_STANDARD: OfferingRow = OfferingRow {
-    instance_type: "m5.large",
+    instance_type: "m3.large",
     availability_zone: Some("us-east-1a"),
     product_description: "Linux/UNIX",
     offering_class: "standard",
@@ -262,7 +262,7 @@ async fn a_purchase_stores_the_offering_it_names_and_reports_it_back() {
         PurchaseCase {
             case: "several reservations of a Regional Convertible offering",
             terms: terms(OfferingRow {
-                instance_type: "m5.xlarge",
+                instance_type: "m3.xlarge",
                 availability_zone: None,
                 offering_class: "convertible",
                 offering_type: "Partial Upfront",
@@ -276,7 +276,7 @@ async fn a_purchase_stores_the_offering_it_names_and_reports_it_back() {
         PurchaseCase {
             case: "a Windows offering in another zone of the Region",
             terms: terms(OfferingRow {
-                instance_type: "t3.micro",
+                instance_type: "t1.micro",
                 availability_zone: Some("us-east-1b"),
                 product_description: "Windows",
                 offering_type: "No Upfront",
@@ -287,7 +287,7 @@ async fn a_purchase_stores_the_offering_it_names_and_reports_it_back() {
             instance_count: 2,
         },
         PurchaseCase {
-            case: "a previous-generation type bought for a whole Region",
+            case: "another family of the catalog bought for a whole Region",
             terms: terms(OfferingRow {
                 instance_type: "m1.small",
                 availability_zone: None,
@@ -456,7 +456,7 @@ async fn an_offering_the_catalog_publishes_can_be_bought_by_the_id_it_was_report
         (
             "a zonal offering of the published catalog",
             vec![
-                param("InstanceType", "m5.large"),
+                param("InstanceType", "m3.large"),
                 param("ProductDescription", "Linux/UNIX"),
                 param("OfferingClass", "standard"),
                 param("OfferingType", "All Upfront"),
@@ -467,7 +467,7 @@ async fn an_offering_the_catalog_publishes_can_be_bought_by_the_id_it_was_report
             "a Regional offering of the published catalog",
             {
                 let mut params = vec![
-                    param("InstanceType", "t3.micro"),
+                    param("InstanceType", "m1.small"),
                     param("ProductDescription", "Windows"),
                     param("OfferingClass", "convertible"),
                     param("OfferingType", "No Upfront"),

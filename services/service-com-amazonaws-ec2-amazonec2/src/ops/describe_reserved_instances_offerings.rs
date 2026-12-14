@@ -7,15 +7,20 @@
 //!
 //! An offering is a published price-list entry, not a resource a caller creates: no EC2
 //! operation adds or withdraws one, so the catalog is DERIVED — every instance type THIS
-//! REGION OFFERS (`crate::state::offering_place_offers_instance_type`, the same fact
+//! REGION PUBLISHES AN OFFERING OF (`crate::state::offering_place_offers_instance_type`: one
+//! the Reserved Instances catalog still sells, in a place that offers it, the same fact
 //! `DescribeInstanceTypeOfferings` reports), in each place it can be used there (each
 //! Availability Zone of the Region that offers it, and the Region itself), on each modelled
 //! `RIProductDescription`, each
 //! modelled `OfferingClassType`, each payment option Reserved Instances are sold on and each
 //! term the `duration` filter documents — and this handler reads and writes NO state. A type
-//! the Region offers in none of its locations is published in none of them either, so a
-//! search filtered to such a type reports an empty list rather than a catalog the Region does
-//! not have. Two
+//! the Region offers in none of its locations is published in none of them either, and so is
+//! one the catalog no longer sells a reservation of
+//! (`crate::state::instance_type_sold_as_reserved_instances`: a current-generation family,
+//! whose Reserved Instances the catalog no longer publishes, and a family whose instances run
+//! only on a Dedicated Host, whose reservation `DescribeHostReservationOfferings` publishes
+//! instead) — so a search filtered to
+//! such a type reports an empty list rather than a catalog AWS does not publish. Two
 //! calls therefore report the same offerings under the same ids, which is what lets a later
 //! call purchase or exchange into an offering an earlier call reported: an offering's id
 //! CARRIES its terms (`crate::state::encode_reserved_instances_offering_id`), so the terms
@@ -44,8 +49,9 @@
 //!   naming a field of the catalog narrows that field BEFORE the product is enumerated, and
 //!   the three that name a DERIVED value (both prices and the offering id) are matched
 //!   against the offerings themselves. Every comparison is charged to one matching budget, so
-//!   a search whose derived filter would have to be compared against the whole product — an
-//!   offering id, which is long, with nothing else narrowing the search — is refused with
+//!   a search whose derived filter would have to be compared against the whole product — the
+//!   offering ids of one narrowed search, which are long, with nothing else narrowing the
+//!   search — is refused with
 //!   `RequestLimitExceeded` rather than answered from a scan that stopped half way;
 //!   `ReservedInstancesOfferingIds` is the exact way to name offerings by id.
 //! * `IncludeMarketplace` and `MaxInstanceCount` select among Reserved Instance Marketplace

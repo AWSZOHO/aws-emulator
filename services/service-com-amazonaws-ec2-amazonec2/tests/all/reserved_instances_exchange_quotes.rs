@@ -128,7 +128,9 @@ fn seed(engine: &engine::InMemoryEngine, row: PurchaseRow) -> String {
 fn offering_of_class(offering_class: &str, row: OfferingRow) -> ReservedInstancesOfferingTerms {
     let (fixed_price, usage_price) = row;
     ReservedInstancesOfferingTerms {
-        instance_type: "m5.large".to_string(),
+        // A type the Reserved Instances catalog sells, since an exchange resolves its target
+        // through the same catalog the describe publishes.
+        instance_type: "m3.large".to_string(),
         availability_zone: Some("us-east-1a".to_string()),
         product_description: LINUX_UNIX.to_string(),
         offering_class: offering_class.to_string(),

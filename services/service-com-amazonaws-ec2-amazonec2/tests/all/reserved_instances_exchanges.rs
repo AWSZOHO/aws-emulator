@@ -313,61 +313,61 @@ async fn an_exchange_retires_what_it_names_and_mints_the_target_offerings() {
     let cases: &[ExchangeCase] = &[
         (
             "one zonal purchase exchanged into another zone",
-            &[("t3.micro", Some("us-east-1a"), 2, 500.0)],
+            &[("t1.micro", Some("us-east-1a"), 2, 500.0)],
             1,
-            &[("t3.micro", Some("us-east-1b"), 600.0)],
+            &[("t1.micro", Some("us-east-1b"), 600.0)],
             &[2],
         ),
         (
             "a zonal purchase exchanged into a Regional offering",
-            &[("m5.large", Some("us-east-1a"), 3, 500.0)],
+            &[("m3.large", Some("us-east-1a"), 3, 500.0)],
             1,
-            &[("m5.xlarge", None, 900.0)],
+            &[("m3.xlarge", None, 900.0)],
             &[3],
         ),
         (
             "a Regional purchase exchanged into a zonal offering of exactly equal value",
-            &[("c5.large", None, 1, 500.0)],
+            &[("c3.large", None, 1, 500.0)],
             1,
-            &[("c5.large", Some("us-east-1c"), 500.0)],
+            &[("c3.large", Some("us-east-1c"), 500.0)],
             &[1],
         ),
         (
             "two purchases exchanged into one offering",
             &[
-                ("t3.micro", Some("us-east-1a"), 1, 500.0),
-                ("t3.micro", Some("us-east-1b"), 2, 500.0),
+                ("t1.micro", Some("us-east-1a"), 1, 500.0),
+                ("t1.micro", Some("us-east-1b"), 2, 500.0),
             ],
             1,
-            &[("t3.large", None, 700.0)],
+            &[("m1.large", None, 700.0)],
             &[3],
         ),
         (
             "one purchase split evenly over two offerings",
-            &[("r5.2xlarge", None, 4, 500.0)],
+            &[("r3.2xlarge", None, 4, 500.0)],
             1,
             &[
-                ("r5.xlarge", Some("us-east-1a"), 600.0),
-                ("r5.xlarge", Some("us-east-1c"), 600.0),
+                ("r3.xlarge", Some("us-east-1a"), 600.0),
+                ("r3.xlarge", Some("us-east-1c"), 600.0),
             ],
             &[2, 2],
         ),
         (
             "one purchase split over three offerings with a remainder",
-            &[("m5.large", None, 5, 500.0)],
+            &[("m3.large", None, 5, 500.0)],
             1,
             &[
-                ("m5.large", Some("us-east-1a"), 600.0),
-                ("m5.large", Some("us-east-1b"), 600.0),
-                ("m5.large", None, 600.0),
+                ("m3.large", Some("us-east-1a"), 600.0),
+                ("m3.large", Some("us-east-1b"), 600.0),
+                ("m3.large", None, 600.0),
             ],
             &[2, 2, 1],
         ),
         (
             "a request that names the same purchase three times",
-            &[("c5.xlarge", Some("us-east-1c"), 3, 500.0)],
+            &[("c3.xlarge", Some("us-east-1c"), 3, 500.0)],
             3,
-            &[("c5.2xlarge", Some("us-east-1a"), 800.0)],
+            &[("c3.2xlarge", Some("us-east-1a"), 800.0)],
             &[3],
         ),
     ];
@@ -438,8 +438,8 @@ async fn an_exchange_retires_what_it_names_and_mints_the_target_offerings() {
 #[tokio::test]
 async fn the_exchange_is_visible_to_a_later_caller() {
     let (router, engine) = super::ec2_query::emulator();
-    let exchanged = seed(&engine, ("m5.large", Some("us-east-1a"), 2, 500.0));
-    let target = ("m5.xlarge", Some("us-east-1b"), 700.0);
+    let exchanged = seed(&engine, ("m3.large", Some("us-east-1a"), 2, 500.0));
+    let target = ("m3.xlarge", Some("us-east-1b"), 700.0);
     let before: Vec<String> = purchases(&engine).into_keys().collect();
 
     let (status, body) = accept(&router, &[&exchanged], &[offering_id(target)], &[]).await;
@@ -512,20 +512,20 @@ fn an_offering_id_carries_the_terms_it_was_minted_from() {
     let cases: &[(&str, ReservedInstancesOfferingTerms)] = &[
         (
             "a zonal Convertible offering",
-            offering(("t3.micro", Some("us-east-1a"), 500.0)),
+            offering(("t1.micro", Some("us-east-1a"), 500.0)),
         ),
         (
             "a Regional Convertible offering",
-            offering(("m5.24xlarge", None, 12_345.67)),
+            offering(("m2.4xlarge", None, 12_345.67)),
         ),
         (
             "a Standard offering",
-            offering_of_class(STANDARD, ("c5.large", Some("us-east-1b"), 0.0)),
+            offering_of_class(STANDARD, ("c3.large", Some("us-east-1b"), 0.0)),
         ),
         (
             "a three-year No Upfront Windows offering",
             ReservedInstancesOfferingTerms {
-                instance_type: "r5.large".to_string(),
+                instance_type: "r3.large".to_string(),
                 availability_zone: None,
                 // A member of `R_I_PRODUCT_DESCRIPTION_VALUES`, and of
                 // `OFFERING_TYPE_VALUES_VALUES`.
@@ -551,7 +551,7 @@ fn an_offering_id_carries_the_terms_it_was_minted_from() {
 
     // A value this service never minted carries no offering: it is not read as one whatever
     // it looks like.
-    let minted = offering_id(("t3.micro", Some("us-east-1a"), 500.0));
+    let minted = offering_id(("t1.micro", Some("us-east-1a"), 500.0));
     let tampered = format!("{minted}00");
     let not_offerings: &[(&str, &str)] = &[
         ("an empty value", ""),
@@ -587,13 +587,13 @@ fn an_offering_id_carries_the_terms_it_was_minted_from() {
 async fn an_exchange_refuses_what_it_cannot_act_on_and_exchanges_nothing() {
     let long_id = "r".repeat(4 * MAX_ECHOED_RESOURCE_ID_CHARS);
     // The purchase every row seeds: Convertible, in effect, two reservations at 500 each.
-    let seeded_row: PurchaseRow = ("m5.large", Some("us-east-1a"), 2, 500.0);
+    let seeded_row: PurchaseRow = ("m3.large", Some("us-east-1a"), 2, 500.0);
     let cases: &[RefusalCase] = &[
         (
             "a value that is not a Reserved Instances id",
             Seeding::Exchangeable,
             Named::Literal("not-a-valid-reserved-instance-id"),
-            &[("m5.large", None, 600.0)],
+            &[("m3.large", None, 600.0)],
             &[],
             INVALID_RESERVED_INSTANCES_ID_NOT_FOUND,
             "The reserved-instances ID 'not-a-valid-reserved-instance-id' is malformed"
@@ -603,7 +603,7 @@ async fn an_exchange_refuses_what_it_cannot_act_on_and_exchanges_nothing() {
             "an id of another EC2 resource form",
             Seeding::Exchangeable,
             Named::Literal("i-0123456789abcdef0"),
-            &[("m5.large", None, 600.0)],
+            &[("m3.large", None, 600.0)],
             &[],
             INVALID_RESERVED_INSTANCES_ID_NOT_FOUND,
             "The reserved-instances ID 'i-0123456789abcdef0' is malformed".to_string(),
@@ -612,7 +612,7 @@ async fn an_exchange_refuses_what_it_cannot_act_on_and_exchanges_nothing() {
             "a UUID with a field of the wrong length",
             Seeding::Exchangeable,
             Named::Literal("b847fa93-e282-4f55-b59a-1342f5bd7c0"),
-            &[("m5.large", None, 600.0)],
+            &[("m3.large", None, 600.0)],
             &[],
             INVALID_RESERVED_INSTANCES_ID_NOT_FOUND,
             "The reserved-instances ID 'b847fa93-e282-4f55-b59a-1342f5bd7c0' is malformed"
@@ -622,7 +622,7 @@ async fn an_exchange_refuses_what_it_cannot_act_on_and_exchanges_nothing() {
             "a value far longer than any id EC2 issues",
             Seeding::Exchangeable,
             Named::Owned(long_id.clone()),
-            &[("m5.large", None, 600.0)],
+            &[("m3.large", None, 600.0)],
             &[],
             INVALID_RESERVED_INSTANCES_ID_NOT_FOUND,
             format!(
@@ -634,7 +634,7 @@ async fn an_exchange_refuses_what_it_cannot_act_on_and_exchanges_nothing() {
             "a well-formed id the account holds nothing under",
             Seeding::Exchangeable,
             Named::Literal("B847FA93-E282-4F55-B59A-1342F5BD7C02"),
-            &[("m5.large", None, 600.0)],
+            &[("m3.large", None, 600.0)],
             &[],
             INVALID_RESERVED_INSTANCE_ID,
             " [B847FA93-E282-4F55-B59A-1342F5BD7C02]".to_string(),
@@ -643,7 +643,7 @@ async fn an_exchange_refuses_what_it_cannot_act_on_and_exchanges_nothing() {
             "a purchase that is only queued",
             Seeding::Queued,
             Named::Seeded,
-            &[("m5.large", None, 600.0)],
+            &[("m3.large", None, 600.0)],
             &[],
             INVALID_PARAMETER_VALUE,
             format!("The Reserved Instance is in the '{RESERVED_INSTANCE_STATE_QUEUED}' state"),
@@ -652,7 +652,7 @@ async fn an_exchange_refuses_what_it_cannot_act_on_and_exchanges_nothing() {
             "a purchase whose term is over",
             Seeding::Retired,
             Named::Seeded,
-            &[("m5.large", None, 600.0)],
+            &[("m3.large", None, 600.0)],
             &[],
             INVALID_PARAMETER_VALUE,
             format!("The Reserved Instance is in the '{RESERVED_INSTANCE_STATE_RETIRED}' state"),
@@ -661,7 +661,7 @@ async fn an_exchange_refuses_what_it_cannot_act_on_and_exchanges_nothing() {
             "a Standard purchase",
             Seeding::Standard,
             Named::Seeded,
-            &[("m5.large", None, 600.0)],
+            &[("m3.large", None, 600.0)],
             &[],
             INVALID_PARAMETER_VALUE,
             "Only Convertible Reserved Instances can be exchanged".to_string(),
@@ -679,7 +679,7 @@ async fn an_exchange_refuses_what_it_cannot_act_on_and_exchanges_nothing() {
             "a target configuration carrying the reserved instanceCount",
             Seeding::Exchangeable,
             Named::Seeded,
-            &[("m5.large", None, 600.0)],
+            &[("m3.large", None, 600.0)],
             &[("TargetConfiguration.1.InstanceCount", "2")],
             INVALID_PARAMETER_VALUE,
             "This parameter is reserved and cannot be specified in a request".to_string(),
@@ -688,7 +688,7 @@ async fn an_exchange_refuses_what_it_cannot_act_on_and_exchanges_nothing() {
             "a target offering worth less than what is exchanged",
             Seeding::Exchangeable,
             Named::Seeded,
-            &[("m5.large", None, 100.0)],
+            &[("m3.large", None, 100.0)],
             &[],
             INVALID_PARAMETER_VALUE,
             "are worth 200.00 USD, less than the 1000.00 USD".to_string(),
@@ -698,9 +698,9 @@ async fn an_exchange_refuses_what_it_cannot_act_on_and_exchanges_nothing() {
             Seeding::Exchangeable,
             Named::Seeded,
             &[
-                ("m5.large", None, 600.0),
-                ("m5.large", None, 600.0),
-                ("m5.large", None, 600.0),
+                ("m3.large", None, 600.0),
+                ("m3.large", None, 600.0),
+                ("m3.large", None, 600.0),
             ],
             &[],
             INVALID_PARAMETER_VALUE,
@@ -710,7 +710,7 @@ async fn an_exchange_refuses_what_it_cannot_act_on_and_exchanges_nothing() {
             "a target offering in a zone the Region does not have",
             Seeding::Exchangeable,
             Named::Seeded,
-            &[("m5.large", Some("us-west-2a"), 600.0)],
+            &[("m3.large", Some("us-west-2a"), 600.0)],
             &[],
             INVALID_PARAMETER_VALUE,
             "Invalid availability zone: [us-west-2a]".to_string(),
@@ -758,7 +758,7 @@ async fn an_exchange_refuses_what_it_cannot_act_on_and_exchanges_nothing() {
 async fn an_exchange_refuses_a_target_that_is_not_a_published_convertible_offering() {
     let standard = encode_reserved_instances_offering_id(&offering_of_class(
         STANDARD,
-        ("m5.large", None, 900.0),
+        ("m3.large", None, 900.0),
     ));
     let cases: &[(&str, String, &str, String)] = &[
         (
@@ -777,7 +777,7 @@ async fn an_exchange_refuses_a_target_that_is_not_a_published_convertible_offeri
         ),
         (
             "an offering id with bytes appended",
-            format!("{}00", offering_id(("m5.large", None, 900.0))),
+            format!("{}00", offering_id(("m3.large", None, 900.0))),
             INVALID_RESERVED_INSTANCES_OFFERING_ID,
             "does not exist".to_string(),
         ),
@@ -791,7 +791,7 @@ async fn an_exchange_refuses_a_target_that_is_not_a_published_convertible_offeri
 
     for (case, target, code, message) in cases {
         let (router, engine) = super::ec2_query::emulator();
-        let seeded = seed(&engine, ("m5.large", Some("us-east-1a"), 2, 500.0));
+        let seeded = seed(&engine, ("m3.large", Some("us-east-1a"), 2, 500.0));
         let before = purchases(&engine);
 
         let (status, body) =
@@ -843,13 +843,13 @@ async fn a_dry_run_reports_the_permission_answer_and_exchanges_nothing() {
 
     for (case, named) in cases {
         let (router, engine) = super::ec2_query::emulator();
-        let seeded = seed(&engine, ("m5.large", Some("us-east-1a"), 2, 500.0));
+        let seeded = seed(&engine, ("m3.large", Some("us-east-1a"), 2, 500.0));
         let before = purchases(&engine);
 
         let (status, body) = accept(
             &router,
             &[named.as_str(&seeded)],
-            &[offering_id(("m5.large", None, 600.0))],
+            &[offering_id(("m3.large", None, 600.0))],
             &[param("DryRun", "true")],
         )
         .await;
