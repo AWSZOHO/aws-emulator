@@ -627,22 +627,13 @@ const UTILIZATION_PREFERENCES_RESOURCE_TYPES: &[&str] =
     &[crate::state::RESOURCE_TYPE_EC2_INSTANCE];
 
 /// The `ResourceType` values whose recommendations this service analyses per resource, and
-/// so the ones that carry a `lookBackPeriod` or a `preferredResources` preference. Both
-/// members document the SAME six types — `lookBackPeriod`: "You can only set this
-/// preference for the Amazon EC2 instance, Auto Scaling group, Amazon EBS volume, Amazon
-/// ECS service on Fargate, Amazon RDS DB instance, and Aurora DB cluster storage resource
-/// types", and `preferredResources` the same list — so they share one constant rather than
-/// two that can drift. (The `PreferredResource` shape's own note names a narrower pair;
-/// this operation's member documents what this operation accepts, so the wider list is
-/// what it refuses outside.)
-const PREFERENCE_AT_RESOURCE_LEVEL_RESOURCE_TYPES: &[&str] = &[
-    crate::state::RESOURCE_TYPE_EC2_INSTANCE,
-    crate::state::RESOURCE_TYPE_AUTO_SCALING_GROUP,
-    crate::state::RESOURCE_TYPE_EBS_VOLUME,
-    crate::state::RESOURCE_TYPE_ECS_SERVICE,
-    crate::state::RESOURCE_TYPE_RDS_DB_INSTANCE,
-    crate::state::RESOURCE_TYPE_AURORA_DB_CLUSTER_STORAGE,
-];
+/// so the ones that carry a `lookBackPeriod` or a `preferredResources` preference — the
+/// service's own list ([`crate::state::PREFERENCE_AT_RESOURCE_LEVEL_RESOURCE_TYPES`]), which
+/// is also what decides which resource a stored look-back period is in force for, so the set
+/// this operation refuses a preference outside and the set a reader resolves one over are one
+/// set.
+const PREFERENCE_AT_RESOURCE_LEVEL_RESOURCE_TYPES: &[&str] =
+    crate::state::PREFERENCE_AT_RESOURCE_LEVEL_RESOURCE_TYPES;
 
 #[cfg(test)]
 mod tests {

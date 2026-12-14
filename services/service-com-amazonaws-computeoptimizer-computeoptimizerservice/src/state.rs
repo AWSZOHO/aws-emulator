@@ -1968,6 +1968,29 @@ pub fn look_back_period_in_days(preference: &str) -> f64 {
         .unwrap_or(14.0)
 }
 
+/// The `ResourceType` values whose recommendations this service analyses per resource, and
+/// so the ones that carry a `lookBackPeriod` or a `preferredResources` preference. Both
+/// members document the SAME six types — `lookBackPeriod`: "You can only set this
+/// preference for the Amazon EC2 instance, Auto Scaling group, Amazon EBS volume, Amazon
+/// ECS service on Fargate, Amazon RDS DB instance, and Aurora DB cluster storage resource
+/// types", and `preferredResources` the same list — so they share one constant rather than
+/// two that can drift. (The `PreferredResource` shape's own note names a narrower pair;
+/// `PutRecommendationPreferences`'s member documents what that operation accepts, so the
+/// wider list is what it refuses outside.)
+///
+/// Stated here rather than in the operation that refuses a preference outside it, because it
+/// is also what decides whether a resource can have a look-back period OTHER than the
+/// service default in force for it ([`look_back_period_resource_type`]): the set a
+/// preference may be written for and the set a resource may inherit one from are one set.
+pub const PREFERENCE_AT_RESOURCE_LEVEL_RESOURCE_TYPES: &[&str] = &[
+    RESOURCE_TYPE_EC2_INSTANCE,
+    RESOURCE_TYPE_AUTO_SCALING_GROUP,
+    RESOURCE_TYPE_EBS_VOLUME,
+    RESOURCE_TYPE_ECS_SERVICE,
+    RESOURCE_TYPE_RDS_DB_INSTANCE,
+    RESOURCE_TYPE_AURORA_DB_CLUSTER_STORAGE,
+];
+
 /// The preferences in force for one resource: what the account stored for it, with the
 /// service's documented default for every preference it never set.
 ///

@@ -72,7 +72,7 @@ use std::sync::Arc;
 use ::service_com_amazonaws_s3_amazons3 as s3;
 
 use super::{
-    external_metric_status, look_back_period_in_days, parse_resource_arn,
+    external_metric_status, idle_look_back_period, look_back_period_in_days, parse_resource_arn,
     percentage_of, reported_idle, round_hundredths, stated_architectures, AnalysedResource, AnalyzedAutoScalingGroup,
     ComAmazonawsComputeoptimizerComputeoptimizerserviceState, EffectivePreferences, ExportJob,
     GroupConfiguration, IdleResourceAnalysis, InstanceConfiguration, ObservedFunction,
@@ -1581,7 +1581,13 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
             .map(|analysis| {
                 let arn = analysis.arn_in(region);
                 let preferences = self.effective_preferences_for(&arn, RESOURCE_TYPE_IDLE, account_id);
-                idle_row(analysis, &arn, &preferences, last_refresh)
+                // The window the analysis measured this resource over, resolved exactly as the
+                // reader of the same record resolves it ([`idle_look_back_period`]) — the
+                // preference in force for the resource's own type, which a `lookBackPeriod`
+                // preference is written for, not the `Idle` type the row's other preference is
+                // resolved under.
+                let look_back_period = idle_look_back_period(self, analysis, region);
+                idle_row(analysis, &arn, &look_back_period, &preferences, last_refresh)
             })
             .collect()
     }
@@ -2923,13 +2929,18 @@ fn license_row(
 /// One idle resource recommendation as an export row: the members
 /// `IdleRecommendation` reports ([`IdleResourceAnalysis::to_recommendation`]), each computed
 /// from the stored analysis the same way the reader computes it.
+///
+/// `look_back_period` is the period in force for the resource ([`idle_look_back_period`]) and
+/// `preferences` the ones resolved for the `Idle` resource type, which is what activates the
+/// after-discount column — each resolved where the reader of the same record resolves it.
 fn idle_row(
     analysis: &IdleResourceAnalysis,
     arn: &str,
+    look_back_period: &str,
     preferences: &EffectivePreferences,
     last_refresh: Option<f64>,
 ) -> ExportRow {
-    let look_back_days = analysis.analysed_days(&preferences.look_back_period);
+    let look_back_days = analysis.analysed_days(look_back_period);
     let (percentage, _value) = analysis.savings();
     let mut row = ExportRow::new();
     put(&mut row, ACCOUNT_ID_COLUMN, analysis.account_id.clone());

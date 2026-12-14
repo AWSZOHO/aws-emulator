@@ -534,6 +534,71 @@ pub fn source_type_of_idle_resource_type(idle_resource_type: &str) -> Option<&'s
     Some(source_type)
 }
 
+/// The `ResourceType` a `lookBackPeriod` preference for an idle resource of
+/// `idle_resource_type` is written and resolved under, or `None` for a resource kind that
+/// carries no such preference.
+///
+/// An idle record is a second reading of a resource the account OWNS, so the look-back period
+/// in force for it is the one in force for that resource — the preference written for its
+/// underlying `ResourceType`, the only domain a preference record is stored under
+/// ([`ComAmazonawsComputeoptimizerComputeoptimizerserviceState::effective_preferences_for`]).
+/// An idle record names its resource with an `IdleRecommendationResourceType` and the two
+/// enums spell several of the same resources differently (`EC2Instance` against `Ec2Instance`,
+/// `EBSVolume` against `EbsVolume`, `ECSService` against `EcsService`, `RDSDBInstance` against
+/// `RdsDBInstance`), so the pairing is stated here rather than assumed from the spelling.
+///
+/// `None` is a resource kind outside the set a look-back preference may be written for
+/// ([`PREFERENCE_AT_RESOURCE_LEVEL_RESOURCE_TYPES`]) — a NAT gateway, a table, a cache or
+/// document cluster, a WorkSpace, an endpoint: no record can apply to it, so the service
+/// default is the only period in force for it.
+pub fn look_back_period_resource_type(idle_resource_type: &str) -> Option<&'static str> {
+    let resource_type = match idle_resource_type {
+        "EC2Instance" => RESOURCE_TYPE_EC2_INSTANCE,
+        "EBSVolume" => RESOURCE_TYPE_EBS_VOLUME,
+        "ECSService" => RESOURCE_TYPE_ECS_SERVICE,
+        "RDSDBInstance" => RESOURCE_TYPE_RDS_DB_INSTANCE,
+        "AutoScalingGroup" => RESOURCE_TYPE_AUTO_SCALING_GROUP,
+        _ => return None,
+    };
+    debug_assert!(
+        PREFERENCE_AT_RESOURCE_LEVEL_RESOURCE_TYPES.contains(&resource_type),
+        "an idle resource may only inherit the look-back period of a resource type a \
+         lookBackPeriod preference can be written for"
+    );
+    Some(resource_type)
+}
+
+/// The look-back period in force for the idle resource `analysis` is about, at the endpoint in
+/// `region`: the preference stored for its underlying resource type
+/// ([`look_back_period_resource_type`]), resolved through this service's ONE preference
+/// resolution, or [`DEFAULT_LOOK_BACK_PERIOD`] for a resource kind no such preference can
+/// apply to.
+///
+/// The one resolution every reader of the idle analysis applies — the recommendation reader
+/// and the export of the same records — and the same one the analysis that folded the
+/// resource's utilization resolved its window with ([`analysed_idle_resources`]), so what a
+/// recommendation reports as analysed is the window its evidence was measured over and cannot
+/// disagree with what the resource's own rightsizing recommendation reports.
+pub fn idle_look_back_period(
+    store: &ComAmazonawsComputeoptimizerComputeoptimizerserviceState,
+    analysis: &IdleResourceAnalysis,
+    region: &str,
+) -> String {
+    analysis
+        .resource_type()
+        .and_then(look_back_period_resource_type)
+        .map(|resource_type| {
+            store
+                .effective_preferences_for(
+                    &analysis.arn_in(region),
+                    resource_type,
+                    &analysis.account_id,
+                )
+                .look_back_period
+        })
+        .unwrap_or_else(|| DEFAULT_LOOK_BACK_PERIOD.to_string())
+}
+
 /// Whether this service's idle analysis covers resources of `source_type`, i.e. whether a
 /// summary of that group has an `IdleFinding` vocabulary to count at all.
 ///
@@ -640,4 +705,76 @@ pub fn idle_savings_value(recommendation: &IdleRecommendation, dimension: &str) 
             .and_then(|opportunity| opportunity.estimated_monthly_savings.as_ref())
     };
     estimate.map_or(0.0, |savings| savings.value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every `IdleRecommendationResourceType`
+    /// (`crate::ops::types::IDLE_RECOMMENDATION_RESOURCE_TYPE_VALUES`) paired with the
+    /// `ResourceType` a `lookBackPeriod` preference for a resource of that kind is written
+    /// under — `None` where the preference's own documented set
+    /// (`PutRecommendationPreferences$lookBackPeriod`, named once as
+    /// [`PREFERENCE_AT_RESOURCE_LEVEL_RESOURCE_TYPES`]) holds no type for that resource, so
+    /// nothing but the service default can be in force for it.
+    const UNDERLYING_RESOURCE_TYPES: &[(&str, Option<&str>)] = &[
+        ("AutoScalingGroup", Some(RESOURCE_TYPE_AUTO_SCALING_GROUP)),
+        ("DocumentDBCluster", None),
+        ("DynamoDBTable", None),
+        ("EBSVolume", Some(RESOURCE_TYPE_EBS_VOLUME)),
+        ("EC2Instance", Some(RESOURCE_TYPE_EC2_INSTANCE)),
+        ("ECSService", Some(RESOURCE_TYPE_ECS_SERVICE)),
+        ("ElastiCacheCluster", None),
+        ("MemoryDBCluster", None),
+        ("NatGateway", None),
+        ("RDSDBInstance", Some(RESOURCE_TYPE_RDS_DB_INSTANCE)),
+        ("SageMakerEndpoint", None),
+        ("WorkSpaces", None),
+    ];
+
+    /// An idle record is a second reading of a resource the account owns, so the look-back
+    /// period in force for it is the one written for that resource's OWN type — and a resource
+    /// kind no such preference can be written for has only the service default.
+    #[test]
+    fn an_idle_resource_inherits_the_look_back_period_of_its_own_resource_type() {
+        for (idle_resource_type, underlying) in UNDERLYING_RESOURCE_TYPES {
+            let resolved = look_back_period_resource_type(idle_resource_type);
+            assert_eq!(
+                resolved, *underlying,
+                "case {idle_resource_type:?}: expected {underlying:?}, got {resolved:?}"
+            );
+            assert_eq!(
+                resolved.is_some(),
+                underlying.is_some_and(|resource_type| {
+                    PREFERENCE_AT_RESOURCE_LEVEL_RESOURCE_TYPES.contains(&resource_type)
+                }),
+                "case {idle_resource_type:?}: a period is in force for it only where a \
+                 preference can be written for its own resource type, got {resolved:?}"
+            );
+        }
+    }
+
+    /// The pairing above covers the model's whole idle vocabulary, so no resource kind reaches
+    /// the resolution without a stated answer and none names a type the model does not have.
+    #[test]
+    fn the_pairing_covers_every_modelled_idle_resource_type() {
+        let paired: Vec<&str> = UNDERLYING_RESOURCE_TYPES
+            .iter()
+            .map(|(idle_resource_type, _)| *idle_resource_type)
+            .collect();
+        assert_eq!(
+            paired, IDLE_RECOMMENDATION_RESOURCE_TYPE_VALUES,
+            "expected the modelled idle resource types, got {paired:?}"
+        );
+        for (idle_resource_type, underlying) in UNDERLYING_RESOURCE_TYPES {
+            if let Some(resource_type) = underlying {
+                assert!(
+                    RESOURCE_TYPE_VALUES.contains(resource_type),
+                    "case {idle_resource_type:?}: {resource_type:?} is not a modelled \
+                     ResourceType"
+                );
+            }
+        }
+    }
 }

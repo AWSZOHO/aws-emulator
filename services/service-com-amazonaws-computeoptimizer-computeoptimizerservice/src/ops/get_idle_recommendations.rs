@@ -378,13 +378,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::analysed_idle_resources`], the ONE idle analysis of this service,
         // which a caller sees only once the analysis its enrollment started is due).
         //
-        // The look-back period in force is the service's documented default for every idle
-        // resource: `PutRecommendationPreferences$lookBackPeriod` "can only be set for the
-        // Amazon EC2 instance, Auto Scaling group, Amazon EBS volume, Amazon ECS service on
-        // Fargate, Amazon RDS DB instance, and Aurora DB cluster storage resource types", so
-        // no stored preference can apply to an idle resource. What a recommendation reports as
-        // analysed is still that period capped by how long the resource has been observed.
-        let look_back_period = crate::state::DEFAULT_LOOK_BACK_PERIOD;
+        // The look-back period in force is resolved PER RESOURCE through the one resolution of
+        // this service, exactly as the other preference below is and as the instance, volume,
+        // group, database and Amazon ECS service readers resolve theirs
+        // ([`crate::state::idle_look_back_period`]): an idle record is a second reading of a
+        // resource the account owns, so the period in force for it is the one its underlying
+        // resource type carries, which is the window the analysis folded its utilization over.
+        // What a recommendation reports as analysed is still that period capped by how long
+        // the resource has been observed.
+        //
         // Whether the savings net of Savings Plans and Reserved Instances discounts are
         // reported for a resource: the account activates that member by storing the
         // savings-estimation-mode preference for the resource — "specify the `AfterDiscounts`
@@ -411,9 +413,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::RESOURCE_TYPE_IDLE,
                 &analysis.account_id,
             );
+            let look_back_period = crate::state::idle_look_back_period(&guard, analysis, &region);
             analysis.to_recommendation(
                 &region,
-                look_back_period,
+                &look_back_period,
                 after_discounts,
                 last_refresh_timestamp,
             )
