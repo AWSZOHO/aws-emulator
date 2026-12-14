@@ -54,3 +54,44 @@ Code corroboration: services/service-com-amazonaws-pipes-pipes/src/state/data_pl
 5. Long-poll ResultQueueUrl. The keep-marker must appear (the matching record was admitted and the Lambda target invoked). If nothing ever arrives, the deployed pipe delivers nothing — this is the defect.
 6. Keep collecting over the same window: the drop-marker must never appear, and the source queue must drain (the dropped record is consumed).
 7. Re-replay lambda__pipes__sqs.deploy-pipes-filter-pattern-config-positive to confirm the fix.
+
+## Resolution
+
+SERVED; the non-delivery this report names was NOT REPRODUCIBLE, and it is NOT a regression of the
+stage the report points at. No handler changed, so a later reader must NOT take the pipes data plane
+or the `AWS::Pipes::Pipe` provider as having been repaired here.
+
+Driven as reported, twice over, against this checkout:
+
+* `core/router/tests/all/pipes_declared_filter_delivery_to_a_polling_client_on_a_started_emulator.rs`
+  deploys this report's template (no resource named, no `DesiredState`, python3.12 inline forwarder,
+  `SourceParameters.FilterCriteria` `{"body":{"type":["keep"]}}` with `SqsQueueParameters.BatchSize`
+  1) against the emulator a client STARTS — the built binary on its own port, request authentication
+  on, every call signed — and reads the result queue with the same `MaxNumberOfMessages` 10 /
+  `WaitTimeSeconds` 5 long poll, deleting what it reads. The keep-marked body arrives, the
+  drop-marked one never does, and the source drains. GREEN, whole suite in 18.6 s including starting
+  the binary.
+* `core/router/tests/all/cfn_unread_deployments_pipe_delivers_on_the_clock.rs` drives the same
+  topology with NO CloudFormation call at all between `CreateStack` and the delivery. GREEN, both
+  rows in 11.7 s.
+
+What is new here, because no suite covered it and a long-running emulator is the one configuration
+this check meets: a pipe's filtered delivery is the work of THAT pipe's own poller, so it does not
+depend on how many other pipes the store is polling beside it, nor on how many passes it had already
+made over an empty source before the record arrived. Tabled in
+`services/service-com-amazonaws-pipes-pipes/tests/all/pipe_filter_body_format.rs`
+(`a_filtered_pipes_delivery_does_not_depend_on_what_else_the_store_polls`): one pipe alone and one
+pipe among twelve other RUNNING pipes each moving a record of its own, each with the record sent
+immediately and after many idle passes — every row asserting the admitted record delivered, the
+dropped one never delivered, both consumed, and every neighbour's own record consumed too.
+
+Why the replay key is unchanged: the check reports only the harness's own `Check timed out after
+60.0 s`, with no call answering an error and no frame captured. Its own protocol — a 420 s
+CloudFormation budget followed by an unconditional 90 s collection window, as this report's caveat
+records — cannot finish inside a 60 s cap whatever the emulator does, and no emulator change
+shortens an unconditional window. The same cap, inside the same kind of window, is recorded for the
+sibling checks of this heading in
+`20261206T170621Z-lambda-pipes-sqs-the-under-permissioned-pipe-negative.md` and
+`20261206T042942Z-pipes-sqs-a-structured-body-filtercriteria-clause-admits.md`. A later reader
+should not take this key as verified, and should drive the sequence by hand or with the cap raised
+before re-filing the narrative it carries.

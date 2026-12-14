@@ -22,6 +22,11 @@
 //! the SOURCE API delivered it, so a clause on a member the POLLER adds to the envelope
 //! (which source the record came from, the source ARN, the Region) matches no record at all.
 //!
+//! A third rule has its own table too: deciding a record is the work of the pipe's OWN
+//! poller, so the same differential holds whatever else the store is polling — a store full
+//! of running pipes each moving a record of its own — and however many passes the pipe had
+//! already made over an empty source before the record arrived.
+//!
 //! The rows differ along what the rule generalises over: the format of the body, the form
 //! of the `body` clause, the document a JSON body spells (object or list) against the
 //! scalars that spell none, the matching operators the clause uses, how many patterns are
@@ -774,6 +779,226 @@ async fn a_filter_on_a_poller_added_member_never_matches() {
 
     for row in &rows {
         run_row(row).await;
+    }
+}
+
+/// The pattern the rows below filter with: a clause on a field of the record's JSON body,
+/// which is how an event pipeline filters a payload its producer sends as JSON.
+const PATTERN_UNDER_LOAD: &str = r#"{"body": {"type": ["keep"]}}"#;
+
+/// What those rows send to the source of the pipe under test: one record
+/// [`PATTERN_UNDER_LOAD`] admits and one it drops.
+const RECORDS_UNDER_LOAD: &[Sent] = &[
+    Sent {
+        body: r#"{"type": "drop", "marker": "under-load-dropped"}"#,
+        tier: None,
+        admitted: false,
+    },
+    Sent {
+        body: r#"{"type": "keep", "marker": "under-load-admitted"}"#,
+        tier: None,
+        admitted: true,
+    },
+];
+
+/// The record each NEIGHBOUR pipe of a row has to move, so the other pipes of the store are
+/// polling and delivering while the pipe under test is asked to decide its own. A neighbour
+/// carries no `FilterCriteria`, so `admitted` is true of it the way it is true of every
+/// record of an unfiltered pipe; what a row asserts of a neighbour is only that its source
+/// was drained.
+const NEIGHBOUR_RECORD: Sent = Sent {
+    body: r#"{"type": "keep", "marker": "neighbour"}"#,
+    tier: None,
+    admitted: true,
+};
+
+/// How many other pipes a row that fills the store stands up beside the one under test.
+/// Well above one and far below the per-account cap this service holds pipes up to, so the
+/// row says something about a store holding many pipes without turning into a test of that
+/// cap.
+const NEIGHBOUR_PIPES: usize = 12;
+
+/// One row of the table below: what else the store is doing while one pipe's filter decides
+/// a record, and whether that pipe had been polling an empty source before the record came.
+struct UnderLoad {
+    /// This row's pipe and queue name prefix, which every assertion of the row names.
+    case: &'static str,
+    /// What the row drives, for the assertion messages.
+    what: &'static str,
+    /// How many OTHER pipes are RUNNING over their own queues beside the one under test,
+    /// each with a record of its own to move.
+    neighbours: usize,
+    /// Whether the pipe under test is left polling its EMPTY source over many of its own
+    /// poll intervals before anything is sent to it.
+    idle_first: bool,
+}
+
+/// RULE: which records a pipe admits and hands to its target is the work of THAT pipe's own
+/// poller, reading the pipe's own `FilterCriteria` against its own source — so it does not
+/// depend on how many other pipes the store is polling beside it, nor on how long the pipe
+/// had been polling an empty source before a record arrived.
+///
+/// The rows differ along what the rule generalises over: how busy the store is (one pipe
+/// against a store full of them, each moving a record of its own) and whether the pipe
+/// decided its record on its first pass or after many passes that found nothing. Each row
+/// asserts the whole differential — the admitted record delivered, the dropped one never
+/// delivered, both consumed from the source — and that every neighbour moved its own record
+/// too, which is what makes "the store was busy" an observed fact rather than a count of
+/// records nobody polled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_filtered_pipes_delivery_does_not_depend_on_what_else_the_store_polls() {
+    let rows = [
+        UnderLoad {
+            case: "load-alone-at-once",
+            what: "the only pipe of the store, its record sent as soon as it rests RUNNING",
+            neighbours: 0,
+            idle_first: false,
+        },
+        UnderLoad {
+            case: "load-crowd-at-once",
+            what: "one pipe of a store full of running pipes, its record sent as soon as it \
+                   rests RUNNING",
+            neighbours: NEIGHBOUR_PIPES,
+            idle_first: false,
+        },
+        UnderLoad {
+            case: "load-alone-after-idling",
+            what: "the only pipe of the store, its record sent after it had polled an empty \
+                   source over many of its own intervals",
+            neighbours: 0,
+            idle_first: true,
+        },
+        UnderLoad {
+            case: "load-crowd-after-idling",
+            what: "one pipe of a store full of running pipes, its record sent after it had \
+                   polled an empty source over many of its own intervals",
+            neighbours: NEIGHBOUR_PIPES,
+            idle_first: true,
+        },
+    ];
+
+    for row in &rows {
+        run_under_load(row).await;
+    }
+}
+
+/// Keep that table honest: every row is driven by this one body.
+async fn run_under_load(row: &UnderLoad) {
+    let case = row.case;
+    let what = row.what;
+    let router = emulator();
+
+    // The store the pipe under test lives in: this row's neighbours, each RUNNING over its
+    // own source and target with a record of its own waiting on it.
+    let mut neighbour_sources = Vec::new();
+    for index in 0..row.neighbours {
+        let name = format!("{case}-n{index}");
+        let (source_url, source_arn) = given_queue(&router, &format!("{name}-src")).await;
+        let (_, target_arn) = given_queue(&router, &format!("{name}-tgt")).await;
+        let created = call(
+            &router,
+            "POST",
+            &format!("/v1/pipes/{name}"),
+            Some(json!({
+                "Source": source_arn,
+                "Target": target_arn,
+                "RoleArn": ROLE,
+                "DesiredState": "RUNNING",
+                "SourceParameters": source_parameters(Some(1), &[]),
+            })),
+            REGION,
+        )
+        .await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?} ({what}): CreatePipe for the neighbour {name:?} answered {} {}",
+            created.status, created.body
+        );
+        send(&router, &source_url, case, &NEIGHBOUR_RECORD).await;
+        neighbour_sources.push(source_url);
+    }
+
+    let (source_url, source_arn) = given_queue(&router, &format!("{case}-src")).await;
+    let (target_url, target_arn) = given_queue(&router, &format!("{case}-tgt")).await;
+    let created = call(
+        &router,
+        "POST",
+        &format!("/v1/pipes/{case}"),
+        Some(json!({
+            "Source": source_arn,
+            "Target": target_arn,
+            "RoleArn": ROLE,
+            "DesiredState": "RUNNING",
+            "SourceParameters": source_parameters(Some(1), &[PATTERN_UNDER_LOAD]),
+        })),
+        REGION,
+    )
+    .await;
+    assert_eq!(
+        created.status, 200,
+        "case {case:?} ({what}): CreatePipe answered {} {}",
+        created.status, created.body
+    );
+    let state = wait_for_running(&router, case, case).await;
+    assert_eq!(
+        state, "RUNNING",
+        "case {case:?} ({what}): expected the pipe to rest RUNNING, it reports {state:?}"
+    );
+
+    if row.idle_first {
+        // Nothing has been sent to this pipe's source yet, so this is the pipe making many
+        // of its own poll passes before any record exists to decide — spent watching the
+        // target rather than sleeping. The empty reading is only a control (an empty source
+        // has nothing to deliver); what this row turns on is the differential asserted after
+        // the sends, now decided by a pipe that has already polled many times.
+        let early = collect_during(&router, &target_url, QUIET).await;
+        assert!(
+            early.is_empty(),
+            "case {case:?} ({what}): expected a pipe whose source holds nothing to deliver \
+             nothing, its target received {early:?}"
+        );
+    }
+
+    for message in RECORDS_UNDER_LOAD {
+        send(&router, &source_url, case, message).await;
+    }
+    let wanted: BTreeSet<String> = RECORDS_UNDER_LOAD
+        .iter()
+        .filter(|message| message.admitted)
+        .map(|message| message.body.to_string())
+        .collect();
+
+    // Wait for what the filter must admit, then keep watching: a record it must DROP would
+    // arrive late, so the quiet window is what makes its absence an answer rather than a
+    // race.
+    let mut delivered = collect_at_least(&router, &target_url, wanted.len(), BUDGET).await;
+    delivered.extend(collect_during(&router, &target_url, QUIET).await);
+    let seen: BTreeSet<String> = delivered
+        .iter()
+        .map(|payload| body_of(case, payload))
+        .collect();
+    assert_eq!(
+        seen, wanted,
+        "case {case:?} ({what}): expected {PATTERN_UNDER_LOAD} to admit exactly {wanted:?}, \
+         the target received {seen:?}"
+    );
+
+    let left = wait_for_visible(&router, &source_url, 0, BUDGET).await;
+    assert_eq!(
+        left, 0,
+        "case {case:?} ({what}): expected every polled record consumed, {left} are still \
+         visible on the source"
+    );
+
+    // ...and the store really was busy: every neighbour moved its own record off its own
+    // source while this pipe was deciding about its two.
+    for (index, neighbour) in neighbour_sources.iter().enumerate() {
+        let left = wait_for_visible(&router, neighbour, 0, BUDGET).await;
+        assert_eq!(
+            left, 0,
+            "case {case:?} ({what}): expected the neighbour pipe {index} to have consumed \
+             its own record, {left} are still visible on {neighbour}"
+        );
     }
 }
 
