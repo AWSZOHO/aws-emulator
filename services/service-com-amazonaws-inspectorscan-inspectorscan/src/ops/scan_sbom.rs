@@ -919,32 +919,43 @@ fn submitted_metadata(
 
 /// What CycloneDX allows a submitted `metadata.tools` to be: the 1.5 object
 /// form, or the array of tool objects 1.5 deprecated but still reads.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum SubmittedTools<'d> {
     /// The document says nothing about the tools that produced it.
     Absent,
     /// The 1.5 object form, carrying `components` and `services`.
     Object(&'d Map<String, Value>),
-    /// The deprecated 1.4 array of `{vendor, name, version}` tool objects.
-    Entries(&'d [Value]),
+    /// The deprecated 1.4 array of `{vendor, name, version}` tool objects,
+    /// already typed as the objects the entry rule allows them to be, so the
+    /// sites that read them cannot decide that rule a second time.
+    Entries(Vec<&'d Map<String, Value>>),
 }
 
 /// Which form the submitted `metadata.tools` is in, or a refusal when the
 /// member is present in neither.
 ///
 /// An ENTRY of the array form is a tool object; one of another type names no
-/// tool, and [`tool_component`] reads a member off it with none to read, so it
-/// would be reported as a tool component carrying nothing the caller sent. The
-/// MEMBERS of an accepted entry are read by the same rule one level down, where
-/// [`tool_component`] reads them through the accessors that state the types
-/// CycloneDX allows them.
+/// tool, and [`tool_component`] would have a member to read off it with none to
+/// read, so it would be reported as a tool component carrying nothing the
+/// caller sent. This is the ONE site that rule is decided at: an accepted array
+/// is handed back as the entry OBJECTS themselves, so neither site that reads
+/// them holds a copy of it. The MEMBERS of an accepted entry are read by the
+/// same rule one level down, where [`tool_component`] reads them through the
+/// accessors that state the types CycloneDX allows them.
 fn submitted_tools(metadata: &Map<String, Value>) -> Result<SubmittedTools<'_>, ScanSbomError> {
     match metadata.get("tools") {
         None | Some(Value::Null) => Ok(SubmittedTools::Absent),
         Some(Value::Object(tools)) => Ok(SubmittedTools::Object(tools)),
-        Some(Value::Array(entries)) if entries.iter().all(Value::is_object) => {
-            Ok(SubmittedTools::Entries(entries))
-        }
+        Some(Value::Array(entries)) => Ok(SubmittedTools::Entries(
+            entries
+                .iter()
+                .map(|entry| {
+                    entry
+                        .as_object()
+                        .ok_or_else(|| invalid(SbomDefect::InvalidValue("tools")))
+                })
+                .collect::<Result<Vec<&Map<String, Value>>, ScanSbomError>>()?,
+        )),
         Some(_) => Err(invalid(SbomDefect::InvalidValue("tools"))),
     }
 }
@@ -2253,10 +2264,12 @@ const TOOL_COMPONENT_TYPE: &str = "application";
 /// accessor that decides it for every component of the report
 /// ([`required_component_name`]) rather than carried over as a component with no
 /// name at all.
-fn tool_component(entry: &Value) -> Result<Value, ScanSbomError> {
-    let object = entry
-        .as_object()
-        .ok_or_else(|| invalid(SbomDefect::InvalidValue("tools")))?;
+///
+/// The entry is taken as the MAP every other member accessor of this file takes,
+/// because whether an entry is an object at all is the rule
+/// [`submitted_tools`] owns, and the entries this is called on come only from
+/// the variant that rule constructs.
+fn tool_component(object: &Map<String, Value>) -> Result<Value, ScanSbomError> {
     // Each accessor is called for its type check; the values themselves are
     // carried over below.
     let _vendor = submitted_string(object, TOOL_VENDOR_MEMBER)?;
@@ -2442,7 +2455,7 @@ fn cyclonedx_report(
                 "components".to_string(),
                 Value::Array(
                     entries
-                        .iter()
+                        .into_iter()
                         .map(tool_component)
                         .collect::<Result<Vec<Value>, ScanSbomError>>()?,
                 ),
