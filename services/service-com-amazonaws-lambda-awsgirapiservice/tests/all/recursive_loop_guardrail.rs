@@ -213,6 +213,36 @@ async fn invoke(
     .await
 }
 
+/// Where `InvokeWithResponseStream` is bound, from `smithy_query(query="operation",
+/// operation="InvokeWithResponseStream")` (`POST
+/// /2021-11-15/functions/{FunctionName}/response-streaming-invocations`).
+const RESPONSE_STREAMING_URI: &str = "/2021-11-15/functions";
+
+/// `InvokeWithResponseStream` on `reference`, carrying the tracing header of the chain
+/// `chain` names when the hop belongs to one.
+///
+/// The request names no invocation type, so it is the synchronous invocation this route
+/// serves by default — the one whose answer a stop is read off.
+async fn invoke_with_response_stream(
+    router: &MultiServiceRouter,
+    reference: &str,
+    chain: Option<&str>,
+    payload: &[u8],
+) -> Answer {
+    let headers: Vec<(&str, String)> = chain
+        .map(|root| vec![(TRACE_HEADER, format!("Root={root};Sampled=1"))])
+        .unwrap_or_default();
+    send(
+        router,
+        "POST",
+        &format!("{RESPONSE_STREAMING_URI}/{reference}/response-streaming-invocations"),
+        "application/octet-stream",
+        payload.to_vec(),
+        &headers,
+    )
+    .await
+}
+
 /// `PutFunctionRecursionConfig` on `name`.
 async fn put_recursion_config(router: &MultiServiceRouter, name: &str, value: &str) -> Answer {
     json_call(
@@ -789,4 +819,190 @@ async fn a_chain_idle_past_the_longest_invocation_is_counted_as_a_new_one() {
         "case {case:?}: nothing was stopped, so {DROPPED_SERIES} must have no datapoint, got \
          {points:?}"
     );
+}
+
+/// One row of the RESPONSE-STREAMING table: the configuration the function holds, how deep
+/// its chain is driven, how its hops are chained, and how many of them the guardrail must
+/// stop.
+struct StreamRow {
+    case: &'static str,
+    /// What `PutFunctionRecursionConfig` sets, or `None` to leave the documented default.
+    configured: Option<&'static str>,
+    /// How many hops are driven.
+    hops: u32,
+    /// Whether every hop belongs to the SAME chain — a request coming back round into the
+    /// function — or to a fresh chain of its own.
+    one_chain: bool,
+    /// Whether the hops carry a tracing header at all.
+    traced: bool,
+    /// How many of the hops the guardrail must stop, which is also what the series must sum
+    /// to.
+    stopped: u32,
+}
+
+/// The rows, differing along the same things the buffered table's do: the configuration the
+/// function holds, how deep one chain is driven (one hop short of the published depth of 16,
+/// exactly it, past it), and whether the hops belong to one chain and name it at all. Every
+/// count is written out rather than computed from this crate's own constant.
+const STREAM_ROWS: &[StreamRow] = &[
+    StreamRow {
+        case: "a streamed chain driven to one hop short of the published depth",
+        configured: None,
+        hops: 15,
+        one_chain: true,
+        traced: true,
+        stopped: 0,
+    },
+    StreamRow {
+        case: "a streamed chain driven to exactly the published depth",
+        configured: None,
+        hops: 16,
+        one_chain: true,
+        traced: true,
+        stopped: 1,
+    },
+    StreamRow {
+        case: "a streamed chain driven past the published depth",
+        configured: Some(TERMINATE),
+        hops: 20,
+        one_chain: true,
+        traced: true,
+        stopped: 5,
+    },
+    StreamRow {
+        case: "the loop allowed, streamed to the same depth",
+        configured: Some(ALLOW),
+        hops: 20,
+        one_chain: true,
+        traced: true,
+        stopped: 0,
+    },
+    StreamRow {
+        case: "as many streamed hops, each its own chain",
+        configured: Some(TERMINATE),
+        hops: 20,
+        one_chain: false,
+        traced: true,
+        stopped: 0,
+    },
+    StreamRow {
+        case: "as many streamed hops carrying no tracing header at all",
+        configured: Some(TERMINATE),
+        hops: 20,
+        one_chain: true,
+        traced: false,
+        stopped: 0,
+    },
+];
+
+/// RULE (which calls the guardrail counts): the guardrail decides whether an invocation
+/// happens at all, so EVERY entry point that invokes a function is counted against the
+/// request chain its call belongs to — the response-streaming entry point
+/// (`InvokeWithResponseStream`) as much as the buffered one. A `Terminate` function
+/// therefore has its response-streaming invocation past the published depth stopped too,
+/// refused `RecursiveInvocationException` at HTTP 400 before anything runs and published as
+/// one `RecursiveInvocationsDropped` datapoint, while an `Allow` function driven to the same
+/// depth has nothing stopped and no such series at all.
+#[tokio::test]
+async fn the_guardrail_counts_the_response_streaming_entry_point_too() {
+    for row in STREAM_ROWS {
+        // One account per row, so the only drops in the window are this row's.
+        let engine = Arc::new(engine::InMemoryEngine::new());
+        let router = emulator(&engine);
+        let case = row.case;
+        let function = "streamed-guarded";
+        create_active_function(&router, &engine, function, &package_bytes(64)).await;
+        if let Some(value) = row.configured {
+            let put = put_recursion_config(&router, function, value).await;
+            assert_eq!(
+                put.status,
+                200,
+                "case {case:?}: setting RecursiveLoop={value:?} must succeed, got {} {}",
+                put.status,
+                String::from_utf8_lossy(&put.body)
+            );
+        }
+
+        let mut stopped_hops = 0u32;
+        for hop in 1..=row.hops {
+            let root = chain(if row.one_chain { 0 } else { hop });
+            let answer = invoke_with_response_stream(
+                &router,
+                function,
+                row.traced.then_some(root.as_str()),
+                format!(r#"{{"depth":{hop}}}"#).as_bytes(),
+            )
+            .await;
+            // The hops past the limit are the stopped ones, and only for a configuration
+            // that says to stop them.
+            let must_stop = row.stopped > 0 && hop > row.hops - row.stopped;
+            if must_stop {
+                stopped_hops += 1;
+            }
+            if must_stop {
+                assert_eq!(
+                    answer.status,
+                    STOPPED_STATUS,
+                    "case {case:?}: hop {hop} of {} must be stopped with {STOPPED_STATUS}, got \
+                     {} {}",
+                    row.hops,
+                    answer.status,
+                    String::from_utf8_lossy(&answer.body)
+                );
+                assert!(
+                    answer.error_code().contains(STOPPED_CODE),
+                    "case {case:?}: hop {hop} must be refused as {STOPPED_CODE}, got {}",
+                    answer.error_code()
+                );
+            } else {
+                // A hop nothing stopped reaches the run itself. This suite's deployment
+                // package is 64 bytes that are not a readable archive, so the run is refused
+                // with the modelled 502 rather than answered with an invented payload — what
+                // matters here is that the guardrail let it through.
+                assert_eq!(
+                    answer.status,
+                    RUN_REACHED_STATUS,
+                    "case {case:?}: hop {hop} of {} must reach the run, got {} {}",
+                    row.hops,
+                    answer.status,
+                    String::from_utf8_lossy(&answer.body)
+                );
+            }
+        }
+        assert_eq!(
+            stopped_hops, row.stopped,
+            "case {case:?}: the row must drive {} stopped hops, got {stopped_hops}",
+            row.stopped
+        );
+
+        // ... and the series says the same thing: one datapoint per invocation the guardrail
+        // dropped, and no series at all for a row that dropped none.
+        let points = dropped_datapoints(&router, case, function).await;
+        let sum: f64 = points
+            .iter()
+            .filter_map(|point| point["Sum"].as_f64())
+            .sum();
+        if row.stopped == 0 {
+            assert!(
+                points.is_empty(),
+                "case {case:?}: nothing was stopped, so {DROPPED_SERIES} must have no \
+                 datapoint at all, got {points:?}"
+            );
+        } else {
+            assert_eq!(
+                sum,
+                f64::from(row.stopped),
+                "case {case:?}: {DROPPED_SERIES} must sum to the {} invocations the guardrail \
+                 dropped, got {sum} over {points:?}",
+                row.stopped
+            );
+            assert!(
+                points
+                    .iter()
+                    .all(|point| point["Unit"].as_str() == Some(COUNT_UNIT)),
+                "case {case:?}: every datapoint must carry the unit {COUNT_UNIT:?}, got \
+                 {points:?}"
+            );
+        }
+    }
 }
