@@ -80,12 +80,14 @@ fn not_found_message(title: &str, arn: &str) -> String {
     format!("{title} with arn {arn} not found")
 }
 
-/// The identity of the ACTIVATION TOKEN of the contact `arn` names: that contact's ARN
-/// path extended by the token's own resource word, the token being a resource the
-/// contact owns and the model addresses only through the contact's ARN. Transcribed
-/// here, like the words above, rather than read off the implementation.
+/// The identity of the ACTIVATION TOKEN of the contact `arn` names: the contact's OWN ARN,
+/// which is the only handle the model gives a token — `ActivateEmailContactRequest$arn` is
+/// the whole of what addresses one — so the two resources this service words a not-found
+/// for share an identity and are told apart by the resource the sentence names and by
+/// `resourceType`. Transcribed here, like the words above, rather than read off the
+/// implementation.
 fn token_identity(arn: &str) -> String {
-    format!("{arn}/{TOKEN_TYPE}")
+    arn.to_string()
 }
 
 /// The `message` of an error body.
@@ -581,7 +583,7 @@ async fn a_code_that_disagrees_with_the_stored_token_states_the_mismatch() {
         assert_eq!(
             body.get("resourceId").and_then(Value::as_str),
             Some(token.as_str()),
-            "case {case:?}: resourceId must name the token the sentence names, got {body:?}"
+            "case {case:?}: resourceId must carry the arn the sentence states, got {body:?}"
         );
         assert_eq!(
             body.get("resourceType").and_then(Value::as_str),
@@ -767,8 +769,8 @@ async fn the_two_not_found_templates_are_told_apart_by_the_plane_that_answers() 
     assert_eq!(
         body.get("resourceId").and_then(Value::as_str),
         Some(token.as_str()),
-        "case {case:?}: resourceId must name the resource that went missing — the token, \
-         not the contact the request addressed — got {body:?}"
+        "case {case:?}: resourceId must carry the arn the token is addressed by, which is \
+         the one the request carried — got {body:?}"
     );
     assert_eq!(
         body.get("resourceType").and_then(Value::as_str),

@@ -110,22 +110,20 @@ fn is_resolvable_quota_code(code: &str) -> bool {
             .all(|char| char.is_ascii_alphanumeric() || char == '-')
 }
 
-/// The type of the resource an ARN of this service names — `emailcontact` in
+/// The resource word of an ARN of this service — `emailcontact` in
 /// `arn:aws:notifications-contacts::<account>:emailcontact/<id>` — or `None` when
 /// `candidate` is not an ARN of this service at all.
 ///
-/// The resource part of such an ARN is a PATH: `emailcontact/<id>` names the contact, and
-/// a resource that contact OWNS — the activation token, which the model addresses only
-/// through the contact's ARN — carries its own resource word after the contact's id. So
-/// the type of the resource the ARN names is its deepest resource word: the segment past
-/// the id when one is there, and the contact's own word when the path stops at the id.
+/// The resource part of such an ARN is `<word>/<id>` and nothing deeper: the contact is the
+/// only resource this service publishes an ARN for, and the activation token it holds is
+/// addressed through that same ARN ([`pair_names_one_resource`]).
 fn arn_resource_type(candidate: &str) -> Option<&str> {
     let tail = candidate.strip_prefix(&format!("arn:aws:{PUBLISHED_SERVICE_CODE}::"))?;
     let (_account, resource) = tail.split_once(':')?;
     let mut segments = resource.split('/');
-    let parent = segments.next()?;
+    let word = segments.next()?;
     let _id = segments.next()?;
-    Some(segments.next_back().unwrap_or(parent))
+    segments.next().is_none().then_some(word)
 }
 
 /// Whether `resource_id` identifies a resource `resource_type` can be the type OF.
@@ -137,12 +135,13 @@ fn arn_resource_type(candidate: &str) -> Option<&str> {
 /// for ONE resource each ("the resource that exceeds the service quota", "the resource
 /// that wasn't found", "the resource ... that prompted the conflict error"), so the type
 /// has to name the type of the resource the id identifies. An id that is an ARN of this
-/// service identifies the resource its own deepest resource word names — the contact, or
-/// the activation token that contact owns when the path carries the token's word. An id
-/// that is a bare account id identifies the ACCOUNT.
+/// service identifies the contact that ARN names, or the activation token that contact
+/// holds: the model gives the token no ARN of its own — `ActivateEmailContactRequest$arn`
+/// is the whole of what addresses one — so both resources are identified by the contact's
+/// ARN and told apart by the type. An id that is a bare account id identifies the ACCOUNT.
 pub(crate) fn pair_names_one_resource(resource_id: &str, resource_type: &str) -> bool {
     match arn_resource_type(resource_id) {
-        Some(word) => resource_type == word,
+        Some(word) => resource_type == word || resource_type == ACTIVATION_TOKEN_RESOURCE_TYPE,
         None => {
             resource_type == ACCOUNT_RESOURCE_TYPE
                 && resource_id.len() == ACCOUNT_ID_DIGITS
@@ -386,18 +385,19 @@ async fn every_refusal_pairs_an_id_with_the_type_of_the_same_resource() {
         status,
         body,
     ));
-    // The contact of that row still resolves, so the id the row reported may not be the
-    // contact's: the resource that wasn't found is the token the contact holds none of.
+    // The contact of that row still resolves: the token it holds none of is addressed by
+    // that same ARN, which is the only handle the model gives one, so the id the row
+    // reported is that ARN and the TYPE is what says which of the two went missing.
     assert_eq!(
         get(&em, &tokenless).await.0,
         200,
         "case \"ActivateEmailContact on a contact that holds no activation token\": the \
          contact itself must still read back"
     );
-    assert_ne!(
+    assert_eq!(
         reported, tokenless,
         "case \"ActivateEmailContact on a contact that holds no activation token\": \
-         resourceId must not name the contact, which resolves"
+         resourceId must carry the arn the request addressed the token by"
     );
 
     // The 402 row: its resource is the ACCOUNT whose holding exceeds the quota, so it is
@@ -442,7 +442,9 @@ async fn every_refusal_pairs_an_id_with_the_type_of_the_same_resource() {
     // mismatches a client would misread: an account id typed as a contact, and a contact
     // ARN typed as an account.
     let contact_arn = unknown_arn('k');
-    let token_arn = format!("{contact_arn}/{ACTIVATION_TOKEN_RESOURCE_TYPE}");
+    // An ARN deeper than the one resource this service publishes: nothing it answers names
+    // a resource that way, so it identifies nothing whatever type is reported beside it.
+    let deeper_arn = format!("{contact_arn}/{ACTIVATION_TOKEN_RESOURCE_TYPE}");
     for (case, resource_id, resource_type, names_one) in [
         (
             "the account id with the account type",
@@ -457,20 +459,15 @@ async fn every_refusal_pairs_an_id_with_the_type_of_the_same_resource() {
             true,
         ),
         (
-            "the arn of a contact's token sub-resource with the token type",
-            token_arn.as_str(),
+            "a contact arn typed as the activation token it holds, which that arn is the \
+             only handle for",
+            contact_arn.as_str(),
             ACTIVATION_TOKEN_RESOURCE_TYPE,
             true,
         ),
         (
-            "a contact arn typed as the token it holds",
-            contact_arn.as_str(),
-            ACTIVATION_TOKEN_RESOURCE_TYPE,
-            false,
-        ),
-        (
-            "a token sub-resource arn typed as a contact",
-            token_arn.as_str(),
+            "an arn deeper than the resource this service publishes, typed as a contact",
+            deeper_arn.as_str(),
             CONTACT_RESOURCE_TYPE,
             false,
         ),

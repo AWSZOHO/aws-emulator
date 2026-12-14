@@ -16,8 +16,8 @@
 //!    out of the stored record, for configurations differing in model count, description,
 //!    tags and routing criteria.
 //! 3. **A name is unique per account per region**, so the second create of a name in one
-//!    region conflicts — with `ConflictException` naming the router that already holds the
-//!    name — while the same name in another region is minted.
+//!    region is refused — with `ValidationException` stating that the resource could not be
+//!    created for that name — while the same name in another region is minted.
 //! 4. **A replayed `clientRequestToken` mints nothing new**, and two distinct tokens mint
 //!    two routers.
 //! 5. **`models` needs at least one entry**, which the model documents but declares no
@@ -487,31 +487,37 @@ async fn a_name_is_unique_per_region() {
         let again = create_in_region(&emu, REGION, create_body(name, 5.0)).await;
         assert_eq!(
             again.status, 400,
-            "case {name:?}: a duplicate name in one region must conflict, got {} {:?}",
+            "case {name:?}: a duplicate name in one region must be refused, got {} {:?}",
             again.status, again.body
         );
         assert_eq!(
             again.error.as_deref(),
-            Some("ConflictException"),
-            "case {name:?}: a name held by a router that exists is the modelled conflict, got \
-             {:?}",
+            Some("ValidationException"),
+            "case {name:?}: a name the uniqueness requirement refuses is the modelled input \
+             validation failure, got {:?}",
             again.error
         );
-        // The refusal names the name the request asked for and the ID of the router already
-        // holding it — the handle a caller acts on that router through — and nothing else
-        // about the request.
+        // The refusal states the name the request asked for, and nothing else about the
+        // request or the store.
         let held_by = first
             .text("promptRouterArn")
             .rsplit_once('/')
             .expect("a minted router ARN carries its id")
             .1
             .to_string();
-        let expected = format!("A router named {name} already exists: {held_by}.");
+        let expected = format!(
+            "Failed to create the resource because the prompt router with name {name} already \
+             exists."
+        );
         assert_eq!(
             again.body.get("message").and_then(Value::as_str),
             Some(expected.as_str()),
             "case {name:?}: expected the message {expected:?}, got {:?}",
             again.body
+        );
+        assert!(
+            !expected.contains(&held_by),
+            "case {name:?}: the sentence states the name alone, got {expected:?}"
         );
 
         let elsewhere = create_in_region(&emu, other_region, create_body(name, 5.0)).await;

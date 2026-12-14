@@ -16,7 +16,7 @@
 //! drift onto a rule of its own.
 //!
 //! Each half is pinned on its own beside this file — `transactional_item_response_presence`
-//! over every reason a GET comes to no pair and every position such a get can take, and
+//! over every reason a GET projects no pair and every position such a get can take, and
 //! `item_response_projected_pairs` over the PartiQL statements — which is what leaves this
 //! one assertion to make: that both readers keep that slot rule over the same reads.
 //!

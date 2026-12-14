@@ -198,7 +198,7 @@ async fn the_probe_reads_leave_the_store_as_it_was() {
     )
     .await;
     // A read that came to no projected pair still read an item that is there, and read-only:
-    // the key whose slot reported nothing still holds exactly what was stored, and the key
+    // the key whose slot reported no pair still holds exactly what was stored, and the key
     // that held nothing still holds nothing.
     let read = ok(
         &router,

@@ -967,23 +967,6 @@ pub fn tagged_resource_not_found<E>() -> crate::scaffolded::Scaffolded<E> {
     )
 }
 
-/// The identity of the ACTIVATION TOKEN of the email contact `contact_arn` names: that
-/// contact's ARN with the token's own resource word appended as a further path segment.
-///
-/// The activation token is a resource of its own that the model addresses only through
-/// the ARN of the contact holding it, so it needs an identity of its own wherever an
-/// error reports it — and the identity of a resource owned by another is that owner's
-/// ARN path extended by the owned resource's type, the hierarchical form an AWS ARN
-/// names a resource under its parent with. The deepest segment is therefore
-/// [`ACTIVATION_TOKEN_RESOURCE_TYPE`] — the type of the resource this value names — and
-/// the contact's own ARN stays readable inside it, so a client reading the identity
-/// learns both which token and whose. The token holds at most one code at a time, so
-/// the contact fixes it and no further segment is needed; the code itself is
-/// `@sensitive` and is no part of an identity this service reports.
-pub fn activation_token_arn(contact_arn: &str) -> String {
-    format!("{contact_arn}/{ACTIVATION_TOKEN_RESOURCE_TYPE}")
-}
-
 /// The modelled 404 for an email contact that holds no outstanding activation token.
 ///
 /// An activation token is a resource of its own, minted only by `SendActivationCode`
@@ -997,15 +980,16 @@ pub fn activation_token_arn(contact_arn: &str) -> String {
 /// again has no token for a code to be compared against until a new send mints one, so
 /// it is the same missing resource.
 ///
-/// What this refusal reports is therefore the TOKEN throughout: the resource that was
-/// not found is the one the sentence names, the one `resourceId` identifies
-/// ([`activation_token_arn`], never the contact's own ARN, which this refusal is reached
-/// only by RESOLVING and which a reader can still resolve) and the one `resourceType`
-/// gives the type of.
+/// What this refusal reports is therefore the TOKEN: the resource the sentence names and
+/// the one `resourceType` gives the type of. Its IDENTITY is the ARN the request carried —
+/// the email contact's own, which is the only handle the model gives a token
+/// (`ActivateEmailContactRequest$arn` is the whole of what addresses one), so the sentence
+/// states the ARN a caller sent and `resourceId` repeats it rather than a path this service
+/// invented for a resource AWS publishes no ARN of.
 pub fn activation_token_not_found(contact_arn: &str) -> ResourceNotFoundException {
     resource_not_found(
         ACTIVATION_TOKEN_RESOURCE_TITLE,
-        &activation_token_arn(contact_arn),
+        contact_arn,
         ACTIVATION_TOKEN_RESOURCE_TYPE,
     )
 }

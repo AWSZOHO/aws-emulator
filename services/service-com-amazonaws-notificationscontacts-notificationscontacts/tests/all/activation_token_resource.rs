@@ -12,9 +12,10 @@
 //! shape="ResourceNotFoundException")` documents `resourceId` as "The ID of the resource
 //! that wasn't found" and `resourceType` as "The type of resource that wasn't found" — so
 //! the id names the resource that could not be resolved and the type is the type of THAT
-//! resource. The activation token is a resource the contact OWNS, so its identity is the
-//! contact's ARN path extended by the token's own resource word, never the contact's own
-//! ARN: a caller resolves that ARN fine, which is how this refusal was reached at all.
+//! resource. The activation token is addressed through the contact's ARN and has none of
+//! its own (`ActivateEmailContactRequest$arn` is the whole of what addresses one), so the
+//! id it is reported under is that ARN and the TYPE is what says which of the two
+//! resources went missing.
 //!
 //! In this service the resource is the activation token:
 //! `smithy_query(query="operation",operation="ActivateEmailContact")` reports
@@ -170,15 +171,15 @@ async fn the_token_404_identifies_the_token_and_never_the_contact_that_holds_it(
             "case {case:?}: resourceId {resource_id:?} and resourceType {resource_type:?} \
              must describe ONE resource, got {body:?}"
         );
-        // And that one resource is the TOKEN, identified under the contact that owns it.
-        let token_identity = format!("{arn}/{ACTIVATION_TOKEN_RESOURCE_TYPE}");
+        // And that one resource is the TOKEN, reported under the ARN it is addressed by.
         assert_eq!(
             (resource_id.as_str(), resource_type.as_str()),
-            (token_identity.as_str(), ACTIVATION_TOKEN_RESOURCE_TYPE),
+            (arn.as_str(), ACTIVATION_TOKEN_RESOURCE_TYPE),
             "case {case:?}: the pair must name the contact's activation token, got {body:?}"
         );
         // The contact is not what wasn't found: this refusal is reached by RESOLVING it,
-        // and it still reads back, so its ARN may not be the id reported.
+        // and it still reads back — which is the TYPE's job to say, the two resources
+        // sharing the one ARN the model addresses them by.
         assert_eq!(
             get(&em, &arn).await.0,
             200,
@@ -186,8 +187,8 @@ async fn the_token_404_identifies_the_token_and_never_the_contact_that_holds_it(
              that wasn't found"
         );
         assert_ne!(
-            resource_id, arn,
-            "case {case:?}: resourceId must not name the contact, which resolves, got {body:?}"
+            resource_type, CONTACT_RESOURCE_TYPE,
+            "case {case:?}: resourceType must not name the contact, which resolves, got {body:?}"
         );
         // The sentence states the same resource the pair does.
         let stated = message(&body);
@@ -257,19 +258,13 @@ async fn activating_a_contact_that_holds_no_token_is_the_modelled_404() {
         );
         let (resource_id, resource_type) = not_found_resource(&case, &body);
         // The two members are ONE identity, and the resource that wasn't found is the
-        // activation token: so the id names the TOKEN — the contact's ARN path extended
-        // by the token's own resource word, the token being owned by that contact — and
-        // the type is the type of the resource that id names.
-        let token_identity = format!("{arn}/{ACTIVATION_TOKEN_RESOURCE_TYPE}");
+        // activation token: so the id is the ARN the token is addressed by — the
+        // contact's, the only handle the model gives one — and the type is what says
+        // which resource that id's refusal is about.
         assert_eq!(
-            resource_id, token_identity,
-            "case {case:?}: resourceId must name the activation token that wasn't found, \
-             got {body:?}"
-        );
-        assert_ne!(
             resource_id, arn,
-            "case {case:?}: resourceId must not name the contact, which this refusal was \
-             reached by resolving and which still reads back, got {body:?}"
+            "case {case:?}: resourceId must carry the arn the activation token that wasn't \
+             found is addressed by, got {body:?}"
         );
         assert_eq!(
             resource_type, ACTIVATION_TOKEN_RESOURCE_TYPE,

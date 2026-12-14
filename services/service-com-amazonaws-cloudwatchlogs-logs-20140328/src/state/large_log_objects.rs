@@ -88,6 +88,19 @@ pub fn reference_field(path: &str) -> String {
     format!("{REFERENCE_FIELD_PREFIX}{selected}")
 }
 
+/// Whether `field` is one of the reference fields above — a field this service ADDED to the
+/// record it stored, rather than a key the client's own payload carried.
+///
+/// Discovery reads a stored record's members as the fields a query sees, and a key of the
+/// payload that opens with the prefix of a generated field is discovered with a further one
+/// in front of it; a reference field is already a field CloudWatch Logs generates ("LLO
+/// reference system fields … are added"), so it is reported under the very name
+/// [`reference_field`] gave it and `GetLogObject` resolves its value through.
+#[must_use]
+pub fn is_reference_field(field: &str) -> bool {
+    field.starts_with(REFERENCE_FIELD_PREFIX)
+}
+
 /// The large log objects this account holds, each under the pointer it was minted with.
 #[derive(Debug, Default)]
 pub struct Store {

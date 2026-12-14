@@ -216,9 +216,9 @@ pub fn guardrail_id_of(identifier: &str) -> &str {
 /// `.../prompt-router/<id>` or `.../default-prompt-router/<id>` ARN, or the whole value when
 /// it is neither.
 ///
-/// Built like [`guardrail_id_of`], and for the same reason: the id is what a message about
-/// the router names it by ([`duplicate_prompt_router_message`]), and a resource's ARN carries
-/// it after the last `/`.
+/// Built like [`guardrail_id_of`], and for the same reason: a resource's ARN carries its id
+/// after the last `/`, so a caller that has the ARN reads the id off it rather than keeping a
+/// second copy.
 #[must_use]
 pub fn prompt_router_id_of(prompt_router_arn: &str) -> &str {
     match prompt_router_arn.rsplit_once('/') {
