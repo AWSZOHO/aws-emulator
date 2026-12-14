@@ -109,6 +109,20 @@ fn wire_member_name(path: &str) -> Option<&str> {
 /// the framework's own sentence, which states the rule it broke.
 const POSITIVITY_MINIMUM: &str = "1";
 
+/// The union a violation path ENDS IN, when the path names one of this service's unions
+/// rather than a structure member: `configuration.<SourceEndpointConfiguration>` ->
+/// `SourceEndpointConfiguration`. `None` for every other path.
+///
+/// A union that selected no single member names ITSELF on the end of the path
+/// (`crate::ops::types::wire_unions::union_arity_path_segment`), in a spelling no member name
+/// can take, because a union is the one shape whose absent value cannot be named by a member:
+/// any of its members would have satisfied it. Reading it back here is what lets a union's
+/// refusal state the arity rule while an absent member keeps the absent-member sentence.
+fn union_named(path: &str) -> Option<&str> {
+    let segment = path.rsplit('.').next()?;
+    crate::ops::types::wire_unions::union_of_path_segment(segment)
+}
+
 /// How this service states ONE violation the framework's constraint walk found, as the
 /// detail of its `Validation failed:` envelope.
 ///
@@ -124,6 +138,10 @@ const POSITIVITY_MINIMUM: &str = "1";
 /// violation itself, so the sentence is derived from the request wherever such a member
 /// sits.
 ///
+/// A union-typed member the request selected no single member of ([`union_named`]) is stated
+/// as the arity rule that broke ([`crate::state::union_arity_detail`]) rather than as an
+/// absent member: nothing was missing from the union, the body named no one value for it.
+///
 /// Every other violation kind keeps the framework's own sentence, which names the member,
 /// the value and the rule it broke: MediaConnect's own wording for those is not known, and
 /// a sentence that states the rule is more use to a caller than a guessed one.
@@ -135,6 +153,10 @@ fn violation_detail(violation: &Violation) -> String {
     match &violation.kind {
         ViolationKind::EnumValue(_) => match modelled_member_name(&violation.path) {
             Some(member) => format!("Invalid {member}"),
+            None => violation.message(),
+        },
+        ViolationKind::MissingRequiredMember => match union_named(&violation.path) {
+            Some(union) => crate::state::union_arity_detail(union),
             None => violation.message(),
         },
         // A `@sensitive` member's violation carries no value (`Violation::value` is `None`),
@@ -390,8 +412,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             // in the error message" — and every operation of this service lists it. So a
             // request the framework refuses before any handler runs (a required member
             // absent, a value outside a declared bound, an ARN failing its modelled
-            // pattern) is worded with the code a MediaConnect client branches on, and the
-            // message states each violation the framework found.
+            // pattern, a union-typed member the body selected no member of) is worded with
+            // the code a MediaConnect client branches on, and the message states each
+            // violation the framework found.
             //
             // The message goes through `crate::state::validation_failed_message`, the one
             // envelope this service words a refused request in: a boundary refusal and a

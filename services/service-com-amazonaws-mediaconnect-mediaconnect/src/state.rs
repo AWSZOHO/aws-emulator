@@ -602,6 +602,23 @@ pub fn range_detail(member: &str, min: i64, max: i64) -> String {
     format!("{member} must be between {min} and {max}.")
 }
 
+/// The detail a request is refused with when it selected no SINGLE member of a union-typed
+/// member, inside the validation envelope ([`validation_failed_message`]): `Exactly one
+/// member of <Union> must be set.`
+///
+/// A Smithy union carries exactly one member, so a body that keys none of them — an empty
+/// object, or only keys that name no member of the union — and a body that keys several are
+/// the same refusal: the request selected no one value for that member. The sentence states
+/// that rule and names the union it was broken on, which is read off the refusal's own path
+/// (`crate::service::EmulatedService::override_refusal`), so it is the same sentence wherever
+/// in a request the union sits and whichever operation carried it.
+///
+/// TOTAL for every `union`, for the same reason as [`range_detail`]: one `format!` of a
+/// borrowed `&str`.
+pub fn union_arity_detail(union: &str) -> String {
+    format!("Exactly one member of {union} must be set.")
+}
+
 /// MediaConnect's `BadRequestException` message for a well-formed request the addressed
 /// resource's STATE refuses: [`BAD_REQUEST_PREFIX`] then `detail`.
 ///

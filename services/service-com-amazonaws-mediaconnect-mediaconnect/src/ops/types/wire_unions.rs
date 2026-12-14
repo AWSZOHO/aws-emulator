@@ -20,6 +20,10 @@
 //! goes on the wire. Each union's Rust enum stays where its operation's types live; only its
 //! wire layer is here.
 //!
+//! A body that selects no single member of a union is refused as the service's own client
+//! error rather than as a bare codec failure — see [`union_member_not_set`] for why the
+//! failure is raised the way it is.
+//!
 //! Every entry below — the member list, its order, each member's `@jsonName` and the shape
 //! its value takes — is the model's, per
 //! `smithy_query(query="shape",shape="<Union>",model_path="services/service-com-amazonaws-mediaconnect-mediaconnect/smithy-model/com-amazonaws-mediaconnect-mediaconnect.json")`.
@@ -184,7 +188,7 @@ macro_rules! smithy_unions {
                                     // unrecoverable.
                                     if __read.is_some() {
                                         return ::std::result::Result::Err(
-                                            more_than_one_member_set(stringify!($name)),
+                                            union_member_not_set(stringify!($name)),
                                         );
                                     }
                                     __read = ::std::option::Option::Some(Self::$variant(
@@ -201,23 +205,69 @@ macro_rules! smithy_unions {
                         }
                         Ok(())
                     })?;
-                    __read.ok_or_else(|| no_member_set(stringify!($name)))
+                    __read.ok_or_else(|| union_member_not_set(stringify!($name)))
                 }
             }
         )+
+
+        /// Every union shape this service gives a wire layer, by its Smithy shape name.
+        ///
+        /// Emitted from the very list the schemas above are built from, so it cannot drift
+        /// from them; the suite pins it against the MODEL
+        /// (`tests/all/union_member_arity.rs`), which is what says the wire layer covers
+        /// every union this service declares rather than most of them.
+        pub const UNION_SHAPE_NAMES: &[&str] = &[$(stringify!($name),)+];
     };
 }
 
-/// The deserialization failure for a union the wire carried more than one member of.
-fn more_than_one_member_set(union: &str) -> ::aws_smithy_schema::serde::SerdeError {
-    ::aws_smithy_schema::serde::SerdeError::custom(format!(
-        "union '{union}' had more than one member set"
-    ))
+/// The deserialization failure for a union whose wire form carried no SINGLE member of it:
+/// none of its members at all, or more than one.
+///
+/// Raised as the framework's MISSING-MEMBER failure naming the union
+/// ([`::aws_smithy_schema_server::missing_member`]) rather than as a free-form codec error,
+/// because that is the only deserialization failure the framework describes structurally
+/// (`smithy_server_runtime::refusal_of`) and so the only one it asks this service to word
+/// (`crate::service::EmulatedService::override_refusal`). A free-form codec error reaches
+/// the client in the framework's own envelope under the error code `ValidationException` —
+/// which this service declares NOWHERE, so an SDK client branching on the modelled errors of
+/// the operation it called (`BadRequestException`, `ConflictException`, the per-resource
+/// quota error, …) cannot recognise it. Named this way, the refusal is the service's own
+/// `BadRequestException` (HTTP 400) inside its validation envelope, stating the arity rule
+/// ([`crate::state::union_arity_detail`]).
+///
+/// Both ways of breaking the rule raise the same failure because they are the same refusal
+/// to a caller: the body did not select one member, so there is no union to hand the
+/// handler. The path grows as the error unwinds — each enclosing member names itself on it
+/// (`aws_smithy_schema_server::within_member`) — and the union names ITSELF on its end
+/// ([`union_arity_path_segment`]), because a union is the one shape whose absent value no
+/// member can name: any of its members would have satisfied it.
+fn union_member_not_set(union: &str) -> ::aws_smithy_schema::serde::SerdeError {
+    ::aws_smithy_schema::serde::SerdeError::MissingMember {
+        member_name: union_arity_path_segment(union),
+    }
 }
 
-/// The deserialization failure for a union the wire carried no known member of.
-fn no_member_set(union: &str) -> ::aws_smithy_schema::serde::SerdeError {
-    ::aws_smithy_schema::serde::SerdeError::custom(format!("union '{union}' had no member set"))
+/// The violation-path segment a union's arity refusal names the union by: its Smithy shape
+/// name in angle brackets, `<SourceEndpointConfiguration>`.
+///
+/// BRACKETED because every other segment of such a path is a member name, and this model
+/// names several members after the very union they target (`RouterInput$MaintenanceSchedule`
+/// is one): a bare union name on the end of a path would be indistinguishable from one of
+/// those members left out of a request, and the two are different refusals — one says the
+/// request named no value for a member, the other that it named no one member of a union. A
+/// Smithy identifier admits no bracket, so a bracketed segment names a union and nothing
+/// else. It reaches no client: `crate::service::EmulatedService::override_refusal` reads the
+/// union back out of it ([`union_of_path_segment`]) and words the refusal from it.
+pub fn union_arity_path_segment(union: &str) -> String {
+    format!("<{union}>")
+}
+
+/// The union a violation-path segment names, or `None` when the segment names a member.
+///
+/// The inverse of [`union_arity_path_segment`], and the ONE reader of that spelling, so the
+/// two cannot disagree about which paths name a union.
+pub fn union_of_path_segment(segment: &str) -> Option<&str> {
+    segment.strip_prefix('<')?.strip_suffix('>')
 }
 
 smithy_unions! {
