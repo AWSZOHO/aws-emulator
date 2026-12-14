@@ -455,6 +455,28 @@ pub struct CustomEntityTypeEntry {
     pub tags: HashMap<String, String>,
 }
 
+/// Whether `expression` is a regular expression this service could detect sensitive data
+/// with: one the regular-expression engine COMPILES.
+///
+/// "A regular expression string that is used for detecting sensitive data in a custom
+/// pattern" (`CreateCustomEntityType$RegexString`) — a value that is no regular expression at
+/// all describes no detection, so the create is refused rather than storing a pattern nothing
+/// could ever be matched against. The question is the ENGINE's: the expression is handed to
+/// it, and nothing here reads the expression's text or assumes a syntax of its own. The engine
+/// is the one this crate already compiles every caller-written expression with — the
+/// `Expression` of a table listing goes to it too ([`super::compile_name_pattern`]) — so one
+/// engine decides what this service can match, and a second statement of that is not kept.
+///
+/// Only the COMPILE is done here, never a match: the input is bounded by the member's own
+/// modelled `@length` maximum (`NameString`, 255 characters), which the request boundary
+/// applies before this runs, and the compiled program is bounded by the engine's own default
+/// size limit, which answers an expression past it with an error rather than an allocation. So
+/// nothing a caller sends chooses the work or the memory this does.
+#[must_use]
+pub fn is_usable_custom_pattern(expression: &str) -> bool {
+    ::regex::Regex::new(expression).is_ok()
+}
+
 impl CustomEntityTypeEntry {
     /// Build a stored custom entity type from a `CreateCustomEntityType` request. Every
     /// member comes from the request: the client supplies the whole definition.

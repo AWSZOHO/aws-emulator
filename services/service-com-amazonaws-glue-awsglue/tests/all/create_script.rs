@@ -877,7 +877,7 @@ async fn a_graph_that_describes_no_script_is_refused() {
                 "DagNodes": [node("target", "SelectFields", &[])],
                 "DagEdges": [edge("absent", "target", Some("frame"))],
             }),
-            message: "the edge from absent to target names absent, which is no node of the graph",
+            message: "Missing Node Definition for absent",
         },
         Miss {
             case: "an edge whose target is no node of the graph",
@@ -885,7 +885,7 @@ async fn a_graph_that_describes_no_script_is_refused() {
                 "DagNodes": [node("source", "DataSource", &[])],
                 "DagEdges": [edge("source", "absent", Some("frame"))],
             }),
-            message: "the edge from source to absent names absent, which is no node of the graph",
+            message: "Missing Node Definition for absent",
         },
         Miss {
             case: "two nodes reading one another's frames",

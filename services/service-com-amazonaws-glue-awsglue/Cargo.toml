@@ -25,7 +25,9 @@ tracing = { workspace = true }
 # compared as the bytes it stands for (`state::catalog`).
 hex = { workspace = true }
 # The `Expression` filter of `GetTables` is a regular expression, matched here by the
-# regex crate rather than by a hand-rolled matcher.
+# regex crate rather than by a hand-rolled matcher; it is also the engine a caller-written
+# `RegexString` has to compile under for a custom entity type to be stored
+# (`state::classifiers`), so this service matches and admits under ONE engine.
 regex = "1.13"
 # `sqlparser`: the `Expression` of a partition listing is a SQL WHERE-clause predicate, so
 # it is PARSED with it rather than scanned for operators by hand

@@ -431,6 +431,14 @@ pub fn classifier_already_exists(name: &str) -> String {
 pub const CUSTOM_ENTITY_TYPE_ALREADY_EXISTS: &str =
     "A Custom Entity Type with the same name exist in this account";
 
+/// `CreateCustomEntityType` whose `RegexString` is no regular expression at all
+/// ([`super::is_usable_custom_pattern`]).
+///
+/// RECORDED constant, and the whole message: the service names the MEMBER whose value it
+/// could not read as an expression and nothing of the value itself, so a pattern a caller
+/// wrote is not reflected back.
+pub const REGEX_STRING_NOT_VALID: &str = "RegexString is not valid";
+
 /// `CreateClassifier` naming none of the four classifier members. The kind to create
 /// is "which field of the request is present" (`CreateClassifier`), so a request
 /// naming no field asks for no classifier at all; the sentence states that
@@ -1300,6 +1308,15 @@ pub const INVALID_TOKEN_VALUE: &str = "Invalid token value";
 /// Glue words the same refusal differently per operation, so each states its own.
 pub const INVALID_PAGINATION_TOKEN: &str = "Invalid pagination token.";
 
+/// A SECURITY CONFIGURATION listing handed a `NextToken` this account's store did not issue
+/// for it (`crate::ops::get_security_configurations`).
+///
+/// RECORDED constant, and a third wording of that one refusal — Glue words it per operation,
+/// as the two above already show. Entirely fixed text, with nothing of the value echoed: the
+/// token is the caller's, and a refusal that quoted it back would be the only place a forged
+/// cursor is reflected.
+pub const INVALID_MARKER_STRING: &str = "Invalid marker string";
+
 /// A listing whose `MaxResults` asks for a page LARGER than the service admits at that
 /// member (`crate::ops::get_tables`): refused at the request boundary, as a value outside
 /// a member's range is, rather than served as a bigger page.
@@ -1312,9 +1329,38 @@ pub const INVALID_PAGINATION_TOKEN: &str = "Invalid pagination token.";
 /// sent, the member it sent it at — spelled as the API spells the parameter — and the
 /// largest page that member admits.
 pub fn page_size_above_maximum(member_path: &str, requested: i32, maximum: i32) -> String {
+    page_size_outside_bound(
+        member_path,
+        requested,
+        ::aws_smithy_schema_server::ViolationKind::MaxValue(maximum.to_string()),
+    )
+}
+
+/// The other end of [`page_size_above_maximum`]: a listing whose `MaxResults` asks for a page
+/// SMALLER than the service admits at that member.
+///
+/// RECORDED template, built the same way and from the same two pieces — the cross-service
+/// envelope and the framework's own rendering of a `@range` minimum — so the two ends of one
+/// range read alike. The variable parts are the value the request sent, the member it sent it
+/// at and the smallest page that member admits.
+pub fn page_size_below_minimum(member_path: &str, requested: i32, minimum: i32) -> String {
+    page_size_outside_bound(
+        member_path,
+        requested,
+        ::aws_smithy_schema_server::ViolationKind::MinValue(minimum.to_string()),
+    )
+}
+
+/// The envelope and clause both page-size refusals above state: ONE place, so the bound a
+/// request missed is the only thing that differs between them.
+fn page_size_outside_bound(
+    member_path: &str,
+    requested: i32,
+    kind: ::aws_smithy_schema_server::ViolationKind,
+) -> String {
     let clause = ::aws_smithy_schema_server::Violation {
         path: member_path.to_string(),
-        kind: ::aws_smithy_schema_server::ViolationKind::MaxValue(maximum.to_string()),
+        kind,
         // The clause quotes the value the request carried; `MaxResults` carries no
         // `@sensitive`, so there is nothing to withhold.
         value: Some(requested.to_string()),

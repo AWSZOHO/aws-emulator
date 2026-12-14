@@ -197,7 +197,20 @@ pub(crate) enum ScriptLanguage {
     Scala,
 }
 
+/// How the API spells the member a language is sent at, for the refusal of a value outside
+/// the set this service generates code in: the member's own name as a parameter path, which
+/// is the lowerCamel spelling the validating walk builds for `Language`
+/// (`aws_smithy_schema_server::constraints::path::member`).
+///
+/// ONE copy, shared with `CreateScript` for the reason [`ScriptLanguage`] is shared: both
+/// operations carry the member and refuse a value outside the set in one wording.
+pub(crate) const LANGUAGE_MEMBER: &str = "language";
+
 /// The language a request asks the generated code in.
+///
+/// SCALA answers the Scala member, and every other value this service accepts
+/// ([`crate::service::script_languages`]) answers the Python one — the response models those
+/// two members and documents Python as what a request naming no language is answered in.
 pub(crate) fn requested_language(language: Option<&String>) -> ScriptLanguage {
     if language.is_some_and(|asked| asked == SCALA_LANGUAGE) {
         ScriptLanguage::Scala
@@ -939,6 +952,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // endpoint serves — the default the member catalog operations document. Nothing in
         // `ctx` is therefore read.
         let _ = ctx;
+        // `Language` is judged here rather than at the boundary, for the reason
+        // `CreateScript` judges it here ([`crate::service::script_languages`]): the set this
+        // service generates code in is larger than this checkout's model declares, and the
+        // member is admitted against the very set its refusal lists. Judged first, as the
+        // boundary's own check was.
+        if let Some(message) = crate::service::script_languages::script_language_refusal(
+            LANGUAGE_MEMBER,
+            input.language.as_deref(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
         let sinks = input.sinks.as_deref().unwrap_or_default();
         // A plan writes the mapped data somewhere, and whether the request says where is a
         // property of the REQUEST alone, so it is answered before any table is looked up.

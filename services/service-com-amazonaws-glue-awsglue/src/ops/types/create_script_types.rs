@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#CreateScriptRequest")]
+// `skip_validation = ["Language"]`: the set of languages the service accepts is larger than
+// the model snapshot declares, so the member is judged against the set it really generates
+// code in (`crate::service::script_languages`) instead of against the snapshot's — the same
+// member, the same reason, as `WorkerType` on the job surface. The refusal is still the
+// constraint envelope the boundary would have stated, which this operation answers itself.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#CreateScriptRequest",
+    skip_validation = ["Language"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreateScriptInput {
     pub dag_nodes: Option<Vec<CodeGenNode>>,

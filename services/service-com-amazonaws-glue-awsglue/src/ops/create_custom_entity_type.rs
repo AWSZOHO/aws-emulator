@@ -161,6 +161,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // "A regular expression string that is used for detecting sensitive data in a custom
+        // pattern" (`RegexString`): a value that is no expression at all describes no
+        // detection, so it is refused before anything is stored — a property of the REQUEST,
+        // answered before the namespace is read ([`crate::state::is_usable_custom_pattern`]).
+        if !crate::state::is_usable_custom_pattern(&input.regex_string) {
+            return Err(CreateCustomEntityTypeErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(crate::state::messages::REGEX_STRING_NOT_VALID.to_string()),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // This operation models a server fault, so an unreachable store is reported
             // as that rather than as a client error the caller could act on.

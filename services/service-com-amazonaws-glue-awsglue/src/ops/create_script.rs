@@ -112,6 +112,7 @@ use ::std::collections::HashMap;
 
 use super::get_plan::{
     quoted, requested_language, script_frame, script_preamble, ScriptFrame, ScriptLanguage,
+    LANGUAGE_MEMBER,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -270,8 +271,12 @@ fn duplicate_node_message(id: &str) -> String {
 }
 
 /// The refusal for an edge naming an end no node of the graph binds.
-fn unknown_end_message(missing: &str, source: &str, target: &str) -> String {
-    format!("the edge from {source} to {target} names {missing}, which is no node of the graph")
+///
+/// RECORDED template: the fixed text is "Missing Node Definition for " and the variable part
+/// is the end the edge named — the node whose DEFINITION the graph is missing, which is the
+/// one thing a caller fixing the request has to be told.
+fn unknown_end_message(missing: &str) -> String {
+    format!("Missing Node Definition for {missing}")
 }
 
 /// The refusal for nodes that read one another's frames: a graph with a cycle in it is no
@@ -325,18 +330,10 @@ fn ordered<'dag>(
     let mut reads: Vec<Vec<usize>> = nodes.iter().map(|_| Vec::new()).collect();
     for edge in edges {
         let Some(&source) = at.get(edge.source.as_str()) else {
-            return Err(invalid_input(unknown_end_message(
-                &edge.source,
-                &edge.source,
-                &edge.target,
-            )));
+            return Err(invalid_input(unknown_end_message(&edge.source)));
         };
         let Some(&target) = at.get(edge.target.as_str()) else {
-            return Err(invalid_input(unknown_end_message(
-                &edge.target,
-                &edge.source,
-                &edge.target,
-            )));
+            return Err(invalid_input(unknown_end_message(&edge.target)));
         };
         frames[target].push(Frame {
             parameter: edge_parameter(edge),
@@ -776,6 +773,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this operation reads no resource of the catalog and persists nothing, so neither
         // the store behind the engine nor anything `ctx` carries is read.
         let _ = (ctx, &self.engine);
+        // The languages this service generates code in are a LARGER set than this checkout's
+        // model declares, so `Language` is judged here rather than at the boundary
+        // (`skip_validation` on `CreateScriptRequest`): a value outside the set the service
+        // accepts is refused in the same constraint envelope the boundary states one in,
+        // naming the set it had to come from, and every value in that set is admitted
+        // ([`crate::service::script_languages`]). Judged first, as the boundary's own check
+        // was, so the graph is read only for a request whose language this service knows.
+        if let Some(message) = crate::service::script_languages::script_language_refusal(
+            LANGUAGE_MEMBER,
+            input.language.as_deref(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
         // A request stating no node states the empty graph, which generates the script's
         // skeleton rather than a refusal: neither list is a required member of the request
         // (`smithy_query operation=CreateScript`).

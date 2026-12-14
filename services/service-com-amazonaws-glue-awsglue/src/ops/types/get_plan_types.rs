@@ -11,7 +11,13 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#GetPlanRequest")]
+// `skip_validation = ["Language"]`: the same member, the same reason, as
+// `CreateScriptRequest$Language` — one enumerated type, one accepted value set
+// (`crate::service::script_languages`), judged by the operation that read it.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#GetPlanRequest",
+    skip_validation = ["Language"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetPlanInput {
     pub mapping: Vec<MappingEntry>,

@@ -126,6 +126,15 @@ pub mod session_system_logs;
 #[path = "state/worker_types.rs"]
 pub mod worker_types;
 
+/// The programming languages this service generates code in, and the clause a value outside
+/// them is refused with: the one statement of that value set, which both code generators
+/// judge a request against.
+///
+/// Declared from here for the same reason [`worker_types`] is, and its source file sits with
+/// the rest of this service's state.
+#[path = "state/script_languages.rs"]
+pub mod script_languages;
+
 /// This service's HAND-AUTHORED type module: the shapes AWS answers with a member the model
 /// snapshot does not declare, generated from the overlay model beside it.
 ///
@@ -381,9 +390,12 @@ fn with_rest_json_media_type(
 /// Both paths that answer a boundary refusal in this service go through here: this
 /// service's [`Service::override_refusal`], and the pre-handler wrapper at the end of this
 /// file, which additionally restores each clause's echoed value to the bytes the caller
-/// sent. Only the wrapper can do that — the refusal seam is handed the violations and not
-/// the request — so a clause stated through `override_refusal` carries the framework's own
-/// elision of a value past its echo ceiling.
+/// sent, groups a constraint broken by a list's elements at the list member and — for the
+/// surfaces that answer one in Glue's own error class
+/// ([`CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS`]) — carries the clause there. Only the wrapper
+/// can do any of that: the refusal seam is handed the violations and neither the request nor
+/// the operation, so a clause stated through `override_refusal` carries the framework's own
+/// elision of a value past its echo ceiling and the shared renderer's own code.
 fn glue_constraint_refusal(refusal: &Refusal) -> Option<Refused> {
     ::service_common::validation_message::aws_validation_refusal_with(
         &as_glue_states_it(refusal),
@@ -425,20 +437,38 @@ fn glue_stated_pattern(pattern: &str) -> String {
     )
 }
 
-/// [`glue_constraint_refusal`] for a caller holding the operation's INPUT SHAPE as well as
-/// the violations: the same refusal, with each clause's value half additionally written the
-/// way the member's modelled TYPE is written ([`in_floating_point_form`]).
+/// [`glue_constraint_refusal`] for a caller holding the operation's INPUT SHAPE and the
+/// REQUEST as well as the violations: the same refusal, with each clause's value half
+/// additionally written the way the member's modelled TYPE is written
+/// ([`in_floating_point_form`]), and with a constraint broken by a LIST's ELEMENTS stated at
+/// the list member itself.
 ///
-/// The extra rendering needs the shape and the refusal seam is handed neither — only the
-/// violations — so the pre-handler wrapper at the end of this file, which knows the
-/// operation it serves, is the path that states it. Everything else is
+/// The element GROUPING is the shared one
+/// (`service_common::validation_message::aws_validation_refusal_over_elements_quoting`): a
+/// violation the framework's walk reports at `<list>.<position>.member` is stated at
+/// `<list>`, with every requirement the element shape declares nested inside one
+/// `Member must satisfy constraint: [ … ]` and the list the request carried quoted —
+/// `quoted_collection` answers with that list, by the member path the clause is stated at.
+/// Two offending elements, and two constraints of one element, are therefore ONE validation
+/// error about one member. The set itself is read off the operation's own input shape, so a
+/// requirement nested here reads exactly like one a reported member gets.
+///
+/// Both extra renderings need what the refusal seam is handed none of — the shape and the
+/// request — so the pre-handler wrapper at the end of this file, which knows the operation it
+/// serves and holds the bytes it was sent, is the path that states them. Everything else is
 /// [`glue_constraint_refusal`]'s.
 fn glue_constraint_refusal_of(
     input_schema: &'static ::aws_smithy_schema::Schema,
     violations: &[Violation],
+    quoted_collection: &dyn Fn(&str) -> Option<String>,
 ) -> Option<Refused> {
     let stated: Vec<Violation> = in_floating_point_form(input_schema, violations);
-    glue_constraint_refusal(&Refusal::Invalid(stated))
+    ::service_common::validation_message::aws_validation_refusal_over_elements_quoting(
+        &as_glue_states_it(&Refusal::Invalid(stated)),
+        &[input_schema],
+        glue_stated_pattern,
+        quoted_collection,
+    )
 }
 
 /// [`glue_constraint_refusal_of`], with the value half of every clause DROPPED — the
@@ -559,7 +589,10 @@ fn api_request_path(path: &str) -> String {
 // cross-service constraint validator answers a value past a `@length` MAXIMUM or outside
 // a `@range` — HTTP 400 `ValidationException`, whose lowercase `message` carries the
 // "N validation error(s) detected: …" envelope — which this service states in AWS's own
-// rendering of it ([`glue_constraint_refusal`]). Everything else below is GLUE's own input
+// rendering of it ([`glue_constraint_refusal`]). On the few surfaces whose recordings show
+// Glue's OWN class answering one, that very clause travels in the operation's modelled
+// `InvalidInputException` instead ([`CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS`]) — the error
+// changes, the sentence does not. Everything else below is GLUE's own input
 // validation: a value outside an enum's value set, an ARN outside `GlueResourceArn`'s
 // pattern, and a required name member supplied as null or empty. Each of those is the
 // operation's own modelled `InvalidInputException` (HTTP 400, prose in the `Message`
@@ -805,7 +838,12 @@ fn as_modelled_member(path: &str) -> Option<String> {
 const SCHEMA_REGISTRY_LISTINGS: [&str; 3] = ["ListRegistries", "ListSchemas", "ListSchemaVersions"];
 
 /// The member path a page size is refused at, as the framework's walk spells it.
-const MAX_RESULTS_PATH: &str = "maxResults";
+///
+/// `pub(crate)` because an operation that holds its own page size to a bound this service
+/// publishes states the clause at the SAME member path the boundary's walk would have
+/// (`crate::ops::get_security_configurations`): the path is the member as a parameter, and a
+/// client reading it to find its own field has to be given one spelling.
+pub(crate) const MAX_RESULTS_PATH: &str = "maxResults";
 
 /// The bounds `MaxResultsNumber` declares (`@range(min: 1, max: 100)`), which the sentence
 /// [`SCHEMA_REGISTRY_LISTINGS`] refuse a page size with states.
@@ -990,6 +1028,27 @@ fn glue_input_validation_table<Eng: Send + Sync + 'static>(
     register_input_validation::<crate::ops::batch_delete_partition::BatchDeletePartition<Eng>>(
         &mut refusals,
     );
+    // The custom entity type surface, for that same reason: each judges no member of its own,
+    // and each carries a LIST member whose clause has to quote the list the request sent.
+    register_input_validation::<
+        crate::ops::batch_get_custom_entity_types::BatchGetCustomEntityTypes<Eng>,
+    >(&mut refusals);
+    register_input_validation::<
+        crate::ops::create_custom_entity_type::CreateCustomEntityType<Eng>,
+    >(&mut refusals);
+    // The surfaces that answer a modelled-constraint violation in their own modelled error
+    // ([`CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS`]): the wrapper is the only layer that can
+    // render that error, because the refusal seam hands back a code and a lowercase message
+    // and nothing else.
+    register_input_validation::<
+        crate::ops::get_data_quality_result_v2::GetDataQualityResultV2<Eng>,
+    >(&mut refusals);
+    register_input_validation::<
+        crate::ops::get_security_configuration::GetSecurityConfiguration<Eng>,
+    >(&mut refusals);
+    register_input_validation::<crate::ops::update_dev_endpoint::UpdateDevEndpoint<Eng>>(
+        &mut refusals,
+    );
     refusals
 }
 
@@ -1065,14 +1124,29 @@ impl<Op: Operation> ErasedOperation for GlueInputValidation<Op> {
                     ::service_common::validation::refusing_violations_with_echoes::<Op>(
                         protocol, req,
                     );
-                match stated_refusal::<Op>(&echoed) {
+                // The LISTS the request carried, which no violation holds: a constraint one
+                // of a list's elements broke is stated at the list member quoting the whole
+                // list ([`glue_constraint_refusal_of`]), and only this side of the walk can
+                // read it back. Collected through the shared reading of the request
+                // (`service_common::validation::submitted_request_lists`, which owns every
+                // bound on what one clause may quote) and only for a request there is
+                // something to state about, so a served request pays nothing for it.
+                let submitted_lists = if echoed.is_empty() {
+                    HashMap::new()
+                } else {
+                    ::service_common::validation::submitted_request_lists::<Op>(protocol, req)
+                };
+                let quoted_collection =
+                    |collection: &str| submitted_lists.get(collection).cloned();
+                match stated_refusal(Op::NAME, Op::INPUT_SCHEMA, &echoed, &quoted_collection) {
                     // Glue's own refusal, in the operation's own modelled error: a member
                     // it was given no value for, or — for an operation that reports every
                     // refusal of its input that way — the constraint envelope inside that
                     // operation's JSON envelope. The `Message` member carries the sentence
                     // the API states for the check, and nothing where the API states none
                     // ([`UNWORDED_REQUIRED_MEMBERS`]).
-                    Some(StatedRefusal::Modelled(message)) => serialized_refusal::<Op>(
+                    Some(StatedRefusal::Modelled(message)) => serialized_refusal(
+                        Op::NAME,
                         protocol,
                         &crate::ops::types::InvalidInputException {
                             message,
@@ -1088,7 +1162,8 @@ impl<Op: Operation> ErasedOperation for GlueInputValidation<Op> {
                     // API spells and in the member's own modelled form
                     // ([`glue_constraint_refusal_of`]).
                     Some(StatedRefusal::Constraint { code, message }) => {
-                        serialized_refusal::<Op>(
+                        serialized_refusal(
+                            Op::NAME,
                             protocol,
                             &crate::scaffolded::ValidationException::new(message),
                             &crate::scaffolded::VALIDATION_EXCEPTION_SCHEMA,
@@ -1102,7 +1177,7 @@ impl<Op: Operation> ErasedOperation for GlueInputValidation<Op> {
             if let Some(response) = refused {
                 // The row the framework sequence would have recorded for this request, so
                 // a refused one is not a hole in the telemetry series.
-                record_input_refusal::<Op>(ctx, started.elapsed());
+                record_input_refusal(Op::NAME, ctx, started.elapsed());
                 return response;
             }
             // Nothing to state: the request is served by the generated operation, which
@@ -1132,7 +1207,12 @@ impl<Op: Operation> ErasedOperation for GlueInputValidation<Op> {
 /// not serialize — which leaves the request to the framework, refused in the framework's
 /// own envelope. That is the very divergence this wrapper removes, so it is logged rather
 /// than passed over silently.
-fn serialized_refusal<Op: Operation>(
+///
+/// `operation` is handed over rather than read off a type parameter, so the one body here is
+/// shared by every wrapped operation instead of compiled once per operation: nothing in it
+/// depends on the operation's own types.
+fn serialized_refusal(
+    operation: &'static str,
     protocol: &dyn ServerHttpProtocol,
     error: &dyn ::aws_smithy_schema::serde::SerializableStruct,
     error_schema: &::aws_smithy_schema::Schema,
@@ -1143,7 +1223,7 @@ fn serialized_refusal<Op: Operation>(
         Ok(response) => Some(response),
         Err(error) => {
             ::tracing::warn!(
-                operation = Op::NAME,
+                operation,
                 %error,
                 "this service's own refusal would not serialize; it falls back to the \
                  framework's own envelope"
@@ -1222,6 +1302,26 @@ fn judged_without_a_message(operation: &str, path: &str) -> bool {
 /// a modelled constraint the validator states reach a caller the same way.
 const JSON_ENVELOPE_OPERATIONS: [&str; 1] = ["PutDataCatalogExportConfiguration"];
 
+/// The operations that state a refusal of a MODELLED CONSTRAINT in their own modelled
+/// `InvalidInputException` — HTTP 400, the clause in the `Message` member the model declares
+/// for that error — rather than in the cross-service constraint validator's
+/// `ValidationException` and its lowercase `message`.
+///
+/// RECORDED, per operation, for the reason [`JSON_ENVELOPE_OPERATIONS`] is: WHICH of the two
+/// layers in front of this service answers a constraint violation is a property of the
+/// SURFACE and not of the constraint that fired or of the error set an operation models —
+/// every operation of this API models `InvalidInputException`, and most of them are still
+/// recorded answering the validator's envelope — so it cannot be read off the model. The
+/// CLAUSE itself is untouched: the envelope, the member path, the requirement and the quoted
+/// value stay the shared renderer's ([`glue_constraint_refusal_of`]), so one constraint reads
+/// alike whichever of the two errors carries it, and an operation added to this set is added
+/// by one line here plus its line in [`glue_input_validation_table`].
+const CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS: [&str; 3] = [
+    "GetDataQualityResultV2",
+    "GetSecurityConfiguration",
+    "UpdateDevEndpoint",
+];
+
 /// `text` inside the JSON object [`JSON_ENVELOPE_OPERATIONS`] carry their refusals in.
 ///
 /// Built with the JSON serializer rather than by formatting braces, so a sentence carrying a
@@ -1258,22 +1358,31 @@ enum StatedRefusal {
 /// The layer is chosen from the violations as the framework's walk recorded them — a
 /// collection supplied EMPTY is the walk's own `0 items` summary, which is how an omission is
 /// told from a value — and only the constraint clause then quotes the value the request
-/// carried ([`as_submitted`]).
-fn stated_refusal<Op: Operation>(echoed: &[(Violation, SubmittedEcho)]) -> Option<StatedRefusal> {
+/// carried ([`as_submitted`]) and the list one of whose elements broke a constraint
+/// (`quoted_collection`).
+///
+/// The operation is handed over as its NAME and its INPUT SHAPE rather than as a type
+/// parameter, which is all of it this reads: so the one body here — the two layers, every
+/// sentence and the whole clause rendering under them — is shared by every wrapped operation
+/// instead of compiled once per operation.
+fn stated_refusal(
+    operation: &str,
+    input_schema: &'static ::aws_smithy_schema::Schema,
+    echoed: &[(Violation, SubmittedEcho)],
+    quoted_collection: &dyn Fn(&str) -> Option<String>,
+) -> Option<StatedRefusal> {
     let violations: Vec<Violation> = echoed
         .iter()
         .map(|(violation, _)| violation.clone())
         .collect();
-    let own = supplies_no_value_message(Op::NAME, &violations)
-        .or_else(|| schema_registry_bound_message(Op::NAME, &violations));
-    if JSON_ENVELOPE_OPERATIONS.contains(&Op::NAME) {
+    let own = supplies_no_value_message(operation, &violations)
+        .or_else(|| schema_registry_bound_message(operation, &violations));
+    if JSON_ENVELOPE_OPERATIONS.contains(&operation) {
         let text = match own {
             Some(sentence) => sentence,
             // The value half is dropped: this surface's recorded constraint clauses name
             // the member and the requirement and quote no value at all.
-            None => {
-                glue_constraint_refusal_withholding(Op::INPUT_SCHEMA, &violations)?.message
-            }
+            None => glue_constraint_refusal_withholding(input_schema, &violations)?.message,
         };
         return Some(StatedRefusal::Modelled(Some(json_enveloped(&text))));
     }
@@ -1285,12 +1394,21 @@ fn stated_refusal<Op: Operation>(echoed: &[(Violation, SubmittedEcho)]) -> Optio
         None if supplies_no_value_only(&violations)
             && violations
                 .iter()
-                .any(|violation| judged_without_a_message(Op::NAME, &violation.path)) =>
+                .any(|violation| judged_without_a_message(operation, &violation.path)) =>
         {
             Some(StatedRefusal::Modelled(None))
         }
         None => {
-            let stated = glue_constraint_refusal_of(Op::INPUT_SCHEMA, &as_submitted(echoed))?;
+            let stated =
+                glue_constraint_refusal_of(input_schema, &as_submitted(echoed), quoted_collection)?;
+            // Which ERROR the clause travels in is the surface's own: the operations
+            // recorded answering a modelled-constraint violation in Glue's own error class
+            // ([`CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS`]) carry the very same clause in
+            // that error's `Message`, and every other operation keeps the constraint
+            // validator's envelope under the code the shared renderer states for it.
+            if CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS.contains(&operation) {
+                return Some(StatedRefusal::Modelled(Some(stated.message)));
+            }
             Some(StatedRefusal::Constraint {
                 code: stated.code,
                 message: stated.message,
@@ -1396,10 +1514,14 @@ fn name_refusal_message(operation: &str, path: &str) -> Option<&'static str> {
 /// series: the classification of the error the wrapper renders, the same folded handle
 /// (this service's signing name and the operation's own name), and the same
 /// already-sanitized request metadata.
-fn record_input_refusal<Op: Operation>(ctx: &OperationContext<'_>, latency: std::time::Duration) {
+fn record_input_refusal(
+    operation: &'static str,
+    ctx: &OperationContext<'_>,
+    latency: std::time::Duration,
+) {
     record_refusal(
         ctx,
-        Op::NAME,
+        operation,
         latency,
         INVALID_INPUT_EXCEPTION_STATUS,
         INVALID_INPUT_EXCEPTION,

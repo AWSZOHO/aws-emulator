@@ -67,6 +67,13 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// How the API spells the member a configuration is addressed by, for the refusal of a value
+/// outside what that member admits: the member's own name as a parameter path, which is the
+/// lowerCamel spelling the validating walk builds for `Name`
+/// (`aws_smithy_schema_server::constraints::path::member`), so a clause this operation states
+/// itself names the member exactly as the boundary's own clauses do.
+const NAME_MEMBER: &str = "name";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -141,6 +148,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Security configurations live in one per-account namespace, so nothing here
         // depends on the request's Region.
         let _ = ctx;
+        // The name a read addresses a configuration by has to be one the member's own
+        // `@pattern` admits, which the boundary validator cannot apply
+        // (`crate::service::hash_string_pattern_refusal` says why) — so it is applied here,
+        // before the namespace is read: a value outside the expression names no
+        // configuration that could ever have been created, and answering the miss would tell
+        // the caller the request was well-formed. This surface states such a refusal in its
+        // own modelled error, as it states every other constraint refusal of its input.
+        if let Some(message) =
+            crate::service::hash_string_pattern_refusal(NAME_MEMBER, &input.name)
+        {
+            return Err(
+                GetSecurityConfigurationErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message),
+                        from_federation_source: None,
+                    },
+                )
+                .into(),
+            );
+        }
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // This operation models a server fault, so an unreachable store is reported
             // as that rather than as a client error the caller could act on.

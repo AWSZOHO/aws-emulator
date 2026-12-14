@@ -11,7 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#GetSecurityConfigurationsRequest")]
+// `MaxResults` carries `skip_validation`: this listing does NOT hold the member to the
+// `@range(min: 1, max: 1000)` its shared modelled type (`PageSize`) declares — the surface in
+// front of it publishes a lower ceiling and refuses a page size above THAT — and a page size
+// it rejects is this operation's own `InvalidInputException` (prose in `Message`), not the
+// cross-service `ValidationException` the boundary walk answers with. The handler applies the
+// range the listing serves (`crate::ops::get_security_configurations`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#GetSecurityConfigurationsRequest",
+    skip_validation = ["MaxResults"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetSecurityConfigurationsInput {
     pub max_results: Option<i32>,

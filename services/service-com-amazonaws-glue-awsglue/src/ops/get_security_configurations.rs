@@ -70,11 +70,21 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-/// The largest page this listing will serve, and the page it serves when the request
-/// names no size: the top of `MaxResults`' modelled range ("range 1..1000" on
-/// `GetSecurityConfigurationsRequest$MaxResults`, `smithy_query
-/// operation=GetSecurityConfigurations`).
-const MAX_PAGE_SIZE: i32 = 1_000;
+/// The largest page this listing serves, and the page it serves when the request names no
+/// size.
+///
+/// RECORDED, and BELOW the top of `MaxResults`' modelled range ("range 1..1000" on
+/// `GetSecurityConfigurationsRequest$MaxResults`, whose shared `PageSize` type several
+/// listings target — `smithy_query operation=GetSecurityConfigurations`): the live service
+/// refuses a page size of 201 at this member stating 200 as the bound, so this surface
+/// publishes its own ceiling for the member and the modelled range bounds only the type. The
+/// member therefore carries `skip_validation` (see
+/// `super::types::get_security_configurations_types`) and is held to this range here.
+const MAX_PAGE_SIZE: i32 = 200;
+
+/// The smallest page this listing serves: the bottom of that same published range. A request
+/// naming fewer than one configuration per page asks for a page no listing can serve.
+const MIN_PAGE_SIZE: i32 = 1;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -150,6 +160,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Security configurations live in one per-account namespace, so nothing here
         // depends on the request's Region.
         let _ = ctx;
+        // A `MaxResults` outside the range this listing serves is refused where the
+        // validating walk would have refused it: BEFORE anything else is read, stating the
+        // member and the bound it missed. The member carries `skip_validation` (the
+        // published ceiling is lower than the modelled type's), so this operation applies
+        // the range the service enforces — and it answers that refusal in its own modelled
+        // error, as every refusal of this surface's input is answered.
+        if let Some(requested) = input.max_results {
+            if requested > MAX_PAGE_SIZE {
+                return Err(refused_input(
+                    crate::state::messages::page_size_above_maximum(
+                        crate::service::MAX_RESULTS_PATH,
+                        requested,
+                        MAX_PAGE_SIZE,
+                    ),
+                ));
+            }
+            if requested < MIN_PAGE_SIZE {
+                return Err(refused_input(
+                    crate::state::messages::page_size_below_minimum(
+                        crate::service::MAX_RESULTS_PATH,
+                        requested,
+                        MIN_PAGE_SIZE,
+                    ),
+                ));
+            }
+        }
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // This operation models a server fault, so an unreachable store is reported
             // as that rather than as a client error the caller could act on.
@@ -165,10 +201,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // "The maximum number of results to return" (`MaxResults`, range 1..1000). Absent,
-        // the page is the largest the model accepts for it; the clamp re-states that range
-        // here so the page size is never 0 even if the boundary validator ever stops
-        // enforcing it.
+        // "The maximum number of results to return" (`MaxResults`). Absent, the page is the
+        // largest this listing serves; the clamp re-states the published range here so the
+        // page size is never 0 even if the refusals above are ever reordered.
         let page_size = usize::try_from(input.max_results.unwrap_or(MAX_PAGE_SIZE))
             .unwrap_or(MAX_PAGE_SIZE as usize)
             .clamp(1, MAX_PAGE_SIZE as usize);
@@ -176,17 +211,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Reporting only: the stored configurations are projected out and nothing is
         // written.
         let store = state.lock();
+        let token_scope = crate::state::listing_scope(Self::NAME, &[]);
         // The namespace is keyed by configuration name and iterated in key order, so one
         // page follows another deterministically.
         let stored: Vec<&crate::state::SecurityConfigurationEntry> =
             store.security_configurations.values().collect();
 
-        // "A continuation token, if this is a continuation call": the token is the last
-        // name of the previous page, so the page resumes at the first stored name strictly
-        // after it — which stays correct across configurations created or deleted between
-        // two calls.
+        // "A continuation token, if this is a continuation call": the token is an OPAQUE
+        // handle bound to THIS listing ([`crate::state::pagination`]), so a value this store
+        // did not mint for it names no position and is refused rather than resolved against a
+        // name that happens to sort somewhere — and the names this account's configurations
+        // carry stay out of a value clients log and pass around. The position it names is the
+        // last name of the previous page, so the page resumes at the first stored name
+        // strictly after it, which stays correct across configurations created or deleted
+        // between two calls.
         let start = match input.next_token.as_deref() {
-            Some(cursor) => stored.partition_point(|entry| entry.name.as_str() <= cursor),
+            Some(token) => {
+                let Some(cursor) =
+                    crate::state::decode_page_token(&store.page_tokens, &token_scope, token)
+                else {
+                    return Err(refused_input(
+                        crate::state::messages::INVALID_MARKER_STRING.to_string(),
+                    ));
+                };
+                stored.partition_point(|entry| entry.name.as_str() <= cursor.as_str())
+            }
             None => 0,
         };
         // Taken with `skip`/`take` rather than by slicing, so a cursor the request chose
@@ -202,7 +251,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // names the last entry of the page, taken from the page itself so there is no index
         // arithmetic to underflow on an empty page.
         let next_token = if end < stored.len() {
-            page.last().and_then(|entry| entry.name.clone())
+            page.last()
+                .and_then(|entry| entry.name.clone())
+                .map(|cursor| {
+                    crate::state::encode_page_token(&store.page_tokens, &token_scope, &cursor)
+                })
         } else {
             None
         };
@@ -212,4 +265,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             next_token,
         })
     }
+}
+
+/// This listing's refusal of an input it will not serve a page for: its own modelled
+/// `InvalidInputException` (HTTP 400), carrying the refusal in the `Message` member the model
+/// declares for that error.
+///
+/// RECORDED: this surface answers a refusal of its input in Glue's own error class and not in
+/// the cross-service `ValidationException`, exactly as the single read beside it does
+/// (`crate::service`'s pre-handler wrapper words that one), so the two reads of one resource
+/// refuse a bad request in one error class.
+fn refused_input(message: String) -> GetSecurityConfigurationsError {
+    GetSecurityConfigurationsErrorModeled::InvalidInputException(InvalidInputException {
+        message: Some(message),
+        from_federation_source: None,
+    })
+    .into()
 }
