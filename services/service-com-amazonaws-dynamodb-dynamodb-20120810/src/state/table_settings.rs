@@ -1119,6 +1119,23 @@ pub fn kinesis_destination_not_active_to_disable() -> RequestError {
     ))
 }
 
+/// How the command that STOPS replication is refused when the request carries the
+/// configuration member the commands that START replication and CHANGE it take: a stop puts
+/// no configuration in force, so the member asks for something this command cannot do, and
+/// the refusal is stated over the member alone — fixed text, with nothing of the request in
+/// it.
+///
+/// It is a refusal of the REQUEST's own contents rather than of the table's state, so it is
+/// answered before the destination's status is read at all: a caller told to wait for a
+/// status it can never reach would retry for ever
+/// ([`kinesis_destination_not_active_to_disable`] is that state refusal).
+pub fn kinesis_disable_carries_enable_configuration() -> RequestError {
+    RequestError::Validation(
+        "Stream cannot be disabled using EnableKinesisStreamingConfiguration parameters"
+            .to_string(),
+    )
+}
+
 /// How the command that CHANGES a destination's configuration is refused when the
 /// destination it addresses exists but is not `ACTIVE`: the status the change requires,
 /// over the table name and the Kinesis stream ARN the request addressed the destination

@@ -787,6 +787,50 @@ fn masks_the_name_form(operation: &str) -> bool {
     FORM_MASKED_BY_AN_ABSENCE.binary_search(&operation).is_ok()
 }
 
+/// The operations that read the TABLE-NAMING member before the rest of the request's
+/// values, so a request whose value for it is outside the bound that member declares is
+/// refused by that member's clause ALONE — with nothing of the other members the same
+/// request got wrong.
+///
+/// The member is the whole SELECTOR a request addresses a table by, and these operations
+/// are observed to resolve it first: a request whose table name is past the maximum the
+/// member declares AND whose stream ARN is past its own is answered one clause, about the
+/// name, while the same request with a name the member admits is answered the clause about
+/// the ARN. It is the same precedence this service already gives the selector when the
+/// member carries NO value at all, which is stated as the parameter-required sentence
+/// alone, whatever else the request got wrong ([`SERVICE_REQUIRED_MEMBERS`]) — this
+/// records that the precedence holds for a value the member cannot use as much as for no
+/// value.
+///
+/// Every OTHER operation counts the clauses of every violated member in one envelope,
+/// the table-naming member's among them (`CreateBackup` answers a name past the member's
+/// maximum beside the clause of its own over-long backup name — `tests/all/zzprobe.rs`).
+/// Nothing about the model distinguishes the two groups — the same member, the same target
+/// shape, the same `@length` 1..1024 — so this list is the only place the difference is
+/// recorded, and an operation later observed to refuse on the selector alone needs its own
+/// entry here. `tests/all/kinesis_destination_refusal_precedence.rs` reads both sides back
+/// side by side, so the difference is visible rather than silent.
+///
+/// The three commands of the Kinesis-streaming-destination surface share ONE input shape
+/// (`smithy_query(query="operation", operation="DisableKinesisStreamingDestination")` gives
+/// `KinesisStreamingDestinationInput`, which the enable and the configuration change carry
+/// too), so one reading of that shape's selector answers for all three.
+///
+/// Sorted, which [`masks_other_members_with_the_selector`] relies on for `binary_search`
+/// and `selector_masking_operations_are_sorted` pins.
+const SELECTOR_MASKS_OTHER_MEMBERS: &[&str] = &[
+    "DisableKinesisStreamingDestination",
+    "EnableKinesisStreamingDestination",
+    "UpdateKinesisStreamingDestination",
+];
+
+/// Whether `operation` refuses an unusable table-naming member on that member alone.
+fn masks_other_members_with_the_selector(operation: &str) -> bool {
+    SELECTOR_MASKS_OTHER_MEMBERS
+        .binary_search(&operation)
+        .is_ok()
+}
+
 /// The operations whose request body is read by a reader that words an absent member as
 /// its OWN failure to read one — the member it ran out of, and where in the body the read
 /// stopped ([`crate::state::missing_field_message`]) — rather than as this service's
@@ -1417,6 +1461,9 @@ struct ClauseForms {
     /// Whether this operation states a request that carries no value for a member its input
     /// requires as that ABSENCE ALONE ([`FORM_MASKED_BY_AN_ABSENCE`]).
     masks_the_name_form: bool,
+    /// Whether this operation refuses a table-naming member outside the bound that member
+    /// declares on that member ALONE ([`SELECTOR_MASKS_OTHER_MEMBERS`]).
+    selector_masks_other_members: bool,
 }
 
 impl ClauseForms {
@@ -1490,6 +1537,7 @@ fn clause_forms(operation: &str) -> ClauseForms {
     let worded = worded_bounds(operation);
     let required = required_parameters(operation);
     let masks_the_name_form = masks_the_name_form(operation);
+    let selector_masks_other_members = masks_other_members_with_the_selector(operation);
     CLAUSE_FORMS
         .iter()
         .find(|(named, _, _)| *named == operation)
@@ -1500,6 +1548,7 @@ fn clause_forms(operation: &str) -> ClauseForms {
                 worded,
                 required,
                 masks_the_name_form,
+                selector_masks_other_members,
             },
             |(_, stated, otherwise)| ClauseForms {
                 stated: *stated,
@@ -1507,6 +1556,7 @@ fn clause_forms(operation: &str) -> ClauseForms {
                 worded,
                 required,
                 masks_the_name_form,
+                selector_masks_other_members,
             },
         )
 }
@@ -2769,6 +2819,11 @@ fn validation_envelope(violations: &[Violation]) -> Option<String> {
         Vec::new()
     };
     let reported: Vec<&Violation> = read_off_the_body.iter().chain(violations.iter()).collect();
+    // A request whose TABLE-NAMING member carries a value the member itself cannot hold is
+    // refused by that member's clauses alone on the operations that read the selector before
+    // the rest of the request's values ([`SELECTOR_MASKS_OTHER_MEMBERS`]): the remaining
+    // members are not held to their bounds at all once the request addresses no table.
+    let reported = only_the_table_name(&reported, served_clause_form());
     // A clause about the member that NAMES the table states the form a table NAME takes,
     // whichever bound the walk reported on it ([`stating_the_table_name_form`]) — except on
     // the operations whose refusal of a request that states NO VALUE for another required
@@ -3234,6 +3289,37 @@ fn unusable_table_name_clause(violations: &[Violation]) -> Option<String> {
     ))
 }
 
+/// `violations` reduced to the clauses about the TABLE-NAMING member, where the served
+/// operation reads that selector before the rest of the request's values
+/// ([`SELECTOR_MASKS_OTHER_MEMBERS`]) and the request carries a value for it that the member
+/// cannot hold.
+///
+/// Unchanged for every other operation, for a refusal that reports nothing about that member,
+/// and for one whose finding about it is that the request carries NO value: an absent selector
+/// is this service's own parameter check, which answers for it elsewhere
+/// ([`missing_service_required_member`]).
+///
+/// Every clause about the member is kept, not the first: a value held to the form a table NAME
+/// takes breaks that form in as many ways as it breaks it, and a refusal states each of them
+/// ([`first_per_member`]).
+fn only_the_table_name<'a>(violations: &[&'a Violation], forms: ClauseForms) -> Vec<&'a Violation> {
+    if !forms.selector_masks_other_members {
+        return violations.to_vec();
+    }
+    let about_the_name: Vec<&Violation> = violations
+        .iter()
+        .filter(|violation| {
+            violation.path == crate::state::TABLE_NAME_MEMBER_PATH
+                && !matches!(violation.kind, ViolationKind::MissingRequiredMember)
+        })
+        .copied()
+        .collect();
+    if about_the_name.is_empty() {
+        return violations.to_vec();
+    }
+    about_the_name
+}
+
 /// `violations` with the members the served operation's own request code reads AFTER the
 /// validating walk dropped, where that walk found anything else.
 ///
@@ -3692,7 +3778,8 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 #[cfg(test)]
 mod tests {
     use super::{
-        checks_its_own_members, clause_forms, holds_table_name_to_its_form, masks_the_name_form,
+        checks_its_own_members, clause_forms, holds_table_name_to_its_form,
+        masks_other_members_with_the_selector, masks_the_name_form,
         reads_body_with_its_own_reader, served_clause_form, stated_enum_order,
         states_absent_member_as_clause, states_sentence_in_the_envelope,
         states_service_checked_clause_bare, states_unusable_table_name_clause, ClauseForm,
@@ -3700,7 +3787,8 @@ mod tests {
         BARE_CLAUSE_OPERATIONS,
         BODY_READER_OPERATIONS, CLAUSE_FORMS, ENVELOPED_SENTENCE_OPERATIONS,
         FORM_MASKED_BY_AN_ABSENCE,
-        PUBLISHED_ENUM_ORDERS, SELF_CHECKED_MEMBER_OPERATIONS, TABLE_NAME_FORM_OPERATIONS,
+        PUBLISHED_ENUM_ORDERS, SELECTOR_MASKS_OTHER_MEMBERS, SELF_CHECKED_MEMBER_OPERATIONS,
+        TABLE_NAME_FORM_OPERATIONS,
         UNUSABLE_TABLE_NAME_CLAUSE_OPERATIONS, VALIDATOR_NULL_CLAUSE_OPERATIONS,
     };
 
@@ -3917,6 +4005,42 @@ mod tests {
             assert!(
                 !reads_body_with_its_own_reader(operation),
                 "case {operation:?}: expected another reading, got the reader's own sentence"
+            );
+        }
+    }
+
+    #[test]
+    fn selector_masking_operations_are_sorted() {
+        let mut sorted = SELECTOR_MASKS_OTHER_MEMBERS.to_vec();
+        sorted.sort_unstable();
+        assert_eq!(
+            SELECTOR_MASKS_OTHER_MEMBERS,
+            sorted.as_slice(),
+            "case the selector-masking list: expected it sorted for `binary_search`, got \
+             {SELECTOR_MASKS_OTHER_MEMBERS:?}"
+        );
+        for operation in SELECTOR_MASKS_OTHER_MEMBERS {
+            assert!(
+                masks_other_members_with_the_selector(operation),
+                "case {operation:?}: expected the selector's clause alone, got every member's"
+            );
+            assert!(
+                clause_forms(operation).selector_masks_other_members,
+                "case {operation:?}: expected the served form to carry the precedence"
+            );
+        }
+        // The operations that count every violated member's clause in one envelope, the
+        // table-naming member's among them.
+        for operation in [
+            "CreateBackup",
+            "CreateTable",
+            "DescribeKinesisStreamingDestination",
+            "GetItem",
+            "UpdateTable",
+        ] {
+            assert!(
+                !masks_other_members_with_the_selector(operation),
+                "case {operation:?}: expected every member's clause, got the selector's alone"
             );
         }
     }

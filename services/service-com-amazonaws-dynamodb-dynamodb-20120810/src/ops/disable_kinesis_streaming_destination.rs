@@ -189,6 +189,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )));
             }
         }
+        // A stop puts NO configuration in force, so the configuration member the commands
+        // that start replication and change it take is one this command does not accept:
+        // a request carrying it at all asks for something a stop cannot do, and is refused
+        // on that member — before the destination's own status is read, because what is
+        // wrong is the request rather than the table's state.
+        if input.enable_kinesis_streaming_configuration.is_some() {
+            return Err(lift(
+                crate::state::kinesis_disable_carries_enable_configuration(),
+            ));
+        }
 
         // WHO this request speaks for, resolved before this service's store is locked: a
         // control-plane call on a table is authorized exactly as a read or a write of its

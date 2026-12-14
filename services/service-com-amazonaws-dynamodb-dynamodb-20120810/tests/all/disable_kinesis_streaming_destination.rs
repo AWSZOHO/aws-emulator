@@ -15,8 +15,9 @@
 //!    replicated under survives the stop and stays readable through the reader, while
 //!    the stop's own answer carries NO `EnableKinesisStreamingConfiguration` member —
 //!    the shared output shape's configuration member reports the configuration a call
-//!    put in force, and a stop puts none in force — whatever configuration the request
-//!    itself carried;
+//!    put in force, and a stop puts none in force. A request that CARRIES that member is
+//!    not stopped at all but refused on the member
+//!    (`kinesis_destination_refusal_precedence`), so every row below leaves it out;
 //! 3. a table with no `ACTIVE` destination for that stream is refused with HTTP 400
 //!    `ValidationException` carrying DynamoDB's required-status sentence, whether it
 //!    never registered the stream, registered a different one, or has already stopped
@@ -36,8 +37,8 @@
 //!    another, exactly as it was.
 //!
 //! Each rule is asserted over a SET of inputs — the precision in force before the stop,
-//! the configuration the stopping request carries, why the table has no `ACTIVE`
-//! destination for the stream, and how the table is addressed — rather than one example.
+//! why the table has no `ACTIVE` destination for the stream, and how the table is
+//! addressed — rather than one example.
 //! Every command and every read is driven
 //! over the wire (`POST /` with `X-Amz-Target: DynamoDB_20120810.<OperationName>`)
 //! through the same `MultiServiceRouter` the emulator's front doors use, with nothing
@@ -102,32 +103,21 @@ async fn described(router: &MultiServiceRouter, table: &str, stream_arn: &str) -
         .unwrap_or(Value::Null)
 }
 
-/// One row of the table below: the case, the precision in force before the stop, and the
-/// configuration member the stopping request carries.
-type StopCase = (&'static str, Option<&'static str>, Option<Value>);
+/// One row of the table below: the case and the precision in force before the stop.
+type StopCase = (&'static str, Option<&'static str>);
 
 /// Rules 1 and 2: an accepted stop moves the destination it addresses through
 /// `DISABLING` to `DISABLED` and changes no configuration, whatever precision was in
-/// force and whatever the request itself carried.
+/// force.
 #[tokio::test]
 async fn a_disable_stops_replication_to_the_stream_it_names() {
     let cases: Vec<StopCase> = vec![
-        ("no precision in force", None, None),
-        ("millisecond in force", Some("MILLISECOND"), None),
-        ("microsecond in force", Some("MICROSECOND"), None),
-        (
-            "millisecond in force, the stopping request names another precision",
-            Some("MILLISECOND"),
-            Some(json!({"ApproximateCreationDateTimePrecision": "MICROSECOND"})),
-        ),
-        (
-            "no precision in force, the stopping request carries an empty configuration",
-            None,
-            Some(json!({})),
-        ),
+        ("no precision in force", None),
+        ("millisecond in force", Some("MILLISECOND")),
+        ("microsecond in force", Some("MICROSECOND")),
     ];
 
-    for (index, (case, precision, configuration)) in cases.into_iter().enumerate() {
+    for (index, (case, precision)) in cases.into_iter().enumerate() {
         let router = emulator();
         let table = format!("Stopped{index}");
         create_table(&router, &table, &[]).await;
@@ -135,10 +125,7 @@ async fn a_disable_stops_replication_to_the_stream_it_names() {
         settle().await;
         let arn = stream_arn("cdc");
 
-        let mut request = json!({"TableName": table.clone(), "StreamArn": arn.clone()});
-        if let Some(configuration) = configuration {
-            request["EnableKinesisStreamingConfiguration"] = configuration;
-        }
+        let request = json!({"TableName": table.clone(), "StreamArn": arn.clone()});
         let answered = ok(&router, "DisableKinesisStreamingDestination", request).await;
         assert_eq!(
             answered["TableName"],

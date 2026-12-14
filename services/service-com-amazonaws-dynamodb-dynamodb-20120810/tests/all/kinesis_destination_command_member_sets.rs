@@ -10,9 +10,10 @@
 //! configuration change each put one in force, so each carries its own configuration
 //! member (`EnableKinesisStreamingConfiguration` and `UpdateKinesisStreamingConfiguration`
 //! respectively); a stop puts none in force, so it answers with the three identity and
-//! status members alone, whatever configuration the stopped destination replicated under
-//! and whatever configuration member the stopping request itself carried. The member set
-//! is a property of the command, never of the request's shape.
+//! status members alone, whatever configuration the stopped destination replicated under.
+//! The member set is a property of the command, never of the request's shape. A stop that
+//! CARRIES the enable configuration puts nothing in force either: it is refused on that
+//! member rather than answered (`kinesis_destination_refusal_precedence`).
 //!
 //! The configuration the stopped destination replicated under is unchanged by the stop and
 //! stays readable through `DescribeKinesisStreamingDestination`, which is the operation
@@ -23,8 +24,9 @@
 //! `EnableKinesisStreamingConfiguration$ApproximateCreationDateTimePrecision`, whose value
 //! set comes from
 //! `smithy_query(query="shape",shape="ApproximateCreationDateTimePrecision")` — MILLISECOND
-//! and MICROSECOND), the configuration member the request carries (absent, empty, and one
-//! naming each precision), and whether the table is addressed by bare name or by its ARN.
+//! and MICROSECOND), the configuration member a configuring request carries (absent, empty,
+//! and one naming each precision), and whether the table is addressed by bare name or by its
+//! ARN.
 //!
 //! Every command and every read is driven over the wire (`POST /` with
 //! `X-Amz-Target: DynamoDB_20120810.<OperationName>`) through the same
@@ -116,46 +118,26 @@ async fn replicating(
     arn
 }
 
-/// One row of the stop table: the case, the precision in force when the stop runs, the
-/// `EnableKinesisStreamingConfiguration` member the stopping request carries, and whether
-/// the table is addressed by its ARN rather than its bare name.
-type StopRow = (&'static str, Option<&'static str>, Option<Value>, bool);
+/// One row of the stop table: the case, the precision in force when the stop runs, and
+/// whether the table is addressed by its ARN rather than its bare name.
+type StopRow = (&'static str, Option<&'static str>, bool);
 
 /// A stop reports the destination's identity and status ONLY: it puts no configuration in
 /// force, so its answer carries no configuration member at all.
 #[tokio::test]
 async fn a_stop_answers_with_the_identity_and_status_members_only() {
     let rows: Vec<StopRow> = vec![
-        ("no precision in force", None, None, false),
-        ("millisecond in force", Some("MILLISECOND"), None, false),
-        ("microsecond in force", Some("MICROSECOND"), None, false),
+        ("no precision in force", None, false),
+        ("millisecond in force", Some("MILLISECOND"), false),
+        ("microsecond in force", Some("MICROSECOND"), false),
         (
             "microsecond in force, addressed by the table's ARN",
             Some("MICROSECOND"),
-            None,
             true,
-        ),
-        (
-            "millisecond in force, the request carries an empty configuration",
-            Some("MILLISECOND"),
-            Some(json!({})),
-            false,
-        ),
-        (
-            "millisecond in force, the request names the other precision",
-            Some("MILLISECOND"),
-            Some(json!({"ApproximateCreationDateTimePrecision": "MICROSECOND"})),
-            false,
-        ),
-        (
-            "no precision in force, the request names one",
-            None,
-            Some(json!({"ApproximateCreationDateTimePrecision": "MILLISECOND"})),
-            false,
         ),
     ];
 
-    for (index, (case, precision, configuration, by_arn)) in rows.into_iter().enumerate() {
+    for (index, (case, precision, by_arn)) in rows.into_iter().enumerate() {
         let router = emulator();
         let table = format!("Stop{index}");
         create_table(&router, &table, &[]).await;
@@ -166,10 +148,7 @@ async fn a_stop_answers_with_the_identity_and_status_members_only() {
             table.clone()
         };
 
-        let mut request = json!({"TableName": addressed, "StreamArn": arn.clone()});
-        if let Some(configuration) = configuration {
-            request["EnableKinesisStreamingConfiguration"] = configuration;
-        }
+        let request = json!({"TableName": addressed, "StreamArn": arn.clone()});
         let answered = ok(&router, "DisableKinesisStreamingDestination", request).await;
 
         let named = members(&answered);
