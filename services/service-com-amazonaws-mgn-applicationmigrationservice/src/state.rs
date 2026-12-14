@@ -25,6 +25,13 @@ pub use network_migration_jobs::*;
 mod network_migration_code_generation_jobs;
 pub use network_migration_code_generation_jobs::*;
 
+/// The network-migration MAPPING UPDATE job concern: the job
+/// `StartNetworkMigrationMappingUpdate` records against an execution to apply the caller's
+/// modifications to the generated mappings, which `ListNetworkMigrationMappingUpdates`
+/// reports. Re-exported like every other part of this state.
+mod network_migration_mapping_update_jobs;
+pub use network_migration_mapping_update_jobs::*;
+
 /// The network-migration CODE-GENERATION SEGMENT concern: the components a code-generation
 /// run turns into code, which `ListNetworkMigrationCodeGenerationSegments` reports.
 /// Re-exported like every other part of this state.
@@ -125,6 +132,8 @@ use crate::ops::types::{
     NetworkMigrationExecution as NetworkMigrationExecutionShape,
     NetworkMigrationInsight as NetworkMigrationInsightShape, NetworkMigrationMappingJobDetails,
     NetworkMigrationMappingJobProgress, NetworkMigrationMappingJobProgressStep,
+    NetworkMigrationMappingUpdateJobDetails, OperationUnion, SegmentOperation,
+    StartNetworkMigrationMappingUpdateConstruct, StartNetworkMigrationMappingUpdateSegment,
     CodeGenerationOutputFormatStatusDetails, NetworkMigrationCodeGenerationJobDetails,
     RemoteSourceAction as RemoteSourceActionShape,
     RemoteSourceActionInvocation as RemoteSourceActionInvocationShape,
@@ -280,6 +289,14 @@ pub const EXECUTION_STAGE_MAPPING: &str = "MAPPING";
 /// `ANALYZE`).
 pub const EXECUTION_ACTIVITY_MAPPING: &str = "MAPPING";
 
+/// The `ExecutionStageActivity` value an execution carries while a mapping UPDATE run is
+/// the work in flight: the activity of applying the caller's modifications to the mappings
+/// the mapping stage generated, which is an activity of that same stage
+/// ([`EXECUTION_STAGE_MAPPING`]) — the model declares `MAPPING_UPDATE` among the
+/// `ExecutionStageActivity` values listed on [`EXECUTION_ACTIVITY_MAPPING`] and declares no
+/// such `ExecutionStage`.
+pub const EXECUTION_ACTIVITY_MAPPING_UPDATE: &str = "MAPPING_UPDATE";
+
 /// The `ExecutionStage` value an execution carries once its analysis run is the stage
 /// in flight: the pipeline's analysis stage (one of the `ExecutionStage` values listed
 /// on [`EXECUTION_STAGE_MAPPING`]).
@@ -425,6 +442,12 @@ pub struct ComAmazonawsMgnApplicationmigrationserviceState {
     /// The `jobID`s in creation order, so a listing pages in a stable order and the
     /// job a retry replays is the last one started.
     pub network_migration_analysis_job_order: Vec<String>,
+    /// Every network migration mapping update job, by `jobID`.
+    pub network_migration_mapping_update_jobs:
+        HashMap<String, NetworkMigrationMappingUpdateJob>,
+    /// The `jobID`s in creation order, so a listing pages in a stable order and the
+    /// job a retry replays is the last one started.
+    pub network_migration_mapping_update_job_order: Vec<String>,
     /// Every network migration code generation job, by `jobID`.
     pub network_migration_code_generation_jobs:
         HashMap<String, NetworkMigrationCodeGenerationJob>,
@@ -868,6 +891,8 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
         }
         self.network_migration_analysis_job_order
             .retain(|id| !analyses.contains(id));
+
+        self.remove_network_migration_mapping_update_jobs_of(account_id, definition_id);
 
         self.remove_network_migration_code_generation_jobs_of(account_id, definition_id);
 

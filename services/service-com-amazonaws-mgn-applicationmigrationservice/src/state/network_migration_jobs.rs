@@ -394,6 +394,17 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
                 job_id: job.job_id.clone(),
             });
         }
+        if let Some(job) = self.running_network_migration_mapping_update_job(
+            account_id,
+            definition_id,
+            execution_id,
+            now,
+        ) {
+            return Some(JobInFlight {
+                kind: MAPPING_UPDATE_JOB_KIND,
+                job_id: job.job_id.clone(),
+            });
+        }
         if let Some(job) = self.running_network_migration_code_generation_job(
             account_id,
             definition_id,
@@ -422,6 +433,9 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
             let candidate = mint_uuid_shaped_id();
             if !self.network_migration_mapping_jobs.contains_key(&candidate)
                 && !self.network_migration_analysis_jobs.contains_key(&candidate)
+                && !self
+                    .network_migration_mapping_update_jobs
+                    .contains_key(&candidate)
                 && !self
                     .network_migration_code_generation_jobs
                     .contains_key(&candidate)
