@@ -799,7 +799,6 @@ async fn list_sessions_reports_the_sessions_events_imply() {
             ],
         ),
         ("actor-2", vec![("sess-d", 1_700_000_400.0)]),
-        ("actor-unknown", vec![]),
     ] {
         let (status, page) = list_sessions(&router, MEMORY, actor, json!({})).await;
         assert_eq!(
@@ -1056,8 +1055,8 @@ async fn an_unknown_path_is_a_resource_not_found() {
         }
     }
 
-    // ListSessions addresses the memory, so an unknown memory is a 404 while an actor
-    // with no sessions in a known memory is an empty list.
+    // ListSessions addresses the memory AND the actor — both are `@httpLabel` — so an
+    // unknown memory and an unknown actor are each a 404 of their own resource.
     let (status, body) = list_sessions(&router, other_memory, "actor-1", json!({})).await;
     assert_eq!(
         status, 404,
@@ -1065,13 +1064,13 @@ async fn an_unknown_path_is_a_resource_not_found() {
     );
     let (status, body) = list_sessions(&router, MEMORY, "actor-404", json!({})).await;
     assert_eq!(
-        status, 200,
-        "ListSessions for an actor with no sessions: expected HTTP 200, got {status} with {body:?}"
+        status, 404,
+        "ListSessions for an actor the memory holds nothing for: expected HTTP 404, got {status} with {body:?}"
     );
     assert_eq!(
-        body["sessionSummaries"],
-        json!([]),
-        "ListSessions for an actor with no sessions: expected an empty list, got {body:?}"
+        error_code(&body),
+        "ResourceNotFoundException",
+        "ListSessions for an unknown actor: expected ResourceNotFoundException, got {body:?}"
     );
 }
 

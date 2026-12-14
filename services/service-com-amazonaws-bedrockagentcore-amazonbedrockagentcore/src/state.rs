@@ -841,15 +841,29 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
         self.memories.get(&normalize_memory_id(memory_id))
     }
 
+    /// The ACTOR a request addressed inside a container the caller has ALREADY resolved
+    /// ([`memory_container_resolved`]), or the message naming the actor as the missing
+    /// resource.
+    ///
+    /// An actor comes into being with the first thing written under it
+    /// ([`Self::insert_event`], [`Self::insert_ingestion`]), so an actor this index holds
+    /// nothing under — in a container nothing has been written into at all, included — is
+    /// one the container has no record of.
+    pub fn resolve_actor(&self, memory_id: &str, actor_id: &str) -> Result<&ActorStore, String> {
+        self.memory_index(memory_id)
+            .and_then(|memory| memory.actors.get(actor_id))
+            .ok_or_else(|| resource_not_found_message(NotFoundResource::Actor, actor_id))
+    }
+
     /// The session a request addressed inside a container the caller has ALREADY resolved
     /// ([`memory_container_resolved`]), or the message naming the session as the missing
     /// resource.
     ///
-    /// A session is identified by its actor as well as its `sessionId`, and an actor is
-    /// not addressable on its own in this plane (it has no read of its own, and a listing
-    /// for an actor with nothing stored is an empty page rather than a refusal), so an
-    /// absent actor is an absent session — and so is a container nothing has been written
-    /// into, whose index is this plane's record of its contents rather than its existence.
+    /// A session is identified by its actor as well as its `sessionId`, so an absent actor
+    /// is an absent session — and so is a container nothing has been written into, whose
+    /// index is this plane's record of its contents rather than its existence. An operation
+    /// addressed at the ACTOR itself reports the actor as the missing resource instead
+    /// ([`Self::resolve_actor`]).
     pub fn resolve_session(
         &self,
         memory_id: &str,
@@ -2501,6 +2515,10 @@ pub enum NotFoundResource {
     /// A session: one of an actor's sessions in a memory container, or one of a code
     /// interpreter's sessions, both addressed by `sessionId`.
     Session,
+    /// An ACTOR of a memory container, addressed by `actorId`, as a listing of that actor's
+    /// sessions reports it missing. Worded by a sentence of its own, which names the actor
+    /// before the words that say it is missing ([`NotFoundResource::message`]).
+    Actor,
     /// One event of a session, addressed by `eventId`, as a READ of that event reports it
     /// missing.
     EventRead,
@@ -2537,6 +2555,7 @@ impl NotFoundResource {
             Self::Memory => "Memory",
             Self::CodeInterpreter => "Code Interpreter",
             Self::Session => "Session",
+            Self::Actor => "Actor",
             Self::EventRead | Self::EventDelete => "Event",
             Self::CustomEvaluator => "Custom evaluator",
             Self::Browser => "Browser",
@@ -2552,6 +2571,10 @@ impl NotFoundResource {
     /// missed, naming `identifier` — the identifier the request spelled for THIS resource,
     /// and the message's only variable part.
     ///
+    /// An ACTOR is named FIRST and the words that say it is missing follow it (`Actor
+    /// <actorId> not found`), and a RECOMMENDATION names the member its identifier arrived
+    /// in before the identifier itself (`Recommendation not found: recommendationId=<id>`).
+    ///
     /// An EVENT is worded by the operation that refuses: a READ states `Unable to find
     /// event with id <eventId>` and a DELETE states `Event not found with id: <eventId>`.
     /// Either way the sentence is fixed and the identifier is its only variable part,
@@ -2565,6 +2588,10 @@ impl NotFoundResource {
     #[must_use]
     pub fn message(self, identifier: &str) -> String {
         match self {
+            Self::Actor => format!("{} {identifier} not found", self.label()),
+            Self::Recommendation => {
+                format!("{} not found: recommendationId={identifier}", self.label())
+            }
             Self::EventRead => format!("Unable to find event with id {identifier}"),
             Self::EventDelete => format!("{} not found with id: {identifier}", self.label()),
             Self::BatchEvaluation => BATCH_EVALUATION_NOT_FOUND_MESSAGE.to_string(),

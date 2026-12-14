@@ -9,7 +9,8 @@
 //! path-addressed resource is resolved outside-in, so the resource named is the OUTERMOST
 //! step of the path that does not exist. Each resource has ONE fixed sentence per
 //! operation that refuses: a missing EVENT is `Unable to find event with id <eventId>` on
-//! a READ and `Event not found with id: <eventId>` on a DELETE, and every other resource is
+//! a READ and `Event not found with id: <eventId>` on a DELETE, a missing ACTOR is `Actor
+//! <actorId> not found`, and every other resource is
 //! its capitalised label, `": "`, then its identifier — the label being the resource's own
 //! name, which for the evaluator family a lookup can miss is the CUSTOM evaluator.
 //!
@@ -19,7 +20,8 @@
 //!   the Memory event plane, `GetCodeInterpreterSession` in the tools plane, `Evaluate` in
 //!   the evaluation plane), since the resource named is the service's and not one handler's
 //!   — and, for the event, which of the two sentences the refusing operation words;
-//! * which RESOURCE of the path is missing (the memory container, the session, the event),
+//! * which RESOURCE of the path is missing (the memory container, the actor, the session,
+//!   the event),
 //!   including a path whose inner identifiers are also unknown — the memory is still what
 //!   is reported — and an event that exists in a SIBLING session of the same actor, which
 //!   is as absent from the session addressed as one never written;
@@ -43,6 +45,9 @@ const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 
 /// A memory id matching `MemoryId`'s pattern, which this suite stores an event under.
 const MEMORY: &str = "demo-memory-0123456789";
+/// That same container addressed by the ARN spelling `MemoryId` also admits.
+const MEMORY_ARN: &str =
+    "arn:aws:bedrock-agentcore:us-east-1:123456789012:memory/demo-memory-0123456789";
 /// A second id of the same shape that nothing is ever stored under.
 const GHOST_MEMORY: &str = "ghost-memory-9876543210";
 /// The same absent container addressed by the ARN spelling `MemoryId` also admits.
@@ -132,6 +137,8 @@ async fn send(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Resource {
     Memory,
+    /// An actor as a listing of ITS sessions reports one missing.
+    Actor,
     Session,
     /// An event as a READ of it reports it missing.
     EventRead,
@@ -145,6 +152,7 @@ impl Resource {
     fn label(self) -> &'static str {
         match self {
             Self::Memory => "Memory",
+            Self::Actor => "Actor",
             Self::Session => "Session",
             Self::EventRead | Self::EventDelete => "Event",
             Self::CustomEvaluator => "Custom evaluator",
@@ -156,6 +164,7 @@ impl Resource {
         match self {
             Self::EventRead => format!("Unable to find event with id {identifier}"),
             Self::EventDelete => format!("Event not found with id: {identifier}"),
+            Self::Actor => format!("{} {identifier} not found", self.label()),
             _ => format!("{} not found: {identifier}", self.label()),
         }
     }
@@ -449,6 +458,24 @@ async fn a_lookup_that_misses_is_refused_with_the_resources_own_label_and_identi
             GHOST_MEMORY_ARN.to_string(),
         ),
         (
+            "list-sessions-unknown-actor",
+            Call::ListSessions {
+                memory: MEMORY.to_string(),
+                actor: GHOST_ACTOR.to_string(),
+            },
+            Resource::Actor,
+            GHOST_ACTOR.to_string(),
+        ),
+        (
+            "list-sessions-unknown-actor-in-a-memory-addressed-by-arn",
+            Call::ListSessions {
+                memory: MEMORY_ARN.to_string(),
+                actor: GHOST_ACTOR.to_string(),
+            },
+            Resource::Actor,
+            GHOST_ACTOR.to_string(),
+        ),
+        (
             "list-events-unknown-memory",
             Call::ListEvents {
                 memory: GHOST_MEMORY.to_string(),
@@ -649,42 +676,42 @@ async fn a_lookup_that_misses_is_refused_with_the_resources_own_label_and_identi
     );
 }
 
-/// Neither an ACTOR nor a SESSION is a resource addressable on its own in the Memory
-/// event plane: both are groupings derived from the events written into a container, so a
-/// listing for one that holds nothing is an EMPTY page and never a refusal. Only the
-/// container (owned by the control plane) and an addressed EVENT are reported missing.
+/// A SESSION is not a resource addressable on its own in the Memory event plane: it is a
+/// grouping derived from the events written into a container, so a listing of a session that
+/// holds nothing is an EMPTY page and never a refusal. The ACTOR a listing of its SESSIONS is
+/// addressed at is a resource of the container, which is why `ListSessions` refuses an actor
+/// the container holds nothing for (the table above) while `ListEvents` reports the page its
+/// grouping holds.
 #[tokio::test]
-async fn an_unknown_actor_or_session_is_an_empty_listing_not_a_refusal() {
+async fn an_unknown_session_grouping_is_an_empty_listing_not_a_refusal() {
     let router = emulator();
     let _event = store_one_event(&router).await;
 
-    for (case, memory) in [
-        ("bare-id", MEMORY),
-        (
-            "arn-spelling",
-            "arn:aws:bedrock-agentcore:us-east-1:123456789012:memory/demo-memory-0123456789",
-        ),
-    ] {
+    // The actor that DOES exist, listed through both spellings of its container: a listing
+    // of a resource that exists reports its page, however few sessions it holds.
+    for (case, memory) in [("bare-id", MEMORY), ("arn-spelling", MEMORY_ARN)] {
         let (status, body) = Call::ListSessions {
             memory: memory.to_string(),
-            actor: GHOST_ACTOR.to_string(),
+            actor: ACTOR.to_string(),
         }
         .send(&router)
         .await;
         assert_eq!(
             status, 200,
-            "case {case:?}: an unknown actor in a known memory is an empty page, got {status} with {body:?}"
+            "case {case:?}: a known actor in a known memory is a page, got {status} with {body:?}"
         );
         assert_eq!(
-            body["sessionSummaries"],
-            json!([]),
-            "case {case:?}: expected no session summaries, got {body:?}"
+            body["sessionSummaries"]
+                .as_array()
+                .map(|summaries| summaries.len()),
+            Some(1),
+            "case {case:?}: expected the one stored session to be reported, got {body:?}"
         );
     }
 
-    // The same for `ListEvents`, over every way the grouping it names can hold nothing:
-    // an unknown session of a known actor, a known session of an unknown actor, and both
-    // unknown at once.
+    // `ListEvents`, over every way the grouping it names can hold nothing: an unknown
+    // session of a known actor, a known session of an unknown actor, and both unknown at
+    // once.
     for (case, actor, session) in [
         ("unknown-session", ACTOR, GHOST_SESSION),
         ("unknown-actor", GHOST_ACTOR, SESSION),

@@ -5,6 +5,14 @@
 //! ([`crate::state::recommendations`]): the job is persisted under an id and an ARN this
 //! emulator mints, and `GetRecommendation` reports it back.
 //!
+//! `clientToken` identifies the REQUEST, not merely the caller: the model says a token
+//! "matches a previous request" and that such a call is ignored without an error, so a
+//! replay is a token beside the same payload — answered with the job that token already
+//! started — while the same token beside a different payload matches no previous request
+//! and is refused with the modelled `ConflictException`
+//! ([`crate::state::RECOMMENDATION_CLIENT_TOKEN_PAYLOAD_DIFFERS_MESSAGE`]) rather than
+//! starting a second job.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -222,11 +230,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let mut store = state.lock();
-        // `clientToken` is an `@idempotencyToken` whose documented effect is that a token
-        // matching an earlier request is ignored rather than refused: answer with the job
-        // that token already started, so no second job is started.
+        // `clientToken` is an `@idempotencyToken`, which identifies ONE request: a token
+        // that comes back beside the SAME payload is a replay, answered with the job that
+        // token already started so no second job is started; the same token beside any
+        // other payload is a second request, which cannot be answered with that job and is
+        // the modelled `ConflictException`.
         if let Some(token) = input.client_token.as_deref() {
             if let Some(started) = store.recommendation_for_token(token) {
+                if !started.was_started_with(
+                    &input.name,
+                    input.description.as_deref(),
+                    &input.r#type,
+                    &input.recommendation_config,
+                    input.kms_key_arn.as_deref(),
+                    input.tags.as_ref(),
+                ) {
+                    return Err(StartRecommendationErrorModeled::ConflictException(
+                        ConflictException {
+                            message: Some(
+                                crate::state::RECOMMENDATION_CLIENT_TOKEN_PAYLOAD_DIFFERS_MESSAGE
+                                    .to_string(),
+                            ),
+                        },
+                    )
+                    .into());
+                }
                 return Ok(started_output(started, ::std::time::SystemTime::now()));
             }
         }

@@ -36,6 +36,9 @@
 //! cite. [`stated_envelope`] is the same wording over violations a HANDLER collected, for
 //! the constraints no walk ahead of a handler reports (a member inside a map entry's
 //! value), so the two refusal paths of this service cannot word one constraint two ways.
+//! [`member_length_minimum_refusal`] is that same wording for the one bound no walk ahead of
+//! a handler can report at all: a member whose OWN `@length` is narrower than its target
+//! shape's.
 
 use service_common::validation_message::{self, in_hashed_enum_order};
 use smithy_server_runtime::{Refusal, Refused, Violation, ViolationKind};
@@ -275,6 +278,33 @@ pub(crate) fn stated_envelope(violations: &[Violation]) -> String {
             validation_message::envelope_over(&clauses)
         })
         .unwrap_or_default()
+}
+
+/// The refusal of a member whose value is outside the `@length` bound its OWN member schema
+/// declares, where that bound is NARROWER than the one the member's target shape carries.
+///
+/// The framework's validating walk checks the TARGET shape's bound
+/// (`vendor/smithy-macros`'s codegen captures a member's `@length` only where the target
+/// declares none), so a value inside the shape's bound and outside the member's reaches the
+/// handler, which applies the member's own bound and words the refusal here. The envelope
+/// and the clause are the shared ones, so the sentence is the framework's
+/// ([`service_common::validation_message::valueless_clause`],
+/// [`service_common::validation_message::envelope_over`]) rather than one spelled in a
+/// handler.
+///
+/// The clause names the MEMBER PATH and the REQUIREMENT and no value, which is what this
+/// service's recording of such a refusal states: the remedy is a value of the length the
+/// member admits, and the request already knows what it sent.
+pub(crate) fn member_length_minimum_refusal(member: &str, minimum: i64) -> String {
+    let violation = Violation {
+        path: member.to_owned(),
+        kind: ViolationKind::MinLength(minimum),
+        value: None,
+        sensitive: false,
+    };
+    let clause =
+        validation_message::valueless_clause(&violation).unwrap_or_else(|| violation.message());
+    validation_message::envelope_over(&[clause]).unwrap_or_default()
 }
 
 #[cfg(test)]

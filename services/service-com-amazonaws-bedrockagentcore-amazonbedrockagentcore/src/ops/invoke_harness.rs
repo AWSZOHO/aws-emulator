@@ -102,8 +102,9 @@
 //!
 //! * `ResourceNotFoundException` (HTTP 404) — the `harnessArn` names no harness of this
 //!   account, or the `qualifier` names no endpoint on it.
-//! * `ValidationException` (HTTP 400) — the request could not be read, or neither it nor
-//!   the harness it addresses configures a model to run the turn against.
+//! * `ValidationException` (HTTP 400) — the request could not be read, the
+//!   `runtimeSessionId` it carries is shorter than the member admits, or neither it nor the
+//!   harness it addresses configures a model to run the turn against.
 //! * `validationException` (HTTP 400) is not how a conversation the loop cannot go on from
 //!   is refused: a `toolUse` block standing in the final message is refused ON THE STREAM
 //!   (HTTP 200) as `runtimeClientError`, the member that carries what the runtime refused
@@ -137,7 +138,7 @@ pub enum InvokeHarnessErrorModeled {
     RuntimeClientError(RuntimeClientError),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
     ThrottlingException(ThrottlingException),
-    ValidationException(ValidationException),
+    ValidationException(ValidationRefusal),
 }
 
 /// The index of the FIRST content block of a message: the blocks of one message are
@@ -180,13 +181,13 @@ const EVENT_RUNTIME_CLIENT_ERROR: &str = "runtimeClientError";
 ///
 /// `reason` is `ValidationExceptionReason`'s `FieldValidationFailed` (source:
 /// `smithy_query(query="shape", shape="ValidationExceptionReason")`), which is the
-/// member-level failure each case here is.
+/// member-level failure each case here is ([`ValidationRefusal::Field`]).
 fn validation(message: impl Into<String>) -> InvokeHarnessErrorModeled {
-    InvokeHarnessErrorModeled::ValidationException(ValidationException {
+    InvokeHarnessErrorModeled::ValidationException(ValidationRefusal::Field(ValidationException {
         message: message.into(),
-        reason: "FieldValidationFailed".to_string(),
+        reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
         field_list: None,
-    })
+    }))
 }
 
 fn internal(message: impl Into<String>) -> InvokeHarnessErrorModeled {
@@ -209,6 +210,46 @@ fn stated_refusal(refusal: RequestRefusal) -> InvokeHarnessErrorModeled {
         }
         RequestRefusal::Unreadable(message) => validation(message),
     }
+}
+
+/// The member name `InvokeHarnessRequest$runtimeSessionId` is refused under, which is the
+/// MODELLED member name rather than the header it arrives in — the name every clause of this
+/// service's validation envelope states a member by.
+const RUNTIME_SESSION_ID_MEMBER: &str = "runtimeSessionId";
+
+/// The fewest characters `InvokeHarnessRequest$runtimeSessionId` admits.
+///
+/// The MEMBER declares `@length(min: 33, max: 100)` while its target shape `SessionId`
+/// declares `@length(min: 1, max: 100)` (source: `smithy_query(query="shape",
+/// shape="InvokeHarnessRequest,SessionId")`), so the member's minimum is the narrower bound
+/// and the one in force for this request. The framework's validating walk checks the target
+/// shape's bound, which a shorter value satisfies, so this operation applies the member's own
+/// minimum itself ([`refused_session_id`]); the maximum the two declare is the same number,
+/// so the walk's own refusal of a value past it stands.
+const RUNTIME_SESSION_ID_MIN_LENGTH: i64 = 33;
+
+/// The refusal of a `runtimeSessionId` shorter than the member admits, or `None` for one the
+/// member admits.
+///
+/// `@length` counts CHARACTERS, as the framework's own check of the same trait does
+/// (`vendor/smithy-schema-server`'s length check measures `chars().count()`), so a value of
+/// multi-byte characters is measured the way the model measures it rather than by its bytes.
+fn refused_session_id(runtime_session_id: &str) -> Option<InvokeHarnessErrorModeled> {
+    let length = runtime_session_id.chars().count() as i64;
+    (length < RUNTIME_SESSION_ID_MIN_LENGTH).then(|| {
+        // The body carries `message` alone ([`ValidationRefusal::unclassified`]): this is a
+        // refusal of an input CONSTRAINT, and the framework's own boundary answers every
+        // constraint it catches on this same member — its `@pattern`, or a value past the
+        // maximum its target shape and the member both declare — with that envelope and
+        // nothing beside the sentence. One member and one bound cannot answer two bodies
+        // depending on which layer measured the value.
+        InvokeHarnessErrorModeled::ValidationException(ValidationRefusal::unclassified(
+            crate::service::validation::member_length_minimum_refusal(
+                RUNTIME_SESSION_ID_MEMBER,
+                RUNTIME_SESSION_ID_MIN_LENGTH,
+            ),
+        ))
+    })
 }
 
 /// The `InvokeHarness` operation.
@@ -240,6 +281,13 @@ impl<Eng: Send + Sync + 'static> InvokeHarness<Eng> {
         let started = Instant::now();
         let input: InvokeHarnessInput =
             read_request(protocol, req, &InvokeHarnessInput::SCHEMA).map_err(stated_refusal)?;
+
+        // The one input bound the boundary walk cannot report, applied before anything the
+        // request named is resolved and before the stream is opened: a request outside a
+        // modelled bound is refused rather than served a turn.
+        if let Some(refused) = refused_session_id(&input.runtime_session_id) {
+            return Err(refused);
+        }
 
         // IAM decides FIRST: the resource this call addresses is the harness its ARN names,
         // taken from the request alone.

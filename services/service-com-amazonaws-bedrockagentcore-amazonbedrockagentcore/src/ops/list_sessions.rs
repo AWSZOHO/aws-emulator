@@ -9,6 +9,12 @@
 //! The page is newest-first and bounded by `maxResults`, with an opaque `nextToken`
 //! resuming after it.
 //!
+//! Both resources this operation is addressed at are resolved before any page is cut: the
+//! CONTAINER against the component that owns it ([`crate::state::memory_container_resolved`]),
+//! and then the ACTOR against what the container holds ([`crate::state::ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState::resolve_actor`]).
+//! Each is an `@httpLabel` of the URI, so an identifier naming neither is the modelled
+//! `ResourceNotFoundException` rather than a page with nothing on it.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -262,20 +268,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let store = state.lock();
 
-        // An actor with no events in this memory simply has no sessions, and so has a
-        // container nothing has been written into at all: the memory is the addressed
-        // resource, and it exists.
-        let mut sessions: Vec<&crate::state::SessionStore> = store
-            .memory_index(&input.memory_id)
-            .and_then(|memory| memory.actors.get(&input.actor_id))
-            .map(|actor| {
-                actor
-                    .sessions
-                    .values()
-                    .filter(|session| !has_events_only || !session.events.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default();
+        // The ACTOR the listing is addressed to: `actorId` is an `@httpLabel` of this
+        // operation's URI, so it addresses a resource of the container rather than
+        // describing a condition over one, and an actor the container holds no record of is
+        // the modelled 404 — a caller cannot otherwise tell a mistyped or expired actor from
+        // an actor that simply has no sessions.
+        let actor = store
+            .resolve_actor(&input.memory_id, &input.actor_id)
+            .map_err(|message| {
+                ListSessionsErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: Some(message),
+                })
+            })?;
+
+        // Within that actor, `HAS_EVENTS` is a CONDITION over its sessions rather than a
+        // second existence check: an actor whose sessions all fail it has an empty page.
+        let mut sessions: Vec<&crate::state::SessionStore> = actor
+            .sessions
+            .values()
+            .filter(|session| !has_events_only || !session.events.is_empty())
+            .collect();
         // Newest-first, with the session id breaking a tie so one state always paginates
         // the same way.
         sessions.sort_by(|left, right| session_order_key(right).cmp(&session_order_key(left)));

@@ -8,7 +8,9 @@
 //! emulator mints the `recommendationId` and the ARN it is addressed by
 //! ([`mint_recommendation_id`], [`recommendation_arn`]). `GetRecommendation` reports one of
 //! them back, so a `recommendationId` this plane holds no job for is refused with the
-//! shared not-found sentence ([`super::resource_not_found_message`]).
+//! shared not-found sentence ([`super::resource_not_found_message`]) — which is also what
+//! every read after `DeleteRecommendation` has taken a job out of this plane answers
+//! ([`ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState::remove_recommendation`]).
 //! `ListRecommendations` reports the jobs this plane holds in ONE total order
 //! ([`RecommendationRecord::order_key`], newest first), which is the order every page of a
 //! walk is cut from, so a job a listing reports is reported on exactly one of its pages.
@@ -73,6 +75,20 @@ pub const RECOMMENDATION_STATUS_IN_PROGRESS: &str = "IN_PROGRESS";
 
 /// `RecommendationStatus` for a job that has run to its end, from the same enum.
 pub const RECOMMENDATION_STATUS_COMPLETED: &str = "COMPLETED";
+
+/// `RecommendationStatus` for a job a delete has taken out of this plane, from the same
+/// enum: what `DeleteRecommendation` reports as the status of the deletion it accepted.
+pub const RECOMMENDATION_STATUS_DELETING: &str = "DELETING";
+
+/// How `StartRecommendation` refuses a `clientToken` that already started a job from a
+/// DIFFERENT request.
+///
+/// An `@idempotencyToken` identifies ONE request, so a token coming back beside another
+/// payload is not a replay of the job it started and cannot be answered with that job: the
+/// operation models `ConflictException` (HTTP 409), and the sentence has no variable part —
+/// it states what is wrong with the pair, not what either side of it carried.
+pub const RECOMMENDATION_CLIENT_TOKEN_PAYLOAD_DIFFERS_MESSAGE: &str =
+    "Client token exists but request payload differs";
 
 /// One recommendation job: what `StartRecommendation` persisted, which is what every later
 /// read of the job reports.
@@ -178,6 +194,32 @@ impl RecommendationRecord {
             created_at: ::aws_smithy_types::DateTime::from(self.created_at),
             updated_at: ::aws_smithy_types::DateTime::from(self.updated_at_as_of(now)),
         }
+    }
+
+    /// Whether this job was started by the request these members describe: `name`,
+    /// `description`, `type`, `recommendationConfig`, `kmsKeyArn` and `tags` — every member
+    /// of `StartRecommendation`'s payload beside the `clientToken` itself — compared by
+    /// VALUE, so two requests that ask for the same work match however they were spelled on
+    /// the wire.
+    ///
+    /// What an `@idempotencyToken` replay is decided against: the same token beside the same
+    /// payload is a replay of this job, and the same token beside any other payload is a
+    /// second request ([`RECOMMENDATION_CLIENT_TOKEN_PAYLOAD_DIFFERS_MESSAGE`]).
+    pub fn was_started_with(
+        &self,
+        name: &str,
+        description: Option<&str>,
+        r#type: &str,
+        recommendation_config: &RecommendationConfig,
+        kms_key_arn: Option<&str>,
+        tags: Option<&HashMap<String, String>>,
+    ) -> bool {
+        self.name == name
+            && self.description.as_deref() == description
+            && self.r#type == r#type
+            && &self.recommendation_config == recommendation_config
+            && self.kms_key_arn.as_deref() == kms_key_arn
+            && self.tags.as_ref() == tags
     }
 
     /// The total order recommendation jobs are reported in: newest first, with the start
@@ -303,5 +345,23 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
         self.recommendations.get(recommendation_id).ok_or_else(|| {
             resource_not_found_message(NotFoundResource::Recommendation, recommendation_id)
         })
+    }
+
+    /// Remove the recommendation job a delete addressed and hand it back, or the sentence
+    /// this plane refuses a missed lookup with.
+    ///
+    /// The `clientToken` records that point at it go with it, exactly as they do when the
+    /// plane's ceiling evicts a job: a token whose job is gone would otherwise let a
+    /// replayed start answer with a job no caller can read.
+    pub fn remove_recommendation(
+        &mut self,
+        recommendation_id: &str,
+    ) -> Result<RecommendationRecord, String> {
+        let removed = self.recommendations.remove(recommendation_id).ok_or_else(|| {
+            resource_not_found_message(NotFoundResource::Recommendation, recommendation_id)
+        })?;
+        self.recommendation_idempotency
+            .retain(|_, held| held != &removed.recommendation_id);
+        Ok(removed)
     }
 }

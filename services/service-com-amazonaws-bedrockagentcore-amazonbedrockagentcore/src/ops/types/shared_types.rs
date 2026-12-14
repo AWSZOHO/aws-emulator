@@ -521,14 +521,14 @@ pub struct CustomDataIdentifier {
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcore#RecommendationConfig")]
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RecommendationConfig {
     systemPromptRecommendationConfig(SystemPromptRecommendationConfig),
     toolDescriptionRecommendationConfig(ToolDescriptionRecommendationConfig),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#SystemPromptRecommendationConfig")]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SystemPromptRecommendationConfig {
     pub system_prompt: SystemPromptConfig,
     pub agent_traces: AgentTracesConfig,
@@ -537,14 +537,14 @@ pub struct SystemPromptRecommendationConfig {
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcore#SystemPromptConfig")]
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SystemPromptConfig {
     Text(String),
     configurationBundle(SystemPromptConfigurationBundle),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#SystemPromptConfigurationBundle")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SystemPromptConfigurationBundle {
     pub bundle_arn: String,
     pub version_id: String,
@@ -553,7 +553,7 @@ pub struct SystemPromptConfigurationBundle {
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcore#AgentTracesConfig")]
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum AgentTracesConfig {
     sessionSpans(Vec<::aws_smithy_types::Document>),
     cloudwatchLogs(CloudWatchLogsTraceConfig),
@@ -562,7 +562,7 @@ pub enum AgentTracesConfig {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#CloudWatchLogsTraceConfig")]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CloudWatchLogsTraceConfig {
     pub log_group_arns: Vec<String>,
     pub service_names: Vec<String>,
@@ -572,13 +572,13 @@ pub struct CloudWatchLogsTraceConfig {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#CloudWatchLogsRule")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct CloudWatchLogsRule {
     pub filters: Option<Vec<CloudWatchLogsFilter>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#CloudWatchLogsFilter")]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CloudWatchLogsFilter {
     pub key: String,
     pub operator: String,
@@ -587,7 +587,7 @@ pub struct CloudWatchLogsFilter {
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcore#FilterValue")]
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum FilterValue {
     stringValue(String),
     doubleValue(f64),
@@ -595,13 +595,13 @@ pub enum FilterValue {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#BatchEvaluationTraceConfig")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct BatchEvaluationTraceConfig {
     pub batch_evaluation_arn: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#OnlineEvaluationTraceConfig")]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct OnlineEvaluationTraceConfig {
     pub online_evaluation_config_arn: String,
     pub start_time: ::aws_smithy_types::DateTime,
@@ -609,19 +609,19 @@ pub struct OnlineEvaluationTraceConfig {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#RecommendationEvaluationConfig")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RecommendationEvaluationConfig {
     pub evaluators: Vec<RecommendationEvaluatorReference>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#RecommendationEvaluatorReference")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RecommendationEvaluatorReference {
     pub evaluator_arn: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#ToolDescriptionRecommendationConfig")]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ToolDescriptionRecommendationConfig {
     pub tool_description: ToolDescriptionSource,
     pub agent_traces: AgentTracesConfig,
@@ -629,20 +629,20 @@ pub struct ToolDescriptionRecommendationConfig {
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcore#ToolDescriptionSource")]
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ToolDescriptionSource {
     toolDescriptionText(ToolDescriptionTextInput),
     configurationBundle(ToolDescriptionConfigurationBundle),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#ToolDescriptionTextInput")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ToolDescriptionTextInput {
     pub tools: Vec<ToolDescriptionInput>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#ToolDescriptionInput")]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ToolDescriptionInput {
     pub tool_name: String,
     pub tool_description: ToolDescriptionConfig,
@@ -650,13 +650,13 @@ pub struct ToolDescriptionInput {
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcore#ToolDescriptionConfig")]
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ToolDescriptionConfig {
     Text(String),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#ToolDescriptionConfigurationBundle")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ToolDescriptionConfigurationBundle {
     pub bundle_arn: String,
     pub version_id: String,
@@ -664,7 +664,7 @@ pub struct ToolDescriptionConfigurationBundle {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#ConfigurationBundleToolEntry")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ConfigurationBundleToolEntry {
     pub tool_name: String,
     pub tool_description_json_path: String,

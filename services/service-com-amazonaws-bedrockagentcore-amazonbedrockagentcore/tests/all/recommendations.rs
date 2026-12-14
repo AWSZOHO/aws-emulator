@@ -18,9 +18,14 @@
 //!   is a generative model's output and no model runs in this emulator, so
 //!   `recommendationResult` is the output of the RUN, so a job reports one once the clock has
 //!   carried it to its end and none before that;
-//! * `clientToken` is an `@idempotencyToken`: a replayed token answers with the job it
-//!   already started, while two starts carrying different tokens are two jobs even under one
-//!   `name`;
+//! * `clientToken` is an `@idempotencyToken`, which identifies one REQUEST: a token
+//!   replayed beside the same payload answers with the job it already started, the same
+//!   token beside a DIFFERENT payload is refused 409 `ConflictException` rather than
+//!   starting a second job, and two starts carrying different tokens are two jobs even under
+//!   one `name`;
+//! * `DeleteRecommendation` takes the job out of this plane: it answers 202 with the
+//!   `DELETING` status of the deletion it accepted, every later read of that id is the 404,
+//!   and the `clientToken` that started it no longer answers with it;
 //! * a `recommendationId` no job is held for is refused 404 `ResourceNotFoundException`
 //!   naming the recommendation that did not resolve.
 //!
@@ -109,6 +114,11 @@ async fn start_recommendation(router: &MultiServiceRouter, body: Value) -> (u16,
 /// escaping — `RecommendationId` admits only letters, digits, `-` and `_`.
 async fn get_recommendation(router: &MultiServiceRouter, id: &str) -> (u16, Value) {
     send(router, "GET", &format!("/recommendations/{id}"), None).await
+}
+
+/// `DeleteRecommendation`: `DELETE /recommendations/{recommendationId}`.
+async fn delete_recommendation(router: &MultiServiceRouter, id: &str) -> (u16, Value) {
+    send(router, "DELETE", &format!("/recommendations/{id}"), None).await
 }
 
 /// One member of a JSON object, or `Value::Null` when it is absent.
@@ -585,7 +595,7 @@ async fn a_recommendation_id_no_job_is_held_for_is_refused_as_not_found() {
         );
         assert_eq!(
             text(&refused, "message"),
-            format!("Recommendation not found: {missing_id}"),
+            format!("Recommendation not found: recommendationId={missing_id}"),
             "case {case:?}: expected the missing recommendation to be named, got {refused:?}"
         );
     }
@@ -596,4 +606,259 @@ async fn a_recommendation_id_no_job_is_held_for_is_refused_as_not_found() {
         status, 200,
         "the held job: expected HTTP 200, got {status} with {read:?}"
     );
+}
+
+/// The `ConflictException` message AWS refuses a reused `clientToken` with. Fixed text with
+/// no variable part: it states what is wrong with the pair, not what either side carried.
+const CLIENT_TOKEN_PAYLOAD_DIFFERS: &str = "Client token exists but request payload differs";
+
+/// A tool-description optimization, the other member of `RecommendationConfig`, used by the
+/// row whose replay asks for another KIND of optimization altogether.
+fn tool_description_config() -> Value {
+    json!({"toolDescriptionRecommendationConfig": {
+        "toolDescription": {"toolDescriptionText": {"tools": [
+            {"toolName": "place_order", "toolDescription": {"text": "Places the order."}},
+        ]}},
+        "agentTraces": {"sessionSpans": session_spans(1)},
+    }})
+}
+
+/// `base` with `member` set to `value` — one payload differing from another in exactly one
+/// place.
+fn differing(base: &Value, member: &str, value: Value) -> Value {
+    let mut changed = base.clone();
+    changed[member] = value;
+    changed
+}
+
+/// A `clientToken` identifies one REQUEST: replaying it beside a payload that differs from
+/// the one it started is refused 409 `ConflictException` and starts no second job, while
+/// replaying it beside the same payload still answers with the job it started.
+///
+/// The rows span what "the payload differs" generalises over: every member of
+/// `StartRecommendation`'s own payload, including one that was ABSENT in the first request,
+/// one nested deep inside `recommendationConfig`, the inline traces the configuration
+/// carries, the KIND of optimization asked for, and the tags beside it.
+#[tokio::test]
+async fn a_client_token_replayed_with_a_different_payload_is_refused_as_a_conflict() {
+    let base = minimal_system_prompt_request("conflict_probe");
+    let tagged = differing(&base, "tags", json!({"team": "checkout"}));
+
+    // (case, the request the token first started, the request it comes back with)
+    let rows: Vec<(&str, Value, Value)> = vec![
+        (
+            "another name",
+            base.clone(),
+            differing(&base, "name", json!("conflict_probe_two")),
+        ),
+        (
+            "a description the first request did not carry",
+            base.clone(),
+            differing(&base, "description", json!("optimize the checkout prompt")),
+        ),
+        (
+            "another system prompt, nested inside the configuration",
+            base.clone(),
+            differing(
+                &base,
+                "recommendationConfig",
+                json!({"systemPromptRecommendationConfig": {
+                    "systemPrompt": {"text": "You are a terse checkout assistant."},
+                    "agentTraces": {"sessionSpans": session_spans(1)},
+                }}),
+            ),
+        ),
+        (
+            "more inline traces to read the optimization from",
+            base.clone(),
+            differing(
+                &base,
+                "recommendationConfig",
+                json!({"systemPromptRecommendationConfig": {
+                    "systemPrompt": {"text": "You are a careful checkout assistant."},
+                    "agentTraces": {"sessionSpans": session_spans(3)},
+                }}),
+            ),
+        ),
+        (
+            "another kind of optimization",
+            base.clone(),
+            {
+                let mut changed =
+                    differing(&base, "recommendationConfig", tool_description_config());
+                changed["type"] = json!("TOOL_DESCRIPTION_RECOMMENDATION");
+                changed
+            },
+        ),
+        (
+            "a kms key the first request did not carry",
+            base.clone(),
+            differing(&base, "kmsKeyArn", json!(KMS_KEY_ARN)),
+        ),
+        (
+            "another value under the same tag key",
+            tagged.clone(),
+            differing(&tagged, "tags", json!({"team": "payments"})),
+        ),
+        (
+            "the tags dropped altogether",
+            tagged.clone(),
+            base.clone(),
+        ),
+    ];
+
+    for (index, (case, first, replayed)) in rows.into_iter().enumerate() {
+        let (router, engine) = emulator();
+        // A token of the modelled length and pattern, distinct per row.
+        let token = format!("conflictprobetoken{index:016}");
+
+        let (status, started) =
+            start_recommendation(&router, differing(&first, "clientToken", json!(token))).await;
+        assert_eq!(
+            status, 202,
+            "case {case:?}: expected HTTP 202 from the first start, got {status} with {started:?}"
+        );
+        let started_id = text(&started, "recommendationId").to_string();
+
+        let (status, refused) =
+            start_recommendation(&router, differing(&replayed, "clientToken", json!(token))).await;
+        assert_eq!(
+            status, 409,
+            "case {case:?}: expected HTTP 409 for the token beside another payload, got {status} with {refused:?}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "ConflictException",
+            "case {case:?}: expected ConflictException, got {refused:?}"
+        );
+        assert_eq!(
+            text(&refused, "message"),
+            CLIENT_TOKEN_PAYLOAD_DIFFERS,
+            "case {case:?}: expected the fixed conflict sentence, got {refused:?}"
+        );
+        assert_eq!(
+            recommendation_count(&engine),
+            1,
+            "case {case:?}: expected the refusal to have started no second job"
+        );
+
+        // The same token beside the SAME payload is still a replay of the job it started.
+        let (status, replay) =
+            start_recommendation(&router, differing(&first, "clientToken", json!(token))).await;
+        assert_eq!(
+            status, 202,
+            "case {case:?}: expected HTTP 202 from the unchanged replay, got {status} with {replay:?}"
+        );
+        assert_eq!(
+            text(&replay, "recommendationId"),
+            started_id,
+            "case {case:?}: expected the replay to answer with the job the token started, got {replay:?}"
+        );
+        assert_eq!(
+            recommendation_count(&engine),
+            1,
+            "case {case:?}: expected the unchanged replay to have started no second job"
+        );
+    }
+}
+
+/// `DeleteRecommendation` takes the job out of this plane: it answers 202 with the status of
+/// the deletion it accepted, every later read of that id is the modelled 404, a second delete
+/// is refused the same way, and the `clientToken` that started the job no longer answers with
+/// it — while a job started beside it stays readable.
+///
+/// The rows span how far the CLOCK has carried the job when the delete arrives, since its
+/// status is read off the clock: accepted, running, and run to its end.
+#[tokio::test]
+async fn a_deleted_recommendation_is_gone_from_every_later_read() {
+    for (case, aged) in [
+        ("just accepted", Duration::from_secs(0)),
+        ("running", Duration::from_secs(4)),
+        ("run to its end", Duration::from_secs(8)),
+    ] {
+        let (router, engine) = emulator();
+        let request = differing(
+            &minimal_system_prompt_request("deleted_job"),
+            "clientToken",
+            json!(CLIENT_TOKEN),
+        );
+        let (status, started) = start_recommendation(&router, request.clone()).await;
+        assert_eq!(
+            status, 202,
+            "case {case:?}: expected HTTP 202 from the start, got {status} with {started:?}"
+        );
+        let deleted_id = text(&started, "recommendationId").to_string();
+
+        // A second job, started beside it, which the delete must leave alone.
+        let (status, kept) =
+            start_recommendation(&router, minimal_system_prompt_request("kept_job")).await;
+        assert_eq!(
+            status, 202,
+            "case {case:?}: expected HTTP 202 from the second start, got {status} with {kept:?}"
+        );
+        let kept_id = text(&kept, "recommendationId").to_string();
+
+        age_recommendation(&engine, &deleted_id, aged);
+
+        let (status, accepted) = delete_recommendation(&router, &deleted_id).await;
+        assert_eq!(
+            status, 202,
+            "case {case:?}: expected HTTP 202 from the delete, got {status} with {accepted:?}"
+        );
+        assert_eq!(
+            text(&accepted, "recommendationId"),
+            deleted_id.as_str(),
+            "case {case:?}: expected the delete to name the job it accepted, got {accepted:?}"
+        );
+        assert_eq!(
+            text(&accepted, "status"),
+            "DELETING",
+            "case {case:?}: expected the status of the deletion, got {accepted:?}"
+        );
+
+        let (status, read) = get_recommendation(&router, &deleted_id).await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: expected HTTP 404 reading the deleted job, got {status} with {read:?}"
+        );
+        assert_eq!(
+            error_code(&read),
+            "ResourceNotFoundException",
+            "case {case:?}: expected ResourceNotFoundException, got {read:?}"
+        );
+        assert_eq!(
+            text(&read, "message"),
+            format!("Recommendation not found: recommendationId={deleted_id}"),
+            "case {case:?}: expected the deleted recommendation to be named, got {read:?}"
+        );
+
+        let (status, again) = delete_recommendation(&router, &deleted_id).await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: expected HTTP 404 from a second delete, got {status} with {again:?}"
+        );
+
+        let (status, other) = get_recommendation(&router, &kept_id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the job started beside it to stay readable, got {status} with {other:?}"
+        );
+
+        // The token that started the deleted job has no job to answer with: it starts one.
+        let (status, retried) = start_recommendation(&router, request).await;
+        assert_eq!(
+            status, 202,
+            "case {case:?}: expected HTTP 202 replaying the token of a deleted job, got {status} with {retried:?}"
+        );
+        assert_ne!(
+            text(&retried, "recommendationId"),
+            deleted_id.as_str(),
+            "case {case:?}: expected a job of its own, got {retried:?}"
+        );
+        assert_eq!(
+            recommendation_count(&engine),
+            2,
+            "case {case:?}: expected the kept job and the newly started one to be all this plane holds"
+        );
+    }
 }
