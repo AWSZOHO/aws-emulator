@@ -25,6 +25,11 @@ const CONNECTOR_ID_PREFIX: &str = "connector-";
 /// (model pattern `^connector-[0-9a-zA-Z]{17}$`, length 27..27).
 const CONNECTOR_ID_BODY_LEN: usize = 17;
 
+/// The `resourceType` a connector refusal names: the modelled shape
+/// `com.amazonaws.mgn#Connector`, as the API spells the kind. The ONE spelling every
+/// refusal about a connector carries, whichever operation words it.
+pub const CONNECTOR_RESOURCE_TYPE: &str = "Connector";
+
 /// One stored connector: everything `CreateConnector` and `ListConnectors` report.
 #[derive(Debug, Clone, Default)]
 pub struct Connector {
@@ -115,6 +120,19 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
             .filter(|connector| connector.account_id == account_id)
     }
 
+    /// [`Self::connector_of`], for a write: the record of this account, so what a write
+    /// stores is what every later reader of the same store reports. A connector of
+    /// another account stays invisible here too.
+    pub fn connector_of_mut(
+        &mut self,
+        account_id: &str,
+        connector_id: &str,
+    ) -> Option<&mut Connector> {
+        self.connectors
+            .get_mut(connector_id)
+            .filter(|connector| connector.account_id == account_id)
+    }
+
     /// The connector of `account_id` carrying `name`, or `None`: within one account a
     /// connector's name identifies the connector a caller asked for, so this is what a
     /// create reads before it mints anything.
@@ -184,6 +202,31 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
             .insert(connector.connector_id.clone(), connector);
         true
     }
+
+    /// Drop one of `account_id`'s connectors from the store and from the creation order,
+    /// answering the removed record.
+    ///
+    /// The account key is REQUIRED, exactly as it is on every accessor above: the
+    /// `connectors` map is keyed by id alone, so a removal that took only the
+    /// request-controlled `connectorID` could destroy another account's record. `None`
+    /// (nothing removed) when the id names no connector of this account — and once this
+    /// has removed a record, no reader of the store, `ListConnectors` included, reports
+    /// it again.
+    pub fn remove_connector(
+        &mut self,
+        account_id: &str,
+        connector_id: &str,
+    ) -> Option<Connector> {
+        self.connector_of(account_id, connector_id)?;
+        self.connector_order.retain(|id| id != connector_id);
+        self.connectors.remove(connector_id)
+    }
+}
+
+/// The modelled refusal for a `connectorID` the account holds no record of — one never
+/// minted, and one a delete already removed.
+pub fn connector_not_found(connector_id: &str) -> ResourceNotFoundException {
+    resource_not_found(CONNECTOR_RESOURCE_TYPE, connector_id)
 }
 
 /// The ARN of a connector: `arn:aws:mgn:<region>:<account>:connector/<connectorID>`.

@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateConnector
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateConnector`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateConnector::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Mutates the stored connector in place — only the members the request carries — and
+//! returns the whole updated record, so every later read of the connector,
+//! `ListConnectors` included, reports what this wrote. A `connectorID` the account holds
+//! no record of is the modelled `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -91,12 +86,19 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-mgn-applicationmigratio
 // here — hence the `UpdateConnectorError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.mgn#UpdateConnector")]
+// `extra_errors` widens the accepted set with a shape the SERVICE models but this
+// operation does not list: `InternalServerException` (HTTP 500) is the only honest
+// answer when the engine carries no store for this service.
+#[smithy_macros::operation_error(
+    "com.amazonaws.mgn#UpdateConnector",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum UpdateConnectorErrorModeled {
     ResourceNotFoundException(ResourceNotFoundException),
     UninitializedAccountException(UninitializedAccountException),
     ValidationException(ValidationException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -150,18 +152,74 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateConnector` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateConnectorErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateConnector"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateConnectorErrorModeled::InternalServerException(crate::state::state_unavailable())
+        })?;
+        // `UpdateConnector` carries no `accountID` member, so it acts on a connector of
+        // the account the request was signed for — the emulator's own canonical account,
+        // exactly as `CreateConnector` and `ListConnectors` read it.
+        let account = crate::state::account_key(None);
+        let mut store = state.lock();
+
+        // The account gate is evaluated ahead of every per-resource check, so an
+        // uninitialized account is told so rather than being told about a connector.
+        if !store.is_initialized(&account) {
+            crate::state::audit(
+                ctx.parts(),
+                Self::NAME,
+                &account,
+                &input.connector_id,
+                "refused: UninitializedAccountException",
+            );
+            return Err(UpdateConnectorErrorModeled::UninitializedAccountException(
+                crate::state::uninitialized_account(),
+            )
+            .into());
+        }
+
+        let Some(connector) = store.connector_of_mut(&account, &input.connector_id) else {
+            crate::state::audit(
+                ctx.parts(),
+                Self::NAME,
+                &account,
+                &input.connector_id,
+                "refused: ResourceNotFoundException",
+            );
+            return Err(UpdateConnectorErrorModeled::ResourceNotFoundException(
+                crate::state::connector_not_found(&input.connector_id),
+            )
+            .into());
+        };
+
+        // Only the members the request carries: an absent member leaves the stored value
+        // alone rather than clearing it, and a request that names none leaves the record
+        // exactly as it was. The write goes into the SHARED record, so what this stored
+        // is what every later reader of the connector reports.
+        let mut modified = false;
+        if let Some(name) = input.name.as_ref() {
+            connector.name = name.clone();
+            modified = true;
+        }
+        if let Some(ssm_command_config) = input.ssm_command_config.as_ref() {
+            connector.ssm_command_config = ssm_command_config.clone();
+            modified = true;
+        }
+
+        let updated = connector.to_shape();
+        crate::state::audit(
+            ctx.parts(),
+            Self::NAME,
+            &account,
+            &input.connector_id,
+            if modified { "updated" } else { "unchanged" },
+        );
+        Ok(UpdateConnectorOutput {
+            connector_id: updated.connector_id,
+            name: updated.name,
+            ssm_instance_id: updated.ssm_instance_id,
+            arn: updated.arn,
+            tags: updated.tags,
+            ssm_command_config: updated.ssm_command_config,
+        })
     }
 }

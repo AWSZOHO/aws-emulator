@@ -204,16 +204,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // with the wave holding it rather than answering that wave or minting a second
         // one under the same name.
         if let Some(existing) = store
-            .waves_of(&account)
-            .into_iter()
-            .find(|wave| wave.name == input.name)
+            .wave_named(&account, &input.name)
+            .map(|wave| wave.wave_id.clone())
         {
-            let conflict = crate::state::wave_name_in_use(&input.name, &existing.wave_id);
+            let conflict = crate::state::wave_name_in_use(&input.name, &existing);
             crate::state::audit(
                 ctx.parts(),
                 Self::NAME,
                 &account,
-                &existing.wave_id,
+                &existing,
                 "refused: ConflictException",
             );
             return Err(CreateWaveErrorModeled::ConflictException(conflict).into());

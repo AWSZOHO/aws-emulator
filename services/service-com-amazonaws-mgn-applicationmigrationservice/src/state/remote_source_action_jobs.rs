@@ -514,13 +514,13 @@ pub fn remote_source_action_invocation_in_progress(
 }
 
 /// The modelled refusal for a connector ARN that addresses no connector of the account.
+///
+/// The kind is spelled by the connector concern's own
+/// [`CONNECTOR_RESOURCE_TYPE`](super::CONNECTOR_RESOURCE_TYPE), so every refusal about a
+/// connector names it the same way.
 pub fn connector_arn_not_found(arn: &str) -> ResourceNotFoundException {
     resource_not_found(CONNECTOR_RESOURCE_TYPE, arn)
 }
-
-/// The `resourceType` a connector refusal names: the modelled shape
-/// `com.amazonaws.mgn#Connector`, as the API spells the kind.
-const CONNECTOR_RESOURCE_TYPE: &str = "Connector";
 
 /// The modelled refusal for a source server ARN that addresses no source server of the
 /// account.

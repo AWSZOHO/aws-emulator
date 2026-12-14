@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateWave
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateWave`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateWave::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Mutates the stored wave in place — only the members the request carries — bumps its
+//! `lastModifiedDateTime` when a member was applied, and returns the whole updated
+//! record, so every later read of the wave reports what this wrote. A `waveID` the
+//! account holds no record of is a `ResourceNotFoundException`; a rename onto a name
+//! another of the account's waves carries, and any edit to an archived wave, are the
+//! modelled `ConflictException`.
 //!
 //! ## Shape of an operation
 //!
@@ -95,12 +92,19 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-mgn-applicationmigratio
 // here — hence the `UpdateWaveError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.mgn#UpdateWave")]
+// `extra_errors` widens the accepted set with a shape the SERVICE models but this
+// operation does not list: `InternalServerException` (HTTP 500) is the only honest
+// answer when the engine carries no store for this service.
+#[smithy_macros::operation_error(
+    "com.amazonaws.mgn#UpdateWave",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum UpdateWaveErrorModeled {
     ConflictException(ConflictException),
     ResourceNotFoundException(ResourceNotFoundException),
     UninitializedAccountException(UninitializedAccountException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -154,18 +158,102 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateWave` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateWaveErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateWave"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateWaveErrorModeled::InternalServerException(crate::state::state_unavailable())
+        })?;
+        let account = crate::state::account_key(input.account_id.as_deref());
+        let mut store = state.lock();
+
+        // The account gate is evaluated ahead of every per-resource check, so an
+        // uninitialized account is told so rather than being told about a wave.
+        if !store.is_initialized(&account) {
+            crate::state::audit(
+                ctx.parts(),
+                Self::NAME,
+                &account,
+                &input.wave_id,
+                "refused: UninitializedAccountException",
+            );
+            return Err(UpdateWaveErrorModeled::UninitializedAccountException(
+                crate::state::uninitialized_account(),
+            )
+            .into());
+        }
+
+        // Conflicts with the target resource's current state, decided before anything is
+        // written: an archived wave is not modifiable — the rule the membership
+        // operations and `UpdateApplication` refuse an edit to an archived record by —
+        // and a wave name identifies a wave within its account (see `create_wave`), so a
+        // rename onto a name another of the account's waves carries conflicts with that
+        // wave.
+        let conflict = match store.wave_of(&account, &input.wave_id) {
+            Some(wave) if wave.is_archived => Some(crate::state::wave_archived(&input.wave_id)),
+            Some(_) => input
+                .name
+                .as_ref()
+                .and_then(|name| {
+                    store
+                        .wave_named(&account, name)
+                        .filter(|other| other.wave_id != input.wave_id)
+                        .map(|other| (name.clone(), other.wave_id.clone()))
+                })
+                .map(|(name, other_id)| crate::state::wave_name_in_use(&name, &other_id)),
+            None => None,
+        };
+        if let Some(conflict) = conflict {
+            crate::state::audit(
+                ctx.parts(),
+                Self::NAME,
+                &account,
+                &input.wave_id,
+                "refused: ConflictException",
+            );
+            return Err(UpdateWaveErrorModeled::ConflictException(conflict).into());
+        }
+
+        // The members move through the ONE accessor that holds them, so the record this
+        // answers is the record the store now holds — which is what `ListWaves`,
+        // `ArchiveWave` and every other reader of the wave report from here on. That
+        // accessor also states whether it wrote anything, so the audit line and the
+        // `lastModifiedDateTime` it moved cannot disagree.
+        let now = crate::state::now_iso8601();
+        let Some((updated, modified)) = store.update_wave_members(
+            &account,
+            &input.wave_id,
+            input.name.as_deref(),
+            input.description.as_deref(),
+            &now,
+        ) else {
+            crate::state::audit(
+                ctx.parts(),
+                Self::NAME,
+                &account,
+                &input.wave_id,
+                "refused: ResourceNotFoundException",
+            );
+            return Err(UpdateWaveErrorModeled::ResourceNotFoundException(
+                crate::state::wave_not_found(&input.wave_id),
+            )
+            .into());
+        };
+
+        crate::state::audit(
+            ctx.parts(),
+            Self::NAME,
+            &account,
+            &input.wave_id,
+            if modified { "updated" } else { "unchanged" },
+        );
+        Ok(UpdateWaveOutput {
+            wave_id: updated.wave_id,
+            arn: updated.arn,
+            name: updated.name,
+            description: updated.description,
+            is_archived: updated.is_archived,
+            wave_aggregated_status: updated.wave_aggregated_status,
+            creation_date_time: updated.creation_date_time,
+            last_modified_date_time: updated.last_modified_date_time,
+            tags: updated.tags,
+        })
     }
 }

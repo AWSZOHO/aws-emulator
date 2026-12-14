@@ -9,10 +9,11 @@
 //! when the `@http` code is left defaulted. An operation whose model NAMES a response
 //! shape answers the status the model states for it, whatever that shape's members.
 //!
-//! The two output-less operations this crate implements are the tag mutations
+//! The output-less operations this crate implements are the tag mutations
 //! (`smithy_query(query="digest")`: `TagResource` and `UntagResource` are the only bound
-//! operations with `output: Unit` besides `DeleteConnector` and `DeleteVcenterClient`,
-//! whose code the model states as 204 and which are still stubs). So the first two tables
+//! operations with `output: Unit` besides `DeleteConnector`, whose own suite
+//! (`wave_and_connector_updates.rs`) pins its 204, and `DeleteVcenterClient`, whose code
+//! the model states as 204 and which is still a stub). So the first two tables
 //! drive the tag mutations across the class their answer must hold over — every taggable
 //! resource kind, and every tag set and key set a write or a removal may carry — and the
 //! third pins the contrast: the model-stated statuses of the operations whose answers DO

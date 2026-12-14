@@ -111,6 +111,17 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
             .filter(|wave| wave.account_id == account_id)
     }
 
+    /// The wave of `account_id` carrying `name`, or `None`.
+    ///
+    /// Within one account a wave name identifies the wave a caller asked for, so this is
+    /// the ONE reading of that identity: `CreateWave` refuses a create under a name it
+    /// finds here, and `UpdateWave` refuses a rename onto one.
+    pub fn wave_named(&self, account_id: &str, name: &str) -> Option<&Wave> {
+        self.waves_of(account_id)
+            .into_iter()
+            .find(|wave| wave.name == name)
+    }
+
     /// [`Self::wave_of`], for a write: the record of this account, so what a write stores
     /// is what every later reader of the same store reports. A wave of another account
     /// stays invisible here too.
@@ -173,6 +184,45 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
         // `totalApplications` every other reader of the wave reports.
         let wave = self.wave_of(account_id, wave_id)?;
         Some(self.wave_shape(wave))
+    }
+
+    /// Apply the members a wave UPDATE carries to one of `account_id`'s waves, answering
+    /// its record as the model's `Wave` shape and WHETHER a member was applied.
+    ///
+    /// The ONE place a wave's caller-supplied members move, so what a read of the store
+    /// reports is what the update wrote, and so the one decision "did this write
+    /// anything" is made once: an absent member leaves the stored value alone rather than
+    /// clearing it, and a request carrying none leaves the record — its
+    /// `lastModifiedDateTime` included — exactly as it was, while a record this applied a
+    /// member to carries `at` as the instant it was last modified. `None` (nothing
+    /// written) when the id names no wave of this account.
+    pub fn update_wave_members(
+        &mut self,
+        account_id: &str,
+        wave_id: &str,
+        name: Option<&str>,
+        description: Option<&str>,
+        at: &str,
+    ) -> Option<(CreateWaveOutput, bool)> {
+        let wave = self.wave_of_mut(account_id, wave_id)?;
+        let mut modified = false;
+        if let Some(name) = name {
+            wave.name = name.to_string();
+            modified = true;
+        }
+        if let Some(description) = description {
+            wave.description = Some(description.to_string());
+            modified = true;
+        }
+        if modified {
+            wave.last_modified_date_time = at.to_string();
+        }
+        // Re-read through the shared renderer, so the record this answers carries the
+        // `totalApplications` every other reader of the wave reports. The re-read cannot
+        // fail: it is the record the write above resolved, under the same borrow of the
+        // store, so nothing can have removed it in between.
+        let wave = self.wave_of(account_id, wave_id)?;
+        Some((self.wave_shape(wave), modified))
     }
 
     /// `wave` as the model's `Wave` structure, with `totalApplications` counted from the
