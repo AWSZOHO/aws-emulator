@@ -123,11 +123,41 @@ pub fn announced_zone(ctx: &::smithy_server_runtime::OperationContext<'_>) -> St
 /// become ones — the id WITH its prefix, so the label a resolver is asked for stays one it
 /// admits — and the name carries no port: the socket the record is served on is the ADDRESS this
 /// name stands for, and its port is read from the control plane.
+///
+/// The zone is read the same way, by [`written_under`], so the value is a DNS name whatever the
+/// caller derived the zone from: an authority, an address or nothing at all is a zone this
+/// emulator may announce in before any label is written over it, and never a part of the host
+/// published. A part that folds to NO label at all is written as none rather than as an empty
+/// one, because a name carrying an empty label is one no resolver admits — so what is published
+/// is a portless name of at least the `execute-api` label and the zone holding it, whatever the
+/// owning service derived its parts from.
 #[must_use]
 pub fn minted_regional_endpoint_host(endpoint_id: &str, region: &str, zone: &str) -> String {
-    let label = addressing::dns_label(&format!("{ENDPOINT_LABEL_PREFIX}{endpoint_id}"));
+    let endpoint = addressing::dns_label(&format!("{ENDPOINT_LABEL_PREFIX}{endpoint_id}"));
     let region = addressing::dns_label(region);
-    format!("{label}.{ENDPOINT_LABEL}.{region}.{zone}")
+    let zone = written_under(zone);
+    [endpoint.as_str(), ENDPOINT_LABEL, region.as_str(), zone.as_str()]
+        .into_iter()
+        .filter(|label| !label.is_empty())
+        .collect::<Vec<&str>>()
+        .join(".")
+}
+
+/// The ZONE labels are written over, read from the value a caller derived for it
+/// ([`announced_zone`]) — the tree's one reading of which zone this emulator may announce a name
+/// of its own in ([`addressing::announced_zone_of_authority`]), applied to the ROOTLESS spelling
+/// of that value, because a zone written under is named by its labels and the root is not one of
+/// them.
+///
+/// The composition is TOTAL in its zone: whatever a caller hands it — an authority carrying a
+/// port, an address literal, a host AWS publishes its own endpoints at, or no value at all — is
+/// read as a zone of this emulator's own before a label is written over it, so the host published
+/// is a PORTLESS, MULTI-LABEL name in every case. That is what the member is for: a caller asks
+/// the zone HOLDING the name for its name servers and then asks those servers for the host, and a
+/// value with no zone part has neither to offer, so it is not a value of this member whatever
+/// derivation produced it.
+fn written_under(zone: &str) -> String {
+    addressing::announced_zone_of_authority(zone.trim().trim_end_matches('.'))
 }
 
 /// What API Gateway writes a regional endpoint's own id behind, in the first label of the host it
@@ -141,6 +171,142 @@ pub const ENDPOINT_LABEL: &str = "execute-api";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: whatever value a caller derived for the zone, the host published is a PORTLESS,
+    /// MULTI-LABEL DNS name whose parent zone can be asked for name servers — so the zone is
+    /// read as one this emulator may announce in before any label is written over it, and a
+    /// derivation that yields an authority, an address or nothing at all never reaches the
+    /// member.
+    ///
+    /// The rows span what that reading generalises over: a derivation that yielded nothing, one
+    /// that yielded an `<address>:<port>` authority, the loopback name with and without a port, a
+    /// bracketed IPv6 literal, an IPv6 literal carrying a zone id, a host AWS publishes its own
+    /// endpoints at, and the name an operator serves this emulator under — written plainly, with
+    /// the root dot, in capitals and carrying the port it is served on.
+    #[test]
+    fn a_published_endpoint_host_has_a_parent_zone_whatever_the_zone_was_derived_from() {
+        // (case, the value derived for the zone, the zone the name is written under)
+        let rows: &[(&str, &str, &str)] = &[
+            ("a derivation that yielded nothing", "", addressing::LOOPBACK_ZONE),
+            (
+                "a derivation that yielded an address and a port",
+                "127.0.0.1:39675",
+                addressing::LOOPBACK_ZONE,
+            ),
+            (
+                "the loopback name carrying the port it is served on",
+                "localhost:9297",
+                addressing::LOOPBACK_ZONE,
+            ),
+            (
+                "a bracketed IPv6 literal",
+                "[::1]:9297",
+                addressing::LOOPBACK_ZONE,
+            ),
+            (
+                "an IPv6 literal carrying a zone id",
+                "[fe80::1%eth0]:9297",
+                addressing::LOOPBACK_ZONE,
+            ),
+            (
+                "a host AWS publishes its own endpoints at",
+                "apigateway.us-west-2.amazonaws.com",
+                addressing::LOOPBACK_ZONE,
+            ),
+            (
+                "the name an operator serves this emulator under",
+                "emulator.example.test",
+                "emulator.example.test",
+            ),
+            (
+                "that name spelled with the root",
+                "emulator.example.test.",
+                "emulator.example.test",
+            ),
+            (
+                "that name in capitals, carrying the port it is served on",
+                "EMULATOR.Example.Test:8443",
+                "emulator.example.test",
+            ),
+        ];
+        for (case, derived, zone) in rows {
+            let published = minted_regional_endpoint_host("a1b2c3d4e5", "us-west-2", derived);
+            assert_eq!(
+                published,
+                format!("d-a1b2c3d4e5.{ENDPOINT_LABEL}.us-west-2.{zone}"),
+                "case {case:?}: expected the labels written over {zone:?}, got {published:?}"
+            );
+            assert!(
+                !published.contains(':'),
+                "case {case:?}: a published domain name carries no port, got {published:?}"
+            );
+            assert!(
+                published.parse::<::std::net::IpAddr>().is_err(),
+                "case {case:?}: a published domain name is no address literal, got {published:?}"
+            );
+            // The leg a dotless or port-carrying value dies on: the zone HOLDING the name, which
+            // is what a caller asks for name servers before pointing a record of its own at it.
+            let parent = published
+                .split_once('.')
+                .map(|(_label, parent)| parent.to_string())
+                .unwrap_or_default();
+            let labels: Vec<&str> = parent.split('.').collect();
+            assert!(
+                labels.len() >= 2
+                    && labels.iter().all(|label| !label.is_empty()
+                        && label.len() <= addressing::MAX_DNS_LABEL_LENGTH),
+                "case {case:?}: expected a parent zone whose name servers can be asked for the \
+                 host, got {parent:?}"
+            );
+            assert!(
+                !addressing::addresses_an_aws_endpoint(&published),
+                "case {case:?}: a published domain name is never a host AWS publishes its own \
+                 endpoints at, got {published:?}"
+            );
+        }
+    }
+
+    /// RULE (the same composition, where a PART of it folds to no label): a part carrying no
+    /// character a DNS label holds is written as no label rather than as an empty one, so the
+    /// host published stays a name a resolver admits — every label non-empty — instead of
+    /// carrying a hole between two dots.
+    ///
+    /// The rows span which part can fold away: the Region, which can; the endpoint's own id,
+    /// which cannot, because the prefix it is written behind is a label of its own; and both at
+    /// once.
+    #[test]
+    fn a_part_that_folds_to_no_label_is_written_as_no_label() {
+        // (case, the minted endpoint id, the Region, the name published)
+        let rows: &[(&str, &str, &str, &str)] = &[
+            (
+                "a Region that folds to no label",
+                "a1b2c3d4e5",
+                "___",
+                "d-a1b2c3d4e5.execute-api.localhost",
+            ),
+            (
+                "an endpoint id that folds to no label of its own",
+                "___",
+                "us-west-2",
+                "d.execute-api.us-west-2.localhost",
+            ),
+            ("both of them", "", "___", "d.execute-api.localhost"),
+        ];
+        for (case, endpoint_id, region, expected) in rows {
+            let published =
+                minted_regional_endpoint_host(endpoint_id, region, addressing::LOOPBACK_ZONE);
+            assert_eq!(
+                published, *expected,
+                "case {case:?}: expected {expected:?}, got {published:?}"
+            );
+            assert!(
+                published.split('.').all(|label| !label.is_empty()
+                    && label.len() <= addressing::MAX_DNS_LABEL_LENGTH),
+                "case {case:?}: expected every label to be one a resolver admits, got \
+                 {published:?}"
+            );
+        }
+    }
 
     /// RULE: the host a regional custom domain name publishes is a PORTLESS, MULTI-LABEL DNS
     /// name in the zone this emulator announces its own names in — never an authority with a
