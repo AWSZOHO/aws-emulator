@@ -186,6 +186,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The same window rule as the create: a schedule that does not start before it ends
+        // is refused and the budget — and every other member this request asked to change —
+        // is left exactly as it was.
+        if let Some(schedule) = input.schedule.as_ref() {
+            crate::state::validate_budget_schedule(schedule)
+                .map_err(UpdateBudgetErrorModeled::ValidationException)?;
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(UpdateBudgetErrorModeled::InternalServerErrorException(
                 crate::state::state_unavailable(),

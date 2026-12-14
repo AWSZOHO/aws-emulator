@@ -2593,6 +2593,21 @@ pub fn field_validation_failed_fields(
     }
 }
 
+/// The modeled 400 for a request a documented rule of this service refuses, stating the rule
+/// and naming no member.
+///
+/// The sibling of [`field_validation_failed`] for a rule that is about a value's own FORM
+/// rather than about a member a client would highlight: the sentence states the rule itself,
+/// so the envelope carries no `fieldList` at all.
+pub fn field_validation_failed_message(message: &str) -> crate::ops::types::ValidationException {
+    crate::ops::types::ValidationException {
+        message: message.to_string(),
+        reason: "FIELD_VALIDATION_FAILED".to_string(),
+        field_list: None,
+        context: None,
+    }
+}
+
 /// The refusal a request earns when a member another member makes required is absent.
 ///
 /// A conditionally required member — one the model marks optional because it is required only
@@ -2718,6 +2733,31 @@ pub fn cannot_parse(member: &str, message: &str) -> crate::ops::types::Validatio
 /// nowhere in it.
 pub const REACTIVATION_REFUSED: &str = "Reactivating of INACTIVE budget is not allowed";
 
+/// The refusal a budget request earns when the schedule it carries does not start before it
+/// ends.
+///
+/// `FixedBudgetSchedule` requires a `startTime` and an `endTime`
+/// (`smithy_query(query="shape", shape="FixedBudgetSchedule")`) and declares no relation
+/// between them, so a window that ends before it starts — or at the same instant, which is no
+/// window at all — satisfies the boundary validator and is refused here instead. Entirely
+/// fixed text: neither instant is interpolated into it.
+pub const INVERTED_BUDGET_SCHEDULE: &str = "Budget schedule must start before it ends";
+
+/// Refuse `schedule` when it does not start before it ends.
+///
+/// Called wherever a budget's schedule arrives, BEFORE anything is written, so an impossible
+/// window cannot reach the store — and from there the budget enforcement and the queue's
+/// default budget action that are driven off it.
+pub fn validate_budget_schedule(
+    schedule: &crate::ops::types::BudgetSchedule,
+) -> Result<(), crate::ops::types::ValidationException> {
+    let crate::ops::types::BudgetSchedule::Fixed(fixed) = schedule;
+    if fixed.start_time.as_nanos() < fixed.end_time.as_nanos() {
+        return Ok(());
+    }
+    Err(field_validation_failed_message(INVERTED_BUDGET_SCHEDULE))
+}
+
 /// Modeled `@length` maximum of a budget-action list.
 ///
 /// `BudgetActionsToAdd` and `BudgetActionsToRemove` both carry `length {min 0, max 10}`
@@ -2755,7 +2795,16 @@ pub const MAX_THRESHOLD_PERCENTAGE: f32 = 100.0;
 /// operation="CreateBudget")` reports `"type": "float"` on both) — and the validator that
 /// checks those bodies does not implement the `float` format attribute, so it states that
 /// alongside whatever else it found. Fixed text: nothing of the request reaches it.
-const FLOAT_FORMAT_UNSUPPORTED: &str = "format attribute \"float\" not supported";
+///
+/// Both halves are the shared ones, so this plane's clause cannot drift from the one this
+/// service's front door states for the same attribute: the sentence is
+/// `service_common::validation_message::format_attribute_not_supported` and the attribute is
+/// `crate::service::constraint_refusal::FLOAT`.
+fn float_format_unsupported() -> String {
+    ::service_common::validation_message::format_attribute_not_supported(
+        crate::service::constraint_refusal::FLOAT,
+    )
+}
 
 /// Ceiling on the findings one refused body reports.
 ///
@@ -2889,10 +2938,10 @@ pub fn check_approximate_dollar_limit(
 ///
 /// Answer it INSTEAD of storing anything: a refused body leaves no budget behind.
 pub fn budget_body_invalid(findings: &[BudgetFinding]) -> crate::ops::types::ValidationException {
-    let mut stated: Vec<&str> = findings.iter().map(|f| f.detail.as_str()).collect();
-    stated.push(FLOAT_FORMAT_UNSUPPORTED);
+    let mut stated: Vec<String> = findings.iter().map(|f| f.detail.clone()).collect();
+    stated.push(float_format_unsupported());
     crate::ops::types::ValidationException {
-        message: format!("[{}]", stated.join(", ")),
+        message: ::service_common::validation_message::bracketed_findings(&stated),
         reason: "FIELD_VALIDATION_FAILED".to_string(),
         field_list: Some(
             findings

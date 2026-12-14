@@ -613,6 +613,79 @@ pub fn missing_required_properties<S: AsRef<str>>(properties: &[S]) -> String {
     )
 }
 
+/// The path of the OBJECT a violation reported at `violation_path` is about: everything ahead
+/// of the property's own segment, and the empty path for a property of the body itself.
+///
+/// What a JSON-schema layer groups its absent-property findings by
+/// ([`absent_properties_finding`]): that layer reports the properties ONE object lacks as one
+/// finding, so two properties of the same object are one finding and two objects are two.
+#[must_use]
+pub fn enclosing_object_path(violation_path: &str) -> &str {
+    match violation_path.rsplit_once('.') {
+        Some((object, _)) => object,
+        None => "",
+    }
+}
+
+/// The name a request's BODY carries the property at `violation_path` under, as the schema
+/// spells it on the wire.
+///
+/// A property of the body itself is named as `input_schema` declares it — its `@jsonName`
+/// where the model declares one, else the member name — so the caller reads back the spelling
+/// it would have had to send. A property nested inside the body hangs off a shape no member
+/// schema names (codegen emits a member schema without its target's own members), so it is
+/// named by its own last path segment, which the validating walk spelled from that shape's
+/// member name.
+///
+/// Service-independent, so it lives beside the sentences rather than in a service:
+/// `services/service-com-amazonaws-securityir-securityincidentresponse/src/service/validation_report.rs`
+/// carries its own copy, written before this module had one, and is to be migrated onto this
+/// function rather than copied again.
+#[must_use]
+pub fn body_property_name(input_schema: &Schema, violation_path: &str) -> String {
+    let declared = input_schema.members().iter().copied().find(|member| {
+        member
+            .member_name()
+            .is_some_and(|name| constraints::path::member(name) == violation_path)
+    });
+    match declared {
+        Some(member) => member.json_name().map_or_else(
+            || violation_path.to_string(),
+            |json| json.value().to_string(),
+        ),
+        None => violation_path
+            .rsplit('.')
+            .next()
+            .unwrap_or(violation_path)
+            .to_string(),
+    }
+}
+
+/// The ONE finding stating every required property `violations` reports absent from the object
+/// at `object`, each named as the schema spells it ([`body_property_name`]) and in the order
+/// the walk found them.
+///
+/// `object` is an [`enclosing_object_path`], so a caller walking the violations in order emits
+/// one finding per object the first time it reaches a property of that object and skips the
+/// rest. The ORDER the findings are interleaved with the others in is the caller's — that is
+/// the one part of this a service's own layer decides.
+#[must_use]
+pub fn absent_properties_finding(
+    violations: &[Violation],
+    input_schema: &Schema,
+    object: &str,
+) -> String {
+    let absent: Vec<String> = violations
+        .iter()
+        .filter(|violation| {
+            matches!(violation.kind, ViolationKind::MissingRequiredMember)
+                && enclosing_object_path(&violation.path) == object
+        })
+        .map(|violation| body_property_name(input_schema, &violation.path))
+        .collect();
+    missing_required_properties(&absent)
+}
+
 /// The finding that layer states for an instance that is not of a type its schema admits:
 /// the type the instance HAS, then every type the schema allows, each double-quoted and
 /// separated by a bare comma inside one pair of brackets.

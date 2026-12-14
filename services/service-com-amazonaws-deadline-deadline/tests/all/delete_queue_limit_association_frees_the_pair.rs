@@ -98,7 +98,7 @@ async fn deleting_an_association_frees_the_pair_it_named() {
             false,
         ),
         (
-            "another limit of a maximum-length requirement name, after a cancel-tasks stop",
+            "another limit of a longest-admissible requirement name, after a cancel-tasks stop",
             "STOP_LIMIT_USAGE_AND_CANCEL_TASKS",
             format!("amount.{}", "r".repeat(71 - "amount.".len())),
             false,

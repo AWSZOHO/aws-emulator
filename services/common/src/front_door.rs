@@ -47,6 +47,12 @@
 //! sentences in [`crate::validation_message`], so the sentences themselves still cannot
 //! drift per crate.
 //!
+//! One such list is not decided by the violations alone: a validator that also reports on
+//! ITSELF — a `format` attribute a property the request CARRIED declares and the validator
+//! implements no check for — has to read the request and the schema it read it against.
+//! [`FrontDoor::reporting`] takes a [`BodyReport`] for that: the same code and message, with
+//! the request and the operation's input schema beside the violations.
+//!
 //! # A refusal that is not a code and a message
 //!
 //! A few of these layers state a refused body in a DOCUMENT of their own — the member that
@@ -506,6 +512,23 @@ pub fn length_or_enum_body(refused: &[(Violation, SubmittedEcho)]) -> Option<Ref
 pub type BodyAnswer =
     fn(&[(Violation, SubmittedEcho)], &RtRequest, &'static Schema) -> Option<RtResponse>;
 
+/// How a front door words a refused body for a service whose finding list is not decided by
+/// the violations alone: the sibling of [`BodyWording`] for a layer that also reports on the
+/// request it READ and on the schema it read it against.
+///
+/// Handed the same violations as a [`BodyWording`], plus the REQUEST — so a finding about
+/// what the body CARRIED (rather than about what was wrong with it) reads the body there —
+/// and the operation's own `INPUT_SCHEMA`, so such a finding follows the MODEL rather than a
+/// list of member names. It answers the code and the message together, exactly as a
+/// [`BodyWording`] does, so the status and the protocol envelope stay the framework's; `None`
+/// leaves the request to the layers behind the door.
+///
+/// A service whose refusal of a body is a code and a message takes this where a
+/// [`BodyWording`] cannot reach what the finding list needs; one whose refusal is a document
+/// of its own takes [`BodyAnswer`], which answers the whole response.
+pub type BodyReport =
+    fn(&[(Violation, SubmittedEcho)], &RtRequest, &'static Schema) -> Option<Refused>;
+
 /// How ONE operation words a refusal of a value its request carries outside the body (an
 /// `@httpLabel` path segment, an `@httpQuery` parameter).
 ///
@@ -594,6 +617,10 @@ pub struct FrontDoor<O> {
     /// layer whose refusal is a body of its own rather than a code and a message. Asked
     /// ahead of [`Self::wording`], which cannot state such a body.
     answer: Option<BodyAnswer>,
+    /// How this service's front door words a refused body whose finding list the violations
+    /// alone do not decide ([`BodyReport`]). Asked ahead of [`Self::wording`], which is
+    /// handed neither the request nor the schema.
+    report: Option<BodyReport>,
     /// How THIS operation words a refused value bound to the request URI, or `None` to
     /// leave such a refusal to the layers behind the door.
     uri_wording: Option<UriWording>,
@@ -612,6 +639,7 @@ impl<O> FrontDoor<O> {
             wording: None,
             applied: None,
             answer: None,
+            report: None,
             uri_wording: None,
             uri_answer: None,
         }
@@ -625,6 +653,22 @@ impl<O> FrontDoor<O> {
             wording: Some(wording),
             applied: None,
             answer: None,
+            report: None,
+            uri_wording: None,
+            uri_answer: None,
+        }
+    }
+
+    /// Wrap one operation whose front door words a refused body with `report`, which reads
+    /// the request and this operation's input schema as well as the violations
+    /// ([`BodyReport`]).
+    pub fn reporting(operation: O, report: BodyReport) -> Self {
+        Self {
+            operation,
+            wording: None,
+            applied: None,
+            answer: None,
+            report: Some(report),
             uri_wording: None,
             uri_answer: None,
         }
@@ -648,6 +692,7 @@ impl<O> FrontDoor<O> {
             wording: None,
             applied: None,
             answer: Some(answer),
+            report: None,
             uri_wording: None,
             uri_answer: None,
         }
@@ -724,6 +769,7 @@ impl<O: Operation> FrontDoor<O> {
             wording: self.wording,
             applied: self.applied,
             answer: self.answer,
+            report: self.report,
             uri_wording: self.uri_wording,
             uri_answer: self.uri_answer,
         }
@@ -743,6 +789,8 @@ struct DoorWordings {
     applied: Option<AppliedBodyClass>,
     /// [`FrontDoor::answer`].
     answer: Option<BodyAnswer>,
+    /// [`FrontDoor::report`].
+    report: Option<BodyReport>,
     /// [`FrontDoor::uri_wording`].
     uri_wording: Option<UriWording>,
     /// [`FrontDoor::uri_answer`].
@@ -818,6 +866,7 @@ fn door_refusal(
     // names neither the member nor the value, so no echo has to be restored.
     if door.wording.is_none()
         && door.answer.is_none()
+        && door.report.is_none()
         && door.uri_wording.is_none()
         && door.uri_answer.is_none()
         && door.applied.is_none()
@@ -871,6 +920,14 @@ fn door_refusing_body(
     // the door, as every wording here does.
     if let Some(answer) = door.answer {
         return answer(&body, req, walks.input_schema);
+    }
+    // A report reads the request and the serving operation's schema beside the violations,
+    // so it is asked before the wording, which is handed neither; it still answers a code and
+    // a message, so the envelope and the status stay the framework's.
+    if let Some(report) = door.report {
+        let chosen = report(&body, req, walks.input_schema)?;
+        let violations = body.into_iter().map(|(violation, _)| violation).collect();
+        return Some(worded_rejection(svc, req, violations, chosen));
     }
     let violations: Vec<Violation> = match door.wording {
         // A service that words its own body rejection is asked first, and leaves
@@ -1007,6 +1064,10 @@ pub struct FrontDoorTable {
     /// How every door of this table answers a refused body whole ([`BodyAnswer`]), or
     /// `None` for one that answers a code and a message.
     answer: Option<BodyAnswer>,
+    /// How every door of this table words a refused body whose finding list the violations
+    /// alone do not decide ([`BodyReport`]), or `None` for a table whose wording needs only
+    /// those violations.
+    report: Option<BodyReport>,
     /// How every door of this table words a refused value the request carries OUTSIDE its
     /// body, or `None` to leave such a refusal to the layers behind the door.
     uri_wording: Option<UriWording>,
@@ -1027,6 +1088,7 @@ impl FrontDoorTable {
             table: smithy_server_runtime::OperationRoutingTable::new(),
             wording: None,
             answer: None,
+            report: None,
             uri_wording: None,
             uri_answer: None,
             applied: None,
@@ -1040,6 +1102,26 @@ impl FrontDoorTable {
             table: smithy_server_runtime::OperationRoutingTable::new(),
             wording: Some(wording),
             answer: None,
+            report: None,
+            uri_wording: None,
+            uri_answer: None,
+            applied: None,
+        }
+    }
+
+    /// An empty table whose doors word a refused body with `report`, which reads the request
+    /// and the serving operation's input schema as well as the violations ([`BodyReport`]).
+    ///
+    /// Attached to the whole table because the rule is the SERVICE's: which members a finding
+    /// is about is read off each operation's own input schema, so one statement covers every
+    /// operation.
+    #[must_use]
+    pub fn reporting(report: BodyReport) -> Self {
+        Self {
+            table: smithy_server_runtime::OperationRoutingTable::new(),
+            wording: None,
+            answer: None,
+            report: Some(report),
             uri_wording: None,
             uri_answer: None,
             applied: None,
@@ -1068,6 +1150,7 @@ impl FrontDoorTable {
             table: smithy_server_runtime::OperationRoutingTable::new(),
             wording: None,
             answer: Some(answer),
+            report: None,
             uri_wording: None,
             uri_answer: None,
             applied: None,
@@ -1088,6 +1171,7 @@ impl FrontDoorTable {
             table: smithy_server_runtime::OperationRoutingTable::new(),
             wording: Some(body),
             answer: None,
+            report: None,
             uri_wording: Some(uri),
             uri_answer: None,
             applied: None,
@@ -1109,10 +1193,11 @@ impl FrontDoorTable {
 
     /// Serve `operation` behind this table's front door, under its modelled name.
     pub fn serve<O: Operation + ErasedOperation + 'static>(&mut self, operation: O) -> &mut Self {
-        let door = match (self.wording, self.answer) {
-            (_, Some(answer)) => FrontDoor::answering(operation, answer),
-            (Some(wording), None) => FrontDoor::worded(operation, wording),
-            (None, None) => FrontDoor::new(operation),
+        let door = match (self.wording, self.answer, self.report) {
+            (_, Some(answer), _) => FrontDoor::answering(operation, answer),
+            (_, None, Some(report)) => FrontDoor::reporting(operation, report),
+            (Some(wording), None, None) => FrontDoor::worded(operation, wording),
+            (None, None, None) => FrontDoor::new(operation),
         };
         let door = match self.uri_wording {
             Some(wording) => door.wording_uri(wording),

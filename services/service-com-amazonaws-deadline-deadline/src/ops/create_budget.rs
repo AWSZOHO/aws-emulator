@@ -183,6 +183,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A budget window that does not start before it ends is no window at all. The model
+        // declares no relation between the schedule's two instants, so the boundary validator
+        // admits an inverted one and this is where it is refused — before anything is stored,
+        // so a refused create leaves no budget behind.
+        crate::state::validate_budget_schedule(&input.schedule)
+            .map_err(CreateBudgetErrorModeled::ValidationException)?;
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CreateBudgetErrorModeled::InternalServerErrorException(
                 crate::state::state_unavailable(),

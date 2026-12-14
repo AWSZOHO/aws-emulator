@@ -53,6 +53,12 @@
 //! input schema and asks [`validation`] for the ANSWER to the values the URI carries — a
 //! modelled shape, which a code and a message cannot state — and
 //! [`constraint_refusal`] for the words of the body's own schema validator.
+//!
+//! One refusal is stated AHEAD of all of those and by none of these seams: the one the
+//! authentication layer reaches about the CALLER. A service never checks a signature itself,
+//! so the only seam handed that verdict is this service's own definition, which is why the
+//! entry below is served wrapped in
+//! [`service_common::front_door::UnauthorizedDefinition`] ([`ServedDefinition`]).
 
 /// How this service answers a refusal of a value a request carries OUTSIDE its body, which
 /// is the half it states in the `ValidationException` its model declares.
@@ -61,9 +67,23 @@ mod validation;
 /// How this service words a refusal of a value its request carries in its BODY.
 pub mod constraint_refusal;
 
-use service_common::front_door::FrontDoorTable;
-use smithy_server_runtime::{http, ErasedOperation, OperationRoutingTable, Service};
+use service_common::front_door::{FrontDoorTable, UnauthorizedDefinition};
+use smithy_server_runtime::{
+    http, ErasedOperation, ErasedServiceDefinition, OperationRoutingTable, Service,
+};
 use std::sync::Arc;
+
+/// This service's model-derived half as it is SERVED: the generated [`ServiceDefinition`]
+/// with the refusal the AUTHENTICATION layer ahead of it states.
+///
+/// A caller whose credentials that layer did not accept never reaches the application at all,
+/// so the refusal is the layer's own rather than any error this model declares: HTTP 401,
+/// the wire code `UnauthorizedException` and the one fixed sentence `Unauthorized`
+/// ([`UnauthorizedDefinition`]). That verdict is reached before the request's body is read,
+/// so a call that would ALSO have been refused for what its body carries is refused about its
+/// caller. Nothing else is restated: identity, the routing table, the protocol and every
+/// other rendering stay the generated entry's.
+type ServedDefinition<Eng> = UnauthorizedDefinition<crate::ServiceDefinition<Eng>>;
 
 /// Serve one `crate::ops::<module>::<Operation>` per line behind this service's front door,
 /// keyed by its own modelled name — the routing key `ServerHttpProtocol::routing_key`
@@ -87,7 +107,7 @@ macro_rules! serve_behind_the_front_door {
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    entry: ServedDefinition<Eng>,
     /// This service's wire protocol, built ONCE here because
     /// [`Service::override_protocol`] hands back a borrow of it.
     protocol: service_common::date_time_json::DateTimeRestJson,
@@ -107,7 +127,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // The two refusals this service's front door states: its body-schema layer's
         // findings ([`constraint_refusal`]), and the modelled error it answers a value the
         // request carries in its URI with ([`validation`]).
-        let mut front_door = FrontDoorTable::worded(constraint_refusal::body_findings)
+        let mut front_door = FrontDoorTable::reporting(constraint_refusal::body_findings)
             .answering_uri(validation::refused);
         serve_behind_the_front_door!(
             front_door,
@@ -241,7 +261,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             update_worker_schedule::UpdateWorkerSchedule,
         );
         Self {
-            entry: crate::ServiceDefinition::new(engine),
+            entry: ServedDefinition::new(crate::ServiceDefinition::new(engine)),
             protocol: service_common::date_time_json::DateTimeRestJson::new(),
             front_door: front_door.finish(),
         }
