@@ -144,17 +144,7 @@ fn read_relations(connection: &rusqlite::Connection, select: &Select) -> Vec<Rel
 /// definition the parser does not accept.
 pub(super) fn declared_columns(definition: Option<&str>) -> BTreeMap<String, DeclaredColumn> {
     let mut declared = BTreeMap::new();
-    let Some(definition) = definition else {
-        return declared;
-    };
-    let dialect = RedshiftSqlDialect {};
-    let Ok(statements) = Parser::parse_sql(&dialect, definition) else {
-        return declared;
-    };
-    let [Statement::CreateTable(created)] = statements.as_slice() else {
-        return declared;
-    };
-    for column in &created.columns {
+    for column in created_columns(definition) {
         let nullable = !column
             .options
             .iter()
@@ -174,6 +164,69 @@ pub(super) fn declared_columns(definition: Option<&str>) -> BTreeMap<String, Dec
         );
     }
     declared
+}
+
+/// How a relation DECLARES each of its columns, by lower-case column name, in
+/// the SQL a copy of that relation declares the same column with: the column's
+/// name and its type as the parser read them back from the `CREATE` the relation
+/// was made with, and the options that describe the column's own values —
+/// whether a NULL is allowed in it, and the default it names.
+///
+/// That is what a copy of a relation declares for its own columns: a table
+/// created as a copy of another holds the same columns, so each one carries the
+/// type, the nullability and the default the source declares for it, and every
+/// reader afterwards describes the copy's column exactly as it describes the
+/// source's ([`DeclaredColumn`] is the pair of options those readers report).
+///
+/// Only those options: anything else a declaration can carry is a constraint of
+/// the RELATION — a key, a reference to another relation, a value computed from
+/// the other columns — rather than a description of the column's values, and a
+/// copy made by writing the source's rows into a new table declares none of
+/// them: a computed column cannot be written at all.
+///
+/// Empty for a definition this cannot read, the same cases [`declared_columns`]
+/// answers empty for.
+pub(super) fn column_declarations(definition: Option<&str>) -> BTreeMap<String, String> {
+    created_columns(definition)
+        .into_iter()
+        .map(|column| {
+            // Every part is rendered by the parser from what it read — the name
+            // in the spelling it was declared with, delimited as the engine
+            // reads it — rather than cut out of the definition's text.
+            let mut declaration = format!("{} {}", column.name, column.data_type);
+            for option in &column.options {
+                match &option.option {
+                    sqlparser::ast::ColumnOption::NotNull => declaration.push_str(" NOT NULL"),
+                    sqlparser::ast::ColumnOption::Default(expr) => {
+                        declaration.push_str(&format!(" DEFAULT {expr}"));
+                    }
+                    _ => {}
+                }
+            }
+            (column.name.value.to_ascii_lowercase(), declaration)
+        })
+        .collect()
+}
+
+/// The columns the `CREATE` a relation was made with declares, as the parser
+/// read them.
+///
+/// The ONE reader of a relation's definition, so everything read off it — what a
+/// column declares and how a copy of the relation declares it — is read the same
+/// way. Empty for a relation there is no `CREATE TABLE` to read: a view, a
+/// definition the parser does not accept, and one that was not recorded.
+fn created_columns(definition: Option<&str>) -> Vec<sqlparser::ast::ColumnDef> {
+    let Some(definition) = definition else {
+        return Vec::new();
+    };
+    let dialect = RedshiftSqlDialect {};
+    let Ok(statements) = Parser::parse_sql(&dialect, definition) else {
+        return Vec::new();
+    };
+    let [Statement::CreateTable(created)] = statements.as_slice() else {
+        return Vec::new();
+    };
+    created.columns.clone()
 }
 
 /// What one projected result column is.
@@ -295,7 +348,14 @@ fn sole_select(sql: &str) -> Option<Select> {
 
 /// The definition the engine's catalog holds for one relation, matched the way
 /// the engine matches an unquoted identifier: without regard to case.
-fn relation_definition(connection: &rusqlite::Connection, table: &str) -> Option<String> {
+///
+/// `pub(super)` because a copy of a relation reads the same definition to
+/// declare its own columns ([`column_declarations`]), rather than looking the
+/// catalog up a second way.
+pub(super) fn relation_definition(
+    connection: &rusqlite::Connection,
+    table: &str,
+) -> Option<String> {
     let mut listing = connection
         .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table'")
         .ok()?;

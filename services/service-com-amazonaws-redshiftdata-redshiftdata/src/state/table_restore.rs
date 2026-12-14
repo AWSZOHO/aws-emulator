@@ -126,11 +126,12 @@ pub enum TableRestored {
 ///
 /// The copy is made with SQL on the two connections, because the two ends are
 /// different databases and the engine's page-level copy moves a whole database:
-/// the new table is created with the source table's COLUMNS and the source rows
-/// are streamed into it, so the values keep the storage class the engine held them
-/// under. Nothing else of the target database is touched, and a copy that cannot
-/// be completed leaves no half-written table behind — the whole write is one
-/// engine transaction.
+/// the new table is created with the source table's COLUMNS, declared as the
+/// source declares them, and the source rows are streamed into it, so the values
+/// keep the storage class the engine held them under and the copy's columns are
+/// described exactly as the source's are. Nothing else of the target database is
+/// touched, and a copy that cannot be completed leaves no half-written table
+/// behind — the whole write is one engine transaction.
 pub fn restore_table<Eng: Send + Sync + 'static>(
     engine: &Eng,
     capture: &WarehouseCapture,
@@ -283,27 +284,105 @@ fn tables_under(database: &Database, schema: Option<&str>) -> rusqlite::Result<V
     Ok(held)
 }
 
-/// The column names of `relation`, or `None` when the database holds no such
-/// table.
+/// One column of the table a restore copies: the name the engine holds it under,
+/// and the declaration the copy repeats for it.
+#[derive(Debug, Clone)]
+struct CopiedColumn {
+    /// The column's name, which the copy reads and writes the values under.
+    name: String,
+    /// How the NEW table declares this column, in the engine's own SQL: the
+    /// source table's own declaration for it — its name, its type and the
+    /// options it carries.
+    declaration: String,
+}
+
+/// The columns of `relation`, or `None` when the database holds no such table.
 ///
-/// Read off the engine's own prepared statement rather than from a catalogue
-/// query: preparing `SELECT * FROM <relation>` is what decides whether the table
-/// is there, and the statement it compiles carries the columns it would report.
-fn table_columns(database: &Database, relation: &str) -> rusqlite::Result<Option<Vec<String>>> {
-    match database
+/// The names are read off the engine's own prepared statement rather than from a
+/// catalogue query: preparing `SELECT * FROM <relation>` is what decides whether
+/// the table is there, and the statement it compiles carries the columns it would
+/// report.
+///
+/// What each column is DECLARED as comes from the `CREATE` the relation was made
+/// with, as the engine's catalog holds it, read by the one reader of a relation's
+/// definition ([`super::column_origins::column_declarations`]) — so a copy declares
+/// exactly what the source declares. A column whose declaration cannot be read is
+/// declared with the type the engine reports for it, and one the engine reports
+/// no type for is declared by name alone, which is all there is to repeat.
+fn table_columns(
+    database: &Database,
+    relation: &str,
+) -> rusqlite::Result<Option<Vec<CopiedColumn>>> {
+    let statement = match database
         .connection
         .prepare(&format!("SELECT * FROM {} LIMIT 0", quoted(relation)))
     {
-        Ok(statement) => Ok(Some(statement.column_names().map(str::to_string).collect())),
+        Ok(statement) => statement,
         // The engine reports a name it cannot resolve as an error on PREPARE,
         // which is this question's negative answer rather than a failure.
         Err(rusqlite::Error::SqliteFailure(_, Some(ref message)))
             if message.contains("no such table") =>
         {
-            Ok(None)
+            return Ok(None)
         }
-        Err(error) => Err(error),
+        Err(error) => return Err(error),
+    };
+    let declared = super::column_origins::column_declarations(
+        super::column_origins::relation_definition(&database.connection, relation).as_deref(),
+    );
+    Ok(Some(
+        statement
+            .columns()
+            .map(|column| {
+                let name = column.name().to_string();
+                let declaration = declared
+                    .get(&name.to_ascii_lowercase())
+                    .cloned()
+                    .unwrap_or_else(|| declared_as(&name, column.decl_type()));
+                CopiedColumn { name, declaration }
+            })
+            .collect(),
+    ))
+}
+
+/// How a column with no declaration to repeat is declared in the copy: with the
+/// type the engine reports for it, and by name alone when the engine reports
+/// none — a column the source itself declares no type for.
+///
+/// The engine reports a declared type as the TEXT its own `CREATE` carried
+/// between the column's name and the next column, so only a plain type token
+/// ([`is_type_token`]) is repeated: anything else is not a type name, and the
+/// copy declares that column by name alone rather than carrying unread text into
+/// the statement that creates it.
+fn declared_as(name: &str, declared_type: Option<&str>) -> String {
+    match declared_type.filter(|declared_type| is_type_token(declared_type)) {
+        Some(declared_type) => format!("{} {declared_type}", quoted(name)),
+        None => quoted(name),
     }
+}
+
+/// Whether `declared` is a plain type token: a type NAME, and the size that type
+/// declares — a `(n)` or a `(p,s)` — and nothing else.
+fn is_type_token(declared: &str) -> bool {
+    let (name, size) = match declared.split_once('(') {
+        Some((name, rest)) => match rest.strip_suffix(')') {
+            Some(size) => (name, Some(size)),
+            None => return false,
+        },
+        None => (declared, None),
+    };
+    let named = !name.trim().is_empty()
+        && name
+            .chars()
+            .all(|character| character.is_ascii_alphabetic() || character == ' ' || character == '_');
+    let sized = size.is_none_or(|size| {
+        !size.trim().is_empty()
+            && size.split(',').all(|part| {
+                let part = part.trim();
+                !part.is_empty() && part.chars().all(|digit| digit.is_ascii_digit())
+            })
+    });
+    named && sized
 }
 
 /// Create `new_relation` with `columns` in `destination` and stream the rows of
@@ -319,16 +398,26 @@ fn copy_rows(
     destination: &mut Database,
     source_relation: &str,
     new_relation: &str,
-    columns: &[String],
+    columns: &[CopiedColumn],
     deadline: Instant,
     row_limit: i64,
 ) -> Result<TableRestored, WarehouseUnavailable> {
-    // The columns are declared without a type, which is what the engine stores a
-    // value's own storage class under: the copy moves the source's values, so it
-    // declares no type of its own for them.
+    // The new table declares the columns the SOURCE table declares: a restore
+    // "creates a new table from a table in an Amazon Redshift cluster snapshot",
+    // so the copy holds the source's columns as the source declares them — their
+    // types and the options those declarations carry — and every reader
+    // afterwards describes a column of the copy exactly as it describes the
+    // source's.
     let declared = columns
         .iter()
-        .map(|column| quoted(column))
+        .map(|column| column.declaration.clone())
+        .collect::<Vec<_>>()
+        .join(", ");
+    // The columns the values are written under, which is the engine's own name
+    // for each of them.
+    let named = columns
+        .iter()
+        .map(|column| quoted(&column.name))
         .collect::<Vec<_>>()
         .join(", ");
     let placeholders = (0..columns.len())
@@ -355,7 +444,7 @@ fn copy_rows(
         let mut rows = read.query([]).map_err(engine_failure)?;
         let mut insert = transaction
             .prepare(&format!(
-                "INSERT INTO {} ({declared}) VALUES ({placeholders})",
+                "INSERT INTO {} ({named}) VALUES ({placeholders})",
                 quoted(new_relation)
             ))
             .map_err(engine_failure)?;
@@ -418,4 +507,302 @@ fn quoted(identifier: &str) -> String {
 /// scrubbed out of it exactly as every other engine error of this crate is.
 fn engine_failure(error: rusqlite::Error) -> WarehouseUnavailable {
     WarehouseUnavailable::Engine(scrub_paths(&error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One row of the declaration table: a source table's own `CREATE`, and the
+    /// rows seeded into it.
+    ///
+    /// The rows differ along what the rule generalises over — the kinds of
+    /// declaration a column can carry: a type with no size, one with a declared
+    /// length, one with a declared precision and scale, a datetime type, the
+    /// `NOT NULL` and `DEFAULT` options, a delimited column name, a column with
+    /// no declared type at all, and a table of several columns at once.
+    struct DeclarationCase {
+        /// What this row varies, named in every assertion.
+        case: &'static str,
+        /// The `CREATE` the source table is made with.
+        create: &'static str,
+        /// A statement seeding the source table, so the copy is of a table with
+        /// rows in it.
+        insert: &'static str,
+        /// How many rows that seeding writes.
+        rows: i64,
+    }
+
+    /// The source table every row creates, and the copy made of it.
+    const SOURCE: &str = "source_table";
+    const COPY: &str = "copied_table";
+
+    /// Each column of `relation` as the ENGINE reports it: its name and the type
+    /// its declaration gives it, which is what `ColumnMetadata` is built from.
+    fn reported_columns(database: &Database, relation: &str) -> Vec<(String, Option<String>)> {
+        let statement = database
+            .connection
+            .prepare(&format!("SELECT * FROM {} LIMIT 0", quoted(relation)))
+            .expect("the engine must describe a relation it holds");
+        statement
+            .columns()
+            .map(|column| {
+                (
+                    column.name().to_string(),
+                    column.decl_type().map(str::to_ascii_lowercase),
+                )
+            })
+            .collect()
+    }
+
+    /// What `relation` DECLARES about each of its columns, read the one way
+    /// every reader of a relation's definition reads it.
+    fn declared_columns_of(
+        database: &Database,
+        relation: &str,
+    ) -> std::collections::BTreeMap<String, super::super::column_metadata::DeclaredColumn> {
+        super::super::column_origins::declared_columns(
+            super::super::column_origins::relation_definition(&database.connection, relation)
+                .as_deref(),
+        )
+    }
+
+    /// Every row of `relation`, in the engine's own order.
+    fn rows_of(database: &Database, relation: &str) -> Vec<Vec<rusqlite::types::Value>> {
+        let mut statement = database
+            .connection
+            .prepare(&format!("SELECT * FROM {}", quoted(relation)))
+            .expect("the engine must read a relation it holds");
+        let count = statement.column_count();
+        let mut rows = statement.query([]).expect("the read must run");
+        let mut held = Vec::new();
+        while let Some(row) = rows.next().expect("every row must be readable") {
+            held.push(
+                (0..count)
+                    .map(|index| row.get(index).expect("every value must be readable"))
+                    .collect(),
+            );
+        }
+        held
+    }
+
+    /// A copied table DECLARES the columns the source table declares.
+    ///
+    /// The rule: a restore creates a new table FROM a table, so the copy holds
+    /// the source's columns as the source declares them — the engine reports the
+    /// same type for a column of the copy as for the source's, and the copy's own
+    /// definition carries the same nullability and default — and a reader that
+    /// describes a column of the copy (a result set's `ColumnMetadata`, the
+    /// catalogue) answers exactly what it answers for the source's.
+    #[test]
+    fn a_copied_table_declares_the_columns_the_source_declares() {
+        let cases = [
+            DeclarationCase {
+                case: "a type with no declared size",
+                create: "CREATE TABLE source_table (id INTEGER)",
+                insert: "INSERT INTO source_table (id) VALUES (1), (2)",
+                rows: 2,
+            },
+            DeclarationCase {
+                case: "a character type with a declared length",
+                create: "CREATE TABLE source_table (code VARCHAR(16))",
+                insert: "INSERT INTO source_table (code) VALUES ('ada')",
+                rows: 1,
+            },
+            DeclarationCase {
+                case: "a fixed-length character type",
+                create: "CREATE TABLE source_table (region CHAR(4))",
+                insert: "INSERT INTO source_table (region) VALUES ('euw1')",
+                rows: 1,
+            },
+            DeclarationCase {
+                case: "an exact-numeric type with a precision and a scale",
+                create: "CREATE TABLE source_table (amount NUMERIC(10,2))",
+                insert: "INSERT INTO source_table (amount) VALUES ('10.25')",
+                rows: 1,
+            },
+            DeclarationCase {
+                case: "a datetime type",
+                create: "CREATE TABLE source_table (seen TIMESTAMP)",
+                insert: "INSERT INTO source_table (seen) VALUES ('2024-01-01 00:00:00')",
+                rows: 1,
+            },
+            DeclarationCase {
+                case: "a column declared NOT NULL",
+                create: "CREATE TABLE source_table (id BIGINT NOT NULL)",
+                insert: "INSERT INTO source_table (id) VALUES (7)",
+                rows: 1,
+            },
+            DeclarationCase {
+                case: "a column declaring a default",
+                create: "CREATE TABLE source_table (hits INTEGER DEFAULT 0)",
+                insert: "INSERT INTO source_table (hits) VALUES (3)",
+                rows: 1,
+            },
+            DeclarationCase {
+                case: "a delimited column name",
+                create: "CREATE TABLE source_table (\"Order Id\" INTEGER)",
+                insert: "INSERT INTO source_table (\"Order Id\") VALUES (11)",
+                rows: 1,
+            },
+            DeclarationCase {
+                // A name carrying the engine's own quote character: the copy's
+                // declaration has to name exactly this column and nothing else,
+                // whatever the name carries.
+                case: "a column name carrying a quote",
+                create: "CREATE TABLE source_table (\"od\"\"d\" VARCHAR(8))",
+                insert: "INSERT INTO source_table (\"od\"\"d\") VALUES ('here')",
+                rows: 1,
+            },
+            DeclarationCase {
+                case: "a column with no declared type at all",
+                create: "CREATE TABLE source_table (anything)",
+                insert: "INSERT INTO source_table (anything) VALUES ('text')",
+                rows: 1,
+            },
+            DeclarationCase {
+                // A relation CONSTRAINT, which describes the table rather than
+                // the column's values: the copy carries the column's type and
+                // the rows, and declares no key of its own.
+                case: "a column carrying a key constraint",
+                create: "CREATE TABLE source_table (id INTEGER PRIMARY KEY, code VARCHAR(8))",
+                insert: "INSERT INTO source_table (id, code) VALUES (1, 'a'), (2, 'b')",
+                rows: 2,
+            },
+            DeclarationCase {
+                // A column whose values the relation COMPUTES: a copy made by
+                // writing the source's rows cannot declare one — a generated
+                // column takes no written value — so it holds those values as a
+                // column of the same type.
+                case: "a column the source computes",
+                create: "CREATE TABLE source_table (a INTEGER, b INTEGER GENERATED ALWAYS AS (a + 1))",
+                insert: "INSERT INTO source_table (a) VALUES (1), (2)",
+                rows: 2,
+            },
+            DeclarationCase {
+                case: "several columns of different declarations",
+                create: "CREATE TABLE source_table (id INTEGER NOT NULL, name VARCHAR(16), \
+                         amount NUMERIC(12,4) DEFAULT 0, seen TIMESTAMP)",
+                insert: "INSERT INTO source_table (id, name, amount, seen) VALUES \
+                         (1, 'ada', '2.5000', '2024-01-01 00:00:00'), \
+                         (2, 'alan', '3.0000', '2024-01-02 00:00:00')",
+                rows: 2,
+            },
+        ];
+
+        for DeclarationCase {
+            case,
+            create,
+            insert,
+            rows,
+        } in cases
+        {
+            let source = Database::open().expect("the engine must open a database");
+            source
+                .connection
+                .execute_batch(create)
+                .unwrap_or_else(|error| panic!("case {case:?}: the source table must be created, got {error}"));
+            source
+                .connection
+                .execute_batch(insert)
+                .unwrap_or_else(|error| panic!("case {case:?}: the source rows must be written, got {error}"));
+            let mut destination = Database::open().expect("the engine must open a database");
+
+            let columns = table_columns(&source, SOURCE)
+                .unwrap_or_else(|error| panic!("case {case:?}: the source columns must be read, got {error}"))
+                .unwrap_or_else(|| panic!("case {case:?}: the source table must be there"));
+            let copied = copy_rows(
+                &source,
+                &mut destination,
+                SOURCE,
+                COPY,
+                &columns,
+                Instant::now() + COPY_TIMEOUT,
+                MAX_RESTORED_TABLE_ROWS,
+            )
+            .unwrap_or_else(|error| panic!("case {case:?}: the copy must be made, got {error:?}"));
+            match copied {
+                TableRestored::Restored { rows: written, .. } => assert_eq!(
+                    written, rows,
+                    "case {case:?}: expected {rows} rows copied, got {written}"
+                ),
+                ref other => {
+                    panic!("case {case:?}: expected the copy to be made, got {other:?}")
+                }
+            }
+
+            // The engine reports the SAME type for every column of the copy as
+            // for the source's, which is what a column's reported precision,
+            // scale and type name are built from.
+            let declared_in_source = reported_columns(&source, SOURCE);
+            let declared_in_copy = reported_columns(&destination, COPY);
+            assert_eq!(
+                declared_in_copy, declared_in_source,
+                "case {case:?}: expected the copy to declare {declared_in_source:?}, got \
+                 {declared_in_copy:?}"
+            );
+
+            // … and the copy's own definition carries the same nullability and
+            // default for each of them, which is what a column's reported
+            // nullability and default are built from.
+            let options_in_source = declared_columns_of(&source, SOURCE);
+            let options_in_copy = declared_columns_of(&destination, COPY);
+            assert_eq!(
+                options_in_copy, options_in_source,
+                "case {case:?}: expected the copy to carry the source's column options \
+                 {options_in_source:?}, got {options_in_copy:?}"
+            );
+
+            // The VALUES are still the source's: declaring the columns changes
+            // nothing about what the copy holds.
+            let values_in_source = rows_of(&source, SOURCE);
+            let values_in_copy = rows_of(&destination, COPY);
+            assert_eq!(
+                values_in_copy, values_in_source,
+                "case {case:?}: expected the copy to hold the source's rows \
+                 {values_in_source:?}, got {values_in_copy:?}"
+            );
+        }
+    }
+
+    /// The type a copy repeats for a column it has no declaration to read is a
+    /// plain type TOKEN — a type name and the size that type declares — and text
+    /// that is not one is not repeated at all, so nothing but a type can reach
+    /// the statement that creates the copy.
+    ///
+    /// The rows span what the engine reports as a declared type: a bare name, a
+    /// name of two words, a declared length, a declared precision and scale, and
+    /// the forms that are not a type — an unclosed or non-numeric size, a quoted
+    /// name, text carrying the punctuation of a column list, and nothing at all.
+    #[test]
+    fn only_a_plain_type_token_is_repeated_as_a_columns_type() {
+        let cases = [
+            ("a bare type name", "INTEGER", true),
+            ("a type name of two words", "double precision", true),
+            ("a declared length", "varchar(16)", true),
+            ("a declared precision and scale", "numeric(10,2)", true),
+            ("an unclosed size", "varchar(16", false),
+            ("a size that is not a number", "varchar(sixteen)", false),
+            ("text carrying a column list's punctuation", "x) , b INT )--", false),
+            ("a quoted type name", "\"int\"", false),
+            ("nothing at all", "", false),
+        ];
+        for (case, declared, token) in cases {
+            assert_eq!(
+                is_type_token(declared),
+                token,
+                "case {case:?}: expected is_type_token({declared:?}) to be {token}"
+            );
+            let declaration = declared_as("col", Some(declared));
+            let expected = if token {
+                format!("\"col\" {declared}")
+            } else {
+                "\"col\"".to_string()
+            };
+            assert_eq!(
+                declaration, expected,
+                "case {case:?}: expected the declaration {expected:?}, got {declaration:?}"
+            );
+        }
+    }
 }
