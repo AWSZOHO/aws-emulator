@@ -190,7 +190,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetRegistryRecordErrorModeled::InternalServerException(
                 InternalServerException {
@@ -231,6 +230,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             };
 
+            // The skill package the record holds, reported as the checksum of the archive
+            // and a short-lived URL the archive is downloaded from: "responses never include
+            // the package bytes", they point at them. A package whose download URL cannot be
+            // produced is not reported without one — the read fails instead, because the
+            // member IS a checksum and a download URL, which leaves no third answer.
+            let artifact = match record.artifact.as_ref() {
+                None => None,
+                Some(artifact) => Some(
+                    crate::state::artifact_download(ctx, registry_id, record_id, artifact)
+                        // What could not be signed is this service's own machinery, so the
+                        // sentence states the condition and the record it was about, and
+                        // nothing of the emulator's internals.
+                        .map_err(|_| {
+                            GetRegistryRecordErrorModeled::InternalServerException(
+                                InternalServerException {
+                                    message: Some(format!(
+                                        "the download URL for the skill package of record \
+                                         {record_id} could not be created"
+                                    )),
+                                },
+                            )
+                        })?,
+                ),
+            };
+
             (
                 registry.custom_metadata_schema_configuration.clone(),
                 GetRegistryRecordOutput {
@@ -256,13 +280,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     custom_metadata: record.custom_metadata.clone(),
                     // Filled in below, from the registry's schema as it stands now.
                     custom_metadata_schema_compliance_status: None,
-                    // The skill package the record holds, reported as the checksum of the
-                    // package rather than as its bytes: "responses never include the package
-                    // bytes".
-                    artifact: record
-                        .artifact_sha256
-                        .as_deref()
-                        .map(crate::state::artifact_download),
+                    artifact,
                     // The quarantine of the workload the record describes, which is reported
                     // only while the record carries one: "a record without a quarantine
                     // status is not quarantined".

@@ -49,6 +49,11 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+/// Serves a registry record's skill package at the presigned URL a read of that record hands
+/// out for it: an address this emulator answers that no modelled operation binds. See
+/// [`skill_package_download`].
+pub mod skill_package_download;
+
 /// The host label this service's endpoint is addressed by, from its model's
 /// `aws.api#service` `endpointPrefix`. It differs from the SigV4 signing name this
 /// service SHARES with the Agent Registry data plane, and is the second key a request
@@ -68,6 +73,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// `restJson1` with the timestamp form this model declares; see the
     /// [`ServerProtocol`] impl below.
     body_codec: service_common::date_time_json::DateTimeRestJson,
+    /// The route that serves a record's skill package at the presigned URL a read of that
+    /// record announced for it. Not a modelled operation, so it is reached through
+    /// [`Service::override_operation`]; see [`skill_package_download`].
+    skill_packages: skill_package_download::SkillPackageDownload<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -76,8 +85,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
-            entry: crate::ServiceDefinition::new(engine),
+            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             body_codec: service_common::date_time_json::DateTimeRestJson::new(),
+            skill_packages: skill_package_download::SkillPackageDownload::new(engine),
         }
     }
 }
@@ -224,11 +234,21 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // route for, by the one rule `service-common` states for every service under a
         // shared signing name. The two models bind no identical method + URI pattern, so
         // exactly one of them claims any Agent Registry request.
-        service_common::claims_modeled_route(
-            parts,
-            &[self.entry.identity().signing_name(), ENDPOINT_PREFIX],
-            self.definition(),
-        )
+        // The two keys that name THIS endpoint: its SigV4 signing name, and the
+        // `endpointPrefix` a host-addressed, unsigned request resolves to.
+        let keys = [self.entry.identity().signing_name(), ENDPOINT_PREFIX];
+        service_common::claims_modeled_route(parts, &keys, self.definition())
+            // And a request addressed to the skill-package download space, which no modelled
+            // route of either model binds: the archives a read announces a download URL for
+            // are this service's own, held with the records that carry them, so this is where
+            // a fetch of one is served (see [`skill_package_download`]). The routing key still
+            // has to name an Agent Registry endpoint, so no other service's traffic is
+            // claimed; the data plane leaves this one path space to this service, which is
+            // what keeps exactly one claimant for it. WHICH of those requests is then served
+            // an archive is the route's own decision, and it serves one only to a presigned
+            // GET the emulator's front door has verified.
+            || (service_common::routes_to_any(parts, &keys)
+                && skill_package_download::addresses_skill_package(parts))
     }
 
     fn override_operation(
@@ -239,7 +259,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // correctly; `None` (the default) lets the generated routing table resolve
         // it. `req` is the whole request, so a decision that depends on the body —
         // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
+        //
+        // The skill-package download is the one such request: a fetch of the presigned URL a
+        // read announced for a record's package names no modelled operation at all, so there
+        // is no routing key to resolve for it. Every request addressed to that path space is
+        // named, and the route decides the method and the address itself, rather than letting
+        // a fetch fall through to the router's answer for an unrouted request.
+        if skill_package_download::addresses_request(req) {
+            return Some(&self.skill_packages as &dyn ErasedOperation);
+        }
         None
     }
 

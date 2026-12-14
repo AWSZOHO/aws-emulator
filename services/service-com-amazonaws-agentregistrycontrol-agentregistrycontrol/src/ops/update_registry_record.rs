@@ -553,14 +553,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The package wrapper is a leaf patch: "omit to leave the package unchanged; supply
         // an empty object to remove an uploaded package; supply optionalValue to upload a
         // new package", which "replaces the record's current package". What is kept for one
-        // is the checksum of its bytes; the archive itself is dropped with the request.
+        // is the archive and the checksum of its bytes; a package this edit replaces or
+        // removes is dropped with the record's hold on it.
         patch_optional(
-            &mut record.artifact_sha256,
+            &mut record.artifact,
             input.artifact.map(|wrapper| {
                 wrapper
                     .optional_value
                     .as_ref()
-                    .map(crate::state::stored_artifact_checksum)
+                    .map(|upload| crate::state::stored_artifact(upload, updated_at))
             }),
         );
         // `triggerSynchronization` asks the service to re-read the record's descriptor
@@ -585,7 +586,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         record.updated_at = updated_at;
         record.pending = Some(pending);
 
-        Ok(UpdateRegistryRecordOutput {
+        let answer = UpdateRegistryRecordOutput {
             registry_arn: record.registry_arn.clone(),
             record_arn: record.record_arn.clone(),
             record_id: record.record_id.clone(),
@@ -624,7 +625,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // here, so this edit starts no synchronization and there is no authorization to
             // complete for one.
             authorization_data: None,
-        })
+        };
+        // The archives this store retains are bounded in aggregate, not only per upload: an
+        // edit that carried the total past the budget releases the bytes of the least
+        // recently written archives, under this same lock, before it answers. The records
+        // themselves, and the checksum each reports, are untouched.
+        crate::state::release_artifacts_past_budget(&mut state);
+        Ok(answer)
     }
 }
 

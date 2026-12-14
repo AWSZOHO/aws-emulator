@@ -38,8 +38,8 @@
 //! The last two suites follow the one member of `RegistryRecordSummary` the model returns
 //! from a batch-get alone: a record's skill package, uploaded through the control plane and
 //! reported by a batch-get as the checksum of the archive stored for the revision the
-//! discovery surface serves — absent where that revision has no package, and absent from
-//! every search answer.
+//! discovery surface serves beside a presigned URL that downloads that very archive — absent
+//! where that revision has no package, and absent from every search answer.
 //!
 //! The last suite of all follows the one value this model declares a member for and states
 //! the data plane does not return: a descriptor source URL in the scheme its discovery
@@ -1398,16 +1398,36 @@ fn reported_artifact(reply: &Reply, record_id: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// Fetch one announced download URL, exactly as it was announced: a presigned address leads
+/// back to this emulator, so the fetch goes through the same router the reads do.
+async fn fetch(router: &MultiServiceRouter, url: &str) -> (u16, Vec<u8>) {
+    let host = url
+        .parse::<http::Uri>()
+        .ok()
+        .and_then(|uri| uri.authority().map(ToString::to_string))
+        .unwrap_or_default();
+    let request = http::Request::builder()
+        .method("GET")
+        .uri(url)
+        .header("host", host)
+        .body(bytes::Bytes::new())
+        .expect("a valid request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    (status, response.into_body().to_vec())
+}
+
 /// THE RULE: `RegistryRecordSummary$artifact` is "[t]he skill package of the record's latest
 /// approved revision, as the package's SHA-256 checksum and a download URL", "[a]bsent when
 /// the record has no skill package" — so a batch-get reports the checksum of the package the
-/// owning plane stored for the revision it serves, and nothing for a revision that carries
-/// none.
+/// owning plane stored for the revision it serves AND a presigned URL that downloads that
+/// archive, and nothing at all for a revision that carries none.
 ///
 /// The rows differ along the package's bytes — none at all, text, every byte value, a single
-/// byte — because what the member reports is a checksum of whatever archive was uploaded. The
-/// same answer is read back through the control plane's own `GetRegistryRecord`, so neither
-/// plane is asserted against a copy of the other's state.
+/// byte — because what the member reports is a checksum of whatever archive was uploaded and
+/// an address that archive is served at. The same answer is read back through the control
+/// plane's own `GetRegistryRecord`, so neither plane is asserted against a copy of the other's
+/// state.
 #[tokio::test]
 async fn a_batch_get_reports_the_stored_skill_package_of_the_record_it_serves() {
     let router = both_planes();
@@ -1473,17 +1493,35 @@ async fn a_batch_get_reports_the_stored_skill_package_of_the_record_it_serves() 
                 "case {row:?}: a record with no package carries no artifact member, got \
                  {artifact:?}"
             ),
-            // "Responses never include the package bytes", and this emulator serves no
-            // location the archive can be fetched from, so it claims no download URL.
-            Some(_) => assert_eq!(
-                (
-                    artifact["downloadUrl"].clone(),
+            // "Responses never include the package bytes" — they point at them: the member is
+            // "the package's SHA-256 checksum and a download URL", so the answer carries a
+            // presigned location beside the checksum and no archive inside it, and a fetch of
+            // that location answers the archive the owning plane holds.
+            Some(_) => {
+                assert_eq!(
                     artifact["content"].clone(),
-                ),
-                (Value::Null, Value::Null),
-                "case {row:?}: the answer carries neither the bytes nor a download location, \
-                 got {artifact:?}"
-            ),
+                    Value::Null,
+                    "case {row:?}: the answer carries no package bytes, got {artifact:?}"
+                );
+                let url = artifact["downloadUrl"].as_str().unwrap_or_default();
+                assert!(
+                    url.starts_with("https://") && url.contains("X-Amz-Signature="),
+                    "case {row:?}: expected a presigned download URL, got {artifact:?}"
+                );
+                let (status, fetched) = fetch(&router, url).await;
+                assert_eq!(
+                    (status, artifact_checksum(&fetched)),
+                    (200, expected.clone().unwrap_or_default()),
+                    "case {row:?}: expected the uploaded archive at {url:?}, got {status} with \
+                     {} bytes",
+                    fetched.len()
+                );
+                assert_eq!(
+                    content.as_deref(),
+                    Some(fetched.as_slice()),
+                    "case {row:?}: expected the uploaded archive back byte for byte"
+                );
+            }
         }
 
         // "Only BatchGetDiscoverableRegistryRecord returns this member, not
@@ -1533,6 +1571,13 @@ async fn a_batch_get_reports_the_package_of_the_revision_it_serves() {
     record_reaching(&router, case, &registry_id, &record_id, "APPROVED").await;
 
     let replacement = b"PK\x03\x04 the replacement package".to_vec();
+    // The archives this record is driven through, by the checksum each is reported under, so
+    // a row names the package the published revision carries and the bytes of it are looked
+    // up rather than restated.
+    let archives = [
+        (artifact_checksum(&first), first.clone()),
+        (artifact_checksum(&replacement), replacement.clone()),
+    ];
     // (row, the edit's body, the package the record holds after it, the package the
     // published revision still carries while that edit waits for approval)
     let rows: Vec<(&str, Value, Option<String>, Option<String>)> = vec![
@@ -1584,6 +1629,23 @@ async fn a_batch_get_reports_the_package_of_the_revision_it_serves() {
             "case {row:?}: the discovery surface reports the package of the revision it \
              serves ({published:?}), got {artifact:?}"
         );
+        // And the URL it announces downloads THAT archive — the published revision's — even
+        // while the record itself holds another one.
+        if let Some(archive) = published.as_deref().and_then(|checksum| {
+            archives
+                .iter()
+                .find(|(reported, _)| reported == checksum)
+                .map(|(_, bytes)| bytes.clone())
+        }) {
+            let url = artifact["downloadUrl"].as_str().unwrap_or_default();
+            let (status, downloaded) = fetch(&router, url).await;
+            assert_eq!(
+                (status, downloaded),
+                (200, archive),
+                "case {row:?}: the announced URL downloads the published revision's archive, \
+                 got {status} from {url:?}"
+            );
+        }
 
         // Approving the edit publishes it, and the discovery surface moves to the package
         // that revision carries.

@@ -146,13 +146,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
-
+        // How many summaries the answer can carry at most, so the one eager allocation below
+        // is sized by the MODEL and not by what the request counted: `entries` is
+        // `@length(1..1)` and an entry's `recordIds` `@length(1..100)`
+        // (`smithy_query(query="operation")`), both checked by the framework's constraint
+        // walk before this handler runs, so no request reaches here asking for more.
         let requested_total: usize = input
             .entries
             .iter()
             .map(|entry| entry.record_ids.len())
-            .sum();
+            .sum::<usize>()
+            .min(MAX_REQUESTED_RECORDS);
 
         // Whether IAM lets this caller read an entry's registry is decided BEFORE that
         // registry is resolved, so an unauthorized caller is told nothing about it — not
@@ -198,7 +202,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // `RegistryRecordSummary$artifact` is the one member this read
                     // publishes and a search does not, so the summary it pushes is this
                     // read's own.
-                    Some(record) => registry_records.push(record.batch_get_summary()),
+                    //
+                    // A record that carries a skill package is answered with the download
+                    // URL for it beside the checksum, and where no URL can be produced for
+                    // one the WHOLE call fails: this operation's own doc states that outcome
+                    // ("If the registry can't create a download URL for a package, the whole
+                    // request fails"), so such a record is neither reported without a
+                    // location nor turned into a per-record error.
+                    Some(record) => registry_records.push(
+                        record
+                            .batch_get_summary(ctx)
+                            .map_err(|error| download_url_unavailable(&record.record_id, error))?,
+                    ),
                     None => errors.push(record_not_found(&entry.registry_id, requested)),
                 }
             }
@@ -210,6 +225,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// The most records one call may ask for, which is the most summaries its answer can carry:
+/// the model admits ONE `entries` element and 100 `recordIds` inside it ("You can specify 1
+/// through 100 record IDs"), so this is the ceiling the answer is reserved against.
+const MAX_REQUESTED_RECORDS: usize = 100;
 
 /// The `BatchGetDiscoverableRegistryRecordErrorCode` member reported for a
 /// requested record this registry does not expose; see
@@ -235,6 +255,32 @@ fn record_not_found(registry_id: &str, requested: &str) -> BatchGetDiscoverableR
         error_code: ERROR_CODE_RESOURCE_NOT_FOUND.to_string(),
         message: None,
     }
+}
+
+/// The modelled 500 `InternalServerException` for a record whose skill package no download
+/// URL could be produced for.
+///
+/// This operation's doc legislates for exactly that circumstance — "[i]f the registry can't
+/// create a download URL for a package, the whole request fails" — so it is the whole call's
+/// failure and not a per-record error, and a failure of this read's own machinery is the
+/// modelled server fault.
+fn download_url_unavailable(
+    record_id: &str,
+    error: ::smithy_server_runtime::SignError,
+) -> BatchGetDiscoverableRegistryRecordError {
+    // The condition, and the record it was about. What could not be signed is this service's
+    // own machinery, so the sentence a caller reads states neither it nor anything else of
+    // the emulator's internals.
+    let _ = error;
+    BatchGetDiscoverableRegistryRecordErrorModeled::InternalServerException(
+        InternalServerException {
+            message: Some(format!(
+                "the download URL for the skill package of record {record_id} could not be \
+                 created"
+            )),
+        },
+    )
+    .into()
 }
 
 /// The modelled 404 `ResourceNotFoundException` for an entry naming a registry

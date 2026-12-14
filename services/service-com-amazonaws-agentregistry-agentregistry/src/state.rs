@@ -475,30 +475,56 @@ impl RegistryRecord {
     /// reports one, or `None` for a revision that has none — `RegistryRecordSummary$artifact`
     /// is "[a]bsent when the record has no skill package".
     ///
+    /// BOTH members of the structure are reported, because both are what the member is: "the
+    /// package's SHA-256 checksum and a download URL that is valid for up to 5 minutes".
     /// `sha256` is the checksum the owning plane stored for the uploaded archive, so a record
-    /// reports the same checksum to both planes. `downloadUrl` is left absent: it is "a
-    /// presigned Amazon S3 URL that downloads the package", and nothing in this emulator
-    /// serves a location the archive's bytes can be fetched from, so a read claims no download
-    /// it cannot honour. The member is optional, which is what makes a checksum-only answer a
-    /// well-formed one.
-    pub fn artifact(&self) -> Option<RegistryRecordArtifactDownload> {
-        self.artifact_sha256
-            .as_ref()
-            .map(|sha256| RegistryRecordArtifactDownload {
-                sha256: Some(sha256.clone()),
-                download_url: None,
-            })
+    /// reports the same checksum to both planes, and `downloadUrl` is that archive's address on
+    /// this emulator, presigned for the documented window by the one place that states the
+    /// address ([`owner::skill_package_download_url`]) — the same address the owning plane's
+    /// own read announces, served from the archive it holds.
+    ///
+    /// # Errors
+    ///
+    /// [`::smithy_server_runtime::SignError`] where no download URL could be produced for the
+    /// package. The read answers its own modelled server error for that rather than reporting a
+    /// package with no location: the member is a checksum AND a URL, so there is no third
+    /// answer to give.
+    pub fn artifact(
+        &self,
+        ctx: &::smithy_server_runtime::OperationContext<'_>,
+    ) -> Result<Option<RegistryRecordArtifactDownload>, ::smithy_server_runtime::SignError> {
+        let Some(sha256) = self.artifact_sha256.as_ref() else {
+            return Ok(None);
+        };
+        let download_url = owner::skill_package_download_url(
+            ctx,
+            registry_id_from_identifier(&self.registry_arn),
+            &self.record_id,
+            sha256,
+        )?;
+        Ok(Some(RegistryRecordArtifactDownload {
+            sha256: Some(sha256.clone()),
+            download_url: Some(download_url),
+        }))
     }
 
     /// The `RegistryRecordSummary` `BatchGetDiscoverableRegistryRecord` answers with: the
     /// members every reader of this shape publishes, plus the record's skill package —
     /// `artifact` is the one member "[o]nly `BatchGetDiscoverableRegistryRecord` returns",
     /// so it is written here and nowhere else.
-    pub fn batch_get_summary(&self) -> RegistryRecordSummary {
-        RegistryRecordSummary {
-            artifact: self.artifact(),
+    ///
+    /// # Errors
+    ///
+    /// [`::smithy_server_runtime::SignError`] where this record carries a package no download
+    /// URL could be produced for ([`Self::artifact`]).
+    pub fn batch_get_summary(
+        &self,
+        ctx: &::smithy_server_runtime::OperationContext<'_>,
+    ) -> Result<RegistryRecordSummary, ::smithy_server_runtime::SignError> {
+        Ok(RegistryRecordSummary {
+            artifact: self.artifact(ctx)?,
             ..self.published_summary()
-        }
+        })
     }
 
     /// The `RegistryRecordSummary` `SearchDiscoverableRegistryRecords` answers with: the

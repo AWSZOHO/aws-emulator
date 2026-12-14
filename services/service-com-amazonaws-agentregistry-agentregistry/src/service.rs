@@ -207,7 +207,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // cross-protocol `404 UnknownService` (a code no model of this service declares,
         // framed as `application/x-amz-json-1.1` although this service is `restJson1`).
         // [`EmulatedService::override_routing_error`] is what words it.
+        //
+        // One path space is left out of that: the skill-package downloads the CONTROL plane
+        // serves. A URL a read announces for a record's package addresses an archive that
+        // plane holds with the record, and that plane claims and answers the fetch
+        // (`crate::state::owner::skill_package_download_url` is where the address is stated);
+        // exactly one service may claim a request, so this one does not claim an address the
+        // owner serves.
         service_common::routes_to(parts, self.entry.identity().signing_name())
+            && !crate::state::owner::addresses_skill_package(parts.uri.path())
     }
 
     fn override_protocol(&self) -> Option<&dyn smithy_server_runtime::ServerHttpProtocol> {

@@ -473,13 +473,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             updated_at: created_at,
             tags: input.tags.unwrap_or_default().into_iter().collect(),
             pending: Some(pending),
-            // The package the request uploaded, kept as the checksum of its bytes: that
-            // checksum is the whole of what a read of this record reports about it, and the
-            // archive's bytes are dropped with the request.
-            artifact_sha256: input
+            // The package the request uploaded: the archive and the checksum of its bytes,
+            // which is what a read of this record reports it as — the checksum, and a URL
+            // the archive is downloaded from. The archives this store retains are brought
+            // back within their aggregate budget below.
+            artifact: input
                 .artifact
                 .as_ref()
-                .map(crate::state::stored_artifact_checksum),
+                .map(|upload| crate::state::stored_artifact(upload, created_at)),
             // Nothing is published until the registry's approval workflow approves the
             // record, so a record this call creates has no approved revision yet.
             approved_revision: None,
@@ -507,6 +508,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         registry.records.insert(record_id, record);
+        // The archives this store retains are bounded in aggregate, not only per upload: a
+        // create that carried the total past the budget releases the bytes of the least
+        // recently written archives, under this same lock, before it answers. The records
+        // themselves, and the checksum each reports, are untouched.
+        crate::state::release_artifacts_past_budget(&mut state);
         if let Some(token) = token {
             state.remember_idempotent_answer(
                 Self::NAME,

@@ -129,10 +129,11 @@ impl Seeded {
             updated_at: created_at,
             tags: BTreeMap::new(),
             pending: None,
-            // A seeded record of this suite carries no uploaded skill package: a sibling
-            // suite varies over one end to end (`tests/all/record_skill_package.rs`), so no
-            // row of these tests does.
-            artifact_sha256: None,
+            // A seeded record of this suite carries no uploaded skill package: sibling suites
+            // vary over one end to end (the control plane's own
+            // `tests/all/record_skill_package.rs` and `tests/all/skill_package_download.rs`),
+            // so no row of these tests does.
+            artifact: None,
             // A seeded record publishes no revision of its own: a row states the status it
             // is in, and a discovery read projects the record as it stands.
             approved_revision: None,

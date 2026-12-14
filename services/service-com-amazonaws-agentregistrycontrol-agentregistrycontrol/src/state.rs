@@ -31,11 +31,14 @@ mod record_visibility;
 mod schema_evolution;
 
 /// The skill package a registry record carries: the bound and the checksum a write of one
-/// has to satisfy, what the store keeps for it (its checksum alone), and what a read reports
-/// for it. See [`artifact`].
+/// has to satisfy, what the store keeps for it (the archive and its checksum), what a read
+/// reports for it, and the address the archive itself is served from. See [`artifact`].
 pub use artifact::{
-    artifact_checksum, artifact_download, artifact_refusal, stored_artifact_checksum,
-    MAX_ARTIFACT_BYTES,
+    addresses_skill_package, artifact_checksum, artifact_download, artifact_refusal,
+    held_skill_package, parse_skill_package_path, release_artifacts_past_budget,
+    skill_package_download_url, skill_package_path, stored_artifact, SkillPackageTarget,
+    StoredArtifact, DOWNLOAD_URL_VALIDITY, MAX_ARTIFACT_BYTES, MAX_RETAINED_ARTIFACT_BYTES,
+    SKILL_PACKAGE_PATH_SEGMENT,
 };
 
 /// The publisher surface of this service: a publisher of a domain, the association that
@@ -609,11 +612,11 @@ pub struct ApprovedRevision {
     pub descriptors: Option<Descriptors>,
     pub record_version: String,
     pub custom_metadata: Option<::aws_smithy_types::Document>,
-    /// The checksum of the skill package the record carried when this revision was
-    /// published, or `None` for a revision published with no package: the package is
-    /// content of the revision like the descriptors beside it, so an edit that uploads
-    /// another one publishes nothing until it is approved in turn. See [`artifact`].
-    pub artifact_sha256: Option<String>,
+    /// The skill package the record carried when this revision was published, or `None` for
+    /// a revision published with no package: the package is content of the revision like the
+    /// descriptors beside it, so an edit that uploads another one publishes nothing until it
+    /// is approved in turn. See [`artifact`].
+    pub artifact: Option<StoredArtifact>,
     /// When this revision was published — the instant the approval that published it
     /// stamped on the record.
     pub updated_at: DateTime,
@@ -641,10 +644,9 @@ pub struct RegistryRecord {
     pub updated_at: DateTime,
     pub tags: BTreeMap<String, String>,
     pub pending: Option<DueTransition<RecordTransition>>,
-    /// The SHA-256 checksum of the skill package uploaded with this record, or `None` for a
-    /// record that carries no package. The archive's own bytes are NOT kept: see
-    /// [`artifact`].
-    pub artifact_sha256: Option<String>,
+    /// The skill package uploaded with this record — the archive and the checksum of its
+    /// bytes — or `None` for a record that carries no package. See [`artifact`].
+    pub artifact: Option<StoredArtifact>,
     /// The revision the approval workflow last published, or `None` for a record no
     /// approval has published: see [`ApprovedRevision`].
     pub approved_revision: Option<ApprovedRevision>,
@@ -742,7 +744,7 @@ impl RegistryRecord {
             descriptors: self.descriptors.clone(),
             record_version: self.record_version.clone(),
             custom_metadata: self.custom_metadata.clone(),
-            artifact_sha256: self.artifact_sha256.clone(),
+            artifact: self.artifact.clone(),
             updated_at: self.updated_at,
         }
     }

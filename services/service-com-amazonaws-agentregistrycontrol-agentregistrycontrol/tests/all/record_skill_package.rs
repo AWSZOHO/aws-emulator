@@ -291,11 +291,15 @@ async fn a_stored_skill_package_is_read_back_as_the_checksum_of_its_bytes() {
             "case {row:?}: the read reports the checksum of the package that was stored, got {:?}",
             got.body
         );
-        // "Responses never include the package bytes", and this emulator serves no location
-        // the package can be downloaded from, so it claims no download URL either.
+        // "Responses never include the package bytes" — they point at them: the read announces
+        // a presigned download location for the archive it stored. That the location serves
+        // that archive is the skill-package download suite's own rule
+        // (`tests/all/skill_package_download.rs`).
         assert!(
-            got.field("artifact")["downloadUrl"].is_null(),
-            "case {row:?}: the read claims no download location, got {:?}",
+            got.field("artifact")["downloadUrl"]
+                .as_str()
+                .is_some_and(|url| url.starts_with("https://")),
+            "case {row:?}: the read announces a download location, got {:?}",
             got.body
         );
         assert!(

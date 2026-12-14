@@ -194,8 +194,9 @@ fn record(
         // carries is the one that revision was published with; a record with no published
         // revision reports the package it holds now, like every other member beside it.
         artifact_sha256: published
-            .map_or(&held.artifact_sha256, |revision| &revision.artifact_sha256)
-            .clone(),
+            .map_or(&held.artifact, |revision| &revision.artifact)
+            .as_ref()
+            .map(|artifact| artifact.sha256.clone()),
         created_at: held.created_at,
         updated_at: published.map_or(held.updated_at, |revision| revision.updated_at),
     }
@@ -278,6 +279,22 @@ fn descriptors(held: &owner::Descriptors) -> discovery::Descriptors {
         }),
     }
 }
+
+/// Where the archive of a record's skill package is downloaded from.
+///
+/// A discovery read reports `artifact` as "the package's SHA-256 checksum and a download URL",
+/// and the archive those two describe is the OWNING plane's: it is stored with the record
+/// there, the address it is served at is stated there, and that plane answers a fetch of it. So
+/// the URL this surface announces and the URL the owning plane's own read announces are one
+/// address, answered from one archive. Re-exported here rather than named in each reader, which
+/// keeps this module the one place this crate reaches into the owner's store.
+pub use control::skill_package_download_url;
+
+/// Whether a request is addressed to the owner's skill-package download space, which that
+/// plane claims and serves: this service claims every request resolving the Agent Registry
+/// endpoint that neither model binds a route for, so it leaves that one path space out (see
+/// `crate::service`), because exactly one service may claim a request.
+pub use control::addresses_skill_package;
 
 /// The one URL scheme a descriptor source holds that this surface does not publish, spelled
 /// as `DescriptorSourceUrl`'s own `@pattern` (`^(https|s3)://.*$`) admits it.

@@ -34,6 +34,12 @@
 //! model the data plane does not serve — so nobody claims it and the router answers its own
 //! `404 UnknownService`. That follows from the key naming the endpoint, which is what the
 //! shared signing name leaves as the only discriminator; it is not a defect.
+//!
+//! One path space is the exception to "the data plane claims every request carrying the shared
+//! key": the skill-package downloads a read of a registry record announces a presigned URL
+//! for. Those archives are the CONTROL plane's, held with the records that carry them, so that
+//! plane claims and serves the address — and the data plane leaves it alone, since exactly one
+//! service may claim a request.
 
 use std::sync::Arc;
 
@@ -66,6 +72,11 @@ const BARE_HOST: &str = "localhost:9297";
 /// `RegistryRecordId`'s (`^[a-zA-Z0-9]{12}$`), for the path labels the rows address.
 const REGISTRY_ID: &str = "aaaaaaaaaaaa";
 const RECORD_ID: &str = "bbbbbbbbbbbb";
+
+/// A checksum of `Sha256Hash`'s shape (`^[0-9a-f]{64}$`), for the skill-package download
+/// address the rows below claim.
+const PACKAGE_CHECKSUM: &str =
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 /// The modelled client error, and its fixed message, that the data plane's endpoint
 /// refuses a request naming none of its routes with.
@@ -237,6 +248,10 @@ fn each_agent_registry_request_is_claimed_by_the_endpoint_its_key_names() {
         ("no model binds POST on a registry".to_string(), "POST", BARE_HOST, format!("/registries/{REGISTRY_ID}"), CLAIMED_BY_DATA),
         ("no model binds GET on the search route".to_string(), "GET", BARE_HOST, "/discoverable-records-search".to_string(), CLAIMED_BY_DATA),
         ("no model publishes this path space".to_string(), "POST", BARE_HOST, "/nothing-here".to_string(), CLAIMED_BY_DATA),
+        // The one path space neither model binds that the CONTROL plane claims: the address a
+        // read of a record announces for its skill package, whose archive that plane holds.
+        ("the skill-package download of a record".to_string(), "GET", BARE_HOST, format!("/skill-packages/{REGISTRY_ID}/{RECORD_ID}/{PACKAGE_CHECKSUM}"), CLAIMED_BY_CONTROL),
+        ("the skill-package download space, on the data plane's host".to_string(), "GET", DATA_HOST, format!("/skill-packages/{REGISTRY_ID}/{RECORD_ID}/{PACKAGE_CHECKSUM}"), CLAIMED_BY_CONTROL),
     ];
 
     for (case, method, host, uri, expected) in rows {
@@ -267,6 +282,8 @@ fn an_unsigned_request_is_claimed_by_the_endpoint_its_host_names() {
         ("shared first segment on the shared host".to_string(), "POST", DATA_HOST, format!("/registries/{REGISTRY_ID}/discoverable-records-list"), CLAIMED_BY_DATA),
         ("a path neither model binds, on the control host".to_string(), "POST", CONTROL_HOST, "/nothing-here".to_string(), CLAIMED_BY_NEITHER),
         ("a path neither model binds, on the shared host".to_string(), "POST", DATA_HOST, "/nothing-here".to_string(), CLAIMED_BY_DATA),
+        ("the skill-package download space, on the control host".to_string(), "GET", CONTROL_HOST, format!("/skill-packages/{REGISTRY_ID}/{RECORD_ID}/{PACKAGE_CHECKSUM}"), CLAIMED_BY_CONTROL),
+        ("the skill-package download space, on the shared host".to_string(), "GET", DATA_HOST, format!("/skill-packages/{REGISTRY_ID}/{RECORD_ID}/{PACKAGE_CHECKSUM}"), CLAIMED_BY_CONTROL),
     ];
 
     for (case, method, host, uri, expected) in rows {

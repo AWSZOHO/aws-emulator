@@ -3593,15 +3593,19 @@ async fn a_stored_skill_package_is_reported_as_the_checksum_of_its_bytes() {
              {:?}",
             got.body
         );
-        // "Responses never include the package bytes", and this emulator serves no location
-        // the package could be downloaded from, so it claims no download URL either.
+        // "Responses never include the package bytes" — they point at them: the read carries
+        // no archive, and announces the presigned location it is downloaded from.
         assert_eq!(
-            (
-                got.field("artifact")["content"].clone(),
-                got.field("artifact")["downloadUrl"].clone(),
-            ),
-            (Value::Null, Value::Null),
-            "case {case:?}: the read carries neither the bytes nor a download location, got {:?}",
+            got.field("artifact")["content"].clone(),
+            Value::Null,
+            "case {case:?}: the read carries no package bytes, got {:?}",
+            got.body
+        );
+        assert!(
+            got.field("artifact")["downloadUrl"]
+                .as_str()
+                .is_some_and(|url| url.starts_with("https://")),
+            "case {case:?}: the read announces a download location, got {:?}",
             got.body
         );
     }
