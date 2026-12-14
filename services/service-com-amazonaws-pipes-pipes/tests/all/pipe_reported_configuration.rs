@@ -300,8 +300,8 @@ async fn a_lifecycle_call_and_an_update_leave_every_container_reported() {
         tokio::time::sleep(PAST_SETTLE).await;
         assert_containers(&describe(&router, &name).await, row.case, &row, " after a stop");
 
-        // An update that carries only the member it must (`RoleArn`) replaces no
-        // container, so every one of them still reads back.
+        // An update that carries only the member it must (`RoleArn`) touches no parameters
+        // object, so every one of them still reads back.
         let updated = update(&router, &name, json!({"RoleArn": ROLE})).await;
         assert_eq!(
             updated.status, 200,
@@ -318,19 +318,21 @@ async fn a_lifecycle_call_and_an_update_leave_every_container_reported() {
     }
 }
 
-/// RULE: a container an `UpdatePipe` DOES carry replaces the stored one, and the read
-/// reports the replacement with the batch size in force — the update path writes the same
-/// configuration a create does.
+/// RULE: a parameters object an `UpdatePipe` DOES carry is merged over the stored one, and
+/// the read reports what the pipe is left configured with, with the batch size in force —
+/// the update path writes the same configuration a create does.
 #[tokio::test]
 async fn an_update_that_replaces_a_container_is_reported_with_the_batch_size_in_force() {
     // (the case, the SourceParameters the update carries, what the read must report)
     let cases = [
         (
+            // The update restates the batching window only, so the created batch size is
+            // what the pipe is still configured with: an omitted member asks for no change.
             "update-drops-the-batch-size",
             json!({"SqsQueueParameters": {"MaximumBatchingWindowInSeconds": 5}}),
             json!({
                 "SqsQueueParameters": {
-                    "BatchSize": DEFAULT_BATCH_SIZE,
+                    "BatchSize": 3,
                     "MaximumBatchingWindowInSeconds": 5,
                 },
             }),
@@ -345,7 +347,7 @@ async fn an_update_that_replaces_a_container_is_reported_with_the_batch_size_in_
             json!({"FilterCriteria": {"Filters": []}}),
             json!({
                 "FilterCriteria": {"Filters": []},
-                "SqsQueueParameters": {"BatchSize": DEFAULT_BATCH_SIZE},
+                "SqsQueueParameters": {"BatchSize": 3},
             }),
         ),
     ];

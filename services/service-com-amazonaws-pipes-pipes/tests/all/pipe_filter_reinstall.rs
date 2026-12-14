@@ -5,8 +5,8 @@
 //! engine (the harness of `tests/all/pipe_metrics.rs` and `tests/all/pipe_data_plane.rs`,
 //! reused rather than copied).
 //!
-//! The RULE asserted over the table of legs below: the `SourceParameters` an `UpdatePipe`
-//! carries REPLACE the stored ones atomically, so the patterns a pipe admits records by are
+//! The RULE asserted over the table of legs below: the `FilterCriteria` an `UpdatePipe`
+//! carries REPLACE the stored ones, so the patterns a pipe admits records by are
 //! exactly the ones its record holds when the record is DECIDED — a tightened pattern starts
 //! withholding what only the superseded one admitted, a restored pattern re-admits it, and
 //! an empty `Filters` array leaves the pipe admitting everything. That holds for the records
@@ -115,8 +115,8 @@ struct Leg {
     messages: &'static [Sent],
 }
 
-/// RULE: an `UpdatePipe` that carries `SourceParameters` REPLACES the stored
-/// `FilterCriteria` atomically, and a RUNNING pipe admits exactly the records its CURRENT
+/// RULE: an `UpdatePipe` that carries `FilterCriteria` REPLACES the stored
+/// `FilterCriteria`, and a RUNNING pipe admits exactly the records its CURRENT
 /// patterns match — so each re-install decides every record the pipe has not decided yet,
 /// including one it is already holding, the patterns it replaced decide none, and the
 /// records the pipe decided about leave the source either way.

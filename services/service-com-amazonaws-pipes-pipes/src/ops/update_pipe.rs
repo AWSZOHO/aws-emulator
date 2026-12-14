@@ -385,6 +385,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             pipe.enrichment_parameters = Some(enrichment_parameters);
         }
         if let Some(source_parameters) = source_parameters {
+            // The stored source configuration with the members this request carries moved
+            // onto it ([`updated_source_parameters`]): an update never has to restate the
+            // configuration it is not changing.
             pipe.source_parameters = Some(source_parameters);
         }
         if let Some(log_configuration) = input.log_configuration.as_ref() {
@@ -459,13 +462,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// member at all, and `UpdatePipeSourceParameters` has exactly one member per source type
 /// — so parameters belonging to any other type are REFUSED rather than applied.
 ///
-/// For the pipe's own type, each service-specific object is overridden atomically as one
-/// (see the operation doc above), so the request's object REPLACES the stored one member
-/// for member. The members `UpdatePipeSourceParameters` cannot express are exactly those
-/// fixed when the pipe was created — a stream's starting position, a queue or topic name,
-/// a consumer group id — and they are carried over from the stored object of the same
-/// source type; an update that has no stored object to carry them from is refused the same
-/// way, because the source cannot hold the parameters as sent.
+/// For the pipe's own type, the request is MERGED over the stored configuration member by
+/// member: a member the request carries takes the value it carries, and a member it omits
+/// keeps the value the pipe already holds. No member of `UpdatePipeSourceParameters` or of
+/// the shapes it targets is `@required` or carries a modelled `@default`, so an omitted one
+/// asks for no change rather than for a value this service picked — which is also why
+/// removing the event patterns takes a `FilterCriteria` carrying an empty array of filters
+/// (`UpdatePipeSourceParameters$FilterCriteria`) instead of simply leaving the member out.
+///
+/// The members `UpdatePipeSourceParameters` cannot express are exactly those fixed when the
+/// pipe was created — a stream's starting position, a queue or topic name, a consumer group
+/// id — and they too are carried over from the stored object of the same source type; an
+/// update that has no stored object to carry them from is REFUSED, because the source cannot
+/// hold the parameters as sent.
 fn updated_source_parameters(
     update: &UpdatePipeSourceParameters,
     stored: Option<&PipeSourceParameters>,
@@ -477,141 +486,143 @@ fn updated_source_parameters(
         }
     }
 
-    let kinesis = match (&update.kinesis_stream_parameters, stored_kinesis(stored)) {
-        (None, _) => None,
-        (Some(new), Some(old)) => Some(PipeSourceKinesisStreamParameters {
-            batch_size: new.batch_size,
-            dead_letter_config: new.dead_letter_config.clone(),
-            on_partial_batch_item_failure: new.on_partial_batch_item_failure.clone(),
-            maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
-            maximum_record_age_in_seconds: new.maximum_record_age_in_seconds,
-            maximum_retry_attempts: new.maximum_retry_attempts,
-            parallelization_factor: new.parallelization_factor,
+    // Everything the pipe already holds, with only the members this request carries moved:
+    // a member — and a whole parameters object — the request omits is left exactly as the
+    // pipe holds it.
+    let mut merged = stored.cloned().unwrap_or_default();
+
+    if let Some(filter_criteria) = update.filter_criteria.clone() {
+        merged.filter_criteria = Some(filter_criteria);
+    }
+    if let Some(new) = update.kinesis_stream_parameters.as_ref() {
+        let old = stored_kinesis(stored)
+            .ok_or_else(|| invalid_source_parameter("KinesisStreamParameters", source_type))?;
+        merged.kinesis_stream_parameters = Some(PipeSourceKinesisStreamParameters {
+            batch_size: new.batch_size.or(old.batch_size),
+            dead_letter_config: new
+                .dead_letter_config
+                .clone()
+                .or_else(|| old.dead_letter_config.clone()),
+            on_partial_batch_item_failure: new
+                .on_partial_batch_item_failure
+                .clone()
+                .or_else(|| old.on_partial_batch_item_failure.clone()),
+            maximum_batching_window_in_seconds: new
+                .maximum_batching_window_in_seconds
+                .or(old.maximum_batching_window_in_seconds),
+            maximum_record_age_in_seconds: new
+                .maximum_record_age_in_seconds
+                .or(old.maximum_record_age_in_seconds),
+            maximum_retry_attempts: new.maximum_retry_attempts.or(old.maximum_retry_attempts),
+            parallelization_factor: new.parallelization_factor.or(old.parallelization_factor),
             starting_position: old.starting_position.clone(),
             starting_position_timestamp: old.starting_position_timestamp,
-        }),
-        (Some(_), None) => {
-            return Err(invalid_source_parameter(
-                "KinesisStreamParameters",
-                source_type,
-            ));
-        }
-    };
-    let dynamo_db = match (&update.dynamo_db_stream_parameters, stored_dynamo_db(stored)) {
-        (None, _) => None,
-        (Some(new), Some(old)) => Some(PipeSourceDynamoDBStreamParameters {
-            batch_size: new.batch_size,
-            dead_letter_config: new.dead_letter_config.clone(),
-            on_partial_batch_item_failure: new.on_partial_batch_item_failure.clone(),
-            maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
-            maximum_record_age_in_seconds: new.maximum_record_age_in_seconds,
-            maximum_retry_attempts: new.maximum_retry_attempts,
-            parallelization_factor: new.parallelization_factor,
-            starting_position: old.starting_position.clone(),
-        }),
-        (Some(_), None) => {
-            return Err(invalid_source_parameter(
-                "DynamoDBStreamParameters",
-                source_type,
-            ));
-        }
-    };
-    // `SqsQueueParameters` is the one branch whose read shape has no member the update
-    // shape lacks, so it needs nothing carried over from a stored object.
-    let sqs = update
-        .sqs_queue_parameters
-        .as_ref()
-        .map(|new| PipeSourceSqsQueueParameters {
-            batch_size: new.batch_size,
-            maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
         });
-    let active_mq = match (&update.active_mq_broker_parameters, stored_active_mq(stored)) {
-        (None, _) => None,
-        (Some(new), Some(old)) => Some(PipeSourceActiveMQBrokerParameters {
+    }
+    if let Some(new) = update.dynamo_db_stream_parameters.as_ref() {
+        let old = stored_dynamo_db(stored)
+            .ok_or_else(|| invalid_source_parameter("DynamoDBStreamParameters", source_type))?;
+        merged.dynamo_db_stream_parameters = Some(PipeSourceDynamoDBStreamParameters {
+            batch_size: new.batch_size.or(old.batch_size),
+            dead_letter_config: new
+                .dead_letter_config
+                .clone()
+                .or_else(|| old.dead_letter_config.clone()),
+            on_partial_batch_item_failure: new
+                .on_partial_batch_item_failure
+                .clone()
+                .or_else(|| old.on_partial_batch_item_failure.clone()),
+            maximum_batching_window_in_seconds: new
+                .maximum_batching_window_in_seconds
+                .or(old.maximum_batching_window_in_seconds),
+            maximum_record_age_in_seconds: new
+                .maximum_record_age_in_seconds
+                .or(old.maximum_record_age_in_seconds),
+            maximum_retry_attempts: new.maximum_retry_attempts.or(old.maximum_retry_attempts),
+            parallelization_factor: new.parallelization_factor.or(old.parallelization_factor),
+            starting_position: old.starting_position.clone(),
+        });
+    }
+    if let Some(new) = update.sqs_queue_parameters.as_ref() {
+        // `SqsQueueParameters` is the one branch whose read shape has no member the update
+        // shape lacks, so it needs nothing carried over beyond the members this request
+        // leaves out — and a queue source has a legal configuration with none of them, so an
+        // update is free to install the object where the pipe holds none.
+        let old = stored_sqs(stored);
+        merged.sqs_queue_parameters = Some(PipeSourceSqsQueueParameters {
+            batch_size: new
+                .batch_size
+                .or_else(|| old.and_then(|old| old.batch_size)),
+            maximum_batching_window_in_seconds: new
+                .maximum_batching_window_in_seconds
+                .or_else(|| old.and_then(|old| old.maximum_batching_window_in_seconds)),
+        });
+    }
+    if let Some(new) = update.active_mq_broker_parameters.as_ref() {
+        let old = stored_active_mq(stored)
+            .ok_or_else(|| invalid_source_parameter("ActiveMQBrokerParameters", source_type))?;
+        merged.active_mq_broker_parameters = Some(PipeSourceActiveMQBrokerParameters {
+            // `Credentials` is `@required` on the update shape, so every request that
+            // carries this object carries the credentials the broker is read under.
             credentials: new.credentials.clone(),
             queue_name: old.queue_name.clone(),
-            batch_size: new.batch_size,
-            maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
-        }),
-        (Some(_), None) => {
-            return Err(invalid_source_parameter(
-                "ActiveMQBrokerParameters",
-                source_type,
-            ));
-        }
-    };
-    let rabbit_mq = match (&update.rabbit_mq_broker_parameters, stored_rabbit_mq(stored)) {
-        (None, _) => None,
-        (Some(new), Some(old)) => Some(PipeSourceRabbitMQBrokerParameters {
+            batch_size: new.batch_size.or(old.batch_size),
+            maximum_batching_window_in_seconds: new
+                .maximum_batching_window_in_seconds
+                .or(old.maximum_batching_window_in_seconds),
+        });
+    }
+    if let Some(new) = update.rabbit_mq_broker_parameters.as_ref() {
+        let old = stored_rabbit_mq(stored)
+            .ok_or_else(|| invalid_source_parameter("RabbitMQBrokerParameters", source_type))?;
+        merged.rabbit_mq_broker_parameters = Some(PipeSourceRabbitMQBrokerParameters {
             credentials: new.credentials.clone(),
             queue_name: old.queue_name.clone(),
             virtual_host: old.virtual_host.clone(),
-            batch_size: new.batch_size,
-            maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
-        }),
-        (Some(_), None) => {
-            return Err(invalid_source_parameter(
-                "RabbitMQBrokerParameters",
-                source_type,
-            ));
-        }
-    };
-    let msk = match (
-        &update.managed_streaming_kafka_parameters,
-        stored_msk(stored),
-    ) {
-        (None, _) => None,
-        (Some(new), Some(old)) => Some(PipeSourceManagedStreamingKafkaParameters {
-            topic_name: old.topic_name.clone(),
-            starting_position: old.starting_position.clone(),
-            batch_size: new.batch_size,
-            maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
-            consumer_group_id: old.consumer_group_id.clone(),
-            credentials: new.credentials.clone(),
-        }),
-        (Some(_), None) => {
-            return Err(invalid_source_parameter(
-                "ManagedStreamingKafkaParameters",
-                source_type,
-            ));
-        }
-    };
-    let self_managed = match (
-        &update.self_managed_kafka_parameters,
-        stored_self_managed(stored),
-    ) {
-        (None, _) => None,
-        (Some(new), Some(old)) => Some(PipeSourceSelfManagedKafkaParameters {
+            batch_size: new.batch_size.or(old.batch_size),
+            maximum_batching_window_in_seconds: new
+                .maximum_batching_window_in_seconds
+                .or(old.maximum_batching_window_in_seconds),
+        });
+    }
+    if let Some(new) = update.managed_streaming_kafka_parameters.as_ref() {
+        let old = stored_msk(stored).ok_or_else(|| {
+            invalid_source_parameter("ManagedStreamingKafkaParameters", source_type)
+        })?;
+        merged.managed_streaming_kafka_parameters =
+            Some(PipeSourceManagedStreamingKafkaParameters {
+                topic_name: old.topic_name.clone(),
+                starting_position: old.starting_position.clone(),
+                batch_size: new.batch_size.or(old.batch_size),
+                maximum_batching_window_in_seconds: new
+                    .maximum_batching_window_in_seconds
+                    .or(old.maximum_batching_window_in_seconds),
+                consumer_group_id: old.consumer_group_id.clone(),
+                credentials: new.credentials.clone().or_else(|| old.credentials.clone()),
+            });
+    }
+    if let Some(new) = update.self_managed_kafka_parameters.as_ref() {
+        let old = stored_self_managed(stored)
+            .ok_or_else(|| invalid_source_parameter("SelfManagedKafkaParameters", source_type))?;
+        merged.self_managed_kafka_parameters = Some(PipeSourceSelfManagedKafkaParameters {
             topic_name: old.topic_name.clone(),
             starting_position: old.starting_position.clone(),
             additional_bootstrap_servers: old.additional_bootstrap_servers.clone(),
-            batch_size: new.batch_size,
-            maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
+            batch_size: new.batch_size.or(old.batch_size),
+            maximum_batching_window_in_seconds: new
+                .maximum_batching_window_in_seconds
+                .or(old.maximum_batching_window_in_seconds),
             consumer_group_id: old.consumer_group_id.clone(),
-            credentials: new.credentials.clone(),
-            server_root_ca_certificate: new.server_root_ca_certificate.clone(),
-            vpc: new.vpc.clone(),
-        }),
-        (Some(_), None) => {
-            return Err(invalid_source_parameter(
-                "SelfManagedKafkaParameters",
-                source_type,
-            ));
-        }
-    };
+            credentials: new.credentials.clone().or_else(|| old.credentials.clone()),
+            server_root_ca_certificate: new
+                .server_root_ca_certificate
+                .clone()
+                .or_else(|| old.server_root_ca_certificate.clone()),
+            vpc: new.vpc.clone().or_else(|| old.vpc.clone()),
+        });
+    }
 
-    // `SourceParameters` is itself one of the objects AWS overrides atomically, so a
-    // branch the request omits is dropped rather than inherited from the stored record.
-    Ok(PipeSourceParameters {
-        filter_criteria: update.filter_criteria.clone(),
-        kinesis_stream_parameters: kinesis,
-        dynamo_db_stream_parameters: dynamo_db,
-        sqs_queue_parameters: sqs,
-        active_mq_broker_parameters: active_mq,
-        rabbit_mq_broker_parameters: rabbit_mq,
-        managed_streaming_kafka_parameters: msk,
-        self_managed_kafka_parameters: self_managed,
-    })
+    Ok(merged)
 }
 
 /// The source-type members this request carries, in the order the model declares them.
@@ -673,6 +684,10 @@ fn stored_dynamo_db(
     stored: Option<&PipeSourceParameters>,
 ) -> Option<&PipeSourceDynamoDBStreamParameters> {
     stored?.dynamo_db_stream_parameters.as_ref()
+}
+
+fn stored_sqs(stored: Option<&PipeSourceParameters>) -> Option<&PipeSourceSqsQueueParameters> {
+    stored?.sqs_queue_parameters.as_ref()
 }
 
 fn stored_active_mq(

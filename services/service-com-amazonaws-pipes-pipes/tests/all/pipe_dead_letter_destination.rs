@@ -550,8 +550,8 @@ async fn every_lifecycle_write_refuses_a_dead_letter_destination_that_is_no_queu
             "UpdatePipe" => {
                 let mut body = json!({ "RoleArn": ROLE });
                 if let Some(arn) = updated_to.as_deref() {
-                    // `UpdatePipeSourceParameters` overrides the stored object as ONE, so
-                    // the retry budget travels with the destination.
+                    // Each leg restates the whole object, so the retry budget travels with
+                    // the destination this update installs.
                     body["SourceParameters"] = json!({
                         "KinesisStreamParameters": {
                             "BatchSize": 1,
