@@ -2,7 +2,7 @@
 
 //! End-to-end tests for WHICH replication a `StopDBInstanceAutomatedBackupsReplication`
 //! request names, and which Region each half of that question is asked in: the Region segment
-//! of its `SourceDBInstanceArn` is where the source DB instance is resolved, and the Region
+//! of its `SourceDBInstanceArn` says which source the replication must be FROM, and the Region
 //! the call was made to is where the replication is held — and that Region needs no DB
 //! instance of its own.
 //!
@@ -10,9 +10,10 @@
 //! FROM the Region and identifier the ARN carries, so a destination Region holding no DB
 //! instance at all still serves the stop of a replication from a source three Regions away,
 //! while an ARN carrying no Region segment names no Region other than the one the request was
-//! signed for — so from the destination it names a source IN the destination, where no such
-//! instance exists, and the stop is refused the not-found fault rather than served. That the
-//! source its ARN names is resolved first is pinned by the sibling suite
+//! signed for — so from the destination it names a source IN the destination, which no
+//! replication into that Region is from, and the stop is refused the state fault rather than
+//! served. That the stop reads this Region's replication record and not the source instance
+//! itself is pinned by the sibling suite
 //! `stop_backup_replication_resolves_its_source_instance`.
 //!
 //! Every call goes over the wire through `db_instances::emulator`, as a real awsQuery form
@@ -34,9 +35,9 @@ use crate::lifecycle_poll_loops::poll_until;
 /// The account id every generated emulator presents, which the ARN forms below are built with.
 const ACCOUNT: &str = "000000000000";
 
-/// The `awsQueryError` code of `DBInstanceNotFoundFault`, as the model publishes it — what a
-/// stop whose `SourceDBInstanceArn` resolves to no DB instance answers.
-const NOT_FOUND: &str = "DBInstanceNotFound";
+/// The `awsQueryError` code of `InvalidDBInstanceStateFault`, as the model publishes it — what
+/// a stop that names no replication into the Region of the call answers.
+const INVALID_STATE: &str = "InvalidDBInstanceState";
 
 /// The status a replicated automated backup reports once it has its first snapshot.
 const ACTIVE: &str = "active";
@@ -70,8 +71,8 @@ async fn replication_in_force(
 /// The rows differ in where the source lives relative to the call: a destination Region
 /// holding no DB instance at all still serves the stop of a replication from a source three
 /// Regions away — while a Region-less ARN carried by a call to a Region the source is NOT in
-/// names a source in the Region of the call, where no such instance exists, and is refused
-/// HTTP 404 `DBInstanceNotFound` naming that identifier and that Region.
+/// names a source in the Region of the call, which this Region replicates nothing from, and is
+/// refused HTTP 400 `InvalidDBInstanceState` naming the ARN the request carried.
 #[tokio::test]
 async fn a_stop_names_the_replication_from_the_region_its_arn_names() {
     let router = emulator();
@@ -108,17 +109,17 @@ async fn a_stop_names_the_replication_from_the_region_its_arn_names() {
         replication_in_force(&router, case, destination, &source_arn, &resource_id).await;
 
         // A Region-less ARN names a source in the Region of the call: the instance lives in
-        // another Region, so such an ARN resolves to no instance in the destination — asserted
-        // while the replication IS in force, so the refusal is about what the ARN names and
-        // not about a replication already stopped.
+        // another Region, so no replication into the destination is from the source such an
+        // ARN names — asserted while the replication IS in force, so the refusal is about what
+        // the ARN names and not about a replication already stopped.
         let region_less = format!("arn:aws:rds::{ACCOUNT}:db:{identifier}");
         let expected =
-            format!("Requested DB Instance {identifier} not found in source region {destination}");
+            format!("DB Instance {region_less} is not replicating to the current region.");
         let refused = expect_error(
             case,
             stop_replication(&router, destination, &region_less).await,
-            404,
-            NOT_FOUND,
+            400,
+            INVALID_STATE,
         );
         assert_eq!(
             text(&refused, "Message"),

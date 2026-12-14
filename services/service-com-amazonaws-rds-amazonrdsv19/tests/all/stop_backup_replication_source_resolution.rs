@@ -1,29 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end tests for what `StopDBInstanceAutomatedBackupsReplication` RESOLVES of the
-//! source its `SourceDBInstanceArn` names: that source DB instance, in the Region the ARN
-//! carries, and then the replication of its automated backups into the Region the call was
-//! made to.
+//! source its `SourceDBInstanceArn` names: the replication of that source's automated backups
+//! into the Region the call was made to, read from the Region and identifier the ARN carries.
 //!
-//! The rule under test: an ARN naming a DB instance the store cannot resolve names no source
-//! whose replication could be stopped, so it is refused the modelled `DBInstanceNotFoundFault`
-//! (awsQuery code `DBInstanceNotFound`, HTTP 404) under the Region-qualified sentence
-//! `Requested DB Instance <identifier> not found in source region <region>` — the identifier
-//! the ARN carried and the Region it pointed at being its two variable parts — while a source
-//! that EXISTS and holds no replication into the Region of the call is refused the modelled
-//! `InvalidDBInstanceStateFault` (awsQuery code `InvalidDBInstanceState`, HTTP 400), worded
-//! `DB Instance <SourceDBInstanceArn> is not replicating to the current region.` over the ARN
-//! the request carried.
+//! The rule under test: a stop names the replication the Region of the call holds from the
+//! instance its ARN names, so a Region holding no such replication in force is refused the
+//! modelled `InvalidDBInstanceStateFault` (awsQuery code `InvalidDBInstanceState`, HTTP 400),
+//! worded `DB Instance <SourceDBInstanceArn> is not replicating to the current region.` over
+//! the ARN the request carried — whether the source instance exists and replicates nowhere, or
+//! no instance of that name exists at all, the replicated backups outliving the instance they
+//! are of. The modelled `DBInstanceNotFoundFault` (awsQuery code `DBInstanceNotFound`, HTTP
+//! 404) under the Region-qualified sentence `Requested DB Instance <identifier> not found in
+//! source region <region>` is the START leg's reading of the same member, which is asserted
+//! here beside the stop so the two legs' answers to one ARN are pinned together.
 //!
 //! The rows span what the rule generalises over: the Region the ARN points at against the
 //! Region of the call, an identifier that exists in ANOTHER Region than the ARN names, an ARN
 //! with no Region segment at all, the casing of the ARN's Region and of its identifier, and
-//! the identifier's own shape. The rows on the other side keep it honest: an instance that
-//! EXISTS and replicates nothing here — addressed cross-Region, addressed by a Region-less ARN
-//! from its own Region, and addressed by an ARN cased differently from the stored name — earns
-//! the state refusal instead, a replication that IS in force here is SERVED and retains the
-//! backups it had taken, and a value that is no DB instance ARN at all is still the parameter
-//! refusal it always was.
+//! the identifier's own shape. The rows on the other side keep it honest: a replication that IS
+//! in force here is SERVED and retains the backups it had taken, and a value that is no DB
+//! instance ARN at all is still the parameter refusal it always was.
 //!
 //! Every call goes over the wire through `db_instances::emulator`, as a real awsQuery form
 //! POST carrying the SigV4 credential scope the router keys on, and the assertions read the
@@ -43,12 +40,12 @@ use crate::lifecycle_poll_loops::poll_until;
 /// The account id every generated emulator presents, which the ARN forms below are built with.
 const ACCOUNT: &str = "000000000000";
 
-/// The `awsQueryError` code of `InvalidDBInstanceStateFault`, the refusal a stop whose source
-/// exists and that has nothing to stop in the Region of the call answers.
+/// The `awsQueryError` code of `InvalidDBInstanceStateFault`, the refusal a stop that has
+/// nothing to stop in the Region of the call answers.
 const INVALID_STATE: &str = "InvalidDBInstanceState";
 
-/// The `awsQueryError` code of `DBInstanceNotFoundFault`, the refusal a stop whose
-/// `SourceDBInstanceArn` resolves to no DB instance answers.
+/// The `awsQueryError` code of `DBInstanceNotFoundFault`, the refusal the START leg answers for
+/// a `SourceDBInstanceArn` that resolves to no DB instance.
 const NOT_FOUND: &str = "DBInstanceNotFound";
 
 /// The Query API error code Amazon RDS answers a value a parameter does not accept with.
@@ -78,7 +75,7 @@ fn source_not_found(identifier: &str, source_region: &str) -> String {
 }
 
 /// One row: a `SourceDBInstanceArn` that resolves to no DB instance, the Region the stop is
-/// made to, and the two parts the sentence names.
+/// made to, and the two parts the START leg's sentence names.
 struct NoSuchSource {
     case: &'static str,
     /// The Region the stop is made to — the destination whose replication it would stop.
@@ -91,10 +88,12 @@ struct NoSuchSource {
 }
 
 /// RULE: a stop whose `SourceDBInstanceArn` names an instance no Region holds is refused HTTP
-/// 404 `DBInstanceNotFound`, under the sentence naming the identifier the ARN carried and the
-/// Region it pointed at.
+/// 400 `InvalidDBInstanceState` over the ARN the request carried — the Region of the call holds
+/// no replication from that instance, and the stop asks nothing else — while the START leg of
+/// the pair, which needs the source instance itself, answers the same ARN HTTP 404
+/// `DBInstanceNotFound` naming the identifier it carried and the Region it pointed at.
 #[tokio::test]
-async fn a_stop_whose_source_db_instance_does_not_exist_is_refused_not_found() {
+async fn a_stop_whose_source_db_instance_does_not_exist_is_refused_the_state_fault() {
     let router = emulator();
 
     // An instance that DOES exist, addressed below by an ARN naming another Region: the source
@@ -178,12 +177,12 @@ async fn a_stop_whose_source_db_instance_does_not_exist_is_refused_not_found() {
     ];
 
     for row in table {
-        let expected = source_not_found(row.identifier, row.source_region);
+        let expected = not_replicating(&row.source_arn);
         let refused = expect_error(
             row.case,
             stop_replication(&router, row.request_region, &row.source_arn).await,
-            404,
-            NOT_FOUND,
+            400,
+            INVALID_STATE,
         );
         assert_eq!(
             text(&refused, "Message"),
@@ -191,13 +190,30 @@ async fn a_stop_whose_source_db_instance_does_not_exist_is_refused_not_found() {
             "case {:?}: expected {expected:?}, got {refused}",
             row.case
         );
+
+        // The START leg of the same pair, on the same ARN: it resolves the source instance, so
+        // it answers the Region-qualified not-found sentence instead — the two legs part here.
+        let expected = source_not_found(row.identifier, row.source_region);
+        let refused = expect_error(
+            row.case,
+            start_replication(&router, row.request_region, &row.source_arn, &[]).await,
+            404,
+            NOT_FOUND,
+        );
+        assert_eq!(
+            text(&refused, "Message"),
+            expected,
+            "case {:?}: the start resolves the source instance, expected {expected:?}, got \
+             {refused}",
+            row.case
+        );
     }
 }
 
 /// RULE (the other side): a stop whose source instance EXISTS and that names no replication
-/// into the Region of the call is refused the state fault instead \u2014 with the sentence over the
-/// ARN the request carried \u2014 so the two refusals part on whether the source resolves, and the
-/// state fault is the answer about what this Region replicates.
+/// into the Region of the call is refused the same state fault — with the same sentence over the
+/// ARN the request carried — so what the two refusals turn on is this Region's replication
+/// record and never the source instance's existence.
 #[tokio::test]
 async fn a_stop_whose_source_exists_and_replicates_nothing_here_is_refused_the_state_fault() {
     let router = emulator();

@@ -10,21 +10,22 @@
 //! reporting them, and the source instance's automated backup stops reporting the replication
 //! ([`crate::state::ReplicatedInstanceBackupRecord`]).
 //!
-//! The question this leg asks is about the SOURCE the `SourceDBInstanceArn` names and about the
-//! Region the call was made to, in that order: the ARN carries the source instance's Region and
-//! identifier, so the instance it names is resolved in ITS OWN Region first — an ARN naming no DB
-//! instance at all has no source whose replication could be stopped, which is the modelled
-//! `DBInstanceNotFoundFault` (HTTP 404) worded as this service words a cross-Region source it
-//! cannot find ([`crate::state::source_db_instance_not_found_message`]), the same reading and the
-//! same sentence the START leg of this pair answers such an ARN with. Only once the source
-//! resolves is this Region's own record read: is that instance replicating its automated backups
-//! INTO this Region?
+//! The question this leg asks is about the REGION THE CALL WAS MADE TO, not about the source:
+//! is anything replicating automated backups into this Region from the instance the
+//! `SourceDBInstanceArn` names? The destination Region's own record carries the source
+//! instance's Region and identifier, so that record is read from the ARN alone
+//! ([`crate::state::ComAmazonawsRdsAmazonrdsv19State::replicated_instance_backup_from`]) —
+//! before, and instead of, resolving the source instance itself.
 //!
-//! So a source that EXISTS and holds no replication in force into the Region of the call has
-//! nothing to stop — never enabled, already stopped, or replicating into another Region — and
-//! every one of those is the modelled `InvalidDBInstanceStateFault` (HTTP 400) worded over the
-//! ARN the request carried
-//! ([`crate::state::backup_replication_not_to_this_region_message`]).
+//! A Region holding no replication in force from the instance that ARN names has nothing to
+//! stop — never enabled, already stopped, replicating into another Region, or named by an ARN
+//! that resolves to no DB instance at all, the source having been deleted or never created —
+//! and every one of those is the modelled `InvalidDBInstanceStateFault` (HTTP 400) worded over
+//! the ARN the request carried
+//! ([`crate::state::backup_replication_not_to_this_region_message`]). The replicated backups
+//! outlive the source instance, so whether that instance still exists is not what this leg
+//! asks: the modelled `DBInstanceNotFoundFault` is the START leg's reading of the same member,
+//! where the source's own properties are what a replication must be started from.
 //!
 //! ## Shape of an operation
 //!
@@ -189,43 +190,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut store = state.lock();
         // The transitions the clock already made due — owed at this instant whether or not
-        // anybody called — in BOTH Regions this call reads: the destination's own replicated
-        // backups, a `creating` one of which the clock owes `active`, and the Region the source
-        // instance is resolved in.
+        // anybody called — in the Region this call reads: the destination's own replicated
+        // backups, a `creating` one of which the clock owes `active`.
         store.settle_due_transitions(&destination);
-        if source.region != destination {
-            store.settle_due_transitions(&source.region);
-        }
 
-        // The source instance is resolved BEFORE this Region's record, in the Region its own
-        // ARN names: the operation acts on the automated backups of the instance that ARN
-        // names, so an ARN naming no instance names nothing whose replication could be
-        // stopped — the modelled `DBInstanceNotFoundFault`, under the Region-qualified
-        // sentence this service words a cross-Region source it cannot find with, exactly as
-        // the START leg of this pair words the same miss.
-        if !store
-            .db_instances
-            .contains_key(&(source.region.clone(), source.identifier.clone()))
-        {
-            return Err(
-                StopDBInstanceAutomatedBackupsReplicationErrorModeled::DBInstanceNotFoundFault(
-                    DBInstanceNotFoundFault {
-                        message: Some(crate::state::source_db_instance_not_found_message(
-                            &input.source_db_instance_arn,
-                            &source.region,
-                        )),
-                    },
-                )
-                .into(),
-            );
-        }
-
-        // What this operation then acts on is the replication into the Region of the call: the
-        // destination's own record carries the source instance's Region and identifier, so a
-        // Region that holds no replication in force from the instance the ARN names has none to
-        // stop — a replication never enabled, one already stopped and one issued in the wrong
-        // destination Region read alike as "nothing to stop", the modelled
-        // `InvalidDBInstanceStateFault`, worded over the ARN the request carried.
+        // What this operation acts on is the replication INTO the Region of the call, and that
+        // is the ONLY thing it reads: the destination's own record carries the source
+        // instance's Region and identifier, so a Region that holds no replication in force
+        // from the instance the ARN names has none to stop — a replication never enabled, one
+        // already stopped, one issued in the wrong destination Region and one whose ARN
+        // resolves to no DB instance at all read alike as "nothing to stop", the modelled
+        // `InvalidDBInstanceStateFault`, worded over the ARN the request carried. The source
+        // instance's own existence is not asked after: the backups a Region replicated outlive
+        // the instance they are of, so a stop is about this Region's record and
+        // `DBInstanceNotFoundFault` stays the START leg's reading of the same member.
         let replicating = store
             .replicated_instance_backup_from(&destination, &source)
             .filter(|backup| backup.is_replicating())

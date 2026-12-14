@@ -900,9 +900,9 @@ async fn the_backups_a_stopped_replication_left_are_deletable() {
     }
 }
 
-/// How a start and a stop can be refused: the source must be an existing DB instance named by
-/// a DB instance ARN, in another Region than the call, up, and keeping automated backups of
-/// its own.
+/// How a start and a stop can be refused: a start's source must be an existing DB instance
+/// named by a DB instance ARN, in another Region than the call, up, and keeping automated
+/// backups of its own, while a stop needs a replication in force into the Region of the call.
 #[tokio::test]
 async fn a_source_that_cannot_be_replicated_is_refused() {
     let router = emulator();
@@ -926,21 +926,20 @@ async fn a_source_that_cannot_be_replicated_is_refused() {
         "case {case:?}: the refusal must name the instance the source ARN carries and the \
          Region that ARN points at, got {refused}"
     );
-    // The STOP resolves that same source instance before it reads this Region's record, so the
-    // same ARN earns the same not-found fault: there is no source whose replication could be
-    // stopped.
+    // The STOP reads only the Region of the call's own replication record, which holds nothing
+    // from that ARN, so the same ARN earns the state fault instead: there is no replication
+    // into this Region to stop, whether or not any instance of that name exists.
     let case = "a stop on a source instance that does not exist";
     let refused = expect_error(
         case,
         stop_replication(&router, destination, &missing).await,
-        404,
-        NOT_FOUND,
+        400,
+        INVALID_STATE,
     );
     assert_eq!(
         text(&refused, "Message"),
-        format!("Requested DB Instance {missing_identifier} not found in source region {region}"),
-        "case {case:?}: the refusal must name the instance the source ARN carries and the \
-         Region that ARN points at, got {refused}"
+        format!("DB Instance {missing} is not replicating to the current region."),
+        "case {case:?}: the refusal must name the ARN the request carried, got {refused}"
     );
 
     // A value that is not the ARN of a DB instance at all: a bare identifier, an ARN of
