@@ -47,6 +47,7 @@ pub mod policy_arn_identity;
 pub mod policy_document_reports;
 pub mod policy_element_order;
 pub mod policy_statement_grammar;
+pub mod principal_unique_ids;
 pub mod reported_entities;
 /// The policy-language version a MANAGED policy's document declares: the current language,
 /// which a document declaring the version it supersedes is held to.

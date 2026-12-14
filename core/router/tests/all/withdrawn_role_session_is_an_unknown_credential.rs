@@ -28,11 +28,12 @@
 //! session, an IAM user's long-term key, a session token minted for that user). Beside the
 //! table, the boundaries: the very same session is SERVED by each endpoint immediately before
 //! the role is deleted, a session of the recreated role is served normally, a session CHAINED
-//! from the dead one keeps reading because the role IT was minted from still stands, and
-//! `sts:GetCallerIdentity` — which "returns details about the IAM user or role whose
-//! credentials are used to call the operation" and for which "no permissions are required"
-//! (the STS model) — keeps reporting the dead session's own identity, so what the refusals
-//! above are about is resolving a PRINCIPAL and not the credential's authenticity.
+//! from the dead one keeps reading because the role IT was minted from still stands, and the
+//! refusal is never a signature or token failure — `sts:GetCallerIdentity`, which "returns
+//! details about the IAM user or role whose credentials are used to call the operation" and for
+//! which "no permissions are required" (the STS model), reports the session's own identity
+//! while its role stands and joins the refusal once the role is gone, because what it answers
+//! with is read off the identity the credential speaks for.
 
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -649,10 +650,10 @@ async fn each_endpoint_refuses(
 ///
 /// The operation "returns details about the IAM user or role whose credentials are used to
 /// call the operation. No permissions are required to perform this operation" (the STS model,
-/// which declares no error for it at all), so it answers from the CREDENTIAL and resolves no
-/// principal's documents — which is why a session whose role is gone is still reported here
-/// while every endpoint that must resolve a principal refuses it. It is also what shows the
-/// credential is still authentic, so a refusal above is never a signature or token failure.
+/// which declares no error for it at all), so it answers from the identity the credential
+/// speaks for — which is why it is served here for every credential whose principal the
+/// account still holds, and refused once that principal is gone
+/// ([`refused_caller_identity`]): what ends a session is the principal, not a permission.
 async fn served_caller_identity(
     router: &MultiServiceRouter,
     credential: &Presented,
@@ -661,14 +662,41 @@ async fn served_caller_identity(
     let (status, body) = sts(router, credential, "GetCallerIdentity", &[]).await;
     assert_eq!(
         status, 200,
-        "case {case:?}: GetCallerIdentity must be served for a credential this emulator minted, \
-         got {status} {body}"
+        "case {case:?}: GetCallerIdentity must be served for a credential whose principal the \
+         account still holds, got {status} {body}"
     );
     let reported = |name: &str| {
         opt_element(&body, name)
             .unwrap_or_else(|| panic!("case {case:?}: GetCallerIdentity answered no <{name}>"))
     };
     (reported("Arn"), reported("UserId"))
+}
+
+/// `sts:GetCallerIdentity` signed with `credential`, asserted REFUSED as an unknown credential:
+/// the identity service resolves an identity too, so a credential whose principal the account no
+/// longer holds has nothing to report and is refused at credential resolution — in the class and
+/// the sentence that stage carries, and never as an authorization denial or a signature failure.
+async fn refused_caller_identity(router: &MultiServiceRouter, credential: &Presented, case: &str) {
+    let (status, body) = sts(router, credential, "GetCallerIdentity", &[]).await;
+    assert_eq!(
+        status, 403,
+        "case {case:?}: GetCallerIdentity must be refused for a credential whose principal is \
+         gone, got {status} {body}"
+    );
+    let answered = (
+        opt_element(&body, "Code").unwrap_or_default(),
+        opt_element(&body, "Message").unwrap_or_default(),
+    );
+    assert_eq!(
+        (answered.0.as_str(), answered.1.as_str()),
+        ("InvalidClientTokenId", SECURITY_TOKEN_INVALID),
+        "case {case:?}: expected the unknown-credential refusal, got {answered:?}"
+    );
+    assert!(
+        !answered.0.starts_with(AUTHORIZATION_DENIAL),
+        "case {case:?}: a credential-resolution failure must not be answered as an \
+         authorization denial, got {answered:?}"
+    );
 }
 
 /// RULE: every service that must resolve a principal refuses a session of a role the account no
@@ -721,14 +749,10 @@ async fn every_service_refuses_a_session_of_a_role_the_account_no_longer_holds()
         "a session of a role recreated under the same name",
     ] {
         each_endpoint_refuses(&router, &session.credential, stage).await;
-        // The credential is still AUTHENTIC and still names the role it was minted from, id
-        // and all: what the refusals above answer is that the principal it names is gone, not
-        // that the credential or its signature is wrong.
-        let reported = served_caller_identity(&router, &session.credential, stage).await;
-        assert_eq!(
-            reported, minted_identity,
-            "case {stage:?}: expected the identity the session was minted with, got {reported:?}"
-        );
+        // The identity service answers alike: it resolves an identity for the credential too,
+        // so a session whose role is gone has none to report and is refused at credential
+        // resolution rather than as a signature failure.
+        refused_caller_identity(&router, &session.credential, stage).await;
         if stage == "a session of a role the account deleted" {
             // Creating the role again under the SAME name mints a new RoleId behind the same
             // ARN, which is another principal: the loop then asserts the old session is still
@@ -807,20 +831,14 @@ async fn a_chained_session_outlives_the_role_its_parent_was_minted_from() {
         "the parent session once its role is gone",
     )
     .await;
-    // The parent credential is still authentic — it still reports the identity it was minted
-    // with — so what ended is the principal behind it and not the credential.
-    let reported = served_caller_identity(
+    // The identity service refuses it too: the principal behind the parent credential is gone,
+    // so there is no identity left to report for it.
+    refused_caller_identity(
         &router,
         &parent.credential,
         "the parent session once its role is gone",
     )
     .await;
-    assert_eq!(
-        reported.0,
-        format!("arn:aws:sts::{ACCOUNT}:assumed-role/{parent_name}/{parent_name}-session"),
-        "case 'the parent session once its role is gone': expected the session's own ARN, got \
-         {reported:?}"
-    );
     each_endpoint_serves(
         &router,
         &ENDPOINTS,

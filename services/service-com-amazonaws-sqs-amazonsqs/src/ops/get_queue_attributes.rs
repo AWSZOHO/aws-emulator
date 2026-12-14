@@ -209,7 +209,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Whether this caller may report this queue is decided against the queue's own
         // policy and the caller's identity-based policies.
-        let (queue_arn, policy) = (queue.arn.clone(), queue.policy().map(str::to_string));
+        let (queue_arn, policy, bound) = (
+            queue.arn.clone(),
+            state::stored_policy_principals::policy_in_force(&*self.engine, queue),
+            queue.policy_principal_ids.clone(),
+        );
         if let Some(denied) = state::authorization::denied(
             &*self.engine,
             ctx,
@@ -243,13 +247,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut reported = queue.reported_attributes(now);
         // The queue's own `Policy` is REPORTED through the one reading of what a stored
-        // principal names now: an ARN the account holds no IAM entity at any more reads back
-        // as that entity's unique id, and as the ARN again once an entity is held there
-        // ([`state::stored_policy_principals`]). The stored document is left as the caller
-        // wrote it, so this changes nothing a later caller sees.
+        // principal names now: a statement is bound to the entity that stood at the ARN it was
+        // written with, so it reads back as that ARN while the account still holds that entity
+        // and as the entity's bare unique id once it does not
+        // ([`state::stored_policy_principals`]). The stored document is left exactly as the
+        // caller wrote it, so this changes nothing a later caller sees.
         if let Some(document) = reported.get(state::POLICY).cloned() {
-            let read_back =
-                state::stored_policy_principals::policy_as_read_back(&*self.engine, &document);
+            let read_back = state::stored_policy_principals::policy_as_read_back(
+                &*self.engine,
+                &document,
+                &bound,
+            );
             reported.insert(state::POLICY.to_string(), read_back);
         }
         let attributes = if requested

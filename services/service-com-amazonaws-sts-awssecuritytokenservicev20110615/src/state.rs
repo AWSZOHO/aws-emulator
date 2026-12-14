@@ -1534,37 +1534,31 @@ pub fn session_minted_principal(
     )
 }
 
-/// Whether the access key id `access_key_id` names a session whose OWN REPORTED IDENTITY is
-/// an IAM user the account has TAKEN AWAY, so there is no identity left to report for it at
-/// all.
+/// Whether the access key id `access_key_id` names a session whose PRINCIPAL this account no
+/// longer holds, so the credential speaks for nobody and resolves to no identity at all.
 ///
 /// The question a call that needs NO principal's policies still has to ask — `GetCallerIdentity`
 /// "returns details about the IAM user or role whose credentials are used to call the
-/// operation" and needs no permissions — because what it answers with is read off the
-/// IDENTITY the credential speaks for:
+/// operation" and needs no permissions — because what it answers with is read off the identity
+/// the credential speaks for, and once that identity is gone there is nothing to answer for:
 ///
-/// * a `GetSessionToken` or `GetFederationToken` session's identity IS an IAM user of this
-///   account (its `Arn` and `UserId` are that user's own records, or the records of the user
-///   whose long-term credentials minted it), so once the account takes that user away the
-///   credential resolves to no identity and every service refuses it as an unresolved
-///   credential;
-/// * an `AssumeRole` session's identity is the SESSION's own — the assumed-role ARN it was
-///   minted under and `<RoleId>:<session name>`, both recorded on the session — so it still
-///   resolves after the role record is gone, and only a decision that needs that role's
-///   policies is refused ([`credential_principal_is_withdrawn`]).
-///
-/// WHAT THE ACCOUNT DID is what the answer rests on, which is the reading
-/// [`role_principal_is_withdrawn`] already takes for a mint that recorded no id: the account
-/// holds another identity at that ARN than the one the mint read — an identity deleted and
-/// created again is another principal behind the same ARN — or it holds none and REMEMBERS
-/// having deleted the one it held (`IamState::deleted_entity_unique_ids`, the record
-/// `iam:DeleteUser` leaves and a create at that ARN takes away). An ARN the account never
-/// held an identity at withdraws nothing: there is no identity for it to have lost, and the
-/// session speaks for whatever its own record says.
+/// * an `AssumeRole` session stands on the ROLE it was assumed from, under the id the mint read
+///   for it, which is the tree's one rule for such a session
+///   ([`role_principal_is_withdrawn`]): the account holds no role at that ARN any more, or it
+///   holds one under another id, a role created again under the same name being another
+///   principal behind the same ARN;
+/// * a `GetSessionToken` or `GetFederationToken` session stands on an IAM USER of this account
+///   (its `Arn` and `UserId` are that user's own records, or the records of the user whose
+///   long-term credentials minted it), and WHAT THE ACCOUNT DID is what the answer rests on:
+///   the account holds another identity at that ARN than the one the mint read, or it holds
+///   none and REMEMBERS having deleted the one it held
+///   (`IamState::deleted_entity_unique_ids`, the record `iam:DeleteUser` leaves and a create at
+///   that ARN takes away). An ARN the account never held a user at withdraws nothing: there is
+///   no identity for it to have lost, and the session speaks for whatever its own record says.
 ///
 /// Read-only in both stores, exactly as [`credential_principal_is_withdrawn`] is, and `false`
-/// for every other credential: a long-term key, a key no session was minted under, a role
-/// session, and every session whose user the account still holds.
+/// for every other credential: a long-term key, a key no session was minted under, and every
+/// session whose principal the account still holds.
 #[must_use]
 pub fn credential_identity_is_withdrawn<Eng: Send + Sync + 'static>(
     engine: &Eng,
@@ -1575,21 +1569,24 @@ pub fn credential_identity_is_withdrawn<Eng: Send + Sync + 'static>(
     };
     // WHICH identity the session reports, copied out so the registry's guard is given up
     // before the IAM store's is taken.
-    let Some(MintedPrincipal::User { arn, unique_id }) =
-        session_minted_principal(&sessions.lock(), access_key_id)
-    else {
+    let Some(minted) = session_minted_principal(&sessions.lock(), access_key_id) else {
         return false;
     };
     let Some(iam) = iam_state(engine) else {
         return false;
     };
     let held = iam.lock();
-    match held_user_unique_id(&held, &arn) {
-        // The account holds one; only an id the mint recorded can show it is ANOTHER user.
-        Some(now) => unique_id.is_some_and(|minted| minted != now),
-        // It holds none: the credential resolves to no identity exactly where the account
-        // took the one it held away.
-        None => held.deleted_entity_unique_ids.contains_key(&arn),
+    match minted {
+        MintedPrincipal::Role { arn, unique_id } => {
+            role_principal_is_withdrawn(Some(&held), &arn, unique_id.as_deref())
+        }
+        MintedPrincipal::User { arn, unique_id } => match held_user_unique_id(&held, &arn) {
+            // The account holds one; only an id the mint recorded can show it is ANOTHER user.
+            Some(now) => unique_id.is_some_and(|minted| minted != now),
+            // It holds none: the credential resolves to no identity exactly where the account
+            // took the one it held away.
+            None => held.deleted_entity_unique_ids.contains_key(&arn),
+        },
     }
 }
 

@@ -169,7 +169,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Whether this caller may report this queue's tags is decided against the queue's
         // own policy and the caller's identity-based policies.
-        let (queue_arn, policy) = (queue.arn.clone(), queue.policy().map(str::to_string));
+        let (queue_arn, policy) = (
+            queue.arn.clone(),
+            state::stored_policy_principals::policy_in_force(&*self.engine, queue),
+        );
         if let Some(denied) = state::authorization::denied(
             &*self.engine,
             ctx,

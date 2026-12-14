@@ -17,12 +17,13 @@
 //!    standing on an IAM user the account has deleted, and a session of a role it has
 //!    deleted.
 //! 2. **A stored `Principal` naming an IAM entity of this account reads back as that entity's
-//!    unique id while the account holds no entity at that ARN.** "If you delete the principal
-//!    entity, the principal ID in the policy is no longer valid" (IAM User Guide,
-//!    *Principals*), so the value a read reports follows the ENTITY rather than the text the
-//!    caller submitted: the entity's own `UserId`/`RoleId` while it is gone, and the ARN again
-//!    once the account holds an entity there. The stored document itself is untouched, which
-//!    is what lets the same document report differently as the account's identities change.
+//!    unique id once the account no longer holds it.** "When you save a policy that contains a
+//!    principal, AWS transforms the principal's ARN into the principal's underlying unique ID",
+//!    and "if you delete the principal entity, the principal ID in the policy is no longer
+//!    valid" (IAM User Guide, *Principals*), so a saved statement names the ENTITY that stood
+//!    at the ARN rather than the ARN's text: the ARN while that entity is held, and the
+//!    entity's own `UserId`/`RoleId` once it is gone — including when an entity has been
+//!    created at the same ARN again, which is a different principal carrying a new unique id.
 //!
 //! The rows span what the rules generalise over: the KIND of credential presented (a
 //! long-term key, a `GetSessionToken` session, an `AssumeRole` session, the account's own
@@ -552,8 +553,8 @@ async fn a_stored_principal_reads_back_as_the_unique_id_of_the_entity_that_is_go
             row.case
         );
 
-        // And an entity created at the SAME ARN takes the ARN back, which is why the id is
-        // remembered rather than written into the stored document.
+        // And an entity created at the same ARN again is a DIFFERENT principal, carrying a new
+        // unique id, so the stored statement keeps naming the entity that is gone.
         emulator
             .iam(
                 row.case,
@@ -578,8 +579,9 @@ async fn a_stored_principal_reads_back_as_the_unique_id_of_the_entity_that_is_go
                 .unwrap_or_else(|| panic!("case {:?}: the queue must report its Policy", row.case)),
         );
         assert_eq!(
-            reported, submitted,
-            "case {:?}: an entity held at the ARN again must take the ARN back, got {reported:?}",
+            reported, expected,
+            "case {:?}: an entity created again at the ARN is another principal, so the stored \
+             statement must keep naming the deleted entity's unique id, got {reported:?}",
             row.case
         );
         // The queue the suite acted on is the one it made, which the ARN it reports states.

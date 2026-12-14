@@ -365,7 +365,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let queue = store
                 .queue(&region, &name)
                 .expect("the queue was resolved out of this same store");
-            (queue.arn.clone(), queue.policy().map(str::to_string))
+            (
+                queue.arn.clone(),
+                state::stored_policy_principals::policy_in_force(&*self.engine, queue),
+            )
         };
         if let Some(denied) = state::authorization::denied(
             &*self.engine,
@@ -396,6 +399,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         queue.attributes = would_carry;
+        // A write of the `Policy` saves a new document, so it takes a new binding: each
+        // account-principal value names the entity the account holds at it NOW
+        // ([`state::stored_policy_principals`]), exactly as a create's does. A call that did
+        // not name the attribute leaves the binding the document it still carries was saved
+        // with.
+        if input.attributes.contains_key(state::POLICY) {
+            let document = queue.policy().map(str::to_string);
+            queue.policy_principal_ids = state::stored_policy_principals::bound_policy_principals(
+                &*self.engine,
+                document.as_deref(),
+            );
+        }
         let now = ::std::time::SystemTime::now();
         queue.last_modified_at = now;
         // What the new values make the clock owe, applied at once rather than left for

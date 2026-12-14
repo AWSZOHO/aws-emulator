@@ -300,7 +300,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let queue = state
                 .queue(&region, &source_name)
                 .expect("the queue was resolved out of this same store");
-            (queue.arn.clone(), queue.policy().map(str::to_string))
+            (
+                queue.arn.clone(),
+                sqs::stored_policy_principals::policy_in_force(&*self.engine, queue),
+            )
         };
         if let Some(denied) = sqs::authorization::denied_under_all(
             &*self.engine,
@@ -384,7 +387,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?;
             (
                 destination.arn.clone(),
-                destination.policy().map(str::to_string),
+                sqs::stored_policy_principals::policy_in_force(&*self.engine, destination),
             )
         };
         if let Some(denied) = sqs::authorization::denied_under_all(

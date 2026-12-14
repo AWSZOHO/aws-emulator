@@ -262,7 +262,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Whether this caller may delete from this queue is decided against the queue's
         // own policy and the caller's identity-based policies, before any entry is
         // applied: the batch is refused as a whole, so nothing is deleted.
-        let (queue_arn, policy) = (queue.arn.clone(), queue.policy().map(str::to_string));
+        let (queue_arn, policy) = (
+            queue.arn.clone(),
+            sqs::stored_policy_principals::policy_in_force(&*self.engine, queue),
+        );
         if let Some(denied) = sqs::authorization::denied(
             &*self.engine,
             ctx,

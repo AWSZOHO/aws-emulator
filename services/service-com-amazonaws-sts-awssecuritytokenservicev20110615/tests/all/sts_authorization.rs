@@ -1501,8 +1501,8 @@ async fn get_caller_identity_reports_the_iam_user_whose_key_signed_the_request()
     );
 }
 
-/// A role deleted from IAM can no longer be assumed, while the sessions it already
-/// minted keep working until they expire: resolution reads IAM as it stands NOW.
+/// A role deleted from IAM can no longer be assumed, and the sessions it already minted stop
+/// resolving with it: resolution reads IAM as it stands NOW.
 #[tokio::test]
 async fn a_role_removed_from_iam_can_no_longer_be_assumed() {
     let (router, engine) = emulator();
@@ -1539,12 +1539,15 @@ async fn a_role_removed_from_iam_can_no_longer_be_assumed() {
          {status} {body}"
     );
 
-    // The session minted before the delete is a credential this service handed out; it
-    // keeps working for as long as it was promised.
+    // The session minted before the delete speaks for the role, so once the account holds the
+    // role no longer the credential resolves to no identity at all and the operation that
+    // reports one refuses it.
     let (status, body) = call(&router, &minted, "GetCallerIdentity", &[]).await;
     assert_eq!(
-        status, 200,
-        "case 'after the delete': the session already minted must keep resolving, got {body}"
+        (status, element(&body, "Code").as_deref()),
+        (403, Some("InvalidClientTokenId")),
+        "case 'after the delete': a session of a role the account no longer holds must be \
+         refused as an unknown credential, got {status} {body}"
     );
 }
 

@@ -510,7 +510,7 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     stated: smithy_server_runtime::OperationRoutingTable,
     /// Answers a request presenting a credential this account will not accept.
     unusable_credential: ::service_common::unusable_credential::UnusableCredential,
-    /// Answers a request whose session credential resolves to no identity of this account
+    /// Answers a request whose session credential resolves to no principal of this account
     /// ([`withdrawn_identity`]), held here because [`Service::override_operation`] hands
     /// back a reference borrowed from `&self`.
     withdrawn_identity: withdrawn_identity::WithdrawnIdentity,
@@ -542,15 +542,21 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         }
     }
 
-    /// Whether `req` presents a session credential whose own reported identity is gone, so
-    /// it resolves to no identity of this account at all
+    /// Whether `req` presents a session credential whose PRINCIPAL is gone, so it resolves to
+    /// no identity of this account at all
     /// ([`crate::state::credential_identity_is_withdrawn`] is the rule).
+    ///
+    /// Both kinds of session are in that position: one of a role the account has deleted, or
+    /// holds under another unique id because the role was created again, and one standing on an
+    /// IAM user the account has taken away. Neither has an identity left for this service to
+    /// report, which is why the refusal is taken before any operation runs rather than being
+    /// answered as an authorization denial.
     ///
     /// Asked only of a request that both names an operation this service's protocol can route
     /// and presents a credential at all, exactly as the sibling pre-dispatch refusal is
     /// ([`::service_common::unusable_credential::UnusableCredential::refusal_for`]): a request
     /// naming no routable operation has the routing failure as its answer, and one presenting
-    /// no credential presents no session whose identity could be gone.
+    /// no credential presents no session whose principal could be gone.
     ///
     /// A READ of two stores and of nothing else.
     fn presents_a_withdrawn_identity(&self, req: &aws_smithy_runtime_api::http::Request) -> bool {

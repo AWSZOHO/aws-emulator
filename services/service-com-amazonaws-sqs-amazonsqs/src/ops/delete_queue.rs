@@ -178,7 +178,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // policy and the caller's identity-based policies, before it is removed: a delete
         // no statement allows is refused and the queue survives.
         if let Some(queue) = state.queue_by_url(&region, &input.queue_url) {
-            let (queue_arn, policy) = (queue.arn.clone(), queue.policy().map(str::to_string));
+            let (queue_arn, policy) = (
+                queue.arn.clone(),
+                sqs::stored_policy_principals::policy_in_force(&*self.engine, queue),
+            );
             if let Some(denied) = sqs::authorization::denied(
                 &*self.engine,
                 ctx,

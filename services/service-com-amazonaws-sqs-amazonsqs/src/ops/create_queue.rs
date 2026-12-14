@@ -484,13 +484,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let queue = state::Queue::created(
+        let mut queue = state::Queue::created(
             &region,
             &input.queue_name,
             attributes,
             tags.unwrap_or_default(),
             now,
         );
+        // A statement's `Principal` names the ENTITY the account holds at the ARN it was
+        // written with, so the create records which entity each of them named
+        // ([`state::stored_policy_principals`]): that binding is what later tells this grant
+        // from one saved for whatever stands at the same ARN afterwards.
+        queue.policy_principal_ids =
+            state::stored_policy_principals::bound_policy_principals(&*self.engine, queue.policy());
         // The url the client is handed is an address on the endpoint THIS call reached,
         // with only the queue's own `/<accountId>/<QueueName>` path taken from the store:
         // a client that sends the string straight back — which is what every later

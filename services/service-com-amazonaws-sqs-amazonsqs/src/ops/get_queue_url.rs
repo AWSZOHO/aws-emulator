@@ -207,7 +207,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // queue's own absence class under the sentence that states both causes, rather than an
         // authorization failure that would confirm the queue, name its ARN and name the
         // caller.
-        let (queue_arn, policy) = (queue.arn.clone(), queue.policy().map(str::to_string));
+        let (queue_arn, policy) = (
+            queue.arn.clone(),
+            state::stored_policy_principals::policy_in_force(&*self.engine, queue),
+        );
         let queue_url = state::reported_queue_url(ctx, &region, &queue.name);
         if let Some(withheld) = state::authorization::withheld_queue(
             &*self.engine,

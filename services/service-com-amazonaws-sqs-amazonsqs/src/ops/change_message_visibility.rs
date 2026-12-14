@@ -270,7 +270,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Whether this caller may change a message's visibility on this queue is decided
         // against the queue's own policy and the caller's identity-based policies, before
         // anything is changed.
-        let (queue_arn, policy) = (queue.arn.clone(), queue.policy().map(str::to_string));
+        let (queue_arn, policy) = (
+            queue.arn.clone(),
+            sqs::stored_policy_principals::policy_in_force(&*self.engine, queue),
+        );
         if let Some(denied) = sqs::authorization::denied(
             &*self.engine,
             ctx,

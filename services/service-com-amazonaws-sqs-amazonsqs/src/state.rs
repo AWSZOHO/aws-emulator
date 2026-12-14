@@ -1298,6 +1298,17 @@ pub struct Queue {
     /// overlaid on the documented defaults, plus whatever a later
     /// `SetQueueAttributes` changed. Name-ordered so the reported map is stable.
     pub attributes: BTreeMap<String, String>,
+    /// WHICH IDENTITY each account-principal value of the stored `Policy` named when that
+    /// document was written, held as that entity's own unique id and keyed by the value the
+    /// caller wrote — the binding a save of a resource policy takes, and what tells a grant
+    /// saved for an entity from one saved for whatever stands at its ARN now (see
+    /// [`stored_policy_principals`]).
+    ///
+    /// Empty for a queue carrying no document, and for one whose document names only
+    /// principals this account is not the authority on, so it never holds more entries than
+    /// the document has distinct identity principals — itself bounded by the published
+    /// per-document principal count ([`policy_limits`]).
+    pub policy_principal_ids: BTreeMap<String, String>,
     /// The queue's cost allocation tags: what the create carried, plus every tag a
     /// later `TagQueue` added or overwrote, bounded by [`MAX_TAGS_PER_QUEUE`].
     /// Key-ordered so the map `ListQueueTags` reports is stable, and case-sensitive
@@ -1416,6 +1427,10 @@ impl Queue {
             incarnation: new_identifier(),
             arn: queue_arn(region, name),
             attributes,
+            // A create binds the principals of the document it supplied, which the caller
+            // records on the record it just made ([`stored_policy_principals`]): the binding
+            // needs the identity store, which this constructor is not handed.
+            policy_principal_ids: BTreeMap::new(),
             tags,
             messages: VecDeque::new(),
             handles: HashMap::new(),
