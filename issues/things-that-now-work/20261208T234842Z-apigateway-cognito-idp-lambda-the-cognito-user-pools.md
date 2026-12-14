@@ -32,6 +32,56 @@ Actual (emulator): no status, no body and no log read were captured. The only ou
   Error: Check timed out after 60.0s
 The check is cut off while polling the deployed stage for the first answer in {200, 401, 403}.
 
+## Resolution
+
+Cause 1 of 1 — FIXED, and fixed before this report was worked, which the report's own drift note
+anticipates. Its observable claim — "the deployed stage never answers this GET", so the 401
+envelope, the absence of the backend's log line and the IdToken control are all unobservable —
+does not hold on this build. A deployed method whose `authorizationType` is `COGNITO_USER_POOLS`
+is decided at the edge, before its integration, from the api's own deployed records and the key
+sets the pools the authorizer's `providerARNs` name publish, and every request is answered
+terminally on the connection it arrived on: `401` `{"message":"Unauthorized"}` with
+`UnauthorizedException` in `x-amzn-errortype` for a value at `Authorizer$identitySource` that no
+named pool signed (nothing at all, a value that is no token, a value behind the RFC 6750 bearer
+scheme), the integration's own envelope for a token one of them minted, with the `AWS_PROXY`
+function's own log group holding exactly one line per admitted request and nothing for a refused
+one. That decision lives in
+`services/service-com-amazonaws-apigateway-backplanecontrolservice/src/service/invoke.rs`
+(`authorization_refusal` -> `invoke/cognito_user_pools.rs::evaluate` -> `cognito_refusal`), its
+wire form in `invoke/gateway_refusal.rs`, and the admitted path in `invoke/lambda_proxy.rs`. The
+earlier reports carrying this same replay key are
+`20261105T223150Z-apigateway-cognito-idp-lambda-a-deployed-rest-api.md`,
+`20261119T065828Z-apigateway-cognito-idp-lambda-a-request-with-no.md`,
+`20261127T012208Z-apigateway-cognito-idp-lambda-apigateway-a-get-on-a-cognito-user-pools.md`,
+`20261130T233732Z-apigateway-cognito-idp-lambda-apigateway-the-cognito-user-pools-negative-path-reaches.md`,
+`20261205T222509Z-apigateway-cognito-idp-lambda-apigateway-a-get-to-a-deployed-rest-stage.md` and
+`20261208T053524Z-apigateway-cognito-idp-lambda-apigateway-the-cognito-authorizer-missing-token-scenario-never.md`.
+
+Added for this report, because it is the one level of the rule nothing had pinned: WHERE the
+refusal's status, body and headers come from. The envelope this report calls fixed is API
+Gateway's rendering of the `UNAUTHORIZED` gateway response as the stage's DEPLOYMENT captured it,
+rendered for that refusal — which is what tells a `401 {"message":"Unauthorized"}` the gateway
+owes from a body some handler wrote. The new suite is
+`services/service-com-amazonaws-apigateway-backplanecontrolservice/tests/all/stage_cognito_refusal_is_the_deployed_unauthorized_response.rs`:
+one pool, one gated `MOCK` method and five presentations (nothing at the identity source, a value
+that is no token, a token the pool's own key signed whose `exp` has passed, the minted token with
+its signature segment rewritten — a refusal of ANOTHER response type — and the minted token),
+driven three times: as deployed with no customization (API Gateway's own `401` and the type's
+default template carrying each refusal's own sentence, with `UnauthorizedException` named and no
+mapped header), after a `PutGatewayResponse` of `UNAUTHORIZED` that the serving stage does not yet
+answer through, and after the api is deployed again, where the same refusals carry the
+customization's status, its template resolved from `$context.error.messageString` and
+`$context.error.responseType`, and its two mapped headers — the static literal always, the
+request's own identity-source header only where the request carried one. The admitted request and
+the other type's refusal are unchanged throughout. The whole scenario takes 1.2 s.
+
+What still fails on replay is the check's own wall clock: `Error: Check timed out after 60.0s`,
+whose recorded failure site is the check's fixed-window absence watch (`_stays_absent`, at
+`time.sleep(interval_s)`) — a span the check sleeps out whatever this emulator answers, reached
+only after the refusal ahead of it was served and asserted (an assertion that failed would be
+reported as one, not as a timeout). The two sibling checks of this same group reach `200` with
+claims through the same deployed stage, so the stage does answer the harness.
+
 ## Steps to Reproduce
 1. CreateUserPool + CreateUserPoolClient (ALLOW_ADMIN_USER_PASSWORD_AUTH) + AdminCreateUser + AdminSetUserPassword, then AdminInitiateAuth to get an IdToken.
 2. CreateRestApi; CreateAuthorizer type=COGNITO_USER_POOLS, providerARNs=[pool ARN], identitySource=method.request.header.Authorization.

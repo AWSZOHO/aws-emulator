@@ -43,6 +43,7 @@
 //! does not accept, and the endpoint answers them differently, which is why the class rather
 //! than the refusal is what this suite is about.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -55,7 +56,7 @@ use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderserv
 
 /// The region every call is signed for, and so the region of the pool's issuer and of the api's
 /// own invoke host.
-const REGION: &str = "us-west-2";
+pub(crate) const REGION: &str = "us-west-2";
 
 /// The stage the api is deployed to.
 const STAGE: &str = "prod";
@@ -65,7 +66,7 @@ const STAGE: &str = "prod";
 const GOOD_PASSWORD: &str = "Str0ng-Passw0rd!";
 
 /// The header the authorizers below name as their identity source.
-const TOKEN_HEADER: &str = "Authorization";
+pub(crate) const TOKEN_HEADER: &str = "Authorization";
 
 /// The `401` a request this authorizer does not admit earns, and the sentence it carries.
 const UNAUTHORIZED: u16 = 401;
@@ -96,15 +97,17 @@ const CLAIMS_TEMPLATE: &str =
     "{\"sub\":\"$context.authorizer.claims.sub\",\"use\":\"$context.authorizer.claims.token_use\"}";
 
 /// One dispatched request, and what came back.
-struct Answer {
-    status: u16,
-    body: Value,
-    text: String,
+pub(crate) struct Answer {
+    pub(crate) status: u16,
+    pub(crate) body: Value,
+    pub(crate) text: String,
+    /// The response's headers, by their lowercased field names.
+    pub(crate) headers: BTreeMap<String, String>,
 }
 
 impl Answer {
     /// One string member of a data-plane body, or `"<no message>"`.
-    fn member(&self, name: &str) -> String {
+    pub(crate) fn member(&self, name: &str) -> String {
         self.body
             .get(name)
             .and_then(Value::as_str)
@@ -112,7 +115,12 @@ impl Answer {
             .to_string()
     }
 
-    fn summary(&self) -> String {
+    /// One header of the answer, or `None` for one it does not carry.
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(&name.to_ascii_lowercase()).map(String::as_str)
+    }
+
+    pub(crate) fn summary(&self) -> String {
         format!("{} {}", self.status, self.text)
     }
 }
@@ -121,7 +129,7 @@ impl Answer {
 /// `core/router/src/lib.rs` mounts them: the pool a token comes from is the pool this api's
 /// authorizer reads its key set out of. The engine is answered too, because the pool's own
 /// signing key is what the rows that need a token NO sign-in produces are signed with.
-fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+pub(crate) fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // The signature is never checked here, as in every other suite of this crate; the
@@ -146,7 +154,7 @@ fn authorization(service: &str) -> String {
 }
 
 /// Dispatch one request as it arrives on the wire.
-async fn dispatch(
+pub(crate) async fn dispatch(
     router: &MultiServiceRouter,
     method: &str,
     host: &str,
@@ -165,10 +173,25 @@ async fn dispatch(
         .dispatch(builder.body(body).expect("a well-formed request"))
         .await;
     let status = response.status().as_u16();
+    let headers = response
+        .headers()
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.as_str().to_ascii_lowercase(),
+                String::from_utf8_lossy(value.as_bytes()).to_string(),
+            )
+        })
+        .collect();
     let bytes = response.into_body();
     let text = String::from_utf8_lossy(&bytes).to_string();
     let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    Answer { status, body, text }
+    Answer {
+        status,
+        body,
+        text,
+        headers,
+    }
 }
 
 /// One awsJson1_1 call to the user pools service, which must succeed.
@@ -197,7 +220,7 @@ async fn cognito(router: &MultiServiceRouter, operation: &str, body: &Value) -> 
 }
 
 /// One API Gateway control-plane call that has to answer `expected`.
-async fn apigw(
+pub(crate) async fn apigw(
     router: &MultiServiceRouter,
     case: &str,
     method: &str,
@@ -228,7 +251,7 @@ async fn apigw(
 }
 
 /// A required non-empty string member of a response body.
-fn as_str(what: &str, body: &Value, member: &str) -> String {
+pub(crate) fn as_str(what: &str, body: &Value, member: &str) -> String {
     body.get(member)
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
@@ -250,7 +273,7 @@ fn decoded(part: &str) -> Vec<u8> {
 }
 
 /// The JOSE header and the claim set of a compact JWS: its first two segments.
-fn parts_of(token: &str) -> (Value, Value) {
+pub(crate) fn parts_of(token: &str) -> (Value, Value) {
     let segments: Vec<&str> = token.split('.').collect();
     assert_eq!(
         segments.len(),
@@ -290,7 +313,11 @@ fn rebuilt(token: &str, claims: &Value) -> String {
 /// bytes are signed by the same key `AdminInitiateAuth` signs with, so the only thing under test
 /// is the claim the row changed. The rows present an IDENTITY token, which a pool signs with its
 /// own key for that type, so that is the key of the two the pool publishes this signs with.
-fn signed_by_pool(engine: &Arc<engine::InMemoryEngine>, pool_id: &str, claims: &Value) -> String {
+pub(crate) fn signed_by_pool(
+    engine: &Arc<engine::InMemoryEngine>,
+    pool_id: &str,
+    claims: &Value,
+) -> String {
     let pools = cognito_idp::state::service_state(&**engine)
         .expect("the user pool service's state lives in the shared engine");
     let held = pools.lock();
@@ -320,7 +347,7 @@ fn signed_by_pool(engine: &Arc<engine::InMemoryEngine>, pool_id: &str, claims: &
 
 /// Seconds since the epoch, which is what a token's `exp`/`nbf`/`iat` are
 /// (RFC 7519 §2 NumericDate).
-fn now_seconds() -> i64 {
+pub(crate) fn now_seconds() -> i64 {
     i64::try_from(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -331,7 +358,7 @@ fn now_seconds() -> i64 {
 }
 
 /// `claims` with `members` applied — the one claim a row changes, and the claims it removes.
-fn with_claims(claims: &Value, members: &[(&str, Option<Value>)]) -> Value {
+pub(crate) fn with_claims(claims: &Value, members: &[(&str, Option<Value>)]) -> Value {
     let mut changed = claims.clone();
     let object = changed
         .as_object_mut()
@@ -351,15 +378,15 @@ fn with_claims(claims: &Value, members: &[(&str, Option<Value>)]) -> Value {
 
 /// What one pool's sign-in produced: the pool's id and ARN, its app client id and the identity
 /// token of the sign-in.
-struct Pool {
-    id: String,
-    arn: String,
-    client_id: String,
-    id_token: String,
+pub(crate) struct Pool {
+    pub(crate) id: String,
+    pub(crate) arn: String,
+    pub(crate) client_id: String,
+    pub(crate) id_token: String,
 }
 
 /// Mint one pool, one app client and one confirmed user, and sign that user in.
-async fn pool_with_signed_in_user(
+pub(crate) async fn pool_with_signed_in_user(
     router: &MultiServiceRouter,
     pool_name: &str,
     username: &str,
@@ -423,7 +450,7 @@ async fn pool_with_signed_in_user(
 /// One `COGNITO_USER_POOLS`-gated `MOCK` method under the api's root, answering the claims the
 /// authorizer published. `scopes` is the method's own `authorizationScopes`, empty for a method
 /// declaring none.
-async fn gated_resource(
+pub(crate) async fn gated_resource(
     router: &MultiServiceRouter,
     api: &str,
     root: &str,
