@@ -1165,7 +1165,7 @@ pub(crate) fn content_digest(salt: &str, content: &str, digits: usize) -> String
 pub(super) const GENERATED_NAME_DIGEST_CHARS: usize = 12;
 
 /// The name CloudFormation generates for the REPLACEMENT of a resource whose name it
-/// generated itself: the name in force with a fresh segment of its own.
+/// generated itself: a name of the SAME generated form, carrying a unique segment of its own.
 ///
 /// A generated name is stable across reads and across an update that does not recreate the
 /// resource ([`generated_name`] derives it from the stack and the logical id), which is what
@@ -1176,26 +1176,55 @@ pub(super) const GENERATED_NAME_DIGEST_CHARS: usize = 12;
 /// group name is unique in its VPC, a bucket name worldwide). So the replacement is created
 /// under a name of its own.
 ///
+/// It is the UNIQUE SEGMENT of the name that moves, not a second segment that is appended to
+/// it: a generated name is `<stem>-<unique>` ([`generated_name`], and the provider-generated
+/// `CFN-<logical id>-<unique>` beside it), so the replacement of such a resource carries the
+/// same stem with a new segment and is a name of the form CloudFormation generates rather than
+/// one that grows a segment at every replacement. A name in force that carries no such segment
+/// — nothing of this module generated it — takes the fresh one after it.
+///
 /// The segment is derived from the name in force and the declaration being deployed, so the
 /// same deployment asked for twice names the same replacement — nothing here is drawn fresh per
 /// call — while a further deployment that replaces the resource again names another. The result
 /// is fitted to the owning service's own naming rules, exactly as the first generated name was:
 /// the stem gives up the characters the fresh segment and its separator need.
 pub fn replacement_name(resource_type: &str, name_in_force: &str, declared: &Value) -> String {
-    let unique = content_digest(
+    // Drawn over the same alphabet and at the same width as the segment a generated name
+    // carries, so the replacement's name is one of that form.
+    let unique = derived_digits(
         name_in_force,
         &declared.to_string(),
         GENERATED_NAME_DIGEST_CHARS,
+        Alphabet::Upper,
     );
     let rules = naming_rules(resource_type);
     let limit = rules.map_or(MAX_REPLACEMENT_NAME_CHARS, |rules| rules.max_characters);
     let room = limit.saturating_sub(unique.chars().count() + 1);
-    let stem: String = name_in_force.chars().take(room).collect();
+    let stem: String = generated_stem(name_in_force)
+        .unwrap_or(name_in_force)
+        .chars()
+        .take(room)
+        .collect();
     let name = format!("{stem}-{unique}");
     match rules {
         Some(rules) => within(name, rules.characters),
         None => name,
     }
+}
+
+/// Everything of `name` before the unique segment of a generated name, or `None` for a name
+/// that carries no such segment.
+///
+/// A segment is one this module generated when it is the LAST one and carries exactly
+/// [`GENERATED_NAME_DIGEST_CHARS`] alphanumeric characters — the width and the set
+/// [`derived_digits`] draws over, in either case, since a name is fitted to the characters its
+/// owning service admits ([`within`]) after the segment is drawn.
+fn generated_stem(name: &str) -> Option<&str> {
+    let (stem, unique) = name.rsplit_once('-')?;
+    (!stem.is_empty()
+        && unique.chars().count() == GENERATED_NAME_DIGEST_CHARS
+        && unique.chars().all(|held| held.is_ascii_alphanumeric()))
+    .then_some(stem)
 }
 
 /// The most characters a [`replacement_name`] carries for a type whose owning service

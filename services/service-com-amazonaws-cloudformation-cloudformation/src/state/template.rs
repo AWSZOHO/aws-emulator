@@ -3123,7 +3123,8 @@ pub fn name_is_create_only(resource_type: &str) -> bool {
 
 /// Every property of one declaration whose change RECREATES the resource: the name it takes
 /// its identity from, where the type's own name is create-only ([`name_is_create_only`]),
-/// and the type's other replacement properties ([`replacement_properties`]).
+/// the type's other replacement properties ([`replacement_properties`]), and the ones this
+/// DECLARATION itself puts in that position ([`declared_replacement_properties`]).
 ///
 /// The one reading of "Update requires: `Replacement`" a change set's `RequiresRecreation`
 /// details and a deployment's own replacement decision share, so a preview cannot say a
@@ -3135,6 +3136,11 @@ pub fn replacing_properties(resource_type: &str, properties: &Value) -> Vec<Stri
         .into_iter()
         .chain(
             replacement_properties(resource_type)
+                .iter()
+                .map(ToString::to_string),
+        )
+        .chain(
+            declared_replacement_properties(resource_type, properties)
                 .iter()
                 .map(ToString::to_string),
         )

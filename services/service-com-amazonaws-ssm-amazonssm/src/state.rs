@@ -2319,16 +2319,29 @@ pub fn supported_schema_versions(document_type: &str) -> &'static [&'static str]
 /// The modelled `DocumentName` pattern (`^[a-zA-Z0-9_\-.]{3,128}$`) is already refused
 /// by the boundary walk, so the only rule left is the reserved-prefix one the `Name`
 /// doc states ([`RESERVED_DOCUMENT_NAME_PREFIXES`]).
+///
+/// The sentence is [`invalid_document_name_message`], the one wording this service refuses a
+/// name it will not register a document under with.
 pub fn document_name_rejection(name: &str) -> Option<String> {
-    let reserved = RESERVED_DOCUMENT_NAME_PREFIXES.iter().find(|prefix| {
-        name.get(..prefix.len())
-            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
-    })?;
-    Some(format!(
-        "Name '{name}' is prefixed with '{reserved}': the prefixes {} are reserved by \
-         Amazon Web Services for use as document name prefixes",
-        RESERVED_DOCUMENT_NAME_PREFIXES.join(" ")
-    ))
+    RESERVED_DOCUMENT_NAME_PREFIXES
+        .iter()
+        .any(|prefix| {
+            name.get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+        })
+        .then(|| invalid_document_name_message(name))
+}
+
+/// How this service states that `name` is no name it will register a document under: fixed
+/// text and the name the request asked for, which is the only part of the request the
+/// sentence carries.
+///
+/// RECORDED BEHAVIOUR: the sentence is `Invalid document name <name> ` — "Invalid document
+/// name ", the name as it arrived, and the separator the service writes between the name and
+/// the detail it leaves empty, which is where the next sentence of a caller's report begins.
+/// It names no rule and no prefix: what a caller is told is which name was not taken.
+pub fn invalid_document_name_message(name: &str) -> String {
+    format!("Invalid document name {name} ")
 }
 
 /// How this service states that the document a call named is not one it holds.

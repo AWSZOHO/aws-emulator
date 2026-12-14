@@ -17,7 +17,9 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::parameter_store::{call, call_in_region, error_code, router, ACCOUNT, REGION};
+use crate::parameter_store::{
+    call, call_in_region, error_code, error_message, router, ACCOUNT, REGION,
+};
 
 /// The `DocumentFormat` values the model's enum declares
 /// (`smithy_query(query="shape", shape="DocumentFormat")`).
@@ -664,7 +666,9 @@ async fn a_name_a_region_already_holds_is_refused() {
 }
 
 /// The reserved prefixes are refused whatever their case, and a name that merely
-/// CONTAINS one is accepted: the rule is about the prefix, not the substring.
+/// CONTAINS one is accepted: the rule is about the prefix, not the substring. The refusal
+/// states the NAME the request asked for and nothing else of it
+/// (`state::invalid_document_name_message`), whichever prefix earned it.
 #[tokio::test]
 async fn a_reserved_name_prefix_is_refused() {
     let router = router();
@@ -680,6 +684,11 @@ async fn a_reserved_name_prefix_is_refused() {
                 (status, error_code(&response).as_str()),
                 (400, "ValidationException"),
                 "case {name}: a reserved document name prefix is refused, got {status} {response}"
+            );
+            assert_eq!(
+                error_message(&response),
+                service_com_amazonaws_ssm_amazonssm::state::invalid_document_name_message(&name),
+                "case {name}: the refusal states the name the request asked for, got {response}"
             );
         }
     }

@@ -73,6 +73,26 @@ impl Provisioner {
             // whichever call made it, and a refusal of any other class is reported as it came.
             | Self::LocationResource(_)
             | Self::LocationTrackerConsumer
+            // The `AWS::SSM::Document` and `AWS::SSM::Association` providers are written
+            // against that plugin too, so an invalid-request refusal of AWS Systems Manager's
+            // reaches the reason as `Invalid request provided: <the service's message>` — as the
+            // recorded `ResourceStatusReason` of a document whose declared `Name` carries a
+            // prefix that service reserves, and of an association whose `ScheduleExpression`
+            // states no schedule form it runs, each carry it (in the behavioral corpus
+            // `simparity-behavioral-aws-v1`, checks
+            // `cloudformation__ssm.cfn-ssm-document-reserved-name-prefix-rejected` and
+            // `cloudformation__ssm.cfn-ssm-association-invalid-schedule-expression-rejected-\
+            // rolls-back`, whose reasons read `Resource handler returned message: "Invalid
+            // request provided: <the service's sentence> (Service: Ssm, Status Code: 400,
+            // Request ID: …) (SDK Attempt Count: …)" (RequestToken: …, HandlerErrorCode:
+            // InvalidRequest)`). Every refusal of one of these two types that falls in that
+            // class is worded this way, whichever call made it, and a refusal of any other class
+            // is reported as it came. No other type of this service is one of them: the
+            // PARAMETER's own provider reports the call it was making instead
+            // ([`super::network_and_delivery::handler_refusal`]), which its own recorded reason
+            // carries.
+            | Self::SsmDocument
+            | Self::SsmAssociation
         );
         if plugin_worded && class == super::provisioning::HANDLER_ERROR_INVALID_REQUEST {
             return format!("{INVALID_REQUEST_PROVIDED}{message}");

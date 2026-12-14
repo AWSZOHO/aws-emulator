@@ -16,7 +16,10 @@
 //! rows span the services whose wording differs: Amazon SNS names an action `SNS:<ApiName>`
 //! (its own refusals, `service-…-sns…/src/state/authorization.rs`'s action prefix) and its SDK
 //! client names the service `Sns`, where AWS Systems Manager's refusals name the action as its
-//! model spells it and this emulator pins no SDK wording for it at all. The rows also span
+//! model spells it and its SDK client names the service `Ssm`. They also span how the PROVIDER
+//! reports what that service answered: the topic's passes the sentence on as it came, while the
+//! parameter's frames it in wording of its own (the call it was making), so the sentence sits
+//! inside that frame. The rows further span
 //! which of IAM's rules withheld the call (no grant at all, an explicit `Deny`) and, as a
 //! control no gate refusing every call could pass, a role the create IS granted to.
 //!
@@ -50,6 +53,10 @@ const UNAUTHORIZED_STATUS: u16 = 403;
 /// The name Amazon SNS's own SDK client reports that service under, which is that model's
 /// `sdkId` (`SNS`) written with only its initial capitalised.
 const SNS_SDK_NAME: &str = "Sns";
+
+/// The same for AWS Systems Manager's own SDK client, that model's `sdkId` (`SSM`) written the
+/// same way.
+const SSM_SDK_NAME: &str = "Ssm";
 
 /// One statement of an identity policy, as IAM's own grammar writes it.
 fn statement(effect: &str, action: &str, resource: &str) -> Value {
@@ -95,14 +102,22 @@ impl Owner {
         }
     }
 
-    /// The name Amazon SNS's SDK client reports its service under, or `None` for a service whose
-    /// SDK wording this emulator pins nothing for — whose refusal is reported as that service
-    /// worded it and with no diagnostic invented for it.
-    fn sdk_name(self) -> Option<&'static str> {
+    /// The name the owning service's own SDK client reports it under, as the exception that
+    /// client raises states it.
+    fn sdk_name(self) -> &'static str {
         match self {
-            Self::Topic => Some(SNS_SDK_NAME),
-            Self::Parameter => None,
+            Self::Topic => SNS_SDK_NAME,
+            Self::Parameter => SSM_SDK_NAME,
         }
+    }
+
+    /// Whether the resource's PROVIDER passes that service's sentence on as it came, so the
+    /// quoted message OPENS with it.
+    ///
+    /// The parameter's provider reports the call it was making around that sentence, so the
+    /// sentence sits inside a frame of the provider's own; the topic's reports it unframed.
+    fn reports_the_sentence_unframed(self) -> bool {
+        matches!(self, Self::Topic)
     }
 }
 
@@ -347,26 +362,23 @@ async fn a_denied_handler_call_is_reported_in_the_owning_services_own_wording() 
              {quoted:?}"
         );
 
-        // ...followed, for a service whose SDK's diagnostic this emulator words, by the call's
-        // own: the service as its SDK names it, the 403 it answered, the id of the call and the
-        // attempts the SDK made — each of the FORM that SDK words rather than one recorded value.
-        // A provider that frames an answer in wording of its own carries the sentence inside
-        // that frame, which is why what every row is held to is that the sentence is there.
-        match row.owner.sdk_name() {
-            Some(sdk_name) => {
-                assert!(
-                    quoted.starts_with(&sentence),
-                    "case {case:?}: expected the quoted message to open with the refusal \
-                     {sentence:?}, got {quoted:?}"
-                );
-                assert_sdk_diagnostic_with_attempts(case, &quoted, sdk_name, UNAUTHORIZED_STATUS);
-            }
-            None => assert!(
-                !quoted.contains(" (Service: "),
-                "case {case:?}: a refusal of a service this emulator pins no SDK wording for \
-                 must be reported as that service worded it, with no diagnostic invented for \
-                 it, got {quoted:?}"
-            ),
+        // ...followed by the call's own diagnostic, as the owning service's SDK words it: the
+        // service as its SDK names it, the 403 it answered, the id of the call and the attempts
+        // the SDK made — each of the FORM that SDK words rather than one recorded value. A
+        // provider that frames an answer in wording of its own carries the sentence inside that
+        // frame, which is why what every row is held to is that the sentence is there.
+        if row.owner.reports_the_sentence_unframed() {
+            assert!(
+                quoted.starts_with(&sentence),
+                "case {case:?}: expected the quoted message to open with the refusal \
+                 {sentence:?}, got {quoted:?}"
+            );
         }
+        assert_sdk_diagnostic_with_attempts(
+            case,
+            &quoted,
+            row.owner.sdk_name(),
+            UNAUTHORIZED_STATUS,
+        );
     }
 }

@@ -20,8 +20,10 @@
 //!   recording of this service words otherwise;
 //! * a refusal of a schedule expression is worded for the FORM the expression claimed: a cron
 //!   expression that states no instants names the expression, a rate expression shorter than
-//!   the interval an association is applied on names the expression and the minimum, and a
-//!   value claiming no form the service reads is the error class's own sentence;
+//!   the interval an association is applied on names the expression and the minimum, one of the
+//!   other two forms whose body states no schedule is the error class's own sentence, and a
+//!   value claiming NO form the service reads at all is the sentence naming the three forms
+//!   there are;
 //! * `TargetMaps` are Automation's own targeting, so a write naming them for a document that
 //!   is no Automation runbook is refused for the document rather than for the member beside
 //!   them — and an update may not move an association onto a document of another type at all.
@@ -268,7 +270,22 @@ async fn an_association_schedule_refusal_is_worded_for_the_form_the_expression_c
         (
             "an expression claiming no form at all",
             "every 30 minutes".to_string(),
-            Some(associations::INVALID_SCHEDULE.to_string()),
+            Some(associations::UNSUPPORTED_SCHEDULE_FORM.to_string()),
+        ),
+        (
+            "a cron body with no cron(...) around it",
+            "0 2 ? * SUN *".to_string(),
+            Some(associations::UNSUPPORTED_SCHEDULE_FORM.to_string()),
+        ),
+        (
+            "a form keyword with no parentheses",
+            "rate 30 minutes".to_string(),
+            Some(associations::UNSUPPORTED_SCHEDULE_FORM.to_string()),
+        ),
+        (
+            "a form keyword this service names nothing",
+            "every(30 minutes)".to_string(),
+            Some(associations::UNSUPPORTED_SCHEDULE_FORM.to_string()),
         ),
         (
             "an instant that is no instant",

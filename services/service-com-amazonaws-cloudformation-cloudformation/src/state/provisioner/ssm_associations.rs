@@ -26,9 +26,11 @@ use super::*;
 /// State Manager association, the one that applies a changed declaration to one, the one that
 /// reads one back and the one that removes it.
 ///
-/// Named rather than spelled at each call because the provider REPORTS which of them was
-/// refused ([`handler_refusal`]), so the name in the report and the name in the
-/// `X-Amz-Target` cannot drift apart.
+/// Named rather than spelled at each call because each is the `X-Amz-Target` of one call this
+/// module makes, so the catalogue of what the provider asks that service for is in one place.
+/// What a refused call REPORTS carries none of these names: this provider is written against
+/// the resource-provider plugin, which re-raises such a refusal as its own exception around
+/// the service's own sentence ([`Provisioner::handler_message`]).
 const CREATE_ASSOCIATION: &str = "CreateAssociation";
 const UPDATE_ASSOCIATION: &str = "UpdateAssociation";
 const DESCRIBE_ASSOCIATION: &str = "DescribeAssociation";
@@ -111,9 +113,7 @@ pub(super) async fn create_ssm_association(
     resource: &StoredResource,
 ) -> Result<Created, Refusal> {
     let request = association_request(&resource.properties, ASSOCIATION_MEMBERS);
-    let answered = call_ssm(ctx, region, CREATE_ASSOCIATION, &Value::Object(request))
-        .await
-        .map_err(|refusal| handler_refusal(CREATE_ASSOCIATION, refusal))?;
+    let answered = call_ssm(ctx, region, CREATE_ASSOCIATION, &Value::Object(request)).await?;
     let association_id = answered_association_id(&answered)?;
     let mut attributes = BTreeMap::new();
     attributes.insert(ASSOCIATION_ID.to_string(), association_id.clone());
@@ -141,9 +141,7 @@ pub(super) async fn update_ssm_association(
         ASSOCIATION_ID.to_string(),
         Value::String(resource.physical_resource_id.clone()),
     );
-    let answered = call_ssm(ctx, region, UPDATE_ASSOCIATION, &Value::Object(request))
-        .await
-        .map_err(|refusal| handler_refusal(UPDATE_ASSOCIATION, refusal))?;
+    let answered = call_ssm(ctx, region, UPDATE_ASSOCIATION, &Value::Object(request)).await?;
     // The association keeps the id it was created under — the update answers the same
     // association — so what the resource reports is that id, taken from the answer where it
     // carries one and from the resource itself otherwise.
@@ -167,7 +165,7 @@ pub(super) async fn delete_ssm_association(
     match call_ssm(ctx, region, DELETE_ASSOCIATION, &request).await {
         Ok(_) => Ok(()),
         Err(refusal) if refusal.code == ASSOCIATION_DOES_NOT_EXIST => Ok(()),
-        Err(refusal) => Err(handler_refusal(DELETE_ASSOCIATION, refusal)),
+        Err(refusal) => Err(refusal),
     }
 }
 

@@ -316,10 +316,10 @@ fn failure_rows() -> Vec<FailureRow> {
             code: "InvalidParameters",
         },
         FailureRow {
-            case: "a schedule in neither of the two forms",
+            case: "a schedule claiming none of the forms a schedule is written in",
             prepared: None,
             entry: json!({"Name": AGENT, "ScheduleExpression": "every 5 minutes"}),
-            message: associations::INVALID_SCHEDULE.to_string(),
+            message: associations::UNSUPPORTED_SCHEDULE_FORM.to_string(),
             code: "InvalidSchedule",
         },
         FailureRow {

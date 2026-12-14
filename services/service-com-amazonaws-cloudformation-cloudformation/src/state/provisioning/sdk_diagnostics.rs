@@ -847,6 +847,26 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // resource types this emulator provisions over this signing name are both that service's
     // ([`crate::state::provisioner::application_services`]'s queue and queue-policy arms).
     ("sqs", "Sqs", SdkDiagnostic::Attempts),
+    // AWS Systems Manager's SDK names it `Ssm` — that model's own `sdkId` (`SSM`,
+    // `smithy_query(query="service_info")` on that service's model) written with only its
+    // initial capitalised, exactly as Amazon SNS's and Amazon SQS's above are. The shape is the
+    // ATTEMPT-counting one, as the recorded `ResourceStatusReason` of an `AWS::SSM::Document`
+    // whose declared `Name` carries a prefix that service reserves, and of an
+    // `AWS::SSM::Association` whose `ScheduleExpression` states no schedule form that service
+    // runs, both carry it (in the behavioral corpus `simparity-behavioral-aws-v1`, checks
+    // `cloudformation__ssm.cfn-ssm-document-reserved-name-prefix-rejected` and
+    // `cloudformation__ssm.cfn-ssm-association-invalid-schedule-expression-rejected-rolls-back`,
+    // whose reasons read `Resource handler returned message: "Invalid request provided: <the
+    // service's sentence> (Service: Ssm, Status Code: 400, Request ID: …) (SDK Attempt Count:
+    // …)" (RequestToken: …, HandlerErrorCode: InvalidRequest)`). Every resource type this
+    // emulator provisions over this signing name is that service's — the parameter, the
+    // document, the association, the maintenance window and its targets and tasks, the ops item,
+    // the patch baseline and the resource policy.
+    (
+        crate::state::provisioner::SSM_SIGNING_NAME,
+        "Ssm",
+        SdkDiagnostic::Attempts,
+    ),
     // AWS End User Messaging SMS and Voice' SDK names it `PinpointSmsVoiceV2` — that model's
     // own `sdkId` (`Pinpoint SMS Voice V2`, `smithy_query(query="service_info")` on that
     // service's model) written as its SDK client is, which is NOT the signing name the

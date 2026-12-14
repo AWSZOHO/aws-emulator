@@ -918,7 +918,7 @@ pub(super) async fn call_events(
 
 /// AWS Systems Manager's signing name and `X-Amz-Target` prefix, from its model
 /// (`sigv4Name: ssm`, service shape `AmazonSSM`), which speaks `awsJson1_1`.
-pub(super) const SSM_SIGNING_NAME: &str = "ssm";
+pub(in crate::state) const SSM_SIGNING_NAME: &str = "ssm";
 pub(super) const SSM_TARGET_PREFIX: &str = "AmazonSSM";
 
 /// The error code Systems Manager answers for a parameter it does not hold
@@ -964,10 +964,12 @@ pub(super) const DELETE_PARAMETER: &str = "DeleteParameter";
 /// sentence, which [`unmapped_parameter_refusal`] reports such a refusal in.
 ///
 /// Shared by every arm that reports a refusal this way — the `AWS::SSM::Parameter` provider
-/// here, the `AWS::SSM::Association` provider beside it ([`super::ssm_associations`]) and the
-/// `AWS::SSM::PatchBaseline` provider whose arms live beside the deployment algorithm
-/// ([`crate::state::provisioning::ssm_patch_baseline`]) — so the wording cannot drift between
-/// copies of it.
+/// here and the `AWS::SSM::PatchBaseline` provider whose arms live beside the deployment
+/// algorithm ([`crate::state::provisioning::ssm_patch_baseline`]) — so the wording cannot
+/// drift between copies of it. The `AWS::SSM::Document` and `AWS::SSM::Association` providers
+/// are NOT among them: each is written against the resource-provider plugin, which re-raises
+/// a refusal of the request as its own exception around the service's own sentence
+/// ([`super::Provisioner::handler_message`]).
 pub(in crate::state) fn handler_refusal(operation: &str, refusal: Refusal) -> Refusal {
     let message = if refusal.message.is_empty() {
         format!("Error occurred during operation '{operation}'.")

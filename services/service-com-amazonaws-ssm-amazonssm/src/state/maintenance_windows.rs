@@ -646,6 +646,18 @@ pub fn states_the_cron_form(schedule: &str) -> bool {
     matches!(form_of(schedule), Some((ScheduleForm::Cron, _)))
 }
 
+/// Whether `schedule` states ANY of the forms a schedule expression is written in, whatever
+/// its body states.
+///
+/// The other half of the question above, for the same reason: an expression claiming one of
+/// the supported TYPES and stating it malformed is refused for its body, and one claiming
+/// none is refused for being of no supported type at all
+/// ([`super::associations::UNSUPPORTED_SCHEDULE_FORM`]).
+#[must_use]
+pub fn states_a_schedule_form(schedule: &str) -> bool {
+    form_of(schedule).is_some()
+}
+
 /// The period a `rate(...)` expression states, or `None` for an expression of another form or
 /// one whose period this service cannot read.
 ///

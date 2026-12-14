@@ -1869,3 +1869,36 @@ fn service_catalog_replacement_properties(resource_type: &str) -> Option<&'stati
     crate::state::provisioner::service_catalog_constraints::Kind::of(resource_type)
         .map(|_| &["PortfolioId", "ProductId"] as &[&str])
 }
+
+/// The properties of one DECLARATION whose change recreates the resource because that
+/// declaration asked for it: the "Update requires: `Replacement`" a property of the template
+/// decides rather than the resource type.
+///
+/// A type may publish a property that says HOW an update is applied, and a value of it that
+/// makes a change a REPLACEMENT — so whether a change recreates the resource is a function of
+/// the declaration and not of the type alone. `AWS::SSM::Document`'s `UpdateMethod` is such a
+/// property ([`crate::state::provisioner::ssm_documents::DOCUMENT_UPDATE_METHOD`]): under
+/// `Replace`, a changed declaration asks for a NEW document rather than for a new version of
+/// the one the stack has, so every property an update would otherwise have applied to the
+/// existing document is one the deployment recreates it for — and the replacement takes a
+/// generated name of its own like every other replaced resource
+/// ([`crate::state::replacing_update::rename_replacements`]).
+///
+/// An EMPTY slice for every other type and for a declaration that asks for the method's other
+/// value: nothing of the declaration then adds to what the type itself publishes.
+pub fn declared_replacement_properties(
+    resource_type: &str,
+    properties: &Value,
+) -> &'static [&'static str] {
+    use crate::state::provisioner::ssm_documents;
+
+    let asks_for_a_new_document = resource_type == ssm_documents::SSM_DOCUMENT
+        && properties
+            .get(ssm_documents::DOCUMENT_UPDATE_METHOD)
+            .and_then(Value::as_str)
+            == Some(ssm_documents::DOCUMENT_UPDATE_METHOD_REPLACE);
+    if asks_for_a_new_document {
+        return ssm_documents::UPDATED_DOCUMENT_MEMBERS;
+    }
+    &[]
+}

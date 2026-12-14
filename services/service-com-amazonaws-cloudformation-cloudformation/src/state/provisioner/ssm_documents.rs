@@ -38,9 +38,11 @@ pub(in crate::state) const SSM_DOCUMENT: &str = "AWS::SSM::Document";
 /// makes a version the default, the one that reads a document's content back and the one
 /// that removes it.
 ///
-/// Named rather than spelled at each call because the provider REPORTS which of them was
-/// refused ([`handler_refusal`]), so the name in the report and the name in the
-/// `X-Amz-Target` cannot drift apart.
+/// Named rather than spelled at each call because each is the `X-Amz-Target` of one call this
+/// arm makes, so the catalogue of what the provider asks that service for is in one place.
+/// What a refused call REPORTS carries none of these names: this provider is written against
+/// the resource-provider plugin, which re-raises such a refusal as its own exception around
+/// the service's own sentence ([`Provisioner::handler_message`]).
 const CREATE_DOCUMENT: &str = "CreateDocument";
 const UPDATE_DOCUMENT: &str = "UpdateDocument";
 const UPDATE_DOCUMENT_DEFAULT_VERSION: &str = "UpdateDocumentDefaultVersion";
@@ -99,13 +101,33 @@ const DOCUMENT_MEMBERS: &[&str] = &[
 /// the create and of no update — no call of that service turns a runbook into a command
 /// document — which is why `template::replacement_properties` names the property for this
 /// type, and `Requires` is the same case.
-const UPDATED_DOCUMENT_MEMBERS: &[&str] = &[
+///
+/// Visible to the rest of this service's state because they are also the properties a
+/// declaration asking for `UpdateMethod: Replace` RECREATES the document for
+/// ([`crate::state::template::declared_replacement_properties`]): the set an update would
+/// otherwise have applied in place is exactly the set that method chooses how to apply.
+pub(in crate::state) const UPDATED_DOCUMENT_MEMBERS: &[&str] = &[
     "Attachments",
     "Content",
     "DocumentFormat",
     "TargetType",
     "VersionName",
 ];
+
+/// The property that says HOW CloudFormation applies a changed declaration of this type, and
+/// the value of it that asks for a replacement.
+///
+/// "UpdateMethod: the method used when updating this resource" — `NewVersion`, the default,
+/// adds the changed content to the document the stack already has as a new version of it,
+/// while `Replace` makes the change a REPLACEMENT: a new document is created for the changed
+/// declaration and the one it supersedes is taken down, so the resource reports a physical id
+/// of its own afterwards. It is a member of no Systems Manager call at all, which is why
+/// neither request catalogue above carries it; what reads it is the replacement decision
+/// ([`crate::state::template::declared_replacement_properties`]).
+pub(in crate::state) const DOCUMENT_UPDATE_METHOD: &str = "UpdateMethod";
+
+/// See [`DOCUMENT_UPDATE_METHOD`].
+pub(in crate::state) const DOCUMENT_UPDATE_METHOD_REPLACE: &str = "Replace";
 
 /// The members `GetDocument` reports a document's own properties under, as
 /// `(property, member)`: that read answers them FLAT, each under the very name the type
@@ -149,9 +171,7 @@ pub(super) async fn create_ssm_document(
     if !tags.is_empty() {
         request.insert("Tags".to_string(), tags_as_list(&tags, UPPER_CASED_TAG));
     }
-    let answered = call_ssm(ctx, region, CREATE_DOCUMENT, &Value::Object(request))
-        .await
-        .map_err(|refusal| handler_refusal(CREATE_DOCUMENT, refusal))?;
+    let answered = call_ssm(ctx, region, CREATE_DOCUMENT, &Value::Object(request)).await?;
     // A create that answered no document left nothing for a client to resolve by name, so it
     // is a FAILED resource rather than a created one: the stack reporting CREATE_COMPLETE is
     // what a client takes as the guarantee that the declared document is usable.
@@ -202,7 +222,7 @@ pub(super) async fn update_ssm_document(
         {
             return Ok(Created::default())
         }
-        Err(refusal) => return Err(handler_refusal(UPDATE_DOCUMENT, refusal)),
+        Err(refusal) => return Err(refusal),
     };
     // "The document version for the current version of the document"
     // (`DocumentDescription$DocumentVersion`) is the version the update created, which is the
@@ -217,9 +237,7 @@ pub(super) async fn update_ssm_document(
             "Name": resource.physical_resource_id.clone(),
             DOCUMENT_VERSION: created_version,
         });
-        call_ssm(ctx, region, UPDATE_DOCUMENT_DEFAULT_VERSION, &request)
-            .await
-            .map_err(|refusal| handler_refusal(UPDATE_DOCUMENT_DEFAULT_VERSION, refusal))?;
+        call_ssm(ctx, region, UPDATE_DOCUMENT_DEFAULT_VERSION, &request).await?;
     }
     Ok(Created::default())
 }
@@ -237,7 +255,7 @@ pub(super) async fn delete_ssm_document(
     match call_ssm(ctx, region, DELETE_DOCUMENT, &request).await {
         Ok(_) => Ok(()),
         Err(refusal) if refusal.code == INVALID_DOCUMENT => Ok(()),
-        Err(refusal) => Err(handler_refusal(DELETE_DOCUMENT, refusal)),
+        Err(refusal) => Err(refusal),
     }
 }
 

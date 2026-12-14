@@ -224,6 +224,19 @@ pub const TAGGING_TYPE_ASSOCIATION: &str = "Association";
 pub const INVALID_SCHEDULE: &str =
     "The schedule is invalid. Verify your cron or rate expression and try again.";
 
+/// How a State Manager association write states an expression that claims NONE of the forms a
+/// schedule is written in: entirely fixed text, naming the three forms the service supports
+/// and nothing of the request.
+///
+/// RECORDED BEHAVIOUR: a write whose `ScheduleExpression` is in no form at all — prose, a bare
+/// cron body with no `cron(...)` around it — is refused with this sentence, which says what
+/// the expression is not: a schedule of one of the supported TYPES. An expression that does
+/// claim one of the three and states it malformed is refused for the body it stated instead
+/// ([`invalid_cron_schedule_message`] for a cron expression, [`INVALID_SCHEDULE`] for the
+/// other two), because the type it claimed is one the service does support.
+pub const UNSUPPORTED_SCHEDULE_FORM: &str =
+    "Only schedule expressions of type rate, cron, and at are supported.";
+
 /// How this service states that `Targets` and `TargetMaps` were both named: "Both Targets
 /// and TargetMaps can't be specified together" (`CreateAssociationRequest$TargetMaps`).
 pub const TARGETS_AND_TARGET_MAPS: &str = "Both Targets and TargetMaps can't be specified together";
@@ -478,8 +491,10 @@ pub fn invalid_cron_schedule_message(expression: &str) -> String {
 ///
 /// What the refusal SAYS is read from the form the expression stated: a `cron(...)`
 /// expression the parse would not take is refused naming that expression
-/// ([`invalid_cron_schedule_message`]), and every other value stating no schedule with the
-/// error class's own sentence ([`INVALID_SCHEDULE`]). A rate expression that IS readable is
+/// ([`invalid_cron_schedule_message`]), one of the other two forms whose body states no
+/// schedule with the error class's own sentence ([`INVALID_SCHEDULE`]), and an expression
+/// claiming NO form at all with the sentence naming the forms there are
+/// ([`UNSUPPORTED_SCHEDULE_FORM`]). A rate expression that IS readable is
 /// held to the interval an association may be applied on
 /// ([`MIN_ASSOCIATION_RATE_MINUTES`]), which is a bound on a schedule the service can read
 /// rather than a grammar fault, so it is stated in its own words
@@ -491,8 +506,10 @@ pub fn schedule_rejection(expression: &str) -> Option<String> {
     if super::maintenance_windows::schedule_violation(expression).is_some() {
         return Some(if super::maintenance_windows::states_the_cron_form(expression) {
             invalid_cron_schedule_message(expression)
-        } else {
+        } else if super::maintenance_windows::states_a_schedule_form(expression) {
             INVALID_SCHEDULE.to_string()
+        } else {
+            UNSUPPORTED_SCHEDULE_FORM.to_string()
         });
     }
     super::maintenance_windows::stated_rate_period(expression)

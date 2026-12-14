@@ -1105,7 +1105,8 @@ async fn parameters_the_document_doesnt_declare_or_requires_are_refused() {
 
 /// A schedule has to be one of the forms this service reads a schedule expression in, and a
 /// rate has to reach the interval State Manager applies an association on; each refusal is
-/// worded the way that form's refusal is worded.
+/// worded the way that form's refusal is worded — an expression claiming NO form at all being
+/// refused for the forms there are ([`associations::UNSUPPORTED_SCHEDULE_FORM`]).
 #[tokio::test]
 async fn a_schedule_has_to_be_a_cron_or_rate_expression() {
     // One row per form: cron expressions over the six fields the service's cron-and-rate
@@ -1200,12 +1201,12 @@ async fn a_schedule_has_to_be_a_cron_or_rate_expression() {
         (
             "a schedule in neither form",
             "every 30 minutes",
-            refused(associations::INVALID_SCHEDULE.to_string()),
+            refused(associations::UNSUPPORTED_SCHEDULE_FORM.to_string()),
         ),
         (
             "a cron expression that is not wrapped",
             "0 2 ? * * *",
-            refused(associations::INVALID_SCHEDULE.to_string()),
+            refused(associations::UNSUPPORTED_SCHEDULE_FORM.to_string()),
         ),
     ];
 
