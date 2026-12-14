@@ -33,9 +33,9 @@
 //! invoke host, the regional `execute-api` address a client on this machine reaches, a custom
 //! domain mapping a one-segment base path, one mapping a two-segment base path and one mapping
 //! its root — each with the path that names the stage, with a path one segment under it, with a
-//! nested path under it, and with no path at all. The sibling suite
-//! `apigatewaymanagementapi_callback_url_forms` pins the host forms and the stageless
-//! addressing; this one pins the whole path.
+//! nested path under it, and with no path at all. That set covers the host forms and the
+//! stageless addressing the retired sibling `apigatewaymanagementapi_callback_url_forms` read,
+//! so this suite is the one table of the addressing rule.
 //!
 //! Assembling the router costs stack, so it runs on an explicitly sized thread for the same
 //! reason `boot_serve.rs` does.

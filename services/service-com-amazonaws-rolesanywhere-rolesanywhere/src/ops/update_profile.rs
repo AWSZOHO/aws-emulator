@@ -279,9 +279,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // you omit returns to its default. If you omit this parameter, the TIP settings
         // don't change." (`smithy_query(query="doc", shape="UpdateProfileRequest",
         // member="tipConfiguration")`) — so a submitted configuration is written whole,
-        // which is what leaves an omitted FIELD of it at its default.
+        // each field it omits taking its own default rather than keeping the value the
+        // settings it replaces held.
         if let Some(tip_configuration) = input.tip_configuration {
-            record.tip_configuration = Some(tip_configuration);
+            record.tip_configuration =
+                crate::state::tip_configuration_write(Some(tip_configuration));
         }
         // The alias is written last, and reports the one it displaced: a response names
         // `previousAliasName` only where this very request changed or removed an alias

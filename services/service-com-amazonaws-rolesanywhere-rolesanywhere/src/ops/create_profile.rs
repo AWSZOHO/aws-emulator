@@ -261,10 +261,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             attribute_mappings: crate::state::default_attribute_mappings(),
             // Attached below, from the judgement above.
             alias_name: None,
-            // "If you omit this parameter, the profile doesn't use TIP"
-            // (`CreateProfileRequest$tipConfiguration` doc), so the member is stored
-            // exactly as the request left it.
-            tip_configuration: input.tip_configuration,
+            // Every profile holds trusted identity propagation settings, whether or not
+            // the request submitted any: what a create writes is the submitted
+            // configuration with each omitted field at its default.
+            tip_configuration: crate::state::tip_configuration_write(input.tip_configuration),
             tags,
         };
         alias.apply(&mut record.alias_name);

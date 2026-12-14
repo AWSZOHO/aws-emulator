@@ -36,11 +36,13 @@
 //!    of the same type in your account and Region. If another resource of the same type
 //!    already has the alias, the request fails with a `ValidationException`. An invalid or
 //!    reserved alias name also causes a `ValidationException`.").
-//! 5. A profile's `tipConfiguration` is stored as submitted and replaced whole by an update
-//!    that carries one ("The settings that you specify replace the current settings, and a
-//!    field that you omit returns to its default. If you omit this parameter, the TIP settings
-//!    don't change.", `smithy_query(query="doc", shape="UpdateProfileRequest",
-//!    member="tipConfiguration")`), and a profile created without one holds none.
+//! 5. A profile's `tipConfiguration` is stored as submitted, each field it omits at that
+//!    field's own default, and is replaced whole by an update that carries one ("The settings
+//!    that you specify replace the current settings, and a field that you omit returns to its
+//!    default. If you omit this parameter, the TIP settings don't change.",
+//!    `smithy_query(query="doc", shape="UpdateProfileRequest", member="tipConfiguration")`).
+//!    What a profile created without the member holds is
+//!    `tests/all/profile_response_defaults.rs`.
 //! 6. A trust anchor's `crlDpRevocationEnabled` is the request's own choice ("Specifies
 //!    whether the trust anchor checks certificate revocation status against CRL distribution
 //!    points", `smithy_query(query="shape", shape="TrustAnchorDetail")`), and an anchor created
@@ -804,18 +806,27 @@ async fn an_alias_name_outside_the_published_form_is_refused() {
     }
 }
 
-/// Rule 5: a profile's trusted-identity-propagation settings are stored as submitted,
-/// replaced WHOLE by an update that carries them, and left alone by one that does not.
+/// Rule 5: a profile's trusted-identity-propagation settings are stored as submitted with
+/// every omitted field at that field's own default, replaced WHOLE by an update that carries
+/// them, and left alone by one that does not.
 #[tokio::test]
 async fn trusted_identity_propagation_settings_are_stored_and_replaced_whole() {
     let client = Client::new();
     // The rows differ along how much of the configuration the request fills in: every field,
-    // and the required field alone. Both values of `TipSubjectType` and both of
-    // `TipSubjectSource` appear (`smithy_query(query="shape",
-    // shape="TipSubjectType,TipSubjectSource")`).
+    // the required field alone, and the required field with one optional field. Both values
+    // of `TipSubjectType` and both of `TipSubjectSource` appear
+    // (`smithy_query(query="shape", shape="TipSubjectType,TipSubjectSource")`), and each row
+    // states what the profile then holds — a submitted `subjectSource` as submitted, and the
+    // documented default where the row omitted it ("x509Subject/CN (default)",
+    // `smithy_query(query="shape", shape="TipConfiguration")`, member `subjectSource`).
     let configurations = [
         (
             "every field",
+            json!({
+                "status": "ENABLED",
+                "subjectType": "workload",
+                "subjectSource": "x509Subject/CN",
+            }),
             json!({
                 "status": "ENABLED",
                 "subjectType": "workload",
@@ -825,6 +836,7 @@ async fn trusted_identity_propagation_settings_are_stored_and_replaced_whole() {
         (
             "the status alone",
             json!({"status": "DISABLED"}),
+            json!({"status": "DISABLED", "subjectSource": "x509Subject/CN"}),
         ),
         (
             "a user subject read from the SAN",
@@ -833,10 +845,24 @@ async fn trusted_identity_propagation_settings_are_stored_and_replaced_whole() {
                 "subjectType": "user",
                 "subjectSource": "x509SAN/URI",
             }),
+            json!({
+                "status": "ENABLED",
+                "subjectType": "user",
+                "subjectSource": "x509SAN/URI",
+            }),
+        ),
+        (
+            "the status and a subject type",
+            json!({"status": "ENABLED", "subjectType": "workload"}),
+            json!({
+                "status": "ENABLED",
+                "subjectType": "workload",
+                "subjectSource": "x509Subject/CN",
+            }),
         ),
     ];
 
-    for (label, configuration) in &configurations {
+    for (label, configuration, held) in &configurations {
         let created = client
             .send(
                 "POST",
@@ -855,8 +881,9 @@ async fn trusted_identity_propagation_settings_are_stored_and_replaced_whole() {
         let detail = created.detail(label, "profile");
         assert_eq!(
             detail.get("tipConfiguration"),
-            Some(configuration),
-            "case {label:?}: the profile must hold the settings as submitted, got {detail:?}"
+            Some(held),
+            "case {label:?}: the profile must hold the submitted settings with every omitted \
+             field defaulted, got {detail:?}"
         );
         let id = member(&detail, "profileId").expect("a created profile reports its id");
 
@@ -870,35 +897,36 @@ async fn trusted_identity_propagation_settings_are_stored_and_replaced_whole() {
             .await;
         assert_eq!(
             renamed.detail(label, "profile").get("tipConfiguration"),
-            Some(configuration),
+            Some(held),
             "case {label:?}: an update that omits the settings must leave them, got {renamed:?}"
         );
 
         // One that carries them REPLACES them whole: a field it omits is not kept from the
-        // settings it replaced.
-        let replacement = json!({"status": "ENABLED"});
+        // settings it replaced, it returns to its own default.
         let replaced = client
             .send(
                 "PATCH",
                 &format!("/profile/{id}"),
-                Some(json!({"tipConfiguration": replacement})),
+                Some(json!({"tipConfiguration": {"status": "ENABLED"}})),
             )
             .await;
+        let after_replacement = json!({"status": "ENABLED", "subjectSource": "x509Subject/CN"});
         assert_eq!(
             replaced.detail(label, "profile").get("tipConfiguration"),
-            Some(&replacement),
+            Some(&after_replacement),
             "case {label:?}: an update carrying settings must replace them whole, got \
              {replaced:?}"
         );
         let read = client.send("GET", &format!("/profile/{id}"), None).await;
         assert_eq!(
             read.detail(label, "profile").get("tipConfiguration"),
-            Some(&replacement),
+            Some(&after_replacement),
             "case {label:?}: the replacement must be what the profile holds, got {read:?}"
         );
     }
 
-    // A profile created without the member holds no settings at all, so no read reports any.
+    // A profile created without the member still holds a set of settings: propagation off,
+    // with the default subject source.
     let plain = client
         .send(
             "POST",
@@ -911,8 +939,9 @@ async fn trusted_identity_propagation_settings_are_stored_and_replaced_whole() {
         .await;
     assert_eq!(
         plain.detail("no settings", "profile").get("tipConfiguration"),
-        None,
-        "a profile created without TIP settings must report none, got {plain:?}"
+        Some(&json!({"status": "DISABLED", "subjectSource": "x509Subject/CN"})),
+        "a profile created without TIP settings must report propagation off with the default \
+         subject source, got {plain:?}"
     );
 }
 

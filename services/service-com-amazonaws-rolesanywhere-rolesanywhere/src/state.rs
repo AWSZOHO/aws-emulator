@@ -70,6 +70,16 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 /// (`smithy_query(query="shape", shape="ProfileDetail")`, member `durationSeconds`).
 pub const DEFAULT_PROFILE_DURATION_SECONDS: i32 = 3600;
 
+/// `TipConfiguration$status` of a profile nothing turned trusted identity propagation on
+/// for: "`DISABLED` – Sessions from the profile don't include these keys"
+/// (`smithy_query(query="shape", shape="TipConfiguration")`, member `status`).
+pub const TIP_STATUS_DISABLED: &str = "DISABLED";
+
+/// `TipConfiguration$subjectSource` a profile holds when the settings written to it name
+/// none: "`x509Subject/CN` (default)"
+/// (`smithy_query(query="shape", shape="TipConfiguration")`, member `subjectSource`).
+pub const DEFAULT_TIP_SUBJECT_SOURCE: &str = "x509Subject/CN";
+
 /// The largest page the `@paginated` list operations serve, and the page size a request
 /// that omits `pageSize` gets.
 ///
@@ -279,12 +289,9 @@ pub struct ProfileRecord {
     /// The alias this profile carries, or `None` while it carries none. See
     /// [`alias_write`] for what a write may leave here.
     pub alias_name: Option<String>,
-    /// The trusted identity propagation settings this profile holds, or `None` while it
-    /// holds none: "If you omit this parameter, the profile doesn't use TIP"
-    /// (`smithy_query(query="doc", shape="CreateProfileRequest",
-    /// member="tipConfiguration")`), so a profile created without the member holds no
-    /// settings at all rather than disabled ones.
-    pub tip_configuration: Option<TipConfiguration>,
+    /// The trusted identity propagation settings this profile holds. EVERY profile holds
+    /// a set of them — see [`tip_configuration_write`], which is what a write puts here.
+    pub tip_configuration: TipConfiguration,
     pub tags: Vec<Tag>,
 }
 
@@ -313,7 +320,7 @@ impl ProfileRecord {
             attribute_mappings: Some(self.attribute_mappings.clone()),
             alias_name: self.alias_name.clone(),
             alias_arn: self.alias_arn(),
-            tip_configuration: self.tip_configuration.clone(),
+            tip_configuration: Some(self.tip_configuration.clone()),
             previous_alias_name: None,
         }
     }
@@ -879,6 +886,42 @@ pub fn default_attribute_mappings() -> Vec<AttributeMapping> {
             ),
         })
         .collect()
+}
+
+/// The trusted identity propagation settings a profile holds once `submitted` is written
+/// to it, `submitted` being the request's `tipConfiguration` member or `None` when the
+/// request carried none.
+///
+/// A profile ALWAYS holds a set of these settings — `ProfileDetail$tipConfiguration` is
+/// "the trusted identity propagation (TIP) settings of the profile"
+/// (`smithy_query(query="shape", shape="ProfileDetail")`) — and a FIELD the written
+/// settings omit takes its own documented default: "a field that you omit returns to its
+/// default" (`smithy_query(query="doc", shape="UpdateProfileRequest",
+/// member="tipConfiguration")`). So settings nothing submitted are propagation off ("if
+/// you omit this parameter, the profile doesn't use TIP",
+/// `smithy_query(query="doc", shape="CreateProfileRequest", member="tipConfiguration")`)
+/// with the default subject source, and `subjectType` is left unset either way, which is
+/// what keeps the subject-type key off a session: "If you omit this field, sessions don't
+/// include that key" (`smithy_query(query="shape", shape="TipConfiguration")`, member
+/// `subjectType`).
+///
+/// `status` is `@required` on the structure, so a submitted configuration always names it
+/// by the time a handler runs, and one nothing submitted takes the off value.
+pub fn tip_configuration_write(submitted: Option<TipConfiguration>) -> TipConfiguration {
+    let submitted = submitted.unwrap_or_else(|| TipConfiguration {
+        status: TIP_STATUS_DISABLED.to_string(),
+        subject_type: None,
+        subject_source: None,
+    });
+    TipConfiguration {
+        status: submitted.status,
+        subject_type: submitted.subject_type,
+        subject_source: Some(
+            submitted
+                .subject_source
+                .unwrap_or_else(|| DEFAULT_TIP_SUBJECT_SOURCE.to_string()),
+        ),
+    }
 }
 
 /// Whether one `AttributeMapping` is the one held for `certificate_field`.

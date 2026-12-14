@@ -12,7 +12,10 @@
 //!    never rendered as an empty list or a cleared flag. The members the service DOES
 //!    default are `durationSeconds` ("if this value is not provided, the default value will
 //!    be 3600", `smithy_query(query="shape", shape="ProfileDetail")` member
-//!    `durationSeconds`), the two enablement-style flags, and the attribute mappings.
+//!    `durationSeconds`), the two enablement-style flags, the attribute mappings, and the
+//!    trusted identity propagation settings: every profile holds a set of those, whether or
+//!    not the request submitted any, each field the request omitted at that field's own
+//!    default ([`expected_tip_configuration`]).
 //! 2. A new profile already maps its certificate fields: the service seeds one entry per
 //!    value of the modelled `CertificateField` enum ([`DEFAULT_MAPPINGS`]), which is state
 //!    the profile holds — every read reports it and the mapping writes compose on top of it.
@@ -69,6 +72,36 @@ const UNDEFAULTED_MEMBERS: [&str; 3] = [
     "requireInstanceProperties",
     "sessionPolicy",
 ];
+
+/// The `status` a profile's trusted identity propagation settings carry when nothing
+/// submitted any: "If you omit this parameter, the profile doesn't use TIP"
+/// (`smithy_query(query="doc", shape="CreateProfileRequest", member="tipConfiguration")`),
+/// and `DISABLED` is the value whose sessions "don't include these keys"
+/// (`smithy_query(query="shape", shape="TipConfiguration")`, member `status`).
+const TIP_STATUS_OFF: &str = "DISABLED";
+
+/// The `subjectSource` a profile's trusted identity propagation settings carry when the
+/// settings written to it name none: "`x509Subject/CN` (default)"
+/// (`smithy_query(query="shape", shape="TipConfiguration")`, member `subjectSource`).
+const DEFAULT_TIP_SUBJECT_SOURCE: &str = "x509Subject/CN";
+
+/// The `tipConfiguration` a profile holds, read off the body of the write that last carried
+/// the member: the submitted settings with every field they omit at that field's own
+/// default, and propagation off with the default subject source when nothing submitted any.
+///
+/// `subjectType` has no documented default — "If you omit this field, sessions don't include
+/// that key" (`smithy_query(query="shape", shape="TipConfiguration")`) — so settings that do
+/// not name one carry none.
+fn expected_tip_configuration(body: &Value) -> Value {
+    let mut held = body
+        .get("tipConfiguration")
+        .cloned()
+        .unwrap_or_else(|| json!({"status": TIP_STATUS_OFF}));
+    if held.get("subjectSource").is_none() {
+        held["subjectSource"] = json!(DEFAULT_TIP_SUBJECT_SOURCE);
+    }
+    held
+}
 
 /// The attribute mappings a profile is created with, as `(certificateField, [specifier])`
 /// pairs in the order a response lists them.
@@ -470,6 +503,12 @@ fn assert_detail_follows_the_create(case: &str, body: &Value, detail: &Value) {
         ),
         "case {case:?}: expected the durationSeconds the create left, got {detail:?}"
     );
+    assert_eq!(
+        detail.get("tipConfiguration"),
+        Some(&expected_tip_configuration(body)),
+        "case {case:?}: every profile reports a set of TIP settings, each field the write \
+         omitted at its default, got {detail:?}"
+    );
 
     // The members it does not default: exactly what the request carried, and nothing at
     // all when the request carried nothing.
@@ -582,6 +621,39 @@ fn create_rows() -> Vec<(&'static str, Value)> {
         (
             "no-role-arns",
             json!({"name": "no roles", "roleArns": []}),
+        ),
+        // The TIP rows span how much of `tipConfiguration` a create fills in: the required
+        // field alone, the required field with a subject type, and every field. Both values
+        // of `TipSubjectType` and both of `TipSubjectSource` appear
+        // (`smithy_query(query="shape", shape="TipSubjectType,TipSubjectSource")`); the rows
+        // above, which carry no `tipConfiguration` at all, are the omitted-parameter case.
+        (
+            "tip-status-alone",
+            json!({
+                "name": "tip status alone",
+                "roleArns": [role_arn("TipStatus")],
+                "tipConfiguration": {"status": "ENABLED"},
+            }),
+        ),
+        (
+            "tip-off-explicitly",
+            json!({
+                "name": "tip off",
+                "roleArns": [role_arn("TipOff")],
+                "tipConfiguration": {"status": "DISABLED", "subjectType": "user"},
+            }),
+        ),
+        (
+            "tip-every-field",
+            json!({
+                "name": "tip every field",
+                "roleArns": [role_arn("TipFull")],
+                "tipConfiguration": {
+                    "status": "ENABLED",
+                    "subjectType": "workload",
+                    "subjectSource": "x509SAN/URI",
+                },
+            }),
         ),
     ]
 }
@@ -1012,6 +1084,7 @@ async fn every_profile_write_echo_reports_the_state_the_write_left() {
                     "sessionPolicy": session_policy("Deny"),
                     "durationSeconds": 1800,
                     "acceptRoleSessionName": false,
+                    "tipConfiguration": {"status": "ENABLED", "subjectType": "user"},
                 })),
                 ProfileWrite::Disable,
                 ProfileWrite::Enable,
