@@ -172,7 +172,7 @@ const EXPECTED: &[Expected] = &[
     Expected {
         blueprint_id: "centos_stream_9",
         blueprint_type: "os",
-        name: "Centos Stream 9",
+        name: "CentOS",
         group: "centos_stream_9",
         platform: "LINUX_UNIX",
         is_active: true,
@@ -297,17 +297,17 @@ fn micro_power() -> i64 {
     )
 }
 
-/// Whether `version` is a published software version: a dotted numeric release
-/// string, which is the form `Blueprint$version` carries (its own example,
-/// `2016.03.0`, is that form) — the release of the operating system, application
-/// or stack the image installs, or the date of the build the catalog publishes
-/// the image by.
+/// Whether `version` is a published release label: a dotted numeric release
+/// string, which is the form `Blueprint$version` carries for an image published
+/// by the release it installs (its own example, `2016.03.0`, is that form) or by
+/// the date of the build the catalog publishes — or the vendor's own build label
+/// for an image the catalog publishes that way, which a recorded answer reports
+/// for a continuously delivered distribution (`CS9-20230110`). Either way it
+/// names a release: no empty string, no whitespace and at least one digit.
 fn is_published_version(version: &str) -> bool {
-    let components: Vec<&str> = version.split('.').collect();
-    !components.is_empty()
-        && components
-            .iter()
-            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+    !version.is_empty()
+        && !version.chars().any(char::is_whitespace)
+        && version.chars().any(|c| c.is_ascii_digit())
 }
 
 /// The friendly name of a blueprint the catalog names after its id: the id's

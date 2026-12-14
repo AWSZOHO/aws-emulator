@@ -649,14 +649,16 @@ async fn the_windows_sql_server_image_is_published_and_can_be_created_from() {
     );
 }
 
-/// Whether `version` is a published software version: a dotted numeric release
-/// string, the form `Blueprint$version` carries.
+/// Whether `version` is a published release label: the release of the operating
+/// system, application or stack the image installs — a dotted numeric release
+/// string, the form `Blueprint$version`'s own example (`2016.03.0`) shows — or
+/// the label of the build the catalog publishes the image by, which a recorded
+/// answer reports for a distribution published that way (`CS9-20230110`). Either
+/// way it names a release: no empty string, no whitespace and at least one digit.
 fn is_published_version(version: &str) -> bool {
-    let parts: Vec<&str> = version.split('.').collect();
-    !parts.is_empty()
-        && parts
-            .iter()
-            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+    !version.is_empty()
+        && !version.chars().any(char::is_whitespace)
+        && version.chars().any(|c| c.is_ascii_digit())
 }
 
 /// `Blueprint$version` is the release of the software an entry's image installs,

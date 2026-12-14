@@ -72,10 +72,15 @@ struct Pair {
     agreement: Agreement,
 }
 
-/// The one agreement document published for the Windows Server operating-system images: the
-/// FAMILY's, so every release of it reports this document.
+/// The agreement document published for the Windows Server operating-system images whose own
+/// document a recorded answer names none for.
 const WINDOWS_SERVER_AGREEMENT: &str =
     "b0e459f5-2c38-4939-ad2a-d9784ecab690/0e7c7387-f24a-45b5-9206-e5ab5ff5fd9c.txt";
+
+/// The agreement document published for the Windows Server 2019 image: a recorded answer names
+/// THIS document for that release, so the form is per image and not the family's.
+const WINDOWS_SERVER_2019_AGREEMENT: &str =
+    "ef297a90-3ad0-4674-83b4-7f0ec07c39bb/8dcaef51-8e20-41b3-a622-57864d247f86.txt";
 
 /// SOURCE: the `productUrl` and `licenseUrl` values a recorded `GetBlueprints` answer reports for
 /// the rows it names them for. The rows held to a FORM rather than to a value ([`Page::OwnListing`])
@@ -83,7 +88,8 @@ const WINDOWS_SERVER_AGREEMENT: &str =
 /// no page for ([`Page::NotHeld`]) carry neither member.
 const PAIRS: &[Pair] = &[
     // The Windows Server releases: one listing each — at a `prodview-` product view, or at the
-    // product code an older listing is published under — and the family's one agreement document.
+    // product code an older listing is published under — and the agreement document published for
+    // that image, which the 2019 release carries one of its own.
     Pair {
         blueprint_id: "windows_server_2025",
         page: Page::Published("https://aws.amazon.com/marketplace/pp/prodview-g76csvka4r3by"),
@@ -92,7 +98,7 @@ const PAIRS: &[Pair] = &[
     Pair {
         blueprint_id: "windows_server_2019",
         page: Page::Published("https://aws.amazon.com/marketplace/pp/B07QZ4XZ8F"),
-        agreement: Agreement::Document(Some(WINDOWS_SERVER_AGREEMENT)),
+        agreement: Agreement::Document(Some(WINDOWS_SERVER_2019_AGREEMENT)),
     },
     // Both editions of the Windows SQL Server tier: the terms of one are on its listing, the
     // other's are an agreement document of its own, so the form is not read off the row.
@@ -155,20 +161,13 @@ const PAIRS: &[Pair] = &[
     },
     Pair {
         blueprint_id: "centos_stream_9",
-        page: Page::Published("https://aws.amazon.com/marketplace/pp/prodview-ykmb6re2rcouy"),
+        page: Page::Published("https://aws.amazon.com/marketplace/pp/prodview-k66o7o642dfve"),
         agreement: Agreement::ListingUsageTerms,
     },
     Pair {
         blueprint_id: "freebsd_14",
-        page: Page::Published("https://aws.amazon.com/marketplace/pp/prodview-k66o7o642dfve"),
+        page: Page::Published("https://aws.amazon.com/marketplace/pp/prodview-ykmb6re2rcouy"),
         agreement: Agreement::ListingUsageTerms,
-    },
-    // An image described on a page of the AWS product site rather than on a Marketplace listing:
-    // the page is not a listing, so neither listing form can carry its terms.
-    Pair {
-        blueprint_id: "opensuse_15",
-        page: Page::Published("https://aws.amazon.com/lightsail/features/#topic-0"),
-        agreement: Agreement::NotPublished,
     },
     // The application stacks: AWS publishes each on a Marketplace listing named by a product code
     // this catalog does not hold, so neither link is reported for them.

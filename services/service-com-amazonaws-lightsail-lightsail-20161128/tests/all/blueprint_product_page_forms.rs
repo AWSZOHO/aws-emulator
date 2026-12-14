@@ -82,10 +82,10 @@ enum LicenceForm {
 /// page and its licence link take.
 ///
 /// SOURCE: the `productUrl` and `licenseUrl` values a recorded `GetBlueprints`
-/// answer reports for these rows. The rows span the page forms — two listings at a
-/// product view, two at a product code, two pages of the AWS product site — and,
-/// across them, every licence form the catalog publishes, so neither form is read
-/// off the other.
+/// answer reports for these rows. The rows span the page forms — listings at a
+/// product view, listings at a product code, a page of the AWS product site — and,
+/// across them, the licence forms the catalog reads off a page, so neither form is
+/// read off the other.
 struct Row {
     blueprint_id: &'static str,
     page: &'static str,
@@ -128,13 +128,13 @@ const ROWS: &[Row] = &[
     },
     Row {
         blueprint_id: "centos_stream_9",
-        page: "https://aws.amazon.com/marketplace/pp/prodview-ykmb6re2rcouy",
+        page: "https://aws.amazon.com/marketplace/pp/prodview-k66o7o642dfve",
         page_form: PageForm::ListingProductView,
         licence_form: LicenceForm::ListingUsageTerms,
     },
     Row {
         blueprint_id: "freebsd_14",
-        page: "https://aws.amazon.com/marketplace/pp/prodview-k66o7o642dfve",
+        page: "https://aws.amazon.com/marketplace/pp/prodview-ykmb6re2rcouy",
         page_form: PageForm::ListingProductView,
         licence_form: LicenceForm::ListingUsageTerms,
     },
@@ -145,15 +145,6 @@ const ROWS: &[Row] = &[
         page: "https://aws.amazon.com/linux/amazon-linux-2023",
         page_form: PageForm::AwsProductSite,
         licence_form: LicenceForm::Document,
-    },
-    // Another page of the AWS product site. The recorded answer reports an
-    // agreement document for this image but names no document, so the member is
-    // absent rather than a usage section of a page that is not a listing.
-    Row {
-        blueprint_id: "opensuse_15",
-        page: "https://aws.amazon.com/lightsail/features/#topic-0",
-        page_form: PageForm::AwsProductSite,
-        licence_form: LicenceForm::None,
     },
 ];
 

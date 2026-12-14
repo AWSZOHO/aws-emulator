@@ -29,11 +29,12 @@
 //!   with existing instances but are not necessarily available for launch of new
 //!   instances", with `GetBlueprints$includeInactive` — "A Boolean value that
 //!   indicates whether to include inactive (unavailable) blueprints in the
-//!   response of your request". So a release past its upstream maintenance is
-//!   published INACTIVE: reported, with `isActive` false, only to a request that
-//!   asks for the inactive entries, and occupying no position in the answer a
-//!   request that does not ask for them gets — the answer a client reads its
-//!   launch choices off.
+//!   response of your request". So a release the catalog has withdrawn from
+//!   launch is published INACTIVE: reported, with `isActive` false, only to a
+//!   request that asks for the inactive entries, and occupying no position in the
+//!   answer a request that does not ask for them gets — the answer a client reads
+//!   its launch choices off. Which releases those are is published data, read off
+//!   the positions a recorded answer reports, not off an upstream calendar.
 //!
 //! The cases are tables spanning what each rule generalises over — both `type`
 //! values, both platforms, a floor of `0` and the three higher ones, maintained
@@ -143,13 +144,13 @@ const FLOORS: &[Floor] = &[
 /// One published operating-system release and whether it is still offered for
 /// the launch of a new instance.
 ///
-/// SOURCE: the upstream maintenance calendars of the distributions the catalog
-/// offers — Ubuntu 24.04 LTS and 22.04 LTS are maintained for all users, Ubuntu
-/// 20.04 LTS and 18.04 LTS are past that period, Debian 12 and 11 are
-/// maintained (Debian 11 under the project's long-term support) and Debian 10
-/// has reached its end of life. The rows differ along what the rule generalises
-/// over: maintained and retired releases, in two distribution families, and in
-/// each family both the newest release and an older one.
+/// SOURCE: the positions a recorded `GetBlueprints` answer reports — the answer a
+/// request that asks for no inactive entries gets holds `ubuntu_24_04`,
+/// `ubuntu_22_04` and `ubuntu_20_04` and, of the Debian family, `debian_12` and
+/// `debian_11`, and neither `ubuntu_18_04` nor `debian_10`, which the catalog
+/// keeps for the instances still running them. The rows differ along what the
+/// rule generalises over: offered and withdrawn releases, in two distribution
+/// families, and in each family both the newest release and older ones.
 struct SupportState {
     blueprint_id: &'static str,
     offered_for_launch: bool,
@@ -166,7 +167,7 @@ const SUPPORT_STATES: &[SupportState] = &[
     },
     SupportState {
         blueprint_id: "ubuntu_20_04",
-        offered_for_launch: false,
+        offered_for_launch: true,
     },
     SupportState {
         blueprint_id: "ubuntu_18_04",
@@ -318,12 +319,12 @@ async fn a_floor_above_zero_excludes_the_plans_below_it() {
     );
 }
 
-/// RULE: the default answer reports the images offered for launch. A release
-/// past its upstream maintenance is published inactive, so it is absent from
+/// RULE: the default answer reports the images offered for launch. A release the
+/// catalog has withdrawn from launch is published inactive, so it is absent from
 /// that answer and reported — with `isActive` false — only when
 /// `includeInactive` asks for it.
 #[tokio::test]
-async fn a_release_past_its_upstream_maintenance_is_published_inactive() {
+async fn a_release_withdrawn_from_launch_is_published_inactive() {
     let emulator = Emulator::new();
     let offered = offered_images(&emulator).await;
     let published = image_catalog(&emulator).await;

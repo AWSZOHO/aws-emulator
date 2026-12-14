@@ -21,7 +21,6 @@ pub(super) const BLUEPRINT_USERNAMES: &[(&str, &str)] = &[
     ("centos", "ec2-user"),
     ("debian", "admin"),
     ("freebsd", "ec2-user"),
-    ("opensuse", "ec2-user"),
     ("ubuntu", "ubuntu"),
     ("windows", "Administrator"),
     ("django", "bitnami"),
@@ -342,16 +341,31 @@ pub const BLUEPRINT_LICENSE_AGREEMENT_URL_PREFIX: &str =
 /// SQL Server 2022 Express image.
 pub const MARKETPLACE_USAGE_TERMS_FRAGMENT: &str = "#pdp-usage";
 
-/// The end-user licence agreement AWS publishes for the Windows Server
-/// operating-system images, as the `<product>/<agreement>.txt` path it is served
-/// at under [`BLUEPRINT_LICENSE_AGREEMENT_URL_PREFIX`].
+/// The end-user licence agreement AWS publishes for a Windows Server
+/// operating-system image whose own agreement document this catalog does not
+/// hold, as the `<product>/<agreement>.txt` path it is served at under
+/// [`BLUEPRINT_LICENSE_AGREEMENT_URL_PREFIX`].
 ///
-/// SOURCE: the recorded `GetBlueprints` answer, which reports this one agreement
-/// on more than one Windows Server entry: the agreement is the Windows Server
-/// FAMILY's — one document covering the releases of it this catalog offers — so
-/// every release links that document rather than one agreement per row.
+/// SOURCE: the recorded `GetBlueprints` answer, which reports this document on
+/// more than one Windows Server entry. The agreement is published PER IMAGE,
+/// though — the recorded answer names a document of its own for the 2019 release
+/// ([`WINDOWS_SERVER_2019_LICENSE_AGREEMENT`]) — so a release whose own document a
+/// recording names carries that one and the releases it names none for carry
+/// this.
 pub const WINDOWS_SERVER_LICENSE_AGREEMENT: &str =
     "b0e459f5-2c38-4939-ad2a-d9784ecab690/0e7c7387-f24a-45b5-9206-e5ab5ff5fd9c.txt";
+
+/// The end-user licence agreement AWS publishes for the Windows Server 2019
+/// operating-system image, as the `<product>/<agreement>.txt` path it is served
+/// at under [`BLUEPRINT_LICENSE_AGREEMENT_URL_PREFIX`].
+///
+/// SOURCE: the recorded `GetBlueprints` answer, which reports THIS document for
+/// that release where it reports [`WINDOWS_SERVER_LICENSE_AGREEMENT`] for the
+/// Windows Server rows it names no document of its own for: the agreement a
+/// caller accepts by launching an image is published for the image, so a release
+/// does not link a neighbour's document.
+pub const WINDOWS_SERVER_2019_LICENSE_AGREEMENT: &str =
+    "ef297a90-3ad0-4674-83b4-7f0ec07c39bb/8dcaef51-8e20-41b3-a622-57864d247f86.txt";
 
 /// The end-user licence agreement AWS publishes for the SQL Server 2019 Express
 /// application image, as the `<product>/<agreement>.txt` path it is served at
@@ -482,17 +496,22 @@ macro_rules! windows_family_copy {
 /// SOURCE: the blueprint ids Lightsail's instance-image list publishes (the
 /// Lightsail console's "Select a blueprint" catalog, which `GetBlueprints`
 /// answers from): the operating-system families `windows_server`,
-/// `amazon_linux`, `ubuntu`, `debian`, `almalinux`, `centos_stream`, `freebsd`
-/// and `opensuse`, each at the releases Lightsail offers, the Windows SQL Server
+/// `amazon_linux`, `ubuntu`, `debian`, `almalinux`, `centos_stream` and
+/// `freebsd`, each at the releases Lightsail offers, the Windows SQL Server
 /// application images, plus the Bitnami-packaged and hosting-panel application
-/// stacks. An entry whose upstream release has reached end of life stays in the
-/// catalog but is marked inactive, which is the state Lightsail keeps a retired
-/// image in so existing instances still resolve it while a new instance cannot
-/// be launched from it. That holds for EVERY release past its upstream
-/// maintenance, which is why the operating-system rows whose vendor no longer
-/// maintains them for all users carry `is_active: false`
-/// ([`BlueprintSpec::is_active`]) and are reported only to a request that asks
-/// for the inactive entries.
+/// stacks. An image this service does not publish is NOT a row here: the catalog
+/// is the set AWS offers, so an id it does not offer is absent rather than
+/// listed, and `CreateInstances` refuses it as it does any unknown image.
+///
+/// A row the catalog has WITHDRAWN from launch stays in it carrying
+/// `is_active: false` ([`BlueprintSpec::is_active`]) — "Inactive blueprints are
+/// listed to support customers with existing instances but are not necessarily
+/// available for launch of new instances" — so an instance already running the
+/// image still resolves it while a new one cannot be launched from it, and the
+/// row is reported only to a request that asks for the inactive entries. Which
+/// rows those are is a published fact about the catalog, read off the positions a
+/// recorded answer reports: the retired releases occupy no position in the answer
+/// a request that does not ask for them gets.
 ///
 /// Each entry carries its OWN catalog text, version and links: the description
 /// AWS publishes for the image — the paragraph in full, since an abridged one is
@@ -511,17 +530,24 @@ macro_rules! windows_family_copy {
 /// The ORDER is the catalog's published one, which `GetBlueprints` walks: the
 /// Windows images first — the operating-system releases newest first, then the
 /// application images that preinstall a SQL Server edition on one — then the
-/// Linux/Unix operating systems and last the application stacks. That is the
-/// order the recorded answer reports, whose first two entries are
-/// `windows_server_2025` and `windows_server_2022` and whose Windows SQL entries
-/// precede every Linux/Unix one.
+/// Linux/Unix operating systems, newest release first within each family, and
+/// last the application stacks. That is the order the recorded answer reports,
+/// whose first two entries are `windows_server_2025` and `windows_server_2022`,
+/// whose Windows SQL entries precede every Linux/Unix one, whose Linux/Unix block
+/// runs Amazon Linux, Ubuntu, Debian, AlmaLinux, FreeBSD, CentOS, and whose first
+/// application stack follows `centos_stream_9` — the last operating system of the
+/// published order.
 ///
-/// The ROW SET is the rows a recorded answer names. A recorded answer serves
-/// further rows after the last application stack here, whose ids, names, catalog
-/// text, versions, groups, links and plan floors are named nowhere this crate can
-/// read; writing them from guesswork would publish images `CreateInstances` has
-/// no business creating an instance from, so they wait for a recording that
-/// reports their contents.
+/// The ROW SET is the rows a recorded answer names. A recorded answer serves one
+/// application stack BEFORE the stacks here — an `app` row published under its
+/// own group with the Lightsail product page and the Lightsail agreement — and
+/// further rows after the last stack here, whose ids, names, catalog text,
+/// versions, groups, links and plan floors are named nowhere this crate can read;
+/// writing them from guesswork would publish images `CreateInstances` has no
+/// business creating an instance from, so they wait for a recording that reports
+/// their contents. The stacks this catalog does hold therefore follow the
+/// operating systems immediately, one position earlier than the recorded answer
+/// reports them.
 pub const BLUEPRINTS: &[BlueprintSpec] = &[
     // Windows Server operating systems, newest release first.
     BlueprintSpec {
@@ -548,8 +574,9 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         // listing rather than the paragraph published for the newest release.
         description: windows_listing_copy!("2022"),
         version: BLUEPRINT_IMAGE_BUILD_VERSION,
-        // The recorded answer reports this release's listing and the Windows
-        // Server family's one agreement.
+        // The recorded answer reports this release's listing and the agreement
+        // document it names for the Windows Server rows it names no document of
+        // their own for.
         product_page: "marketplace/pp/prodview-dq4sxno5vuy7m",
         license: BlueprintLicense::Agreement(WINDOWS_SERVER_LICENSE_AGREEMENT),
     },
@@ -569,7 +596,9 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         // `prodview-` product view: the page path is the listing's own, so the
         // column carries whichever form AWS serves for the image.
         product_page: "marketplace/pp/B07QZ4XZ8F",
-        license: BlueprintLicense::Agreement(WINDOWS_SERVER_LICENSE_AGREEMENT),
+        // A recorded answer names this release's OWN agreement document, which it
+        // does not share with the releases around it.
+        license: BlueprintLicense::Agreement(WINDOWS_SERVER_2019_LICENSE_AGREEMENT),
     },
     BlueprintSpec {
         blueprint_id: "windows_server_2016",
@@ -707,16 +736,17 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         published_min_power: None,
         group: "ubuntu_20_04",
         blueprint_type: BLUEPRINT_TYPE_OS,
-        // Ubuntu 20.04 LTS is past its upstream maintenance for all users, the
-        // same state `ubuntu_18_04` and `debian_10` are published in: a retired
-        // release is listed so an instance already running it still resolves its
-        // image, and is kept out of the answer a request that does not ask for
-        // the inactive entries gets.
-        is_active: false,
-        description: "Ubuntu Server 20.04 LTS from Canonical. The release is past the end of \
-                      its standard support period and is listed so an instance already running \
-                      it still resolves its image; choose a current long-term support release \
-                      for a new instance.",
+        // Still offered for launch: a recorded answer reports this release at the
+        // position the published order gives it, between `ubuntu_22_04` and
+        // `debian_12`, in the answer a request that asks for no inactive entries
+        // gets. What withdraws a row from that answer is the catalog no longer
+        // offering the image, which is a published fact about the row, not a date
+        // on the distribution's own maintenance calendar.
+        is_active: true,
+        description: "Ubuntu Server 20.04 LTS from Canonical, a long-term support release \
+                      maintained with security updates. Choose it where an application is \
+                      already qualified against the 20.04 package set and its language \
+                      runtimes.",
         version: "20.04",
         product_page: "marketplace/pp/prodview-g5rooj5oqzrw4",
         license: BlueprintLicense::ListingUsageTerms,
@@ -806,21 +836,6 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         license: BlueprintLicense::Listing,
     },
     BlueprintSpec {
-        blueprint_id: "centos_stream_9",
-        published_name: None,
-        published_min_power: None,
-        group: "centos_stream_9",
-        blueprint_type: BLUEPRINT_TYPE_OS,
-        is_active: true,
-        description: "CentOS Stream 9 is the continuously delivered distribution that tracks \
-                      just ahead of Red Hat Enterprise Linux 9, for developers who build and \
-                      test RPM-based software against the next minor release.",
-        version: "9",
-        // A recorded answer reports this image's own listing.
-        product_page: "marketplace/pp/prodview-ykmb6re2rcouy",
-        license: BlueprintLicense::ListingUsageTerms,
-    },
-    BlueprintSpec {
         blueprint_id: "freebsd_14",
         published_name: None,
         published_min_power: None,
@@ -832,34 +847,35 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       Choose it for network services and storage workloads that rely on the \
                       FreeBSD stack.",
         version: "14",
-        // A recorded answer reports this image's own listing.
-        product_page: "marketplace/pp/prodview-k66o7o642dfve",
+        // The listing a recorded answer reports at this position of the published
+        // order.
+        product_page: "marketplace/pp/prodview-ykmb6re2rcouy",
         license: BlueprintLicense::ListingUsageTerms,
     },
+    // The LAST operating system of the published order: a recorded answer reports
+    // this image at the position the first application stack follows, so no
+    // operating-system row is published after it.
     BlueprintSpec {
-        blueprint_id: "opensuse_15",
-        published_name: None,
+        blueprint_id: "centos_stream_9",
+        // The catalog names this image after the distribution itself rather than
+        // after its id's words (which would render `Centos Stream 9`), the name a
+        // recorded answer reports for it.
+        published_name: Some("CentOS"),
         published_min_power: None,
-        group: "opensuse_15",
+        group: "centos_stream_9",
         blueprint_type: BLUEPRINT_TYPE_OS,
         is_active: true,
-        description: "openSUSE Leap 15 is a stable Linux distribution built from SUSE Linux \
-                      Enterprise sources, with the YaST administration tools and the zypper \
-                      package manager, for administrators who want an enterprise-derived base \
-                      under community maintenance.",
-        version: "15",
-        // A recorded answer reports this image described on a page of the AWS
-        // product site rather than on a Marketplace listing — so the page is
-        // NOT a listing, and the licence forms built from a listing cannot apply
-        // to it.
-        product_page: "lightsail/features/#topic-0",
-        // The recorded answer reports this image's terms as an agreement document
-        // on the licence host, but names no path for it, and a document path is
-        // the one thing about an agreement that cannot be derived from the row.
-        // The member is optional, so it is reported ABSENT until a recording names
-        // the document — never as the usage section of a page that is not a
-        // listing.
-        license: BlueprintLicense::NotPublished,
+        description: "CentOS Stream 9 is the continuously delivered distribution that tracks \
+                      just ahead of Red Hat Enterprise Linux 9, for developers who build and \
+                      test RPM-based software against the next minor release.",
+        // The build of the image the catalog publishes, which a recorded answer
+        // reports for this row: the distribution's short name and the build's
+        // date rather than the bare release number.
+        version: "CS9-20230110",
+        // The listing a recorded answer reports at this position of the published
+        // order.
+        product_page: "marketplace/pp/prodview-k66o7o642dfve",
+        license: BlueprintLicense::ListingUsageTerms,
     },
     // Application stacks. A recorded answer reports every one of these images on
     // a Marketplace listing published at a product CODE, which this catalog does

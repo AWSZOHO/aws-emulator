@@ -45,3 +45,35 @@ No status or error-code divergence in either cause: both are 200 with a structur
 1. Boot the emulator from this checkout.
 2. POST GetBlueprints (X-Amz-Target Lightsail_20161128.GetBlueprints, body {}) and compare the blueprints list element-by-element against AWS's published catalog: replay fixture lightsail-catalog-get-blueprints step task#1 — 36 of 39 positions diverge, including the licenseUrl of the windows_server_2019 entry.
 3. Replay fixture lightsail-catalog-and-operations-lifecycle step task#4 — the entry at $.blueprints[15] is opensuse_15 (not published by AWS) where AWS returns centos_stream_9, and centos_stream_9 appears nowhere in the response.
+
+## Resolution
+
+The published catalog is the service's own set, reported in the published order, each row carrying
+the values published for THAT image. Three rules of it are closed in `src/state/blueprints.rs`, all
+pinned by the new suite `tests/all/blueprint_published_positions.rs`:
+
+* MEMBERSHIP — an image the service does not offer is not a row at all. `opensuse_15` is gone from
+  the catalog, so it is absent from both answers and `CreateInstances` refuses the id the way it
+  refuses any image that does not exist. Which releases are withheld from the default answer is a
+  published fact about the catalog, read off the positions a recorded answer reports, not off a
+  distribution's upstream support calendar: `ubuntu_20_04` is offered for launch again, while
+  `ubuntu_18_04` and `debian_10` stay published-but-inactive for the instances still running them.
+* ORDER — `centos_stream_9` is the LAST operating system of the published order (the recorded
+  position 15, after which the application rows begin), so `freebsd_14` precedes it, and the listing
+  a recorded answer reports at each of those positions moved with the row that occupies it.
+* PER-IMAGE VALUES — `centos_stream_9` publishes the name and release label the recorded answer
+  reports for it (`CentOS`, `CS9-20230110`) rather than its id's words and a bare release number, and
+  `windows_server_2019` links the agreement document the recording names for THAT release instead of
+  the document the other Windows Server rows share.
+
+STILL OPEN, with nothing invented for it (the `$.blueprints[*]` key): AWS's catalog paragraph for the
+rows after `ubuntu_22_04`, and seven application rows a recorded answer serves which this catalog
+does not hold — the stack it reports before the Bitnami ones (an `app` row published under its own
+group with the Lightsail product page and the Lightsail agreement) and the six rows after
+`plesk_ubuntu_18_0_35`. Their ids, names, groups, versions, catalog text, links and plan floors are
+named nowhere in this report, in the replay detail (which withholds recorded values) or in this
+repository, and the emulator has no egress to read AWS's catalogs; writing them from guesswork would
+publish exactly the locally authored catalog data this issue is about, so they wait for a recording
+that reports their contents. Because the stack this catalog reports first is the recording's SECOND
+one, the application rows it does hold are reported one position earlier than the recorded answer
+reports them.

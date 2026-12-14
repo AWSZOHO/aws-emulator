@@ -1151,9 +1151,9 @@ const IMAGE_BUILD_VERSION: &str = "2026.09.17";
 /// application, or stack").
 ///
 /// SOURCE: the versions the recorded `GetBlueprints` answer reports — the build
-/// date above on the Windows family, and the Amazon Linux 2023 release string
-/// `2023.12.20260930.0` — with the remaining operating systems carrying the
-/// release their own id names.
+/// date above on the Windows family, the Amazon Linux 2023 release string
+/// `2023.12.20260930.0` and the CentOS Stream build `CS9-20230110` — with the
+/// remaining operating systems carrying the release their own id names.
 ///
 /// The rows span what the rule generalises over: an image published by build date
 /// and images published by their own release, an operating-system image and an
@@ -1167,6 +1167,7 @@ const IMAGE_RELEASES: &[(&str, &str)] = &[
     ("ubuntu_22_04", "22.04"),
     ("debian_12", "12"),
     ("freebsd_14", "14"),
+    ("centos_stream_9", "CS9-20230110"),
 ];
 
 /// Two releases of one image family, each a published entry of its own: their
@@ -1566,10 +1567,16 @@ struct ImageLinks {
     license: ExpectedLicense,
 }
 
-/// The one agreement AWS publishes for the Windows Server operating-system
-/// images: the family's, so every release of it links this document.
+/// The agreement AWS publishes for the Windows Server operating-system images
+/// whose own agreement document a recorded answer names none for.
 const WINDOWS_SERVER_AGREEMENT: &str =
     "b0e459f5-2c38-4939-ad2a-d9784ecab690/0e7c7387-f24a-45b5-9206-e5ab5ff5fd9c.txt";
+
+/// The agreement AWS publishes for the Windows Server 2019 image, which a
+/// recorded answer names for that release: the agreement is published per image,
+/// so a release does not link a neighbour's document.
+const WINDOWS_SERVER_2019_AGREEMENT: &str =
+    "ef297a90-3ad0-4674-83b4-7f0ec07c39bb/8dcaef51-8e20-41b3-a622-57864d247f86.txt";
 
 const IMAGE_LINKS: &[ImageLinks] = &[
     ImageLinks {
@@ -1585,7 +1592,7 @@ const IMAGE_LINKS: &[ImageLinks] = &[
     ImageLinks {
         blueprint_id: "windows_server_2019",
         product_url: "https://aws.amazon.com/marketplace/pp/B07QZ4XZ8F",
-        license: ExpectedLicense::Agreement(WINDOWS_SERVER_AGREEMENT),
+        license: ExpectedLicense::Agreement(WINDOWS_SERVER_2019_AGREEMENT),
     },
     ImageLinks {
         blueprint_id: "windows_server_2016",
@@ -1666,8 +1673,10 @@ async fn every_published_image_links_to_the_listing_and_agreement_published_for_
         );
     }
 
-    // Catalog-wide: an agreement document is the FAMILY's, so the releases of one
-    // family link one document, while two families do not share one.
+    // Catalog-wide: an agreement document is published PER IMAGE, so every
+    // Windows Server release links a document on the licence host, the release a
+    // recording names a document of its own for links THAT one rather than its
+    // neighbours', and two families do not share a document.
     let agreement_of = |blueprint_id: &str| -> String {
         text(&image_of(&catalog, blueprint_id), "licenseUrl")
     };
@@ -1675,11 +1684,18 @@ async fn every_published_image_links_to_the_listing_and_agreement_published_for_
         .iter()
         .map(|(blueprint_id, _)| agreement_of(blueprint_id))
         .collect();
-    assert_eq!(
-        windows_agreements.len(),
-        1,
-        "case the Windows Server family: one agreement covers its releases, got \
-         {windows_agreements:?}"
+    for agreement in &windows_agreements {
+        assert!(
+            agreement.starts_with(LICENSE_AGREEMENT_PREFIX),
+            "case the Windows Server family: every release links an agreement document on the \
+             licence host, got {agreement:?}"
+        );
+    }
+    assert_ne!(
+        agreement_of("windows_server_2019"),
+        agreement_of("windows_server_2022"),
+        "case windows_server_2019: the agreement a recording names for this release is its own, \
+         got {windows_agreements:?}"
     );
     assert!(
         !windows_agreements.contains(&agreement_of("amazon_linux_2023")),
