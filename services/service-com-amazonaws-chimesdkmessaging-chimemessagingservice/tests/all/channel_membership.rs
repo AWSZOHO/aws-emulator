@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_chimesdkmessaging_chimemessagingservice::EmulatedService;
+use service_common::chime_app_instance_admins::AppInstanceAdminDirectory;
 use service_common::chime_identity_names::ChimeIdentityNameDirectory;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -149,6 +150,23 @@ impl Emulator {
     /// app instance of its own.
     pub(crate) fn publish_app_instance(&self, app_instance_arn: &str) {
         crate::channel_messaging::publish_app_instance(&self.engine, app_instance_arn);
+    }
+
+    /// Record that `identity` administers `app_instance` — what Chime SDK Identity writes
+    /// into the family's shared directory on `CreateAppInstanceAdmin`, which is the one
+    /// role the model reserves `DeleteChannelMessage` to. This crate's own suites can only
+    /// reach their half of that hand-off (the cross-service suites under
+    /// `core/router/tests/all/` drive the other half, where the promotion travels from a
+    /// real `CreateAppInstanceAdmin`), exactly as they register an identity's existence
+    /// through [`publish_identities`].
+    ///
+    /// The instant is fixed, so nothing that drives this harness reads the wall clock: what
+    /// the cases are about is whether the promotion EXISTS, never when it was made.
+    pub(crate) fn record_administrator(&self, app_instance: &str, identity: &str) {
+        self.engine
+            .state::<AppInstanceAdminDirectory>()
+            .lock()
+            .promote(app_instance, identity, 1_700_000_000_000);
     }
 
     /// Drop `identity_arn` from the family's shared identity directory — what Chime SDK
