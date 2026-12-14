@@ -19,7 +19,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use bytes::Bytes;
 use service_com_amazonaws_appconfigdata_appconfigdata::state::{
@@ -879,4 +879,324 @@ fn contended_name(level: Level, original: &Hierarchy) -> String {
         Level::Environment => original.environment_name.clone(),
         Level::ConfigurationProfile => original.profile_name.clone(),
     }
+}
+
+// =============================================================================
+// A start whose bindings NEVER stop moving commits nothing at all
+// =============================================================================
+
+/// How many times the rows below bind the contended name to a record the call in flight has
+/// never seen it bound to.
+///
+/// One round per binding, and the rounds are more than the resolutions one call makes, so
+/// the call under test runs out of resolutions inside the churn rather than at the end of
+/// it. The surplus is slack for a round in which the parked call did not take its turn at
+/// all: such a round binds the name again and changes nothing else, so the rule is asserted
+/// on the same answer either way.
+const CHURN_ROUNDS: usize = 8;
+
+/// The content type every record a round binds the name to serves its configuration with:
+/// the rows differ in WHICH record the name answers for, which the content itself carries.
+const CHURN_CONTENT_TYPE: &str = "application/json";
+
+/// How long a round gives the parked call to take the turn it has just been handed: one
+/// store is always held while the other is let go, so the call can resolve or reach its
+/// commit, never both.
+///
+/// The call cannot commit while the round holds the session store, and cannot resolve while
+/// the round holds the control-plane store, so this bound is not what the assertions rest
+/// on — it is what gives the call its turn on a thread of its own, and [`CHURN_ROUNDS`] is
+/// the slack for a turn it does not take. Generous: the call reaches the store it blocks on
+/// within microseconds of being scheduled.
+const CHURN_TURN: Duration = Duration::from_secs(1);
+
+/// Let the parked call run for its turn, looking again rather than waiting a fixed time: it
+/// cannot finish while the round holds the store it blocks on, so this ends at its deadline
+/// while the churn is still going and returns at once once the call has answered.
+fn give_a_turn<T>(starting: &std::thread::JoinHandle<T>) {
+    let turn = Instant::now() + CHURN_TURN;
+    while !starting.is_finished() && Instant::now() < turn {
+        std::thread::sleep(OVERLAP_LOOK_AGAIN);
+    }
+}
+
+/// The configuration the record round `round` binds the contended name to has deployed:
+/// different bytes per record, so WHICH record the name answers for is visible in what a
+/// session over that name is served.
+fn claimant_content(round: usize) -> Vec<u8> {
+    format!(r#"{{"claimant":{round}}}"#).into_bytes()
+}
+
+/// RULE: a `StartConfigurationSession` commits the resolution it made — the records its
+/// session carries and the binding it recorded for a name it resolved — only while this
+/// service's store still answers every name that resolution consulted as that resolution
+/// read them, and that is asked of the store on EVERY resolution the call makes, including
+/// the last one it is allowed. A call whose bindings overlapping calls kept moving for all
+/// of them therefore persists nothing at all — no session minted from a superseded copy,
+/// and no binding written over the one another call recorded — and is refused the modelled
+/// `ThrottlingException`, which asks the caller to make the request again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_whose_bindings_never_stop_moving_records_nothing() {
+    for case in OVERLAP_CASES {
+        let name = case.name;
+        let emulator = Arc::new(Emulator::new());
+        let original = emulator
+            .create_hierarchy("MyApp", "Prod", "MyProfile")
+            .await;
+        emulator
+            .deploy(
+                &original,
+                &original.profile_id,
+                ORIGINAL_CONTENT,
+                ORIGINAL_CONTENT_TYPE,
+                None,
+            )
+            .await;
+
+        // One record per round for the contended name to be bound to, each with a deployed
+        // configuration of its own: a round binds the name to a record NO round has bound it
+        // to before, so whichever round the parked call read its copy of the bindings in,
+        // that copy is never what the store answers with when the call reaches its commit.
+        let claimants = set_up_claimants(&emulator, &original, case.level).await;
+        let triple = churned_triple(&original, case.level);
+
+        // Park a start on the control-plane read, which it makes with no guard of the
+        // session store held: the guard is taken before the start is dispatched, so the call
+        // has read the bindings it resolves with and can get no further until a round lets
+        // go of it.
+        let control_plane = emulator.control_plane();
+        let session_store = emulator.state();
+        let mut parked = Some(control_plane.lock());
+        let dispatched = Arc::new(AtomicBool::new(false));
+        let starting = std::thread::spawn({
+            let emulator = Arc::clone(&emulator);
+            let dispatched = Arc::clone(&dispatched);
+            let triple = triple.clone();
+            move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("the parked start's own runtime is built");
+                runtime.block_on(async move {
+                    dispatched.store(true, Ordering::SeqCst);
+                    emulator
+                        .post_json("/configurationsessions", &triple.body())
+                        .await
+                })
+            }
+        });
+        wait_for(name, "the start was dispatched", || {
+            dispatched.load(Ordering::SeqCst)
+        });
+        let settled = Instant::now() + OVERLAP_SETTLING;
+        while !starting.is_finished() && Instant::now() < settled {
+            std::thread::sleep(OVERLAP_LOOK_AGAIN);
+        }
+        assert!(
+            !starting.is_finished(),
+            "case {name}: the start must still be in flight, parked on the control-plane read \
+             whose store this row is holding"
+        );
+
+        // The churn: round after round, ANOTHER StartConfigurationSession binds the
+        // contended name to a record of its own while this call is between its reading of
+        // the bindings and its commit. A round holds the SESSION store while it lets the
+        // call resolve, so the call can never reach its commit with a copy the round has not
+        // already superseded, and re-takes the CONTROL-PLANE store before letting the
+        // session store go, so the call's next resolution parks the same way: the two
+        // guards, taken one at a time, step the call through one resolution per round.
+        let mut last_bound = 0;
+        let mut held = Some(session_store.lock());
+        for (round, (claimant_id, _)) in claimants.iter().enumerate() {
+            if starting.is_finished() {
+                break;
+            }
+            if let Some(store) = held.as_mut() {
+                store.bind_names(
+                    vec![LearnedName::new(
+                        resource_type(case.level),
+                        binding_scope(case.level, &original),
+                        &contended_name(case.level, &original),
+                        claimant_id,
+                    )],
+                    SystemTime::now(),
+                );
+            }
+            last_bound = round;
+            // Let the call resolve against the bindings this round has just superseded. It
+            // blocks on the session store this round is holding before it can commit
+            // anything, so the turn is what gives it its own thread rather than what the
+            // assertions rest on.
+            drop(parked.take());
+            give_a_turn(&starting);
+            parked = Some(control_plane.lock());
+            // ... and then let it reach that commit, with its next resolution already parked
+            // on the control-plane store this round has taken back.
+            drop(held.take());
+            give_a_turn(&starting);
+            held = Some(session_store.lock());
+        }
+        drop(held.take());
+
+        // Let the call run on, whatever it has left to do, with neither store held.
+        drop(parked.take());
+        let reply = starting.join().expect("the parked start ran to completion");
+
+        // THE RULE: the call gave the request up rather than committing a resolution the
+        // store had moved past.
+        assert_eq!(
+            reply.status,
+            429,
+            "case {name}: a start whose bindings never stopped moving expected 429, got {} \
+             body {}",
+            reply.status,
+            reply.text()
+        );
+        assert_eq!(
+            reply.error_code(),
+            "ThrottlingException",
+            "case {name}: expected the modelled ThrottlingException, got {} body {}",
+            reply.error_code(),
+            reply.text()
+        );
+        assert_eq!(
+            reply.json()["Message"].as_str(),
+            Some("Rate exceeded"),
+            "case {name}: expected the sentence AWS words a throttled request with, got {}",
+            reply.text()
+        );
+
+        // ... and persisted NOTHING: no session minted from the resolution it was holding,
+        let sessions = session_store.lock().sessions.len();
+        assert_eq!(
+            sessions, 0,
+            "case {name}: a refused start stores no session, got {sessions}"
+        );
+        // ... and no binding beyond the one the churn itself recorded, so nothing this call
+        // learned was written over what the overlapping calls bound.
+        let bound = session_store.lock().name_bindings().len();
+        assert_eq!(
+            bound, 1,
+            "case {name}: only the contended name is bound, got {bound}"
+        );
+
+        // THE OTHER HALF, read back through the service's own operations: the name still
+        // answers for the record the last overlapping call bound it to, so a start that
+        // FOLLOWS settles on that record — exactly as it would have had the two calls not
+        // overlapped at all.
+        let expected = Served::Configuration(claimant_content(last_bound));
+        let served = serve(
+            &emulator,
+            &triple.application,
+            &triple.environment,
+            &triple.profile,
+        )
+        .await;
+        assert_eq!(
+            served, expected,
+            "case {name}: a start following the churn must resolve the name through the \
+             binding that stands, expected {expected:?}, got {served:?}"
+        );
+    }
+}
+
+/// The triple a churned row's start is dispatched with: the contended level spelled by
+/// NAME, which is the identifier the binding answers, and the levels whose names are scoped
+/// to the application spelled by id where the contended name is not theirs — so exactly the
+/// one name is contended.
+fn churned_triple(original: &Hierarchy, level: Level) -> Triple {
+    match level {
+        Level::Application => Triple {
+            application: original.application_name.clone(),
+            environment: original.environment_name.clone(),
+            profile: original.profile_name.clone(),
+        },
+        Level::Environment => Triple {
+            application: original.application_id.clone(),
+            environment: original.environment_name.clone(),
+            profile: original.profile_id.clone(),
+        },
+        Level::ConfigurationProfile => Triple {
+            application: original.application_id.clone(),
+            environment: original.environment_id.clone(),
+            profile: original.profile_name.clone(),
+        },
+    }
+}
+
+/// Create one record per round for the contended name to be bound to, each with a
+/// configuration of its own deployed into an environment a session over it can poll, and
+/// answer their ids with the bytes each serves.
+///
+/// Created through AppConfig's own operations, exactly as an operator would, so every record
+/// the churn points the name at is one the control plane really holds.
+async fn set_up_claimants(
+    emulator: &Emulator,
+    original: &Hierarchy,
+    level: Level,
+) -> Vec<(String, Vec<u8>)> {
+    let mut claimants = Vec::new();
+    for round in 0..CHURN_ROUNDS {
+        let content = claimant_content(round);
+        let claimant_id = match level {
+            // A further application holding an environment and a configuration profile of
+            // the same names as the original's, so the whole triple is spelled by name.
+            Level::Application => {
+                let other = emulator
+                    .create_hierarchy(
+                        &format!("ClaimantApplication{round}"),
+                        &original.environment_name,
+                        &original.profile_name,
+                    )
+                    .await;
+                emulator
+                    .deploy(
+                        &other,
+                        &other.profile_id,
+                        &content,
+                        CHURN_CONTENT_TYPE,
+                        None,
+                    )
+                    .await;
+                other.application_id
+            }
+            // A sibling environment of the same application, with the original's
+            // configuration profile deployed into it.
+            Level::Environment => {
+                let environment_id = emulator
+                    .create_environment(
+                        &original.application_id,
+                        &format!("ClaimantEnvironment{round}"),
+                    )
+                    .await;
+                let sibling = Hierarchy {
+                    environment_id: environment_id.clone(),
+                    ..original.clone()
+                };
+                emulator
+                    .deploy(
+                        &sibling,
+                        &sibling.profile_id,
+                        &content,
+                        CHURN_CONTENT_TYPE,
+                        None,
+                    )
+                    .await;
+                environment_id
+            }
+            // A sibling configuration profile of the same application, deployed into the
+            // original's environment.
+            Level::ConfigurationProfile => {
+                let profile_id = emulator
+                    .create_profile(&original.application_id, &format!("ClaimantProfile{round}"))
+                    .await;
+                emulator
+                    .deploy(original, &profile_id, &content, CHURN_CONTENT_TYPE, None)
+                    .await;
+                profile_id
+            }
+        };
+        claimants.push((claimant_id, content));
+    }
+    claimants
 }

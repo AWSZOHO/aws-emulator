@@ -15,6 +15,11 @@
 //! engine state, keyed by the opaque token it returns. `GetLatestConfiguration`
 //! resolves that token back to the session.
 //!
+//! A resolution is committed only while this service's store still answers the names that
+//! resolution consulted as it read them, on every pass ([`commitment`]): a call whose
+//! bindings overlapping calls kept moving for [`RESOLUTION_ATTEMPTS`] resolutions records
+//! nothing and is refused the modelled `ThrottlingException`.
+//!
 //! Whether the CALLER may open a session at all is decided first, against its own
 //! identity-based IAM policies ([`crate::state::identity_authorization`]): AWS decides
 //! authorization ahead of the service's reading of the request, so a caller granted none
@@ -223,16 +228,68 @@ fn malformed_identifier_refusal(
     )
 }
 
-/// How many times this operation resolves its triple before it mints the session from the
-/// resolution it has.
+/// How many times this operation resolves its triple before it gives the call up.
 ///
 /// An attempt is given up only because another call bound one of the names this one
 /// consulted while it was reading the control plane, so attempts are spent only by
 /// sessions really being minted alongside this one — the first attempt is the only one a
-/// call that overlaps with nothing makes. The last attempt mints from what it resolved,
-/// which is the most current resolution a call can make without holding this store's guard
-/// across the control-plane read, which this service never does.
+/// call that overlaps with nothing makes. EVERY attempt, the last one included, commits
+/// only a resolution this store still answers the consulted names of
+/// ([`crate::state::ComAmazonawsAppconfigdataAppconfigdataState::bindings_still_answer`]):
+/// which record a name resolves to and which binding is recorded for it are both decided
+/// from the bindings the store holds when the write is made, so no pass may write from a
+/// copy that has been superseded. A call whose bindings moved under it this many times is
+/// told to make the request again instead, and persists nothing.
 const RESOLUTION_ATTEMPTS: u32 = 4;
+
+/// What one pass of the resolution loop does with the resolution it has just made, decided
+/// under the same guard of this service's store the write would be made under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Commitment {
+    /// The store still answers every name this resolution consulted as that resolution read
+    /// them: the names it learned and the session it resolved are written.
+    Mint,
+    /// Another call bound one of those names while the control plane was being read, and
+    /// there is an attempt left: the whole triple is resolved again against the bindings as
+    /// they now stand.
+    ResolveAgain,
+    /// The same, with no attempt left: nothing is written and the caller is told to make the
+    /// request again.
+    MakeTheRequestAgain,
+}
+
+/// What a pass does with its resolution, from whether this store still answers the names
+/// that resolution consulted ([`ComAmazonawsAppconfigdataAppconfigdataState::bindings_still_answer`])
+/// and how many attempts are left after this one.
+///
+/// A resolution whose bindings have moved is never committed, whichever pass made it: the
+/// attempts bound only how much work one call spends resolving again before it gives the
+/// request up.
+///
+/// [`ComAmazonawsAppconfigdataAppconfigdataState::bindings_still_answer`]: crate::state::ComAmazonawsAppconfigdataAppconfigdataState::bindings_still_answer
+fn commitment(bindings_still_answer: bool, attempts_left: u32) -> Commitment {
+    if bindings_still_answer {
+        Commitment::Mint
+    } else if attempts_left > 0 {
+        Commitment::ResolveAgain
+    } else {
+        Commitment::MakeTheRequestAgain
+    }
+}
+
+/// The modelled `ThrottlingException` (HTTP 429) a call that never got a resolution of its
+/// own committed is answered with: the one modelled refusal that asks the caller to make the
+/// request again, which is all that is left when overlapping calls kept binding the names
+/// this one resolved. Nothing is persisted — no binding, and no session.
+fn make_the_request_again() -> StartConfigurationSessionError {
+    StartConfigurationSessionErrorModeled::ThrottlingException(ThrottlingException {
+        message: Some(THROTTLED.to_string()),
+    })
+    .into()
+}
+
+/// How AWS words a throttled request ("ThrottlingException: Rate exceeded").
+const THROTTLED: &str = "Rate exceeded";
 
 /// The `StartConfigurationSession` operation.
 ///
@@ -348,7 +405,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the store no longer answers them as it did. Otherwise an overlapping call's
         // binding would be neither seen by this one — which would resolve the name live,
         // against whatever record claims it now — nor left standing, since what this call
-        // learned would be written over it.
+        // learned would be written over it. That holds for every pass this loop makes: a
+        // call that has resolved `RESOLUTION_ATTEMPTS` times and still holds a superseded
+        // resolution writes nothing and is refused the modelled `ThrottlingException`, so
+        // no pass ever commits from a copy the store has moved past.
         //
         // A session is over a DEPLOYED configuration, so the control plane is also
         // asked whether the configuration profile has been deployed into that
@@ -451,18 +511,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // read them. Where it does not, another call bound one of them while the control
             // plane was being read, and the whole resolution is made again against the
             // bindings as they now stand: it is the store's own bindings, not a copy a
-            // caller read earlier, that say which record a name answers for.
+            // caller read earlier, that say which record a name answers for. That question is
+            // asked on EVERY pass, the last one included ([`commitment`]); a call that has
+            // spent its [`RESOLUTION_ATTEMPTS`] and is still holding a superseded resolution
+            // writes nothing at all and is told to make the request again, because writing
+            // from such a copy would both hand this session a record the store no longer
+            // answers that name with and write over the binding the overlapping call
+            // recorded.
             let mut store = state.lock();
             attempts_left -= 1;
-            if attempts_left > 0 && !store.bindings_still_answer(&binding.consulted_names) {
-                drop(store);
-                tracing::debug!(
-                    operation = "StartConfigurationSession",
-                    outcome = "resolving again",
-                    "another call bound a name this session resolved, so the triple is \
-                     resolved again against the bindings as they now stand"
-                );
-                continue;
+            match commitment(
+                store.bindings_still_answer(&binding.consulted_names),
+                attempts_left,
+            ) {
+                Commitment::Mint => {}
+                Commitment::ResolveAgain => {
+                    drop(store);
+                    tracing::debug!(
+                        operation = "StartConfigurationSession",
+                        outcome = "resolving again",
+                        "another call bound a name this session resolved, so the triple is \
+                         resolved again against the bindings as they now stand"
+                    );
+                    continue;
+                }
+                Commitment::MakeTheRequestAgain => {
+                    drop(store);
+                    tracing::debug!(
+                        operation = "StartConfigurationSession",
+                        outcome = "ThrottlingException",
+                        attempts = RESOLUTION_ATTEMPTS,
+                        "another call bound a name this session resolved on every attempt, so \
+                         nothing is recorded and the caller is told to make the request again"
+                    );
+                    return Err(make_the_request_again());
+                }
             }
             store.bind_names(binding.learned_names, now);
             break store.start_session(
@@ -494,5 +577,89 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(StartConfigurationSessionOutput {
             initial_configuration_token: Some(token),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{commitment, Commitment, RESOLUTION_ATTEMPTS};
+
+    /// The state of one pass as the loop reaches its commit point: what the store answered
+    /// about the names the resolution consulted, and how many attempts are left once this
+    /// pass has been counted.
+    #[derive(Debug, Clone, Copy)]
+    struct Pass {
+        bindings_still_answer: bool,
+        attempts_left: u32,
+    }
+
+    /// Every pass one call can reach: the store either still answers the consulted names or
+    /// has moved past them, at each of the attempt counts [`RESOLUTION_ATTEMPTS`] leaves
+    /// behind (3, 2, 1 and the last pass's 0). The last row of each half is the pass whose
+    /// attempts are spent, which is the one a guard asked only while attempts remained would
+    /// never be asked about at all.
+    fn passes() -> Vec<Pass> {
+        let mut passes = Vec::new();
+        for bindings_still_answer in [true, false] {
+            for attempts_left in (0..RESOLUTION_ATTEMPTS).rev() {
+                passes.push(Pass {
+                    bindings_still_answer,
+                    attempts_left,
+                });
+            }
+        }
+        passes
+    }
+
+    /// RULE: a pass commits its resolution only while the store still answers every name
+    /// that resolution consulted as it read them — on every pass, the one whose attempts are
+    /// spent included. A pass whose bindings have moved resolves again while it has an
+    /// attempt left and gives the request up when it has not; it never mints and never
+    /// binds.
+    #[test]
+    fn a_pass_commits_only_a_resolution_the_store_still_answers_the_names_of() {
+        for pass in passes() {
+            let decided = commitment(pass.bindings_still_answer, pass.attempts_left);
+            let expected = match (pass.bindings_still_answer, pass.attempts_left) {
+                (true, _) => Commitment::Mint,
+                (false, 0) => Commitment::MakeTheRequestAgain,
+                (false, _) => Commitment::ResolveAgain,
+            };
+            assert_eq!(
+                decided, expected,
+                "case {pass:?}: expected {expected:?}, got {decided:?}"
+            );
+            assert!(
+                pass.bindings_still_answer || decided != Commitment::Mint,
+                "case {pass:?}: a resolution the store no longer answers the consulted names \
+                 of must never be committed, got {decided:?}"
+            );
+        }
+    }
+
+    /// RULE, the half the attempt count owns: the attempts bound how often one call resolves
+    /// again, so exactly the passes with an attempt left resolve again and the one without
+    /// gives the request up — and no pass whose bindings moved mints, whatever the count.
+    #[test]
+    fn the_attempt_count_decides_only_whether_a_superseded_pass_resolves_again() {
+        let superseded: Vec<Commitment> = (0..RESOLUTION_ATTEMPTS)
+            .rev()
+            .map(|attempts_left| commitment(false, attempts_left))
+            .collect();
+        let expected: Vec<Commitment> = (0..RESOLUTION_ATTEMPTS)
+            .rev()
+            .map(|attempts_left| {
+                if attempts_left > 0 {
+                    Commitment::ResolveAgain
+                } else {
+                    Commitment::MakeTheRequestAgain
+                }
+            })
+            .collect();
+        assert_eq!(
+            superseded, expected,
+            "case the {RESOLUTION_ATTEMPTS} passes of a call whose bindings keep moving: \
+             expected {expected:?}, got {superseded:?}"
+        );
     }
 }
