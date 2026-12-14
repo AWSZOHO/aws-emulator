@@ -1661,12 +1661,14 @@ pub fn credential_parameter_rule(operation: &str) -> String {
 /// namespace the managing service reserves for its own secrets
 /// ([`MANAGED_SECRET_NAME_PREFIX`]) followed by the identifier that tells one location's
 /// secret from another's, and the hyphen and six characters Secrets Manager "automatically
-/// adds … after the secret name" in every ARN it hands out — so a client that strips those
-/// six characters recovers the secret's name, and the only hyphen in the resource is the
-/// one that precedes them. The identifier is minted name-based over the location's own ARN,
-/// so it is opaque, one per location, and the same on every boot.
+/// adds … after the secret name" in every ARN it hands out — so a client that strips the
+/// last hyphen and the six characters after it recovers the secret's name. The identifier
+/// is a universally unique identifier in the canonical 8-4-4-4-12 rendering a service
+/// names its own secrets by, minted name-based over the location's own ARN, so it is
+/// opaque, one per location, and the same on every boot.
 pub fn managed_secret_arn(region: &str, location_arn: &str) -> String {
-    let name = ::uuid::Uuid::new_v5(&MANAGED_SECRET_NAMESPACE, location_arn.as_bytes()).simple();
+    let name =
+        ::uuid::Uuid::new_v5(&MANAGED_SECRET_NAMESPACE, location_arn.as_bytes()).hyphenated();
     ::engine::emulator_arn(
         SECRETS_MANAGER_ARN_NAMESPACE,
         region,
@@ -2490,4 +2492,120 @@ pub fn service_state<Eng: Send + Sync + 'static>(
     (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsDatasyncFmrsserviceState>)
+}
+
+#[cfg(test)]
+mod managed_secret_arn_tests {
+    use super::{managed_secret_arn, MANAGED_SECRET_NAME_PREFIX, SECRETS_MANAGER_ARN_NAMESPACE};
+
+    /// How many characters Secrets Manager ends a secret's ARN with.
+    const SUFFIX_LEN: usize = 6;
+
+    /// Split the ARN a location's DataSync-managed secret is addressed by into the
+    /// identifier the managing service names the secret by and the characters Secrets
+    /// Manager appended to it, asserting everything fixed about the ARN on the way.
+    fn name_parts<'arn>(arn: &'arn str, region: &str, case: &str) -> (&'arn str, &'arn str) {
+        let prefix = format!(
+            "arn:aws:{SECRETS_MANAGER_ARN_NAMESPACE}:{region}:{account}:secret:\
+             {MANAGED_SECRET_NAME_PREFIX}",
+            account = ::engine::EMULATOR_ACCOUNT_ID,
+        );
+        let name = arn.strip_prefix(&prefix).unwrap_or_else(|| {
+            panic!("case {case:?}: expected a managed secret under {prefix:?}, got {arn:?}")
+        });
+        let (identifier, suffix) = name.rsplit_once('-').unwrap_or_else(|| {
+            panic!("case {case:?}: expected a hyphen before the six characters, got {arn:?}")
+        });
+        assert!(
+            suffix.len() == SUFFIX_LEN && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric()),
+            "case {case:?}: expected six letters-or-digits after the name, got {suffix:?}"
+        );
+        (identifier, suffix)
+    }
+
+    /// RULE: the name of a secret a service manages for a caller is that service's reserved
+    /// namespace followed by a universally unique identifier in its canonical 8-4-4-4-12
+    /// rendering, and Secrets Manager appends a hyphen and six characters to it — so the
+    /// identifier a client parses out of the name is a well-formed UUID whatever location,
+    /// Region or account scope the secret belongs to.
+    ///
+    /// The rows span what the handle is a function of: the Region of the credential scope
+    /// and the location's own ARN, across the identifier forms this service mints and ones
+    /// a longer-lived account produces.
+    #[test]
+    fn a_managed_secret_is_named_by_a_canonical_uuid() {
+        let rows = [
+            (
+                "us-west-2",
+                "arn:aws:datasync:us-west-2:000000000000:location/loc-00000000000000001",
+            ),
+            (
+                "us-west-2",
+                "arn:aws:datasync:us-west-2:000000000000:location/loc-00000000000000002",
+            ),
+            (
+                "us-east-1",
+                "arn:aws:datasync:us-east-1:000000000000:location/loc-0000000000000000f",
+            ),
+            (
+                "eu-central-1",
+                "arn:aws:datasync:eu-central-1:000000000000:location/loc-abcdef01234567890",
+            ),
+            (
+                "ap-southeast-4",
+                "arn:aws:datasync:ap-southeast-4:123456789012:location/loc-fffffffffffffffff",
+            ),
+        ];
+
+        let mut minted: Vec<String> = Vec::new();
+        for (region, location_arn) in rows {
+            let case = &format!("{location_arn} in {region}");
+            let arn = managed_secret_arn(region, location_arn);
+            let (identifier, _) = name_parts(&arn, region, case);
+            let parsed = ::uuid::Uuid::parse_str(identifier).unwrap_or_else(|error| {
+                panic!("case {case:?}: expected a UUID naming the secret, got {arn:?} ({error})")
+            });
+            assert_eq!(
+                parsed.hyphenated().to_string(),
+                identifier,
+                "case {case:?}: expected the canonical 8-4-4-4-12 rendering, got {identifier:?}"
+            );
+
+            // The handle is a function of the location, so it is the same on every call …
+            assert_eq!(
+                managed_secret_arn(region, location_arn),
+                arn,
+                "case {case:?}: expected the same handle on every call, got {arn:?}"
+            );
+            // … and no two locations are named the same secret.
+            assert!(
+                !minted.contains(&arn),
+                "case {case:?}: every location has a secret of its own, got {arn:?} again"
+            );
+            minted.push(arn);
+        }
+    }
+
+    /// RULE: the only hyphen Secrets Manager adds to a secret's name is the one before the
+    /// six characters it appends, so stripping that hyphen and those characters off the
+    /// reported ARN recovers the name of the secret — the identifier's own hyphens stay
+    /// where they are.
+    #[test]
+    fn the_six_characters_split_off_the_secret_name() {
+        let region = "us-west-2";
+        let location_arn =
+            "arn:aws:datasync:us-west-2:000000000000:location/loc-00000000000000001";
+        let arn = managed_secret_arn(region, location_arn);
+        let case = "recovering the secret name";
+        let (identifier, suffix) = name_parts(&arn, region, case);
+        assert_eq!(
+            identifier.matches('-').count(),
+            4,
+            "case {case:?}: a canonical UUID carries four hyphens, got {identifier:?}"
+        );
+        assert!(
+            arn.ends_with(&format!("{MANAGED_SECRET_NAME_PREFIX}{identifier}-{suffix}")),
+            "case {case:?}: expected the name then the six characters, got {arn:?}"
+        );
+    }
 }

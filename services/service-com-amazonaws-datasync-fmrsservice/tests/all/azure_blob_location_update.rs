@@ -158,8 +158,8 @@ const MANAGED_SECRET_NAME_PREFIX: &str = "datasync!";
 
 /// Assert `arn` has the form Secrets Manager hands a secret's ARN out in: the emulator's
 /// own `secretsmanager` namespace for the signed Region and account, a `secret:` resource,
-/// a name in the managing service's own namespace, and a hyphen and six letters-or-digits
-/// at the end.
+/// a name in the managing service's own namespace followed by the canonical rendering of a
+/// universally unique identifier, and a hyphen and six letters-or-digits at the end.
 ///
 /// The six characters are what Secrets Manager "automatically adds … after the secret
 /// name", so they are part of every secret ARN a client parses or hands back.
@@ -171,9 +171,19 @@ fn assert_secrets_manager_arn(arn: &str, case: &str) {
     let (stem, suffix) = name.rsplit_once('-').unwrap_or_else(|| {
         panic!("case {case:?}: expected a hyphen before the ARN's six characters, got {arn:?}")
     });
-    assert!(
-        stem.starts_with(MANAGED_SECRET_NAME_PREFIX),
-        "case {case:?}: expected a name under {MANAGED_SECRET_NAME_PREFIX:?}, got {arn:?}"
+    let identifier = stem.strip_prefix(MANAGED_SECRET_NAME_PREFIX).unwrap_or_else(|| {
+        panic!("case {case:?}: expected a name under {MANAGED_SECRET_NAME_PREFIX:?}, got {arn:?}")
+    });
+    // The identifier a managing service names its own secret by is a UUID in the canonical
+    // 8-4-4-4-12 rendering, so a client that parses it out of the name reads a UUID.
+    let parsed = uuid::Uuid::parse_str(identifier).unwrap_or_else(|error| {
+        panic!("case {case:?}: expected a UUID naming the secret, got {arn:?} ({error})")
+    });
+    assert_eq!(
+        parsed.hyphenated().to_string(),
+        identifier,
+        "case {case:?}: expected the canonical 8-4-4-4-12 rendering, got {identifier:?} \
+         in {arn:?}"
     );
     assert_eq!(
         suffix.chars().count(),

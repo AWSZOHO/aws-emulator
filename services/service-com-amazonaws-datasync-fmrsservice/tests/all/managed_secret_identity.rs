@@ -118,8 +118,9 @@ fn string(body: &Value, member: &str, case: &str) -> String {
 /// Assert `arn` has the form Secrets Manager hands the ARN of a secret a service manages
 /// for a caller out in: this emulator's own `secretsmanager` namespace for the signed
 /// Region and account, a `secret:` resource, a name in the managing service's own
-/// namespace, and the hyphen and six letters-or-digits that service "automatically adds …
-/// after the secret name".
+/// namespace followed by the canonical rendering of a universally unique identifier, and
+/// the hyphen and six letters-or-digits that service "automatically adds … after the
+/// secret name".
 fn assert_managed_secret_arn(arn: &str, case: &str) {
     let prefix = format!("arn:aws:secretsmanager:{SIGNED_REGION}:{ACCOUNT}:secret:");
     let name = arn.strip_prefix(&prefix).unwrap_or_else(|| {
@@ -128,13 +129,27 @@ fn assert_managed_secret_arn(arn: &str, case: &str) {
     let (stem, suffix) = name.rsplit_once('-').unwrap_or_else(|| {
         panic!("case {case:?}: expected a hyphen before the ARN's six characters, got {arn:?}")
     });
-    assert!(
-        stem.starts_with(MANAGED_SECRET_NAME_PREFIX),
-        "case {case:?}: expected a name under {MANAGED_SECRET_NAME_PREFIX:?}, got {arn:?}"
-    );
+    let identifier = stem.strip_prefix(MANAGED_SECRET_NAME_PREFIX).unwrap_or_else(|| {
+        panic!("case {case:?}: expected a name under {MANAGED_SECRET_NAME_PREFIX:?}, got {arn:?}")
+    });
+    assert_canonical_uuid(identifier, arn, case);
     assert!(
         suffix.len() == 6 && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric()),
         "case {case:?}: expected six letters-or-digits after the name, got {suffix:?}"
+    );
+}
+
+/// Assert `identifier` is a universally unique identifier in the canonical 8-4-4-4-12
+/// rendering a managing service names its own secrets by.
+fn assert_canonical_uuid(identifier: &str, arn: &str, case: &str) {
+    let parsed = uuid::Uuid::parse_str(identifier).unwrap_or_else(|error| {
+        panic!("case {case:?}: expected a UUID naming the secret, got {arn:?} ({error})")
+    });
+    assert_eq!(
+        parsed.hyphenated().to_string(),
+        identifier,
+        "case {case:?}: expected the canonical 8-4-4-4-12 rendering, got {identifier:?} \
+         in {arn:?}"
     );
 }
 
