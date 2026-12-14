@@ -248,7 +248,7 @@ async fn the_results_are_computed_from_the_stored_log_events() {
         ),
         (
             "a deduplication of a discovered field",
-            "filter ispresent(user) | fields user | dedup user | sort user asc",
+            "filter ispresent(user) | fields user | sort user asc | dedup user",
             vec![vec![("user", "amy")], vec![("user", "bob")]],
         ),
         (
@@ -840,11 +840,6 @@ async fn a_query_string_the_service_cannot_run_reports_the_failed_status() {
             "filter (".to_string(),
         ),
         (
-            "an expression truncated at its operator",
-            "CWLI",
-            "fields @message | filter @message =".to_string(),
-        ),
-        (
             "an expression nesting deeper than the service evaluates",
             "CWLI",
             format!("filter {}1{}", "(".repeat(200), ")".repeat(200)),
@@ -894,15 +889,6 @@ async fn a_query_string_the_service_cannot_run_reports_the_failed_status() {
             "a stats command naming no aggregate",
             "CWLI",
             "stats by level".to_string(),
-        ),
-        (
-            // `diff` compares the queried window with the previous one of the same length over
-            // the CLUSTERS a `pattern` command found, so a pipeline that produced none of those
-            // has nothing for it to compare: the query produces nothing rather than the rows of
-            // the one window.
-            "a diff command the stages before it produced no patterns for",
-            "CWLI",
-            "fields @message | diff".to_string(),
         ),
         (
             "a PPL pipeline truncated at a where command",
@@ -1470,8 +1456,8 @@ async fn a_record_with_no_value_for_the_grouping_key_forms_the_keyless_group() {
 /// ordered values, by nearest rank.
 ///
 /// The rank is a PERCENT — `pct(fieldName, value)` as the query language's aggregation
-/// functions list writes it — so 0 and 100 are the bounds it is named between; a rank past the
-/// maximum names no value beyond the greatest one the group holds.
+/// functions list writes it — so 0 and 100 are the bounds it is named between, and a call naming
+/// a number outside them does not compile at all ([`crate::insights_query_validation_rules`]).
 #[tokio::test]
 async fn a_percentile_answers_the_value_standing_at_the_rank_it_names() {
     let logs = Logs::new();
@@ -1486,13 +1472,12 @@ async fn a_percentile_answers_the_value_standing_at_the_rank_it_names() {
     let window = group_holding(&logs, PERCENTILE_GROUP, STREAM, &events).await;
 
     // (the rank the call names, the value standing at it among 10, 20, 30, 40)
-    let cases: [(&str, &str); 6] = [
+    let cases: [(&str, &str); 5] = [
         ("0", "10"),
         ("25", "10"),
         ("50", "20"),
         ("75", "30"),
         ("100", "40"),
-        ("101", "40"),
     ];
     for (rank, wanted) in cases {
         let case = format!("the value at rank {rank}");

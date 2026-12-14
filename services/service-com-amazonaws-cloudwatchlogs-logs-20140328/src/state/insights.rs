@@ -1189,7 +1189,7 @@ pub fn read_group_selectors(text: &str) -> Vec<GroupSelector> {
                 // account id, a log class) selects nothing of its own.
                 let key = key.trim_end_matches('s').to_string();
                 let read = MAX_GROUP_SELECTORS.saturating_sub(selectors.len());
-                if key.eq_ignore_ascii_case(NAME_PREFIX_KEY) {
+                if selects_by_name_prefix(&key) {
                     selectors.extend(
                         values
                             .into_iter()
@@ -1235,6 +1235,15 @@ const LOG_GROUPS_SELECTOR: &str = "loggroups";
 /// The key of that call that selects by name prefix.
 const NAME_PREFIX_KEY: &str = "nameprefix";
 
+/// Whether `key` is that key, however the selector cased it and whether it names itself in the
+/// singular or the plural — the same reading the selectors themselves are read by
+/// ([`read_group_selectors`]), so the keys a caller COUNTS are the keys that select.
+pub(crate) fn selects_by_name_prefix(key: &str) -> bool {
+    key.trim()
+        .trim_end_matches('s')
+        .eq_ignore_ascii_case(NAME_PREFIX_KEY)
+}
+
 /// The key that names log groups by identifier.
 const LOG_GROUP_IDENTIFIER_KEY: &str = "loggroupidentifier";
 
@@ -1243,7 +1252,7 @@ const LOG_GROUP_NAME_KEY: &str = "loggroupname";
 
 /// The `key: [value, …]` pairs of a selector call's argument text, each key with the values
 /// it was given. A key given one value without brackets carries that one value.
-fn read_selector_keys(arguments: &str) -> Vec<(String, Vec<String>)> {
+pub(crate) fn read_selector_keys(arguments: &str) -> Vec<(String, Vec<String>)> {
     let mut keys: Vec<(String, Vec<String>)> = Vec::new();
     let mut rest = arguments;
     while let Some(colon) = rest.find(':') {

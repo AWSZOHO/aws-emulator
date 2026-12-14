@@ -287,10 +287,10 @@ async fn a_command_written_with_no_operand_is_refused_where_a_stage_gives_it_one
             "an anomaly after the clustering it reads, on its own",
             "fields @message | pattern @message | anomaly",
         ),
-        ("a diff on its own", "fields @message | diff"),
+        ("a diff on its own", "pattern @message | diff"),
         (
             "a diff on its own before another stage",
-            "fields @message | diff | sort @timestamp desc",
+            "pattern @message | diff | sort @timestamp desc",
         ),
     ];
     // A query of the anomalous patterns is judged against the baseline its window opens on, so
@@ -575,11 +575,13 @@ async fn a_call_given_the_wrong_number_of_arguments_is_refused_with_the_directio
             "fields jsonParse(raw, i, j) as m",
         ),
         (
+            // Inside the one command whose operand is a list of EXPRESSIONS, the clause is that
+            // list: the command word is no part of the expression the compiler could not build.
             "a call given two arguments inside an aggregation's grouping",
             GROUP,
             "fields @message | stats count(*) as n by jsonParse(@message, items)",
             Some(TOO_MANY),
-            "stats count(*) as n by jsonParse(@message, items)",
+            "count(*) as n by jsonParse(@message, items)",
         ),
         (
             // An ARITHMETIC function: the grammar writes it as an arithmetic expression, so a
@@ -598,19 +600,20 @@ async fn a_call_given_the_wrong_number_of_arguments_is_refused_with_the_directio
             "fields abs(neg, pos) as v",
         ),
         (
-            // A selection a `stats` command computes over its group, on the same terms.
+            // A selection a `stats` command computes over its group, on the same terms — placed,
+            // like every other call inside that command, at the aggregation list it stands in.
             "a selection given no field",
             GROUP,
             "stats earliest() as e by k",
             None,
-            "stats earliest() as e by k",
+            "earliest() as e by k",
         ),
         (
             "another selection given no field",
             GROUP,
             "stats sortsFirst() as first_v",
             None,
-            "stats sortsFirst() as first_v",
+            "sortsFirst() as first_v",
         ),
     ];
 

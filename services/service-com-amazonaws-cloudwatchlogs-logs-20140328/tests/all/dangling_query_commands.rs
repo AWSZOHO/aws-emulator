@@ -363,8 +363,9 @@ async fn a_command_given_its_operand_still_compiles() {
             "SOURCE with a selection",
             r#"SOURCE logGroups(namePrefix: ["/dangling/"]) | fields @message"#,
         ),
-        // `diff` takes no operand: it compares this stage's records with the previous period.
-        ("diff, which takes no operand", "fields @message | diff"),
+        // `diff` takes no operand: it compares this stage's records with the previous period,
+        // over the clusters the `pattern` command before it produced.
+        ("diff, which takes no operand", "pattern @message | diff"),
     ];
     for (case, query_string) in cases {
         let (status, body) = start(&logs, GROUP, window, query_string).await;

@@ -128,13 +128,14 @@ fn is_named_function(name: &str) -> bool {
 /// `command` says which command's arguments these are, because that decides what text inside
 /// them is a LITERAL rather than something to read as a call: the pattern a `parse` or
 /// `filter` command matches with is the caller's own text and names no function
-/// ([`masked_literals`]). `clause` is the span of the whole command, which is what a failure
-/// about the CALL'S PLACE in it — rather than about its name — points at.
+/// ([`masked_literals`]). `operand` is the span of what the command ACTS ON — the arguments
+/// without the command word — which is what a failure about the CALL'S PLACE in it, rather than
+/// about its name, points at.
 pub(super) fn function_call_failure(
     command: &str,
     arguments: &str,
     arguments_offset: usize,
-    clause: (usize, usize),
+    operand: (usize, usize),
 ) -> Option<QueryCompileFailure> {
     let characters: Vec<char> = masked_literals(command, arguments).chars().collect();
     for call in calls(&characters) {
@@ -166,10 +167,10 @@ pub(super) fn function_call_failure(
         // A function computes over the arguments it is DEFINED to take, so a call handing it a
         // number of them its signature does not admit — fewer than it requires, or more than it
         // is written over — computes nothing ([`FUNCTION_ARITIES`]). What is wrong is not the
-        // name but the CALL, so the text at fault is the whole command that writes it — the
-        // command word through the last character of what it acts on — which is the clause this
-        // service points such a failure at ([`super::already_defined_failure`] states one the
-        // same way), and WHICH SENTENCE it states follows from how the compiler reads the call
+        // name but the CALL, so the text at fault is what the offending COMMAND ACTS ON — the
+        // operand it was given, which is the clause this service points such a failure at
+        // (recorded: the pair spans the command's operand and not the command word before it) —
+        // and WHICH SENTENCE it states follows from how the compiler reads the call
         // ([`argument_count_failure`]).
         if let Some(arity) = function_arity(&call.name) {
             let given = argument_count(&characters, &call);
@@ -178,26 +179,191 @@ pub(super) fn function_call_failure(
                     &call.name,
                     given < arity.least,
                     detail,
-                    clause,
+                    operand,
                 ));
             }
         }
-        // A date truncation's PERIOD is the span of time it truncates to, written as a number
-        // and a unit (`1m`, `1h`): text that is no span of time is no period, so the call is
-        // short of an argument it is defined over, which is the same fault — and carries the
-        // same refusal — as handing it a count its signature does not admit.
-        if let Some(period) = truncation_period(&characters, &call) {
-            if crate::state::insights::expression::duration_ms(&period).is_none() {
+        // A PERIOD is the span of time a call buckets or truncates to, written as a number and a
+        // unit (`1m`, `1h`): text that is no span of time is no period, so the call is short of
+        // an argument it is defined over, which is the same fault — and carries the same refusal
+        // — as handing it a count its signature does not admit. The text at fault is the CALL,
+        // which is where the compiler read the period (recorded: the pair spans the call and not
+        // the command that writes it).
+        if let Some(period) = period_argument(&characters, &call) {
+            if !is_written_as_a_period(&period.text) {
                 return Some(argument_count_failure(
                     &call.name,
                     true,
                     format!("The function {} takes a period, such as 1m.", call.name),
-                    clause,
+                    (arguments_offset + call.at, arguments_offset + call.end),
+                ));
+            }
+        }
+        // A PERCENTILE answers the value standing at a rank among the group's values, and that
+        // rank is a PERCENT: a number outside the percents is no rank, so the call computes
+        // nothing and the literal the rank was written as is one the compiler cannot build the
+        // call over.
+        if let Some(rank) = percentile_rank(&characters, &call) {
+            if !(LEAST_PERCENTILE_RANK..=GREATEST_PERCENTILE_RANK).contains(&rank.value) {
+                return Some(invalid_literal_failure(
+                    &rank.literal,
+                    (
+                        arguments_offset + rank.at,
+                        arguments_offset + rank.at + rank.written.chars().count(),
+                    ),
                 ));
             }
         }
     }
     None
+}
+
+/// The least and the greatest rank a percentile may be asked at.
+///
+/// Source: the aggregation-functions list of the CloudWatch Logs Insights query syntax
+/// `StartQuery` refers to, which writes the rank as a PERCENT (`pct(fieldName, value)`) — so the
+/// percents are what it is named between, and a number outside them names no rank at all.
+const LEAST_PERCENTILE_RANK: f64 = 0.0;
+
+/// See [`LEAST_PERCENTILE_RANK`].
+const GREATEST_PERCENTILE_RANK: f64 = 100.0;
+
+/// A NUMBER the compiler read where the call it stands in cannot be built over it, as the
+/// failure the query is refused with.
+///
+/// Such a query PARSES — the text is the number it is written as — so the diagnostic is about
+/// the EXPRESSION rather than a symbol the parser stopped on: it names the literal the compiler
+/// read, as the compiler writes a number of that kind ([`numeric_literal`]), and where that
+/// literal stands. The pair it states is the literal's FIRST and LAST character, while the
+/// modelled location carries one PAST the last, the way every compile failure of this service
+/// reports one.
+fn invalid_literal_failure(literal: &str, span: (usize, usize)) -> QueryCompileFailure {
+    let (start_char_offset, end_char_offset) = span;
+    QueryCompileFailure {
+        message: format!("{INVALID_EXPRESSION_PREFIX}{literal}"),
+        refusal: Some(format!(
+            "{INVALID_EXPRESSION_PREFIX}{literal} ([{start_char_offset},{}])",
+            end_char_offset.saturating_sub(1)
+        )),
+        start_char_offset,
+        end_char_offset,
+    }
+}
+
+/// The fixed text such a refusal opens with, the literal the compiler read following it.
+const INVALID_EXPRESSION_PREFIX: &str = "Expression is invalid: ";
+
+/// `text` as the compiler WRITES the number it read it as, or `None` when it is no number.
+///
+/// A number carries the suffix of its type where the compiler names it: a whole number is read
+/// as a long (recorded: a rank written `101` is named `101L`), and one with a fractional part as
+/// a double.
+fn numeric_literal(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if let Ok(whole) = trimmed.parse::<i64>() {
+        return Some(format!("{whole}{LONG_SUFFIX}"));
+    }
+    trimmed
+        .parse::<f64>()
+        .ok()
+        .map(|fractional| format!("{fractional}{DOUBLE_SUFFIX}"))
+}
+
+/// The suffix the compiler writes a whole number with, and the one it writes a fractional number
+/// with.
+const LONG_SUFFIX: char = 'L';
+
+/// See [`LONG_SUFFIX`].
+const DOUBLE_SUFFIX: char = 'D';
+
+/// The RANK a percentile call names: its value, the literal the compiler read it as and where
+/// the text stands inside the command's arguments.
+struct PercentileRank {
+    /// The percent the call named.
+    value: f64,
+    /// That number as the compiler writes it ([`numeric_literal`]).
+    literal: String,
+    /// The text the query wrote, trimmed of the blanks around it.
+    written: String,
+    /// Where that text starts inside the command's arguments.
+    at: usize,
+}
+
+/// The rank a percentile call names — its SECOND argument, read as the percent it is written as
+/// — or `None` for a call to any other function, for one that names no rank (which the argument
+/// count judges) and for one naming it as something other than a number, which is a question
+/// about a record's values rather than about the query string.
+fn percentile_rank(characters: &[char], call: &Call) -> Option<PercentileRank> {
+    if !PERCENTILE_FUNCTIONS
+        .iter()
+        .any(|function| call.name.eq_ignore_ascii_case(function))
+    {
+        return None;
+    }
+    let written = argument_spans(characters, call).into_iter().nth(1)?;
+    let value = written.text.parse::<f64>().ok()?;
+    Some(PercentileRank {
+        value,
+        literal: numeric_literal(&written.text)?,
+        written: written.text,
+        at: written.at,
+    })
+}
+
+/// The spellings of the aggregate that answers the value at a RANK, lowercased the way a call's
+/// name is matched ([`crate::state::insights::expression::AggregateFunction::parse`] reads the
+/// same two).
+const PERCENTILE_FUNCTIONS: [&str; 2] = ["pct", "percentile"];
+
+/// One argument of a call: its text as the query wrote it, trimmed, and where that text starts
+/// inside the command's arguments.
+struct Argument {
+    text: String,
+    at: usize,
+}
+
+/// Every TOP-LEVEL argument of `call`, each with its place: the argument text split on the
+/// commas standing at the call's OWN bracket depth — a comma inside a nested call separates that
+/// call's arguments instead, so `datefloor(coalesce(a, b), 1m)` is two arguments and not three.
+///
+/// Empty for a call whose brackets hold nothing but blank space: such a call was given none.
+/// This is the ONE reading of a call's arguments, so a count and a failure about one of them
+/// cannot disagree about where an argument starts or how many there are.
+fn argument_spans(characters: &[char], call: &Call) -> Vec<Argument> {
+    let from = call.arguments_at.min(characters.len());
+    let inside = arguments_text(characters, call);
+    if inside.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut arguments: Vec<Argument> = Vec::new();
+    let mut text = String::new();
+    let mut start = 0usize;
+    let mut depth = 0usize;
+    for (index, character) in inside.chars().enumerate() {
+        match character {
+            '(' | '[' => depth = depth.saturating_add(1),
+            ')' | ']' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                arguments.push(trimmed_argument(&text, from + start));
+                text.clear();
+                start = index + 1;
+                continue;
+            }
+            _ => {}
+        }
+        text.push(character);
+    }
+    arguments.push(trimmed_argument(&text, from + start));
+    arguments
+}
+
+/// One argument's text without the blanks around it, and where the text itself starts.
+fn trimmed_argument(text: &str, at: usize) -> Argument {
+    let leading = text.chars().count() - text.trim_start().chars().count();
+    Argument {
+        text: text.trim().to_string(),
+        at: at + leading,
+    }
 }
 
 /// Refuse a `filterIndex` command whose operand CALLS a function.
@@ -282,37 +448,9 @@ fn calls(characters: &[char]) -> Vec<Call> {
 }
 
 /// How many arguments `call` was given: its argument text split on the commas that separate
-/// one argument from the next ([`top_level_arguments`]).
+/// one argument from the next ([`argument_spans`]).
 fn argument_count(characters: &[char], call: &Call) -> usize {
-    top_level_arguments(&arguments_text(characters, call)).len()
-}
-
-/// The arguments written INSIDE a call's brackets, split on the commas standing at the call's
-/// OWN bracket depth — a comma inside a nested call separates that call's arguments instead, so
-/// `datefloor(coalesce(a, b), 1m)` is two arguments and not three.
-///
-/// Empty for a call whose brackets hold nothing but blank space: such a call was given none.
-fn top_level_arguments(inside: &str) -> Vec<String> {
-    if inside.trim().is_empty() {
-        return Vec::new();
-    }
-    let mut arguments: Vec<String> = vec![String::new()];
-    let mut depth = 0usize;
-    for character in inside.chars() {
-        match character {
-            '(' | '[' => depth = depth.saturating_add(1),
-            ')' | ']' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
-                arguments.push(String::new());
-                continue;
-            }
-            _ => {}
-        }
-        if let Some(argument) = arguments.last_mut() {
-            argument.push(character);
-        }
-    }
-    arguments
+    argument_spans(characters, call).len()
 }
 
 /// The text standing INSIDE `call`'s brackets, as the query wrote it (with its literals blanked
@@ -416,8 +554,13 @@ const TOO_MANY_ARGUMENTS_LABEL: &str = "Too Many Arguments";
 /// The functions the query grammar admits only in a FORM of its own, rather than as one more
 /// call it resolves by name, lowercased the way a call's name is matched:
 ///
-/// * the ARITHMETIC functions, which stand where an arithmetic expression stands — the group
-///   the query-syntax documentation lists under arithmetic operations;
+/// * the arithmetic functions written over ONE operand, which stand where that arithmetic
+///   expression stands — the group the query-syntax documentation lists under arithmetic
+///   operations. The two arithmetic functions written over a LIST of operands (`greatest`,
+///   `least`) are deliberately absent: a list is what a CALL is written with, so the compiler
+///   resolves those two by name and reports the count a call of one was given (recorded: a call
+///   to one of them given no operand at all is refused with that count rather than with the
+///   undiagnosed sentence);
 /// * the non-aggregation `stats` functions, which stand only among the items of a `stats`
 ///   command, over the group that command folds ([`aggregate_call_failure`]).
 ///
@@ -501,24 +644,51 @@ pub(super) fn aggregate_call_failure(
     })
 }
 
-/// The PERIOD a date-truncation call was given — its SECOND argument, as the query wrote it —
-/// or `None` for a call to any other function and for one that was given no second argument at
-/// all (which the argument count above judges).
+/// The PERIOD a call was given — its LAST argument, as the query wrote it — or `None` for a
+/// call to a function that takes none and for one that was given no argument at all (which the
+/// argument count above judges).
 ///
-/// The truncations are the functions that take a span of time beside the timestamp they
-/// truncate: `datefloor(a, p)` and `dateceil(a, p)`. The argument is the second TOP-LEVEL one
-/// ([`top_level_arguments`]), so a truncation whose timestamp is itself a call of several
+/// Two kinds of call take a span of time: the TRUNCATIONS, which take it beside the timestamp
+/// they truncate (`datefloor(a, p)`, `dateceil(a, p)`), and the GROUPINGS, which bucket an
+/// instant by it — written with the span alone (`bin(5m)`) or with the field it is taken over
+/// beside it (`bin(fieldName, 5m)`). Either way the span is the call's LAST argument, read as a
+/// TOP-LEVEL one ([`argument_spans`]) so a call whose other argument is itself a call of several
 /// arguments reads its own period and not part of that call's.
-fn truncation_period(characters: &[char], call: &Call) -> Option<String> {
-    if !TRUNCATION_FUNCTIONS
-        .iter()
-        .any(|function| call.name.eq_ignore_ascii_case(function))
-    {
+fn period_argument(characters: &[char], call: &Call) -> Option<Argument> {
+    let named = |catalogue: &[&str]| {
+        catalogue
+            .iter()
+            .any(|function| call.name.eq_ignore_ascii_case(function))
+    };
+    let groups_by_it = named(&GROUPING_FUNCTIONS);
+    if !groups_by_it && !named(&TRUNCATION_FUNCTIONS) {
         return None;
     }
-    top_level_arguments(&arguments_text(characters, call))
-        .get(1)
-        .map(|period| period.trim().to_string())
+    let mut arguments = argument_spans(characters, call);
+    // A truncation's period is the argument BESIDE the timestamp, so a call that wrote only the
+    // timestamp wrote no period and is short of an argument instead ([`FUNCTION_ARITIES`]).
+    if arguments.len() < 2 && !groups_by_it {
+        return None;
+    }
+    arguments.pop()
+}
+
+/// Whether `text` is written as a PERIOD: a number AND, written against it, the unit that
+/// number counts.
+///
+/// A span of time is "a number and a unit" — the form the query syntax writes every period in
+/// (`bin(5m)`, `datefloor(@timestamp, 1h)`) — so a bare number names no span: which unit it
+/// counts is exactly what it does not say. The unit is part of the same word as the number, so
+/// text that separates the two writes no period either. The units are the ones one reading of a
+/// period admits ([`crate::state::insights::expression::duration_ms`]), so a period the compiler
+/// accepts is one the run buckets by.
+fn is_written_as_a_period(text: &str) -> bool {
+    let trimmed = text.trim();
+    let unit =
+        trimmed.trim_start_matches(|character: char| character.is_ascii_digit() || character == '.');
+    !unit.is_empty()
+        && !unit.starts_with(|character: char| character.is_whitespace())
+        && crate::state::insights::expression::duration_ms(trimmed).is_some()
 }
 
 /// The functions that truncate a timestamp to a PERIOD, lowercased the way a call's name is
@@ -582,9 +752,34 @@ impl Arity {
 /// refused) — and one written over a LIST of operands (`coalesce`, `concat`, `greatest`,
 /// `least`) admits any number from the one it needs upwards.
 ///
-/// An AGGREGATION function is not here: `count()` counts the records of the group and takes
-/// none, and the argument of one may be the `*` that stands for the record itself.
-const FUNCTION_ARITIES: [(&str, usize, Option<usize>); 39] = [
+/// The AGGREGATION functions are here too, each over the values its signature names:
+/// `count()` counts the records of the group and is the one written over none — its argument,
+/// where it has one, may be the `*` that stands for the record itself — `count_distinct`,
+/// `sum`, `avg`, `min`, `max` and `stddev` are each written over ONE field, and a percentile is
+/// written over the field AND the rank it answers at (`pct(fieldName, value)`). Each synonym
+/// the documentation gives is written over the same operands as the spelling beside it.
+///
+/// A GROUPING function buckets an instant by a span of time, written with the span alone
+/// (`bin(5m)`) or with the field the span is taken over beside it.
+const FUNCTION_ARITIES: [(&str, usize, Option<usize>); 55] = [
+    // Aggregation.
+    ("count", 0, Some(1)),
+    ("count_distinct", 1, Some(1)),
+    ("countdistinct", 1, Some(1)),
+    ("distinct_count", 1, Some(1)),
+    ("dc", 1, Some(1)),
+    ("sum", 1, Some(1)),
+    ("avg", 1, Some(1)),
+    ("average", 1, Some(1)),
+    ("mean", 1, Some(1)),
+    ("min", 1, Some(1)),
+    ("max", 1, Some(1)),
+    ("stddev", 1, Some(1)),
+    ("pct", 2, Some(2)),
+    ("percentile", 2, Some(2)),
+    // Grouping.
+    ("bin", 1, Some(2)),
+    ("span", 1, Some(2)),
     // General.
     ("ispresent", 1, Some(1)),
     ("coalesce", 1, None),

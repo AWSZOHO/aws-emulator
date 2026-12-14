@@ -897,9 +897,6 @@ async fn a_call_short_of_a_required_argument_compiles_no_query() {
             "fields datefloor(@timestamp) as floored",
         ),
         (
-            "a date truncation whose period is no span of time",
-            "fields datefloor(@timestamp, 1x) as floored",
-        ),        (
             "a date truncation that rounds up, with no period",
             "fields dateceil(@timestamp) as ceiled",
         ),
@@ -922,6 +919,41 @@ async fn a_call_short_of_a_required_argument_compiles_no_query() {
         let expected = format!(
             "{TOO_FEW_ARGUMENTS} ([{offset},{}])",
             offset + query_string.chars().count() - 1
+        );
+        assert_eq!(
+            said, expected,
+            "case {case:?}: expected {expected:?}, got {said:?}"
+        );
+    }
+
+    // A period that is no span of time is the same fault, and the clause it is stated at is the
+    // CALL the compiler read the period in rather than the whole command: the period stands
+    // inside that call and nowhere else.
+    for (case, query_string, call) in [
+        (
+            "a date truncation whose period is no span of time",
+            "fields datefloor(@timestamp, 1x) as floored",
+            "datefloor(@timestamp, 1x)",
+        ),
+        (
+            "a bucket whose period names no unit",
+            "stats count(*) as n by bin(5)",
+            "bin(5)",
+        ),
+        (
+            "a bucket whose period is separated from its unit",
+            "stats count(*) as n by bin(5 m)",
+            "bin(5 m)",
+        ),
+    ] {
+        let said = refused(&logs, case, GROUP, window, query_string).await;
+        let at = compiled_offset(&[GROUP], window.0, window.1, query_string)
+            + query_string
+                .find(call)
+                .unwrap_or_else(|| panic!("case {case:?}: the row's query carries {call:?}"));
+        let expected = format!(
+            "{TOO_FEW_ARGUMENTS} ([{at},{}])",
+            at + call.chars().count() - 1
         );
         assert_eq!(
             said, expected,
@@ -977,6 +1009,24 @@ async fn a_call_short_of_a_required_argument_compiles_no_query() {
         assert_eq!(
             said, UNDIAGNOSED_COMPILE_FAILURE,
             "case {case:?}: expected {UNDIAGNOSED_COMPILE_FAILURE:?}, got {said:?}"
+        );
+    }
+
+    // A call to one of those two, given no operand at all: the count, at the command that writes
+    // the call.
+    for (case, query_string) in [
+        ("a greatest with no operand", "fields greatest() as g"),
+        ("a least with no operand", "fields least() as l"),
+    ] {
+        let said = refused(&logs, case, GROUP, window, query_string).await;
+        let offset = compiled_offset(&[GROUP], window.0, window.1, query_string);
+        let expected = format!(
+            "{TOO_FEW_ARGUMENTS} ([{offset},{}])",
+            offset + query_string.chars().count() - 1
+        );
+        assert_eq!(
+            said, expected,
+            "case {case:?}: expected {expected:?}, got {said:?}"
         );
     }
 

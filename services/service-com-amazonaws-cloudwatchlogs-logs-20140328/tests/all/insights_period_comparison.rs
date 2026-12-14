@@ -9,7 +9,7 @@
 //! the window immediately before it (of the same length), and the change between the two; a
 //! cluster only the preceding window held is reported with no count for the queried one. A
 //! pipeline whose stages produced no such clusters has nothing for the comparison to compare, so
-//! the query is the execution that produced nothing.
+//! the comparison does not compile and `StartQuery` refuses the query.
 //!
 //! Every case drives the service the way a client does — `POST /` with
 //! `X-Amz-Target: Logs_20140328.<Operation>` through the router that mounts it — so a response a
@@ -23,7 +23,6 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-
 use crate::harness::{batch, now_ms, Logs};
 
 /// The operations under test.
@@ -265,24 +264,33 @@ async fn a_preceding_window_with_no_events_compares_against_nothing() {
     );
 }
 
-/// RULE: `diff` compares CLUSTERS, so a pipeline whose stages produced none has nothing for it
-/// to compare and the query produces nothing.
+/// RULE: a query whose stages produced no clusters has nothing for a comparison to compare, so
+/// the comparison does not compile at all — `StartQuery` refuses it rather than running a query
+/// that answers nothing ([`crate::insights_query_validation_rules`] pins the refusal).
 #[tokio::test]
-async fn a_diff_with_no_clustering_before_it_produces_nothing() {
+async fn a_diff_with_no_clustering_before_it_is_refused() {
     let logs = Logs::new();
     let group = "/insights/diff/unclustered";
     let window = seeded(&logs, group, &[GROWN], &[GROWN]).await;
     let case = "a diff the stages before it produced no clusters for";
-    let answered = finished(&logs, case, group, window, "fields @message | diff").await;
+    let (status, body) = logs
+        .call(
+            START,
+            &json!({
+                "logGroupName": group,
+                "startTime": window.0,
+                "endTime": window.1,
+                "queryString": "fields @message | diff",
+            }),
+        )
+        .await;
     assert_eq!(
-        answered["status"].as_str(),
-        Some("Failed"),
-        "case {case:?}: expected the query to produce nothing, got {answered}"
+        status, 400,
+        "case {case:?}: expected the query to be refused, got {status} with {body}"
     );
-    assert_eq!(
-        answered["results"].as_array().map(Vec::len),
-        Some(0),
-        "case {case:?}: a failed query answers no rows, got {answered}"
+    assert!(
+        body.get("queryId").is_none(),
+        "case {case:?}: a refused query mints no queryId, got {body}"
     );
 }
 

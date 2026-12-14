@@ -157,12 +157,6 @@ async fn a_run_that_produced_nothing_leaves_the_query_failed_everywhere() {
             COMPLETE,
         ),
         (
-            "a pipeline comparing periods with no clustering before it",
-            "CWLI",
-            "fields @message | diff".to_string(),
-            FAILED,
-        ),
-        (
             "a pipeline whose aggregation names more keys than the service groups by",
             "CWLI",
             format!(

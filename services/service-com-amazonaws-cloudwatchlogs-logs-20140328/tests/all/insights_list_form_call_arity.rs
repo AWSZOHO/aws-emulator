@@ -201,10 +201,13 @@ async fn a_list_form_call_given_no_operand_is_refused_with_too_few_arguments_and
             "fields concat() as joined",
         ),
         (
+            // Inside the one command whose operand is a list of EXPRESSIONS the compiler reads
+            // on their own, the span is that list: the command word is no part of the
+            // expression it could not build (recorded for the aggregations of a `stats`).
             "a list-form call in an aggregation's grouping clause",
             GROUP,
             "stats count(*) as n by greatest()",
-            "stats count(*) as n by greatest()",
+            "count(*) as n by greatest()",
         ),
     ];
 

@@ -83,9 +83,9 @@ async fn a_pipeline_the_query_language_defines_is_admitted() {
 | parse @message "svc=* lat=* st=*" as svc, lat, st
 | filter st = "ok"
 | sort lat desc
-| limit 5
+| display svc, lat
 | dedup svc
-| display svc, lat"#,
+| limit 5"#,
         ),
         (
             "arithmetic over a parsed field, under a new name",
@@ -96,7 +96,7 @@ async fn a_pipeline_the_query_language_defines_is_admitted() {
             // item of the list, which the stage reads rather than defines.
             "a renamed field beside a field an earlier stage produced",
             r#"parse @message "svc=* lat=*" as svc, lat | display lat / 1000 as sec, svc
-| sort sec desc | limit 3 | dedup svc | display svc, sec"#,
+| sort sec desc | limit 3 | display svc, sec | dedup svc"#,
         ),
         (
             "a renaming display stage beside an earlier field",

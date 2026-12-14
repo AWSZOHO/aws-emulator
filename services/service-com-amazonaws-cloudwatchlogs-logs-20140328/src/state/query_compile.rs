@@ -28,10 +28,22 @@
 //!   two definitions would name one field. A command that merely READS a field (`display`,
 //!   `stats`, `sort`, `filter`, `dedup`) declares nothing;
 //! * the functions each stage CALLS, which have to be functions the language defines, each
-//!   given the number of arguments it takes ([`functions`]);
-//! * a `limit` command's count, which is a positive integer — written on its own, or after the
-//!   `any` keyword that asks for that many of the matching records rather than for the first
-//!   that many of an order;
+//!   given the number of arguments it takes ([`functions`]) and each ARGUMENT a value that
+//!   function is written over — a percentile's rank is a percent, and a bucket's or a
+//!   truncation's period is a number and the unit it counts;
+//! * a `limit` command's count, which is a positive integer no greater than the most log events
+//!   a query returns ([`MAX_LIMIT_ROWS`]) — written on its own, or after the `any` keyword that
+//!   asks for that many of the matching records rather than for the first that many of an order;
+//! * where each command STANDS in the pipeline, and how many times the language admits it
+//!   ([`placement`]): a command reads what the commands before it produced, so one they leave
+//!   nothing to read does not compile;
+//! * the SHAPE of the operand a stage does write ([`operands`]): every item of a comma-separated
+//!   list is present, a comparison is written over both its operands, a clause that names a field
+//!   names one, and a `SOURCE` command selects by no more name prefixes than one selection may
+//!   name;
+//! * the fields a `parse` command's regular expression names, which are its NAMED capture
+//!   groups: an expression naming none, in a command that names none in an `as` clause either,
+//!   extracts nothing;
 //! * the clause an `unnest` command puts one element of its list under, which that command
 //!   requires (`unnest <listField> into <target>`);
 //! * the operand of a `filterIndex` command, which compares a field a log group indexes with a
@@ -67,6 +79,12 @@ use std::collections::BTreeSet;
 
 /// The functions a query may call, and finding a call to one the language does not define.
 mod functions;
+
+/// The SHAPE a command's operand has to have, beyond carrying one at all.
+mod operands;
+
+/// Where a command may stand in the pipeline, and how many times.
+mod placement;
 
 /// The form the compiler reads a regular-expression literal in, and the compile failure of one
 /// that is not a regular expression.
@@ -360,11 +378,53 @@ fn compile_stage(
                 return Err(failure);
             }
         }
+        // The whole COMMAND, as a span: the command word through the last character of what
+        // it acts on. It is the clause a compile failure about the command itself points at
+        // ([`already_defined_failure`]).
+        let clause = (command_offset, command_offset + trimmed.chars().count());
+        // What the command ACTS ON, as a span: its operand, without the command word before it.
+        let operand = {
+            let trimmed_arguments = arguments.trim();
+            let at = arguments_offset + leading_blank_chars(arguments);
+            (at, at + trimmed_arguments.chars().count())
+        };
+        // The clause a compile failure about a CALL inside the stage points at: the whole
+        // command, except in the one command whose operand is a list of EXPRESSIONS the
+        // compiler reads as expressions of its own — the aggregation a `stats` folds — where it
+        // is that list (recorded: a call given a number of arguments its function does not take
+        // is placed at the whole command, and at the aggregation alone inside a `stats`).
+        let call_clause = if lowercased == STATS { operand } else { clause };
         if lowercased == PARSE || lowercased == FILTER {
             check_regex_pattern(&lowercased, arguments, arguments_offset)?;
         }
+        // A command written with a comma-separated list acts on every item of it, so a comma
+        // opening an item the query never wrote is a list the compiler cannot read; and a
+        // clause that names a field names one, so a command ending on that keyword owes it.
+        if let Some(failure) =
+            operands::dangling_list_item(query, &lowercased, arguments, arguments_offset)
+        {
+            return Err(failure);
+        }
+        if let Some(failure) =
+            operands::dangling_alias(query, &command, arguments, arguments_offset)
+        {
+            return Err(failure);
+        }
+        // A `filter` command selects the records an expression holds of, and a comparison of
+        // that expression compares two operands: an expression ending ON its operator is one
+        // the query did not finish writing.
+        if lowercased == FILTER {
+            if let Some(failure) = operands::missing_comparison_operand(
+                query,
+                &command,
+                arguments,
+                arguments_offset,
+            ) {
+                return Err(failure);
+            }
+        }
         if lowercased == LIMIT {
-            check_limit_count(arguments, arguments_offset)?;
+            check_limit_count(arguments, arguments_offset, clause)?;
         }
         // A `filterIndex` command selects on a field an index is kept over, so its operand
         // compares that field with a VALUE: a call computes a value per record, which no index
@@ -411,10 +471,21 @@ fn compile_stage(
                 compiled.lookup_tables.push(table);
             }
         }
-        // The whole COMMAND, as a span: the command word through the last character of what
-        // it acts on. It is the clause a compile failure about the command itself points at
-        // ([`already_defined_failure`], a call given arguments its function does not take).
-        let clause = (command_offset, command_offset + trimmed.chars().count());
+        // A pipeline is an ORDER: a command reads what the commands before it produced, so a
+        // command the stages before it leave nothing to read — and one standing where the
+        // grammar admits no further command — does not compile, whatever its own operand says
+        // ([`placement`]).
+        if let Some(failure) = placement::out_of_place(&lowercased, &compiled.commands, clause) {
+            return Err(failure);
+        }
+        // A `SOURCE` command selecting log groups by NAME PREFIX selects by a bounded number of
+        // them, so a selection naming one past that bound is not a selection this service
+        // resolves.
+        if lowercased == SOURCE {
+            if let Some(failure) = operands::too_many_name_prefixes(arguments, clause) {
+                return Err(failure);
+            }
+        }
         // Every function a stage calls has to be one the language defines and has to be given
         // the arguments that function takes: a call to a name it defines none for computes
         // nothing, and neither does one handed a number of arguments its function does not
@@ -422,9 +493,12 @@ fn compile_stage(
         // command is not read for calls — the `logGroups(…)` inside it SELECTS log groups and
         // is no function of the query language.
         if lowercased != SOURCE {
-            if let Some(failure) =
-                functions::function_call_failure(&lowercased, arguments, arguments_offset, clause)
-            {
+            if let Some(failure) = functions::function_call_failure(
+                &lowercased,
+                arguments,
+                arguments_offset,
+                call_clause,
+            ) {
                 return Err(failure);
             }
         }
@@ -962,9 +1036,41 @@ fn check_regex_pattern(
             continue;
         }
         check_one_regex_literal(&literal)?;
+        // A `parse` command EXTRACTS fields, and a regular expression names the fields it
+        // extracts with its NAMED capture groups: an expression with none of them, in a command
+        // that names none in an `as` clause either, extracts nothing, so there is nothing for
+        // the stage to compute and the query does not compile.
+        if command == PARSE
+            && capture_group_names(&literal.pattern).is_empty()
+            && alias_names(arguments).is_empty()
+        {
+            return Err(unnamed_captures_failure(&literal));
+        }
     }
     Ok(())
 }
+
+/// The failure a `parse` command whose regular expression names no field is refused with.
+///
+/// Such a query PARSES — the literal is the expression it is written as — so the diagnostic is
+/// the COMPILE FAILURE of that command rather than a symbol the parser stopped on, in the form
+/// this service states one in ([`COMPILE_ERROR_PREFIX`]): what failed to compile, then the rule
+/// it broke. The location is the clause at fault, which is the expression and the slashes that
+/// delimit it.
+fn unnamed_captures_failure(literal: &RegexLiteral) -> QueryCompileFailure {
+    let slashes = if literal.closed { 2 } else { 1 };
+    QueryCompileFailure {
+        message: PARSE_WITHOUT_A_NAMED_CAPTURE_MESSAGE.to_string(),
+        refusal: Some(QUERY_NOT_COMPILED_MESSAGE.to_string()),
+        start_char_offset: literal.offset,
+        end_char_offset: literal.offset + literal.pattern.chars().count() + slashes,
+    }
+}
+
+/// The text such a refusal states after that prefix: WHAT failed to compile, then the rule it
+/// broke. Fixed text — it names nothing of the query.
+const PARSE_WITHOUT_A_NAMED_CAPTURE_MESSAGE: &str =
+    "Parse compilation Failed : Regex must have at least one named capture group";
 
 /// Check one regular-expression literal.
 ///
@@ -1174,7 +1280,8 @@ fn output_clause(arguments: &str) -> Option<String> {
 }
 
 /// Check a `limit` command's count: "limit — Specify the number of log events returned", so
-/// the argument is one positive integer and nothing else.
+/// the argument is one positive integer, no greater than the most log events a query returns
+/// ([`MAX_LIMIT_ROWS`]), and nothing else.
 ///
 /// The count may be preceded by `any`, which asks for that many of the MATCHING records
 /// rather than for the first that many of an order (`limit any <n>`): the keyword says which
@@ -1182,6 +1289,7 @@ fn output_clause(arguments: &str) -> Option<String> {
 fn check_limit_count(
     arguments: &str,
     arguments_offset: usize,
+    clause: (usize, usize),
 ) -> Result<(), QueryCompileFailure> {
     let trimmed = arguments.trim();
     let offset = arguments_offset + leading_blank_chars(arguments);
@@ -1189,17 +1297,53 @@ fn check_limit_count(
         Some((count, after)) => (count, offset + after),
         None => (trimmed, offset),
     };
-    let valid = counted.parse::<u64>().is_ok_and(|count| count > 0);
-    if valid {
-        return Ok(());
+    let span = (counted_offset, counted_offset + counted.chars().count());
+    let Ok(count) = counted.parse::<u64>() else {
+        return Err(not_a_count_failure(counted, span));
+    };
+    if count == 0 {
+        return Err(not_a_count_failure(counted, span));
     }
-    Err(QueryCompileFailure {
+    // A count PAST the most rows a query returns is a count the query cannot be run under: the
+    // refusal states the bound the query broke and the count it asked for, both read off the
+    // request, and where the offending command stands.
+    if count > MAX_LIMIT_ROWS {
+        let rule = format!("Row limit exceeded. Specified: {count}. Maximum: {MAX_LIMIT_ROWS}");
+        let (start_char_offset, end_char_offset) = clause;
+        return Err(QueryCompileFailure {
+            message: rule.clone(),
+            refusal: Some(format!(
+                "{rule} ([{start_char_offset},{}])",
+                end_char_offset.saturating_sub(1)
+            )),
+            start_char_offset,
+            end_char_offset,
+        });
+    }
+    Ok(())
+}
+
+/// The failure a `limit` whose operand counts no log event is refused with: the operand is no
+/// count, so the compiler stopped ON it and the caller states it as the symbol it stopped on
+/// ([`QueryCompileFailure::refusal`] being `None`).
+fn not_a_count_failure(counted: &str, span: (usize, usize)) -> QueryCompileFailure {
+    QueryCompileFailure {
         message: format!("The limit {counted} is not a positive number of log events."),
         refusal: None,
-        start_char_offset: counted_offset,
-        end_char_offset: counted_offset + counted.chars().count(),
-    })
+        start_char_offset: span.0,
+        end_char_offset: span.1,
+    }
 }
+
+/// The most log events a `limit` command may ask for.
+///
+/// Source: `StartQuery$limit`, "The maximum number of log events to return from the query. The
+/// maximum limit is 100,000" — the request's own parameter stands for this very command in the
+/// query the service compiles ([`crate::state::QueryRecord::set_effective_query_string`]), so
+/// the two bound the same thing and a command asking for more is refused (recorded: a count
+/// past the maximum is). It is the same bound the run is held to
+/// ([`crate::state::insights::MAX_RESULT_ROWS`]), read from there so the two cannot differ.
+pub const MAX_LIMIT_ROWS: u64 = crate::state::insights::MAX_RESULT_ROWS as u64;
 
 /// The count of a `limit any <n>` command and how far into `arguments` it starts, or `None`
 /// when the arguments do not open with that keyword — a bound written as a count alone.
