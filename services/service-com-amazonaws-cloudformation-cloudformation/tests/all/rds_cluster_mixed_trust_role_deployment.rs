@@ -31,9 +31,20 @@
 //! service, with identical S3 policies — are two rows of that class rather than the case this
 //! suite is written around.
 //!
+//! The ESTATE they are deployed in is the one such a client deploys: the stack also creates the
+//! Amazon S3 bucket the integration would read, the roles' identity policies grant on THAT
+//! bucket by the ARN the stack published for it, and the physical names — the cluster's
+//! identifier, the master password and the name of every role the template names itself — arrive
+//! as template PARAMETERS with the create request rather than in the template text. None of that
+//! is part of the decision, which is why the rows' answers must be the same inside it, and the
+//! whole estate has to SETTLE: the cluster an association is recorded on reports `available` once
+//! the stack that created it has completed.
+//!
 //! The sibling suite [`crate::rds_cluster_role_association_after_deploy`] holds the same rule
 //! over the trust DOCUMENT's forms on bare roles; this one holds it over everything ELSE a
 //! declaration can carry, and its readers are shared with it.
+
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_rds_amazonrdsv19::state::{
@@ -60,10 +71,29 @@ const RDS_PRINCIPAL: &str = "rds.amazonaws.com";
 const COMPUTE_PRINCIPAL: &str = "ec2.amazonaws.com";
 const STORAGE_PRINCIPAL: &str = "s3.amazonaws.com";
 
-/// The bucket the roles' identity policy grants on: a name the policy text carries and nothing
-/// in this suite creates, because what the association decides is the role's TRUST and not what
-/// its permissions reach.
-const BUCKET: &str = "mixed-trust-import-bucket";
+/// The logical id of the Amazon S3 bucket the SAME stack creates, whose published ARN the roles'
+/// identity policies grant on: the bucket an S3 integration would read and write, deployed
+/// beside the cluster and the roles exactly as a client deploys it. What the association decides
+/// is still the role's TRUST and not what its permissions reach — the bucket is here because the
+/// estate carries one, not because the decision reads it.
+const BUCKET_ID: &str = "DataBucket";
+
+/// The `DBCluster$Status` an association is recorded in, which the cluster the settled stack
+/// created reports.
+const AVAILABLE: &str = "available";
+
+/// How long the cluster's status is polled for and how often. The deadline is far longer than
+/// the span Amazon RDS gives that transition, so a loaded host cannot fail the case: what is
+/// asserted is the CONDITION, never the time it took.
+const CLUSTER_DEADLINE: Duration = Duration::from_secs(60);
+/// See [`CLUSTER_DEADLINE`].
+const CLUSTER_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// The template parameters the create request supplies the physical names through: the DB
+/// cluster's identifier and the cluster's master password, plus one name per role the template
+/// names itself ([`role_name_parameter`]).
+const CLUSTER_ID_PARAMETER: &str = "ClusterId";
+const MASTER_PASSWORD_PARAMETER: &str = "MasterUserPassword";
 
 /// The `Status` an association that holds is reported under, and the one `DBClusterRole$Status`
 /// documents as NOT terminal ("PENDING - the IAM role ARN is being associated with the DB
@@ -86,8 +116,10 @@ const CREATE_COMPLETE: &str = "CREATE_COMPLETE";
 
 /// The `Capabilities` a create whose template names an IAM role under a name of its own has to
 /// acknowledge ("if you have IAM resources with custom names, you must specify
-/// CAPABILITY_NAMED_IAM").
+/// CAPABILITY_NAMED_IAM"), beside the one every template that creates an IAM resource at all
+/// acknowledges.
 const NAMED_IAM: &str = "CAPABILITY_NAMED_IAM";
+const IAM: &str = "CAPABILITY_IAM";
 
 /// One role the stack creates, and what the association for it must answer.
 struct Row {
@@ -124,18 +156,19 @@ fn assume_role_for(principal: &str) -> Value {
     })
 }
 
-/// The identity policy a role for the S3 import feature carries, as "Setting up access to an
-/// Amazon S3 bucket" (Amazon RDS User Guide) writes it: the object read and the bucket listing,
-/// on the bucket and on the objects in it.
+/// The identity policy a role for the S3 import and export features carries, as "Setting up
+/// access to an Amazon S3 bucket" (Amazon RDS User Guide) writes it: the object read and write
+/// and the bucket listing, on the bucket the same stack created and on the objects in it — named
+/// by the ARN that bucket publishes rather than by a name written into the policy text.
 fn s3_access_policy() -> Value {
     json!({
         "Version": "2012-10-17",
         "Statement": [{
             "Effect": "Allow",
-            "Action": ["s3:GetObject", "s3:ListBucket"],
+            "Action": ["s3:GetObject", "s3:PutObject", "s3:ListBucket"],
             "Resource": [
-                format!("arn:aws:s3:::{BUCKET}"),
-                format!("arn:aws:s3:::{BUCKET}/*"),
+                { "Fn::GetAtt": [BUCKET_ID, "Arn"] },
+                { "Fn::Join": ["", [{ "Fn::GetAtt": [BUCKET_ID, "Arn"] }, "/*"]] },
             ],
         }],
     })
@@ -246,14 +279,25 @@ fn role_id(index: usize) -> String {
     format!("TrustRole{index}")
 }
 
+/// The template parameter the name of the role of row `index` is supplied through, for a row
+/// whose template names the role itself.
+fn role_name_parameter(index: usize) -> String {
+    format!("RoleName{index}")
+}
+
+/// The name the create request supplies for that parameter.
+fn supplied_role_name(stack: &str, index: usize) -> String {
+    format!("{stack}-role-{index}")
+}
+
 /// One `AWS::IAM::Role` declaration carrying everything its row states.
-fn declared_role(stack: &str, index: usize, row: &Row) -> Value {
+fn declared_role(index: usize, row: &Row) -> Value {
     let mut properties = serde_json::Map::new();
     properties.insert("AssumeRolePolicyDocument".to_string(), (row.trust)());
     if row.named {
         properties.insert(
             "RoleName".to_string(),
-            json!(format!("{stack}-role-{index}")),
+            json!({ "Ref": role_name_parameter(index) }),
         );
     }
     if let Some(path) = row.path {
@@ -272,6 +316,35 @@ fn declared_role(stack: &str, index: usize, row: &Row) -> Value {
         "Type": "AWS::IAM::Role",
         "Properties": Value::Object(properties),
     })
+}
+
+/// Poll Amazon RDS until the DB cluster the settled stack created reports [`AVAILABLE`] — the
+/// status an association is recorded in, and the one a client reads before it associates
+/// anything.
+///
+/// The CONDITION is polled for, never a span: the transition is owed on that service's own clock
+/// and nothing sleeps for it, so the loop looks again until [`CLUSTER_DEADLINE`], which is
+/// generous beside the span Amazon RDS gives it.
+async fn cluster_is_available(router: &MultiServiceRouter, case: &str, identifier: &str) {
+    let deadline = std::time::Instant::now() + CLUSTER_DEADLINE;
+    loop {
+        let (code, described) = rds(
+            router,
+            "DescribeDBClusters",
+            &[("DBClusterIdentifier", identifier)],
+        )
+        .await;
+        let reported = xml_text(&described, "Status").unwrap_or_default();
+        if code == 200 && reported == AVAILABLE {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: expected the deployed cluster to report {AVAILABLE:?}, got {code} \
+             with {described}"
+        );
+        tokio::time::sleep(CLUSTER_POLL_INTERVAL).await;
+    }
 }
 
 /// Drop one association again, so each row starts from the state the one before it started
@@ -300,21 +373,39 @@ async fn the_role_s_trust_alone_decides_the_association_on_a_deployed_aurora_clu
     let stack = "rds-cluster-mixed-trust";
     let identifier = format!("{stack}-cluster");
 
-    // ONE stack carrying the cluster and every row's role: the estate a client deploys before
-    // it associates anything, with the roles differing in trust, in permissions and in how IAM
-    // holds them.
+    // ONE stack carrying the bucket, the cluster and every row's role: the estate a client
+    // deploys before it associates anything, with the roles differing in trust, in permissions
+    // and in how IAM holds them.
+    let mut parameters = serde_json::Map::new();
     let mut resources = serde_json::Map::new();
     let mut outputs = serde_json::Map::new();
+    let mut supplied = vec![
+        (CLUSTER_ID_PARAMETER.to_string(), identifier.clone()),
+        (
+            MASTER_PASSWORD_PARAMETER.to_string(),
+            MASTER_PASSWORD.to_string(),
+        ),
+    ];
+    parameters.insert(CLUSTER_ID_PARAMETER.to_string(), json!({ "Type": "String" }));
+    parameters.insert(
+        MASTER_PASSWORD_PARAMETER.to_string(),
+        json!({ "Type": "String", "NoEcho": true }),
+    );
+    resources.insert(BUCKET_ID.to_string(), json!({ "Type": "AWS::S3::Bucket" }));
+    outputs.insert(
+        "BucketName".to_string(),
+        json!({ "Value": { "Ref": BUCKET_ID } }),
+    );
     resources.insert(
         "Cluster".to_string(),
         json!({
             "Type": "AWS::RDS::DBCluster",
             "DeletionPolicy": "Delete",
             "Properties": {
-                "DBClusterIdentifier": identifier,
+                "DBClusterIdentifier": { "Ref": CLUSTER_ID_PARAMETER },
                 "Engine": ENGINE,
                 "MasterUsername": MASTER_USERNAME,
-                "MasterUserPassword": MASTER_PASSWORD,
+                "MasterUserPassword": { "Ref": MASTER_PASSWORD_PARAMETER },
             },
         }),
     );
@@ -324,26 +415,43 @@ async fn the_role_s_trust_alone_decides_the_association_on_a_deployed_aurora_clu
     );
     for (index, row) in ROWS.iter().enumerate() {
         let logical = role_id(index);
-        resources.insert(logical.clone(), declared_role(stack, index, row));
+        if row.named {
+            parameters.insert(role_name_parameter(index), json!({ "Type": "String" }));
+            supplied.push((
+                role_name_parameter(index),
+                supplied_role_name(stack, index),
+            ));
+        }
+        resources.insert(logical.clone(), declared_role(index, row));
         outputs.insert(
             logical.clone(),
             json!({ "Value": { "Fn::GetAtt": [logical, "Arn"] } }),
         );
     }
     let template = json!({
+        "Parameters": Value::Object(parameters),
         "Resources": Value::Object(resources),
         "Outputs": Value::Object(outputs),
     })
     .to_string();
 
     let case = "the deploy";
-    let (code, created) = create_stack(
-        &router,
-        stack,
-        &template,
-        &[member("Capabilities.member.1", NAMED_IAM)],
-    )
-    .await;
+    let mut request = vec![
+        member("Capabilities.member.1", IAM),
+        member("Capabilities.member.2", NAMED_IAM),
+    ];
+    for (position, (key, value)) in supplied.iter().enumerate() {
+        let ordinal = position + 1;
+        request.push(member(
+            &format!("Parameters.member.{ordinal}.ParameterKey"),
+            key,
+        ));
+        request.push(member(
+            &format!("Parameters.member.{ordinal}.ParameterValue"),
+            value,
+        ));
+    }
+    let (code, created) = create_stack(&router, stack, &template, &request).await;
     assert_eq!(
         code, 200,
         "case {case:?}: CreateStack must answer 200, got {code} with {created}"
@@ -365,6 +473,32 @@ async fn the_role_s_trust_alone_decides_the_association_on_a_deployed_aurora_clu
         Some(identifier.as_str()),
         "case {case:?}: expected the stack to publish the cluster it created, got {published:?}"
     );
+    // The bucket the policies grant on is one the stack really created, so the ARN they carry
+    // is a bucket's rather than a literal.
+    assert!(
+        published
+            .get("BucketName")
+            .is_some_and(|name| !name.is_empty()),
+        "case {case:?}: expected the stack to publish the bucket it created, got {published:?}"
+    );
+    // A role the TEMPLATE named is published under the name the create request supplied for it,
+    // so the ARN an association names is the one IAM holds that role under.
+    for (index, row) in ROWS.iter().enumerate() {
+        if !row.named {
+            continue;
+        }
+        let supplied = supplied_role_name(stack, index);
+        let published_arn = published.get(&role_id(index)).map(String::as_str);
+        assert!(
+            published_arn.is_some_and(|arn| arn.ends_with(&format!("/{supplied}"))),
+            "case {:?}: expected the published ARN to end in the supplied role name \
+             {supplied:?}, got {published_arn:?}",
+            row.case
+        );
+    }
+    // And the cluster an association is recorded on is READY once the stack that created it has
+    // completed: the CONDITION is polled for, never a span.
+    cluster_is_available(&router, case, &identifier).await;
 
     for (index, row) in ROWS.iter().enumerate() {
         let case = row.case;
@@ -457,4 +591,55 @@ async fn the_role_s_trust_alone_decides_the_association_on_a_deployed_aurora_clu
             "case {case:?}: expected no association after the removal, got {reported:?}"
         );
     }
+
+    // The CLOSING read of the whole flow, with an association in place: the role the service may
+    // assume is associated once more and left there, every role it may not is offered again, and
+    // what the cluster reports afterwards is that one association and nothing else — no ARN the
+    // refusals named ever appears under `AssociatedRoles`.
+    let case = "the closing read";
+    let (holds, feature) = ROWS
+        .iter()
+        .enumerate()
+        .find(|(_, row)| row.assumable)
+        .map(|(index, row)| (role_id(index), row.feature))
+        .expect("a row whose role the service may assume");
+    let held_arn = published
+        .get(&holds)
+        .expect("the published ARN of that role");
+    let (code, answered) = add_role(&router, &identifier, held_arn, feature).await;
+    assert_eq!(
+        code, 200,
+        "case {case:?}: the association must still be accepted, got {code} with {answered}"
+    );
+    for (index, row) in ROWS.iter().enumerate() {
+        if row.assumable {
+            continue;
+        }
+        let role_arn = published
+            .get(&role_id(index))
+            .expect("the published ARN of that role");
+        let (code, answered) = add_role(&router, &identifier, role_arn, row.feature).await;
+        assert_eq!(
+            code, REFUSED_STATUS,
+            "case {case:?}: {:?} must still be refused {REFUSED_STATUS}, got {code} with \
+             {answered}",
+            row.case
+        );
+        let reported = reported_roles(&router, case, &identifier).await;
+        assert!(
+            reported.iter().all(|(arn, _, _)| arn != role_arn),
+            "case {case:?}: {:?} must never appear under AssociatedRoles, got {reported:?}",
+            row.case
+        );
+    }
+    let reported = reported_roles(&router, case, &identifier).await;
+    let wanted = vec![(
+        held_arn.clone(),
+        feature.to_string(),
+        ACTIVE.to_string(),
+    )];
+    assert_eq!(
+        reported, wanted,
+        "case {case:?}: expected the cluster to report {wanted:?}, got {reported:?}"
+    );
 }
