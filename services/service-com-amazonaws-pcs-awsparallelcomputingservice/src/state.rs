@@ -2804,3 +2804,6 @@ impl From<QueueSlurmConfigurationRequest> for QueueSlurmConfiguration {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
