@@ -219,10 +219,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.apply_due_transitions(now);
         let table = store.table_mut(&region, &name).map_err(lift)?;
         // A caller the policies in force do not let change this setting is refused before
-        // anything is written.
-        if let Some(denial) = crate::state::authorization::control_denial(
+        // anything is written. A request that names an INDEX changes that index's own
+        // setting, so it is authorized on the index's ARN rather than on the table's
+        // ([`crate::state::authorization::control_denial_indexed`]).
+        if let Some(denial) = crate::state::authorization::control_denial_indexed(
             &caller,
             table,
+            index_name,
             "dynamodb:UpdateContributorInsights",
             now,
         ) {

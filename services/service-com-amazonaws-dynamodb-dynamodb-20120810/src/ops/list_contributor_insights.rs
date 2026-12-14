@@ -16,7 +16,16 @@
 //! that names none lists every table of the region it was signed for. The page is taken
 //! in ascending summary order ([`crate::state::contributor_insights_key`]) and `NextToken`
 //! resumes strictly after the summary the previous page stopped on, by the same rule as
-//! this service's other listings.
+//! this service's other listings — carried in a token of this operation's own minting
+//! ([`encode_token`]), so a value the service never issued stands for no page and is
+//! refused rather than taken for a position in the walk.
+//!
+//! The action supports no resource-level permission, so the listing is authorized against
+//! the all-resources wildcard: only a grant whose `Resource` covers every resource admits
+//! it, and one scoped to a table ARN does not, however the request narrows what it reports
+//! ([`crate::state::authorization::any_resource_denial`]). The refusal names the account's
+//! whole table namespace for the same reason — the call acts on no one table, so the table a
+//! request filters its report to is not what it is refused on.
 //!
 //! ## Shape of an operation
 //!
@@ -164,15 +173,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|named| crate::state::resolve_table_name_in(named, &region))
             .transpose()
             .map_err(lift)?;
+        // "A token to for the desired page, if there is one"
+        // (`ListContributorInsights$NextToken`), so a token this operation did not mint
+        // stands for no page and is refused rather than quietly taken for a position in
+        // the walk.
+        let cursor = input.next_token.as_deref().map(decode_token).transpose()?;
         // WHO this request speaks for, resolved before this service's store is locked: the
-        // listing is authorized against the caller's own identity-based policies, over the
-        // table it narrows itself to or the account's whole table namespace when it names
-        // none ([`crate::state::authorization`]).
+        // listing is authorized against the caller's own identity-based policies
+        // ([`crate::state::authorization`]). This action supports no resource-level
+        // permission, so the grant it needs is one whose `Resource` covers every resource
+        // ([`crate::state::authorization::any_resource_denial`]) and the refusal names the
+        // account's whole table namespace — never the one table a request narrows its report
+        // to, which is not what the call acts on.
         let caller = crate::state::request_caller(&*self.engine, ctx);
-        if let Some(denial) = crate::state::authorization::account_denial(
+        if let Some(denial) = crate::state::authorization::any_resource_denial(
             &caller,
             ACTION,
-            &crate::state::authorization::account_resource(&region, requested.as_deref()),
+            &crate::state::authorization::account_resource(&region, None),
         ) {
             return Err(crate::scaffolded::Scaffolded::access_denied(denial));
         }
@@ -220,14 +237,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         entries.sort_by(|(left, _), (right, _)| left.cmp(right));
         let next_token = crate::state::page_by_name(
             &mut entries,
-            input.next_token.as_deref(),
+            cursor.as_deref(),
             // "Maximum number of results to return per page"
             // (`ListContributorInsights$MaxResults`), whose default is 0: a request that
             // asks for no page size at all is served the whole page below.
             (input.max_results > 0).then_some(input.max_results),
             DEFAULT_MAX_RESULTS,
             |(key, _)| key.as_str(),
-        );
+        )
+        // The position the page stopped on is reported as a token of this operation's own
+        // minting, so the only value a later request can resume from is one this listing
+        // handed out ([`encode_token`]).
+        .map(|stopped_on| encode_token(&stopped_on));
 
         Ok(ListContributorInsightsOutput {
             contributor_insights_summaries: Some(
@@ -245,6 +266,73 @@ const DEFAULT_MAX_RESULTS: i32 = 100;
 
 /// The IAM action this operation performs, which a refusal names.
 const ACTION: &str = "dynamodb:ListContributorInsights";
+
+/// The bytes one block of this listing's `NextToken` carries: the token is hexadecimal in
+/// blocks of sixteen characters, which are eight bytes, so a cursor is padded out to a whole
+/// number of them before it is encoded ([`encode_token`]) — the form this service's other
+/// paginated listings mint their tokens in (`crate::ops::list_exports`).
+const NEXT_TOKEN_BLOCK_BYTES: usize = 8;
+
+/// The padding byte a cursor shorter than a whole block is filled out with, and which is
+/// dropped again when the token is read back ([`decode_token`]). A summary key carries no
+/// NUL, so padding cannot be mistaken for part of the cursor.
+const NEXT_TOKEN_PAD: u8 = 0;
+
+/// The token a truncated page reports: the cursor's bytes, padded to a whole number of
+/// blocks, in hex.
+///
+/// The token carries nothing but the summary the page stopped on, in a form that is opaque to
+/// a client and that this operation can tell apart from a value it never minted — which is
+/// what lets a token the service did not issue be refused ([`decode_token`]) while a token it
+/// did issue keeps resuming the walk.
+fn encode_token(cursor: &str) -> String {
+    let mut bytes = cursor.as_bytes().to_vec();
+    while !bytes.len().is_multiple_of(NEXT_TOKEN_BLOCK_BYTES) {
+        bytes.push(NEXT_TOKEN_PAD);
+    }
+    ::hex::encode(bytes)
+}
+
+/// The summary a `NextToken` resumes after, or the refusal for a token this operation did
+/// not mint.
+///
+/// The form is checked first: a value outside the form [`encode_token`] mints — a whole
+/// number of sixteen-character lowercase hexadecimal blocks — is no token of this listing at
+/// all. A value that takes the form and still stands for no cursor is refused the same way:
+/// either is a token the service did not issue.
+fn decode_token(token: &str) -> Result<String, ListContributorInsightsError> {
+    if token.is_empty()
+        || !token.len().is_multiple_of(NEXT_TOKEN_BLOCK_BYTES * 2)
+        || !token
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(invalid_next_token());
+    }
+    let bytes = ::hex::decode(token).map_err(|_| invalid_next_token())?;
+    let cursor = String::from_utf8(
+        bytes
+            .into_iter()
+            .filter(|byte| *byte != NEXT_TOKEN_PAD)
+            .collect(),
+    )
+    .map_err(|_| invalid_next_token())?;
+    if cursor.is_empty() {
+        return Err(invalid_next_token());
+    }
+    Ok(cursor)
+}
+
+/// How a `NextToken` this operation did not mint is refused: the 400 `ValidationException`
+/// with DynamoDB's own FIXED sentence for a pagination token that stands for no page — no
+/// clause envelope, no constraint expression and no echo of the value, whichever way the
+/// token fails.
+fn invalid_next_token() -> ListContributorInsightsError {
+    crate::scaffolded::Scaffolded::validation(INVALID_NEXT_TOKEN_MESSAGE)
+}
+
+/// AWS's sentence for a `NextToken` of this listing that stands for no page.
+const INVALID_NEXT_TOKEN_MESSAGE: &str = "The provided next token is invalid";
 
 /// The modelled server error for a request that cannot reach this service's store.
 fn store_unavailable() -> ListContributorInsightsError {

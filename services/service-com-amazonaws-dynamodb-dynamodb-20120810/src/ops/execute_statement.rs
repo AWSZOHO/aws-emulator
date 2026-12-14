@@ -354,7 +354,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 statement.index(),
                 statement.action(),
                 now,
-                &crate::state::authorization::RequestKeys::of_statement(table, &statement),
+                &crate::state::authorization::RequestKeys::of_statement(table, &statement)
+                    // ...and the prior item state the statement asked to be given back,
+                    // which for this surface is its
+                    // `ReturnValuesOnConditionCheckFailure`.
+                    .returning(input.return_values_on_condition_check_failure.as_deref()),
             ) {
                 return Err(crate::scaffolded::Scaffolded::access_denied(denial));
             }

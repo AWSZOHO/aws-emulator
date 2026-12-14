@@ -773,7 +773,11 @@ fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
                 statement.action(),
                 now,
                 &crate::state::authorization::RequestKeys::of_statement(table, statement)
-                    .within(crate::state::authorization::EnclosingOperation::ExecuteTransaction),
+                    .within(crate::state::authorization::EnclosingOperation::ExecuteTransaction)
+                    // ...and the prior item state this statement asked to be given back,
+                    // which for this surface is its
+                    // `ReturnValuesOnConditionCheckFailure`.
+                    .returning(entry.return_values_on_condition_check_failure.as_deref()),
             ) {
                 return Err(crate::scaffolded::Scaffolded::access_denied(denial));
             }

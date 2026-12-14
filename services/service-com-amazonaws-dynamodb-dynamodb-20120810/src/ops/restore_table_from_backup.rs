@@ -21,18 +21,24 @@
 //! point-in-time recovery is off.
 //!
 //! `BillingModeOverride`, `ProvisionedThroughputOverride`, the two secondary-index
-//! overrides and `SSESpecificationOverride` are applied to the restored table, and every
-//! vector index the backup recorded is rebuilt on it — "If not specified, all vector
-//! indexes from the backup are restored" (`$VectorIndexOverride`, the doc below). An
+//! overrides, `VectorIndexOverride` and `SSESpecificationOverride` are applied to the
+//! restored table. A restore that names no `VectorIndexOverride` rebuilds every vector index
+//! the backup recorded — "If not specified, all vector indexes from the backup are restored"
+//! — and one that names it restores exactly the indexes it lists, each matched by name
+//! against the ones the backup recorded: "The indexes provided must match existing vector
+//! indexes from the backup. You can choose to exclude some or all of the vector indexes at
+//! the time of restore" (`$VectorIndexOverride`, the doc below). Each listed declaration is
+//! held to the rules every vector-index declaration is held to, whichever member it arrived
+//! in ([`crate::ops::create_table::DeclaredVectorIndex`]). An
 //! `SSESpecificationOverride` that enables encryption restores the table encrypted with
 //! the KMS key it names, resolved by KMS in this Region exactly as a create's own
 //! `SSESpecification` is ([`crate::state::requested_encryption`]), so the restored table's
 //! `SSEDescription` reports that key's ARN; one that does not enable encryption leaves the
-//! table on the Amazon Web Services owned key. `VectorIndexOverride` itself and
-//! `OnDemandThroughputOverride` are members no restore applies yet (`CreateTable` refuses
-//! the same two), so they answer the scaffold's 501 and are filed as their own gap issues
-//! — after the request's own contradictions, so an on-demand ceiling named for a table
-//! restored `PROVISIONED` is the `ValidationException` the two capacity models make it.
+//! table on the Amazon Web Services owned key. `OnDemandThroughputOverride` is a member no
+//! restore applies yet (`CreateTable` refuses the same one), so it answers the scaffold's 501
+//! and is filed as its own gap issue — after the request's own contradictions, so an
+//! on-demand ceiling named for a table restored `PROVISIONED` is the `ValidationException`
+//! the two capacity models make it.
 //!
 //! ## Shape of an operation
 //!
@@ -326,10 +332,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(lift)?;
         let local_secondary_indexes =
             restored_local_indexes(&input, source, &region, &target, now).map_err(lift)?;
-        // "If not specified, all vector indexes from the backup are restored"
-        // (`$VectorIndexOverride`), and an override that names any is refused above, so the
-        // restored table carries the ones the backup recorded.
-        let vector_indexes = restored_vector_indexes(source, &region, &target, now);
+        // The vector indexes the restored table carries: the ones the override lists, or
+        // every one the backup recorded where it names none ([`restored_vector_indexes`]).
+        let vector_indexes =
+            restored_vector_indexes(&input, source, &region, &target, now).map_err(lift)?;
 
         // A restore CREATES a table, so it is held to the same quotas a create is, plus
         // the one restores have of their own.
@@ -605,13 +611,6 @@ fn lift(error: crate::state::RequestError) -> RestoreTableFromBackupError {
 /// The members `CreateTable` reports as unimplemented too, under the names this
 /// operation declares them: a restore cannot store what a create cannot.
 fn unsupported_member(input: &RestoreTableFromBackupInput) -> Option<&'static str> {
-    if input
-        .vector_index_override
-        .as_ref()
-        .is_some_and(|indexes| !indexes.is_empty())
-    {
-        return Some("VectorIndexOverride");
-    }
     if input.on_demand_throughput_override.is_some() {
         return Some("OnDemandThroughputOverride");
     }
@@ -654,6 +653,12 @@ fn clamped_overrides(
             .as_ref()
             .map_or(0, Vec::len),
         crate::state::MAX_LOCAL_SECONDARY_INDEXES,
+    )?;
+    // ...and the vector-index override by the per-table vector-index quota, for the same
+    // reason: an override past it names more vector indexes than any table carries
+    // ([`crate::state::check_vector_index_count`]).
+    crate::state::check_vector_index_count(
+        input.vector_index_override.as_ref().map_or(0, Vec::len),
     )?;
     Ok(())
 }
@@ -825,15 +830,76 @@ fn restored_indexes(
     Ok(indexes)
 }
 
-/// The vector indexes the restored table carries: every one the backup recorded — "If
-/// not specified, all vector indexes from the backup are restored"
-/// (`$VectorIndexOverride`), and a request that names an override is refused before this
-/// runs.
+/// The vector indexes the restored table carries.
 ///
-/// Each one is rebuilt from the recorded configuration under the TARGET table's own index
-/// ARN, and is `CREATING` until the restored table's transition falls due, like every
-/// index a restore brings into being.
+/// A restore that names no `VectorIndexOverride` rebuilds every one the backup recorded —
+/// "If not specified, all vector indexes from the backup are restored" — and one that names
+/// it restores exactly what it lists: "The indexes provided must match existing vector indexes
+/// from the backup. You can choose to exclude some or all of the vector indexes at the time of
+/// restore" (`$VectorIndexOverride`). So the override SELECTS by index name, exactly as the
+/// two secondary-index overrides do ([`restored_local_indexes`]), and a name the backup
+/// records no vector index for names nothing this restore could rebuild.
+///
+/// A listed declaration is held to the rules EVERY vector-index declaration is held to,
+/// whichever member it arrived in ([`crate::ops::create_table::DeclaredVectorIndex`]): its
+/// projection, its dimensions, its search-schema roles and the attributes that schema names,
+/// which are the SOURCE table's own definitions as the backup recorded them. Every index over
+/// one vector attribute still has to agree about its dimensions
+/// ([`crate::state::check_vector_dimensions_agree`]).
+///
+/// Each one is rebuilt under the TARGET table's own index ARN, and is `CREATING` until the
+/// restored table's transition falls due, like every index a restore brings into being.
 fn restored_vector_indexes(
+    input: &RestoreTableFromBackupInput,
+    source: &crate::state::SourceTableSnapshot,
+    region: &str,
+    table: &str,
+    now: ::std::time::SystemTime,
+) -> Result<Vec<crate::state::VectorIndex>, crate::state::RequestError> {
+    let Some(overrides) = input.vector_index_override.as_ref() else {
+        return Ok(recorded_vector_indexes(source, region, table, now));
+    };
+    let mut indexes: Vec<crate::state::VectorIndex> = Vec::new();
+    for requested in overrides {
+        if indexes
+            .iter()
+            .any(|stored| stored.name == requested.index_name)
+        {
+            return Err(crate::state::duplicate_index_name(&requested.index_name));
+        }
+        if !source.vector_indexes.iter().any(|recorded| {
+            recorded.index_name.as_deref() == Some(requested.index_name.as_str())
+        }) {
+            return Err(crate::state::RequestError::Validation(format!(
+                "Invalid VectorIndexOverride: the backup records no vector index named {}",
+                requested.index_name
+            )));
+        }
+        indexes.push(
+            crate::ops::create_table::DeclaredVectorIndex {
+                index_name: &requested.index_name,
+                vector_attribute: &requested.vector_attribute,
+                search_schema: requested.search_schema.as_deref(),
+                projection: &requested.projection,
+                dimensions: requested.dimensions,
+                distance_function: &requested.distance_function,
+            }
+            .validated(
+                &source.attribute_definitions,
+                region,
+                table,
+                crate::state::IndexBackfill::WithTable,
+                now,
+            )?,
+        );
+    }
+    crate::state::check_vector_dimensions_agree(&indexes)?;
+    Ok(indexes)
+}
+
+/// Every vector index the backup RECORDED, rebuilt on the restored table — what a restore
+/// that names no override carries ([`restored_vector_indexes`]).
+fn recorded_vector_indexes(
     source: &crate::state::SourceTableSnapshot,
     region: &str,
     table: &str,

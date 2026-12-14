@@ -555,7 +555,10 @@ fn run_slot<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
             statement.action(),
             now,
             &crate::state::authorization::RequestKeys::of_statement(table, &statement)
-                .within(crate::state::authorization::EnclosingOperation::BatchExecuteStatement),
+                .within(crate::state::authorization::EnclosingOperation::BatchExecuteStatement)
+                // ...and the prior item state this statement asked to be given back, which
+                // for this surface is its `ReturnValuesOnConditionCheckFailure`.
+                .returning(request.return_values_on_condition_check_failure.as_deref()),
         ) {
             return Err(SlotFailure::new(ACCESS_DENIED_CODE, denial).at(&name));
         }

@@ -401,13 +401,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let table = store.active_table(&region, &name, now).map_err(lift)?;
             // A table the policies in force do not let this caller write is not deleted
             // from: authorization is decided before anything is removed, against the
-            // partition this delete addresses.
-            if let Some(denial) = crate::state::authorization::denial_addressing(
+            // partition this delete addresses and the prior item state it asked to be given
+            // back, which is what the `ReturnValues` member names.
+            if let Some(denial) = crate::state::authorization::denial_keys(
                 &caller,
                 table,
                 "dynamodb:DeleteItem",
                 now,
-                &crate::state::authorization::AddressedKeys::of_maps(table, [&input.key]),
+                &crate::state::authorization::RequestKeys::addressing(
+                    crate::state::authorization::AddressedKeys::of_maps(table, [&input.key]),
+                )
+                .returning(input.return_values.as_deref()),
             ) {
                 return Err(crate::scaffolded::Scaffolded::access_denied(denial));
             }

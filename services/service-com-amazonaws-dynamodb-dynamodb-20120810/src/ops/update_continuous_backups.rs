@@ -13,6 +13,11 @@
 //! table this endpoint has none of (`TableNotFoundException`,
 //! `crate::state::backup_path_acts_on`) and nothing is stored.
 //!
+//! A `RecoveryPeriodInDays` states how long continuous backups are KEPT for, so it says
+//! nothing about a specification that turns them OFF: a specification carrying both is
+//! refused as the request defect it is ([`DISABLE_WITH_RECOVERY_PERIOD_MESSAGE`]), ahead of
+//! any lookup and any write, so the settings in force are left exactly as they were.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -167,6 +172,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let name = crate::state::resolve_table_name_in(&input.table_name, &region)
             .map_err(|error| lift(&input.table_name, error))?;
         let specification = &input.point_in_time_recovery_specification;
+        // "Cannot specify RecoveryPeriodInDays when disabling point-in-time recovery": the
+        // period is the window continuous backups are KEPT for, so it states nothing about a
+        // specification that turns them off, and a request carrying both is refused — before
+        // any table is looked up and before anything is written, so the setting in force
+        // stays exactly as it was. A disable with no period, and an enable with or without
+        // one, are the specifications this operation acts on.
+        if !specification.point_in_time_recovery_enabled
+            && specification.recovery_period_in_days.is_some()
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "{}{DISABLE_WITH_RECOVERY_PERIOD_MESSAGE}",
+                crate::state::INVALID_REQUEST_PREFIX
+            )));
+        }
 
         // WHO this request speaks for, resolved before this service's store is locked: a
         // control-plane call on a table is authorized exactly as a read or a write of its
@@ -227,6 +246,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// AWS's sentence for a specification that DISABLES point-in-time recovery and names a
+/// recovery period beside it, under the prefix this surface states its own request refusals
+/// with ([`crate::state::INVALID_REQUEST_PREFIX`]): fixed text, naming the member that may
+/// not be there and the change it cannot be stated for.
+const DISABLE_WITH_RECOVERY_PERIOD_MESSAGE: &str =
+    "Cannot specify RecoveryPeriodInDays when disabling point-in-time recovery.";
 
 /// The modelled server error for a request that cannot reach this service's store.
 fn store_unavailable() -> UpdateContinuousBackupsError {

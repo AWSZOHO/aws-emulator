@@ -207,6 +207,27 @@ const FULL_TABLE_SCAN_CONDITION_KEY: &str = "dynamodb:FullTableScan";
 const FULL_TABLE_SCAN_TRUE: &str = "true";
 const FULL_TABLE_SCAN_FALSE: &str = "false";
 
+/// The condition key whose value is the PRIOR ITEM STATE a write asked to be given back —
+/// the return-values parameter the call carries — which is what a statement that admits a
+/// write only where it reads none of the item it changes tests.
+///
+/// A call that carries such a parameter answers for this key with the value it asked for,
+/// and one that carries none answers with the documented default of that parameter
+/// ([`RETURN_VALUES_NONE`]): "if ReturnValues is not specified, or if its value is NONE,
+/// then nothing is returned" (`PutItem$ReturnValues`), so leaving the member out asks for
+/// exactly what `NONE` asks for and the clause is decided on what the call really gets.
+const RETURN_VALUES_CONDITION_KEY: &str = "dynamodb:ReturnValues";
+
+/// The value the return-values parameter takes when a request names none: nothing of the
+/// item's prior state is returned (`PutItem$ReturnValues`, `ConditionCheck$
+/// ReturnValuesOnConditionCheckFailure`, whose valid values are `NONE` and `ALL_OLD`).
+pub const RETURN_VALUES_NONE: &str = "NONE";
+
+/// The resource an action that supports no resource-level permission is authorized
+/// against: the all-resources wildcard, which only a statement whose `Resource` is `*`
+/// covers ([`any_resource_denial`]).
+const ALL_RESOURCES: &str = "*";
+
 /// The condition key carrying the ADDRESS the request was made from: "`aws:SourceIp` — the
 /// requester's IP address", which is what an address clause compares against.
 const SOURCE_IP_CONDITION_KEY: &str = "aws:SourceIp";
@@ -758,6 +779,11 @@ pub struct RequestKeys {
     /// key, or `None` for a call that is no PartiQL statement and so carries no value for
     /// the key at all ([`FULL_TABLE_SCAN_CONDITION_KEY`]).
     full_table_scan: Option<bool>,
+    /// The prior item state this call asked to be given back, for a call that carries a
+    /// return-values parameter ([`RETURN_VALUES_CONDITION_KEY`]), and `None` for one that
+    /// carries none — a read, or a control-plane call — which answers for that key with no
+    /// value at all.
+    return_values: Option<String>,
 }
 
 impl RequestKeys {
@@ -772,6 +798,7 @@ impl RequestKeys {
             select: None,
             enclosing: None,
             full_table_scan: None,
+            return_values: None,
         }
     }
 
@@ -795,6 +822,7 @@ impl RequestKeys {
             select: None,
             enclosing: None,
             full_table_scan: Some(statement_scans_whole_source(table, statement)),
+            return_values: None,
         }
     }
 
@@ -804,6 +832,21 @@ impl RequestKeys {
     #[must_use]
     pub fn within(mut self, enclosing: EnclosingOperation) -> Self {
         self.enclosing = Some(enclosing);
+        self
+    }
+
+    /// The same keys, answered for a call that carries a RETURN-VALUES parameter: the key
+    /// reporting the prior item state the call asked to be given back then holds what it
+    /// asked for ([`RETURN_VALUES_CONDITION_KEY`]).
+    ///
+    /// `asked_for` is the parameter as the request carried it — the `ReturnValues` of a write
+    /// that has one, and the `ReturnValuesOnConditionCheckFailure` of a transactional or
+    /// statement-shaped action, which is the only return-values parameter such an action
+    /// carries — and `None` where the request named none, which asks for the parameter's
+    /// documented default ([`RETURN_VALUES_NONE`]).
+    #[must_use]
+    pub fn returning(mut self, asked_for: Option<&str>) -> Self {
+        self.return_values = Some(asked_for.unwrap_or(RETURN_VALUES_NONE).to_string());
         self
     }
 
@@ -822,6 +865,7 @@ impl RequestKeys {
             select: None,
             enclosing: None,
             full_table_scan: None,
+            return_values: None,
         }
     }
 
@@ -840,6 +884,7 @@ impl RequestKeys {
             }),
             enclosing: None,
             full_table_scan: None,
+            return_values: None,
         }
     }
 
@@ -860,6 +905,7 @@ impl RequestKeys {
             select: Some(select),
             enclosing: None,
             full_table_scan: None,
+            return_values: None,
         }
     }
 
@@ -887,6 +933,7 @@ impl RequestKeys {
             select: None,
             enclosing: None,
             full_table_scan: None,
+            return_values: None,
         }
     }
 
@@ -913,6 +960,7 @@ impl RequestKeys {
             select: None,
             enclosing: None,
             full_table_scan: None,
+            return_values: None,
         }
     }
 }
@@ -1003,6 +1051,12 @@ fn condition_context(caller: &Caller, keys: &RequestKeys) -> Vec<(String, String
             },
         ));
     }
+    if let Some(asked_for) = keys.return_values.as_deref() {
+        context.push((
+            RETURN_VALUES_CONDITION_KEY.to_string(),
+            asked_for.to_string(),
+        ));
+    }
     context.extend(principal_context(caller));
     context
 }
@@ -1075,7 +1129,10 @@ fn principal_published_keys(caller: &Caller) -> Vec<&str> {
 ///
 /// A PartiQL statement answers for whether it scans its whole source as well, because its
 /// own `WHERE` clause settles that either way; no other call carries a value for that key,
-/// so none of them publishes it.
+/// so none of them publishes it. A call carrying a RETURN-VALUES parameter answers for the
+/// prior item state it asked for, because the parameter settles it either way — a request
+/// that named none asked for the default; a call with no such parameter publishes nothing
+/// for that key.
 fn published_condition_keys<'a>(caller: &'a Caller, keys: &RequestKeys) -> Vec<&'a str> {
     let mut published = vec![SELECT_CONDITION_KEY, ENCLOSING_OPERATION_CONDITION_KEY];
     if keys.attributes.is_some() {
@@ -1086,6 +1143,9 @@ fn published_condition_keys<'a>(caller: &'a Caller, keys: &RequestKeys) -> Vec<&
     }
     if keys.full_table_scan.is_some() {
         published.push(FULL_TABLE_SCAN_CONDITION_KEY);
+    }
+    if keys.return_values.is_some() {
+        published.push(RETURN_VALUES_CONDITION_KEY);
     }
     published.extend(principal_published_keys(caller));
     published
@@ -1138,6 +1198,29 @@ const ACCOUNT_TABLES_WILDCARD: &str = "*";
 /// [`identity_only_denial`]'s, which is the case this is one of.
 pub fn account_denial(caller: &Caller, action: &str, resource: &str) -> Option<String> {
     identity_only_denial(caller, action, resource)
+}
+
+/// The `AccessDeniedException` message a call of an action that supports NO resource-level
+/// permission earns when the policies in force do not permit it, or `None` when they do.
+///
+/// Such an action is not performed ON a resource a statement can name: the service gives it
+/// no resource type, so the request IAM decides acts on the all-resources wildcard
+/// ([`ALL_RESOURCES`]) and only a statement whose `Resource` covers `*` grants it — a grant
+/// scoped to one table's ARN, or to the account's table namespace, does not, however the call
+/// narrows what it reports. Every other part of the decision is [`identity_only_denial`]'s:
+/// no resource-based policy is in force, and the caller's own documents and the scope its
+/// credential was minted with decide it.
+///
+/// `resource` is what the refusal NAMES — what the call addressed ([`account_resource`]) —
+/// which is what tells the caller what it asked for; the decision above is what the grant has
+/// to cover.
+pub fn any_resource_denial(caller: &Caller, action: &str, resource: &str) -> Option<String> {
+    let context = principal_context(caller);
+    let published = principal_published_keys(caller);
+    let granting = iam::Request::new(action, ALL_RESOURCES, &caller.principals)
+        .with_context(&context)
+        .with_published_keys(&published);
+    identity_denial(caller, action, resource, &granting, || false)
 }
 
 /// The `AccessDeniedException` message a request earns when the policies in force on the
@@ -1252,7 +1335,25 @@ pub fn control_denial(
     action: &str,
     now: SystemTime,
 ) -> Option<String> {
-    denial_keys(caller, table, action, now, &RequestKeys::control_plane())
+    control_denial_indexed(caller, table, None, action, now)
+}
+
+/// The `AccessDeniedException` message a CONTROL-PLANE call that names a secondary INDEX of
+/// one table earns when the policies in force do not permit it, or `None` when they do.
+///
+/// An index is a resource of its own in this service's IAM namespace
+/// ([`addressed_resource`]), so a call that reads or changes the setting of ONE INDEX acts on
+/// that index's ARN and a grant written about the table alone does not cover it — exactly as
+/// for a data-plane read THROUGH an index ([`denial_indexed`]). A call that names no index
+/// acts on the table's own ARN, which is [`control_denial`].
+pub fn control_denial_indexed(
+    caller: &Caller,
+    table: &Table,
+    index: Option<&str>,
+    action: &str,
+    now: SystemTime,
+) -> Option<String> {
+    denial_indexed(caller, table, index, action, now, &RequestKeys::control_plane())
 }
 
 /// The `AccessDeniedException` message a data-plane request that names no attribute of its

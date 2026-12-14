@@ -1142,7 +1142,12 @@ fn deny(
         ),
         _ => crate::state::authorization::RequestKeys::addressing(addressed),
     }
-    .within(crate::state::authorization::EnclosingOperation::TransactWriteItems);
+    .within(crate::state::authorization::EnclosingOperation::TransactWriteItems)
+    // ...and against the prior item state this action asked to be given back: a
+    // transactional action's only return-values parameter is its
+    // `ReturnValuesOnConditionCheckFailure`, so that is what the key reporting it holds
+    // ([`crate::state::authorization::RequestKeys::returning`]).
+    .returning(requested.return_values_on_condition_check_failure());
     match crate::state::authorization::denial_keys(
         caller,
         table,

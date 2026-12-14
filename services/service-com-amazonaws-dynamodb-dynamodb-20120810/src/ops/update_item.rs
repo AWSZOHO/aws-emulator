@@ -502,7 +502,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::authorization::AddressedKeys::of_maps(table, [&input.key]),
                     &input.key,
                     named_attributes.iter().map(String::as_str),
-                ),
+                )
+                // ...and against the prior item state the write asked to be given back,
+                // which is what the `ReturnValues` member names.
+                .returning(input.return_values.as_deref()),
             ) {
                 return Err(crate::scaffolded::Scaffolded::access_denied(denial));
             }
