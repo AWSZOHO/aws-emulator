@@ -169,12 +169,12 @@ pub fn object_type_template_not_found(template_id: &str) -> String {
 
 /// The `BadRequestException` message a request that BUILDS a definition from a template
 /// the service publishes none of is refused with: that path reports the absence as an
-/// invalid input, in the sentence the API words a template's absence with — the resource as
-/// the request member spells it (`Template`), the identifier the request carried, and "not
-/// found." — rather than naming the shape the template READ reports it as
-/// ([`object_type_template_not_found`]).
+/// invalid INPUT, so it is worded as the identifier being unrecognised — the resource as
+/// the request member spells it (`Template`), the identifier the request carried, and "is
+/// not known", with no closing full stop — rather than as the missing-resource sentence
+/// the template READ reports it with ([`object_type_template_not_found`]).
 pub fn invalid_object_type_template(template_id: &str) -> String {
-    format!("Template {template_id} not found.")
+    format!("Template {template_id} is not known")
 }
 
 /// One catalog entry, as the table below states it: the template's identity, the settings a

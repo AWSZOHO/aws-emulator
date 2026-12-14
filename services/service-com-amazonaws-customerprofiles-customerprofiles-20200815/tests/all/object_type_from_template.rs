@@ -227,7 +227,10 @@ async fn a_definition_naming_a_template_the_catalogue_does_not_list_is_refused()
              {status} {body:?}"
         );
         let stated = error_message(&body);
-        let expected = format!("Template {submitted} not found.");
+        // The unknown-template refusal is worded as the identifier being unrecognised:
+        // fixed text "Template ", the identifier the request carried, fixed text
+        // " is not known", and nothing else — no closing full stop.
+        let expected = format!("Template {submitted} is not known");
         assert_eq!(
             stated, expected,
             "case {case:?}: expected the Message {expected:?}, got {stated:?}"
