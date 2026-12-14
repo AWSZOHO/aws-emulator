@@ -53,7 +53,7 @@ pub(in crate::state) use bucket_website::{declared_website_configuration, WEBSIT
 /// Amazon Data Firehose's signing name and `X-Amz-Target` prefix, from its model
 /// (`sigv4Name: firehose`, service shape `Firehose_20150804`), which speaks
 /// `awsJson1_1`.
-pub(super) const FIREHOSE_SIGNING_NAME: &str = "firehose";
+pub(in crate::state) const FIREHOSE_SIGNING_NAME: &str = "firehose";
 pub(super) const FIREHOSE_TARGET_PREFIX: &str = "Firehose_20150804";
 
 /// The error code Firehose answers for a stream it does not have.

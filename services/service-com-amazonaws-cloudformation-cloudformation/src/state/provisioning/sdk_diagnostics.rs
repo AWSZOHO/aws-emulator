@@ -507,6 +507,25 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // and the grant on one, the connection, the api destination, the archive and the global
     // endpoint).
     ("events", "EventBridge", SdkDiagnostic::Attempts),
+    // Amazon Data Firehose's SDK names it `Firehose` — that model's own `sdkId`
+    // (`smithy_query(query="service_info")` on that service's model: `sdkId: "Firehose"`), which
+    // is neither its signing name (`firehose`) nor the `KinesisFirehose` its resource types are
+    // spelled with. The shape is the ATTEMPT-counting one, as the recorded `ResourceStatusReason`
+    // of an `AWS::KinesisFirehose::DeliveryStream` whose declared `Lambda` processor carries no
+    // `LambdaArn` parameter carries it (in the behavioral corpus `simparity-behavioral-aws-v1`,
+    // check `cloudformation__firehose__lambda__s3.deploy-cfn-lambda-processor-missing-lambdaarn-\
+    // rejected`, whose reason reads `Resource handler returned message: "<the service's sentence>
+    // (Service: Firehose, Status Code: 400, Request ID: …, Extended Request ID: …) (SDK Attempt
+    // Count: …)" (RequestToken: …, HandlerErrorCode: InvalidRequest)`), and its answers carry an
+    // EXTENDED request id beside the request id ([`SDK_EXTENDED_REQUEST_ID_SERVICES`]). The one
+    // resource type this emulator provisions over this signing name is that service's
+    // ([`crate::state::provisioner::data_and_storage::create_delivery_stream`] and the update
+    // beside it).
+    (
+        crate::state::provisioner::FIREHOSE_SIGNING_NAME,
+        "Firehose",
+        SdkDiagnostic::Attempts,
+    ),
     // Amazon GameLift Servers' SDK names it `GameLift` — that model's own `sdkId`, which is
     // also the `cloudFormationName` its resource types are spelled with
     // (`smithy_query(query="service_info")` on that service's model). The shape is the
@@ -2448,18 +2467,21 @@ pub(super) enum SdkDiagnostic {
 ///
 /// Amazon S3 is one: every S3 response carries `x-amz-id-2` beside `x-amz-request-id`, and the
 /// exception an S3 SDK raises states both ("Request ID: ..., Extended Request ID: ...").
-/// Amazon Kinesis Data Streams is another, as the recorded reason cited in its entry of
-/// [`SDK_SERVICE_NAMES`] carries. A service with no entry answers one id, and its diagnostic
-/// states that one.
-pub(super) const SDK_EXTENDED_REQUEST_ID_SERVICES: &[&str] =
-    &["s3", crate::state::provisioner::KINESIS_SIGNING_NAME];
+/// Amazon Kinesis Data Streams and Amazon Data Firehose are two more, as the recorded reasons
+/// cited in their entries of [`SDK_SERVICE_NAMES`] carry. A service with no entry answers one
+/// id, and its diagnostic states that one.
+pub(super) const SDK_EXTENDED_REQUEST_ID_SERVICES: &[&str] = &[
+    "s3",
+    crate::state::provisioner::KINESIS_SIGNING_NAME,
+    crate::state::provisioner::FIREHOSE_SIGNING_NAME,
+];
 
 /// Those of them whose REQUEST id is a short opaque token in upper case rather than a uuid.
 ///
 /// Amazon S3's `x-amz-request-id` is such a token, where the request id of every other service
-/// here — Kinesis among them — is a uuid ([`crate::state::new_request_id`]). Which of the two a
-/// service answers is that service's, so it is recorded rather than derived from whether it
-/// answers an extended id at all.
+/// here — Kinesis and Firehose among them — is a uuid ([`crate::state::new_request_id`]). Which
+/// of the two a service answers is that service's, so it is recorded rather than derived from
+/// whether it answers an extended id at all.
 pub(super) const SDK_SHORT_REQUEST_ID_SERVICES: &[&str] = &["s3"];
 
 /// How many characters such a short request id carries.

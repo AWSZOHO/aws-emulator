@@ -3507,6 +3507,10 @@ use budgets::*;
 /// the same service this catalogue's `AWS::CloudWatch::*` arms write to, so the signing name
 /// and the target prefix are read in ONE place and the two cannot drift apart.
 pub(in crate::state) use data_and_storage::{CLOUDWATCH_SIGNING_NAME, CLOUDWATCH_TARGET_PREFIX};
+/// Amazon Data Firehose's own signing name, visible to the rest of this service's state for
+/// the same reason Amazon Kinesis Data Streams' below is: the SDK diagnostic a provider of its
+/// one type quotes is keyed by it ([`super::provisioning::sdk_diagnostics`]).
+pub(in crate::state) use data_and_storage::FIREHOSE_SIGNING_NAME;
 /// Amazon Kinesis Data Streams' own signing name, visible to the rest of this service's state
 /// because the SDK diagnostic a provider of one of its types quotes is keyed by it
 /// ([`super::provisioning::sdk_diagnostics`]).
