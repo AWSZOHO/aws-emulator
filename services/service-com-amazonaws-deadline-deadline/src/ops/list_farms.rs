@@ -147,8 +147,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // A read: nothing here writes.
-        let _ = ctx;
+        // A read: nothing here writes. The Region the request was signed for is what each
+        // farm's ARN names (`crate::state::request_region`), read before the store's guard
+        // is taken because it is a question about the request alone.
+        let region = crate::state::request_region(ctx.parts());
         // `principalId` asks for the farms one Identity Center principal is a member of.
         // Farm memberships are not persisted yet (AssociateMemberToFarm / ListFarmMembers
         // are still scaffolded), so that filter cannot be answered from state — and
@@ -196,6 +198,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 created_by: farm.created_by.clone(),
                 updated_at: farm.updated_at.map(crate::state::timestamp),
                 updated_by: farm.updated_by.clone(),
+                // Each farm's own ARN, built from the id it is stored under
+                // (`crate::state::Farm::arn`), so a listing reports the same ARN a read of
+                // that farm does.
+                arn: farm.arn(&region),
             })
             .collect();
 

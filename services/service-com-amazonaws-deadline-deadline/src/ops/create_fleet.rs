@@ -217,6 +217,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut store = state.lock();
 
+        // The Region the request was signed for is what the fleet's ARN names
+        // (`crate::state::request_region`): a question about the request, so it is read
+        // whichever way this call then goes.
+        let region = crate::state::request_region(ctx.parts());
+
         // `clientToken` is `@idempotencyToken`: a retry of the same create must answer
         // with the resource the first call made, not make a second one.
         let token = input
@@ -226,7 +231,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(key) = token.as_deref() {
             if let Some(fleet_id) = store.remembered_resource(key).map(str::to_string) {
                 if store.fleet(&input.farm_id, &fleet_id).is_some() {
-                    return Ok(CreateFleetOutput { fleet_id });
+                    return Ok(CreateFleetOutput {
+                        arn: crate::state::fleet_arn(&region, &input.farm_id, &fleet_id),
+                        fleet_id,
+                    });
                 }
             }
         }
@@ -300,7 +308,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::open_fleet_log_group`]).
         if !crate::state::open_fleet_log_group(
             &*self.engine,
-            &crate::state::request_region(ctx.parts()),
+            &region,
             &input.farm_id,
             &fleet_id,
             created_at,
@@ -313,6 +321,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        Ok(CreateFleetOutput { fleet_id })
+        // The answer names the fleet that was created and the ARN that addresses it, built
+        // from the ids it was stored under (`crate::state::fleet_arn`), so a caller can tag
+        // the fleet or name it in a policy straight out of the create.
+        let arn = crate::state::fleet_arn(&region, &input.farm_id, &fleet_id);
+
+        Ok(CreateFleetOutput { fleet_id, arn })
     }
 }

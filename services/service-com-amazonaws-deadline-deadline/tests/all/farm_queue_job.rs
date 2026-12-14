@@ -229,6 +229,30 @@ impl Emulator {
         self.call("GET", path, None, None).await
     }
 
+    /// [`Emulator::get`], signed for `region` rather than for this harness's own.
+    ///
+    /// The ONE thing that differs from [`Emulator::call_as`] is the credential scope's Region
+    /// and the host the request is sent to, which is what the Region-stamped values in the
+    /// answer — the ARNs of the resources it reports — are built from, so a suite that reads
+    /// the same store through two Regions drives both from here.
+    pub(crate) async fn get_signed_for(&self, region: &str, path: &str) -> (u16, Value) {
+        let request = http::Request::builder()
+            .method("GET")
+            .uri(format!("https://deadline.{region}.amazonaws.com{path}"))
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 \
+                     Credential={DEFAULT_ACCESS_KEY_ID}/20231012/{region}/deadline/aws4_request, \
+                     SignedHeaders=host, Signature=0000"
+                ),
+            )
+            .header("host", format!("deadline.{region}.amazonaws.com"))
+            .body(Bytes::new())
+            .expect("valid request");
+        self.send(request).await
+    }
+
     pub(crate) async fn post(&self, path: &str, body: Value) -> (u16, Value) {
         self.call("POST", path, Some(body), None).await
     }

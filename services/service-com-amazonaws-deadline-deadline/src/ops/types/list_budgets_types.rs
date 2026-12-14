@@ -6,13 +6,16 @@
 //! Each structure/union is declared exactly once across this service's `types/`
 //! modules, and `types/mod.rs` re-exports them all.
 //!
-//! `BudgetSummary`'s schema is written out rather than derived, for the reason
-//! `shared_types` states in full for [`FixedBudgetSchedule`]: `createdAt` and
+//! `BudgetSummary`'s schema is written out rather than derived, for two reasons the derive
+//! cannot serve. The first is the one `shared_types` states in full for
+//! [`FixedBudgetSchedule`]: `createdAt` and
 //! `updatedAt` both carry `@timestampFormat("date-time")`
 //! (`smithy_query(query="shape", shape="BudgetSummary")` reports
 //! `"timestampFormat": "date-time"` on both), and the vendored codegen never chains
 //! `.with_timestamp_format(..)`, so a derived member schema would put an epoch NUMBER on
-//! the wire where the model requires an RFC 3339 string.
+//! the wire where the model requires an RFC 3339 string. The second is the summary's own
+//! `arn`, which the snapshot declares on this shape no more than on any other of this
+//! service (see `smithy-model/LOCAL-ADDITIONS.md`).
 //!
 //! Everything else mirrors the macro's output for a structure: one `M_<MEMBER>` schema
 //! per member (index = position in the model's member list), a `SCHEMA` naming them in
@@ -56,6 +59,9 @@ pub struct BudgetSummary {
     pub updated_by: Option<String>,
     pub updated_at: Option<::aws_smithy_types::DateTime>,
     pub description: Option<String>,
+    /// The budget's own Amazon Resource Name, which the snapshot does not declare on this
+    /// shape (`crate::state::Budget::arn` builds it).
+    pub arn: String,
 }
 
 /// One member schema of [`BudgetSummary`], named and indexed as the model orders it.
@@ -104,6 +110,10 @@ impl BudgetSummary {
             .with_timestamp_format(::aws_smithy_schema::traits::TimestampFormat::DateTime);
     pub const M_DESCRIPTION: ::aws_smithy_schema::Schema =
         budget_summary_member!("description", String, 10);
+    /// The member the snapshot does not declare, appended after the model's own eleven and
+    /// in the recorded namespace (`crate::ops::types::recorded_arn_member`).
+    pub const M_ARN: ::aws_smithy_schema::Schema =
+        recorded_arn_member("com.amazonaws.deadline.recorded#BudgetSummary$arn", 11);
 
     pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
         ::aws_smithy_schema::ShapeId::from_static(
@@ -124,6 +134,7 @@ impl BudgetSummary {
             &Self::M_UPDATED_BY,
             &Self::M_UPDATED_AT,
             &Self::M_DESCRIPTION,
+            &Self::M_ARN,
         ],
     );
 }
@@ -158,6 +169,7 @@ impl ::aws_smithy_schema::serde::SerializableStruct for BudgetSummary {
         if let Some(v) = self.description.as_ref() {
             s.write_string(&Self::M_DESCRIPTION, v.as_str())?;
         }
+        s.write_string(&Self::M_ARN, self.arn.as_str())?;
         Ok(())
     }
 }
@@ -177,6 +189,7 @@ impl ::aws_smithy_schema_server::DeserializableStruct for BudgetSummary {
         let mut updated_by: Option<String> = None;
         let mut updated_at: Option<::aws_smithy_types::DateTime> = None;
         let mut description: Option<String> = None;
+        let mut arn: Option<String> = None;
         d.read_struct(&Self::SCHEMA, &mut |member, d| {
             match member.member_index() {
                 Some(0) => budget_id = Some(d.read_string(&Self::M_BUDGET_ID)?),
@@ -199,6 +212,7 @@ impl ::aws_smithy_schema_server::DeserializableStruct for BudgetSummary {
                 Some(8) => updated_by = Some(d.read_string(&Self::M_UPDATED_BY)?),
                 Some(9) => updated_at = Some(d.read_timestamp(&Self::M_UPDATED_AT)?),
                 Some(10) => description = Some(d.read_string(&Self::M_DESCRIPTION)?),
+                Some(11) => arn = Some(d.read_string(&Self::M_ARN)?),
                 _ => {}
             }
             Ok(())
@@ -223,6 +237,7 @@ impl ::aws_smithy_schema_server::DeserializableStruct for BudgetSummary {
             updated_by,
             updated_at,
             description,
+            arn: arn.unwrap_or_default(),
         })
     }
 }

@@ -57,8 +57,673 @@
         }
       }
     },
-    "com.amazonaws.deadline#String": {
-      "type": "string"
+
+    "com.amazonaws.deadline#CreateFarmResponse": {
+      "type": "structure",
+      "members": {
+        "farmId": {
+          "target": "com.amazonaws.deadline#FarmId",
+          "traits": { "smithy.api#required": {} }
+        },
+        "arn": {
+          "target": "com.amazonaws.deadline#String",
+          "traits": { "smithy.api#required": {} }
+        }
+      }
+    },
+    "com.amazonaws.deadline#GetFarmResponse": {
+      "type": "structure",
+      "members": {
+        "farmId": {
+          "target": "com.amazonaws.deadline#FarmId",
+          "traits": { "smithy.api#required": {} }
+        },
+        "displayName": {
+          "target": "com.amazonaws.deadline#ResourceName",
+          "traits": { "smithy.api#required": {} }
+        },
+        "kmsKeyArn": { "target": "com.amazonaws.deadline#KmsKeyArn" },
+        "createdAt": {
+          "target": "com.amazonaws.deadline#CreatedAt",
+          "traits": {
+            "smithy.api#required": {},
+            "smithy.api#timestampFormat": "date-time"
+          }
+        },
+        "createdBy": {
+          "target": "com.amazonaws.deadline#CreatedBy",
+          "traits": { "smithy.api#required": {} }
+        },
+        "updatedAt": {
+          "target": "com.amazonaws.deadline#UpdatedAt",
+          "traits": { "smithy.api#timestampFormat": "date-time" }
+        },
+        "updatedBy": { "target": "com.amazonaws.deadline#UpdatedBy" },
+        "description": { "target": "com.amazonaws.deadline#Description" },
+        "costScaleFactor": {
+          "target": "com.amazonaws.deadline#CostScaleFactor",
+          "traits": { "smithy.api#required": {}, "smithy.api#default": 1 }
+        },
+        "arn": {
+          "target": "com.amazonaws.deadline#String",
+          "traits": { "smithy.api#required": {} }
+        }
+      }
+    },
+    "com.amazonaws.deadline#FarmSummary": {
+      "type": "structure",
+      "members": {
+        "farmId": {
+          "target": "com.amazonaws.deadline#FarmId",
+          "traits": { "smithy.api#required": {} }
+        },
+        "displayName": {
+          "target": "com.amazonaws.deadline#ResourceName",
+          "traits": { "smithy.api#required": {} }
+        },
+        "kmsKeyArn": { "target": "com.amazonaws.deadline#KmsKeyArn" },
+        "createdAt": {
+          "target": "com.amazonaws.deadline#CreatedAt",
+          "traits": {
+            "smithy.api#required": {},
+            "smithy.api#timestampFormat": "date-time"
+          }
+        },
+        "createdBy": {
+          "target": "com.amazonaws.deadline#CreatedBy",
+          "traits": { "smithy.api#required": {} }
+        },
+        "updatedAt": {
+          "target": "com.amazonaws.deadline#UpdatedAt",
+          "traits": { "smithy.api#timestampFormat": "date-time" }
+        },
+        "updatedBy": { "target": "com.amazonaws.deadline#UpdatedBy" },
+        "arn": {
+          "target": "com.amazonaws.deadline#String",
+          "traits": { "smithy.api#required": {} }
+        }
+      }
+    },
+
+    "com.amazonaws.deadline#CreateFleetResponse": {
+      "type": "structure",
+      "members": {
+        "fleetId": {
+          "target": "com.amazonaws.deadline#FleetId",
+          "traits": { "smithy.api#required": {} }
+        },
+        "arn": {
+          "target": "com.amazonaws.deadline#String",
+          "traits": { "smithy.api#required": {} }
+        }
+      }
+    },
+    "com.amazonaws.deadline#GetFleetResponse": {
+      "type": "structure",
+      "members": {
+        "fleetId": {
+          "target": "com.amazonaws.deadline#FleetId",
+          "traits": { "smithy.api#required": {} }
+        },
+        "farmId": {
+          "target": "com.amazonaws.deadline#FarmId",
+          "traits": { "smithy.api#required": {} }
+        },
+        "displayName": {
+          "target": "com.amazonaws.deadline#ResourceName",
+          "traits": { "smithy.api#required": {} }
+        },
+        "status": {
+          "target": "com.amazonaws.deadline#FleetStatus",
+          "traits": { "smithy.api#required": {} }
+        },
+        "statusMessage": { "target": "com.amazonaws.deadline#String" },
+        "autoScalingStatus": { "target": "com.amazonaws.deadline#AutoScalingStatus" },
+        "targetWorkerCount": { "target": "com.amazonaws.deadline#Integer" },
+        "workerCount": {
+          "target": "com.amazonaws.deadline#Integer",
+          "traits": { "smithy.api#required": {} }
+        },
+        "minWorkerCount": {
+          "target": "com.amazonaws.deadline#MinZeroMaxInteger",
+          "traits": { "smithy.api#required": {} }
+        },
+        "maxWorkerCount": {
+          "target": "com.amazonaws.deadline#MinZeroMaxInteger",
+          "traits": { "smithy.api#required": {} }
+        },
+        "configuration": {
+          "target": "com.amazonaws.deadline#FleetConfiguration",
+          "traits": { "smithy.api#required": {} }
+        },
+        "createdAt": {
+          "target": "com.amazonaws.deadline#CreatedAt",
+          "traits": {
+            "smithy.api#required": {},
+            "smithy.api#timestampFormat": "date-time"
+          }
+        },
+        "createdBy": {
+          "target": "com.amazonaws.deadline#CreatedBy",
+          "traits": { "smithy.api#required": {} }
+        },
+        "updatedAt": {
+          "target": "com.amazonaws.deadline#UpdatedAt",
+          "traits": { "smithy.api#timestampFormat": "date-time" }
+        },
+        "updatedBy": { "target": "com.amazonaws.deadline#UpdatedBy" },
+        "description": { "target": "com.amazonaws.deadline#Description" },
+        "hostConfiguration": { "target": "com.amazonaws.deadline#HostConfiguration" },
+        "capabilities": { "target": "com.amazonaws.deadline#FleetCapabilities" },
+        "roleArn": {
+          "target": "com.amazonaws.deadline#IamRoleArn",
+          "traits": { "smithy.api#required": {} }
+        },
+        "arn": {
+          "target": "com.amazonaws.deadline#String",
+          "traits": { "smithy.api#required": {} }
+        }
+      }
+    },
+    "com.amazonaws.deadline#FleetSummary": {
+      "type": "structure",
+      "members": {
+        "fleetId": {
+          "target": "com.amazonaws.deadline#FleetId",
+          "traits": { "smithy.api#required": {} }
+        },
+        "farmId": {
+          "target": "com.amazonaws.deadline#FarmId",
+          "traits": { "smithy.api#required": {} }
+        },
+        "displayName": {
+          "target": "com.amazonaws.deadline#ResourceName",
+          "traits": { "smithy.api#required": {} }
+        },
+        "status": {
+          "target": "com.amazonaws.deadline#FleetStatus",
+          "traits": { "smithy.api#required": {} }
+        },
+        "statusMessage": { "target": "com.amazonaws.deadline#String" },
+        "autoScalingStatus": { "target": "com.amazonaws.deadline#AutoScalingStatus" },
+        "targetWorkerCount": { "target": "com.amazonaws.deadline#Integer" },
+        "workerCount": {
+          "target": "com.amazonaws.deadline#Integer",
+          "traits": { "smithy.api#required": {} }
+        },
+        "minWorkerCount": {
+          "target": "com.amazonaws.deadline#MinZeroMaxInteger",
+          "traits": { "smithy.api#required": {} }
+        },
+        "maxWorkerCount": {
+          "target": "com.amazonaws.deadline#MinZeroMaxInteger",
+          "traits": { "smithy.api#required": {} }
+        },
+        "configuration": {
+          "target": "com.amazonaws.deadline#FleetConfiguration",
+          "traits": { "smithy.api#required": {} }
+        },
+        "createdAt": {
+          "target": "com.amazonaws.deadline#CreatedAt",
+          "traits": {
+            "smithy.api#required": {},
+            "smithy.api#timestampFormat": "date-time"
+          }
+        },
+        "createdBy": {
+          "target": "com.amazonaws.deadline#CreatedBy",
+          "traits": { "smithy.api#required": {} }
+        },
+        "updatedAt": {
+          "target": "com.amazonaws.deadline#UpdatedAt",
+          "traits": { "smithy.api#timestampFormat": "date-time" }
+        },
+        "updatedBy": { "target": "com.amazonaws.deadline#UpdatedBy" },
+        "arn": {
+          "target": "com.amazonaws.deadline#String",
+          "traits": { "smithy.api#required": {} }
+        }
+      }
+    },
+
+    "com.amazonaws.deadline#CreateQueueResponse": {
+      "type": "structure",
+      "members": {
+        "queueId": {
+          "target": "com.amazonaws.deadline#QueueId",
+          "traits": { "smithy.api#required": {} }
+        },
+        "arn": {
+          "target": "com.amazonaws.deadline#String",
+          "traits": { "smithy.api#required": {} }
+        }
+      }
+    },
+    "com.amazonaws.deadline#GetQueueResponse": {
+      "type": "structure",
+      "members": {
+        "farmId": {
+          "target": "com.amazonaws.deadline#FarmId",
+          "traits": { "smithy.api#required": {} }
+        },
+        "queueId": {
+          "target": "com.amazonaws.deadline#QueueId",
+          "traits": { "smithy.api#required": {} }
+        },
+        "displayName": {
+          "target": "com.amazonaws.deadline#ResourceName",
+          "traits": { "smithy.api#required": {} }
+        },
+        "status": {
+          "target": "com.amazonaws.deadline#QueueStatus",
+          "traits": { "smithy.api#required": {} }
+        },
+        "defaultBudgetAction": {
+          "target": "com.amazonaws.deadline#DefaultQueueBudgetAction",
+          "traits": { "smithy.api#required": {} }
+        },
+        "blockedReason": { "target": "com.amazonaws.deadline#QueueBlockedReason" },
+        "createdAt": {
+          "target": "com.amazonaws.deadline#CreatedAt",
+          "traits": {
+            "smithy.api#required": {},
+            "smithy.api#timestampFormat": "date-time"
+          }
+        },
+        "createdBy": {
+          "target": "com.amazonaws.deadline#CreatedBy",
+          "traits": { "smithy.api#required": {} }
+        },
+        "updatedAt": {
+          "target": "com.amazonaws.deadline#UpdatedAt",
+          "traits": { "smithy.api#timestampFormat": "date-time" }
+        },
+        "updatedBy": { "target": "com.amazonaws.deadline#UpdatedBy" },
+        "description": { "target": "com.amazonaws.deadline#Description" },
+        "jobAttachmentSettings": {
+          "target": "com.amazonaws.deadline#JobAttachmentSettings"
+        },
+        "roleArn": { "target": "com.amazonaws.deadline#IamRoleArn" },
+        "requiredFileSystemLocationNames": {
+          "target": "com.amazonaws.deadline#RequiredFileSystemLocationNames"
+        },
+        "allowedStorageProfileIds": {
+          "target": "com.amazonaws.deadline#AllowedStorageProfileIds"
+        },
+        "jobRunAsUser": { "target": "com.amazonaws.deadline#JobRunAsUser" },
+        "schedulingConfiguration": {
+          "target": "com.amazonaws.deadline#SchedulingConfiguration"
+        },
+        "arn": {
+          "target": "com.amazonaws.deadline#String",
+          "traits": { "smithy.api#required": {} }
+        }
+      }
+    },
+    "com.amazonaws.deadline#QueueSummary": {
+      "type": "structure",
+      "members": {
+        "farmId": {
+          "target": "com.amazonaws.deadline#FarmId",
+          "traits": { "smithy.api#required": {} }
+        },
+        "queueId": {
+          "target": "com.amazonaws.deadline#QueueId",
+          "traits": { "smithy.api#required": {} }
+        },
+        "displayName": {
+          "target": "com.amazonaws.deadline#ResourceName",
+          "traits": { "smithy.api#required": {} }
+        },
+        "status": {
+          "target": "com.amazonaws.deadline#QueueStatus",
+          "traits": { "smithy.api#required": {} }
+        },
+        "defaultBudgetAction": {
+          "target": "com.amazonaws.deadline#DefaultQueueBudgetAction",
+          "traits": { "smithy.api#required": {} }
+        },
+        "blockedReason": { "target": "com.amazonaws.deadline#QueueBlockedReason" },
+        "createdAt": {
+          "target": "com.amazonaws.deadline#CreatedAt",
+          "traits": {
+            "smithy.api#required": {},
+            "smithy.api#timestampFormat": "date-time"
+          }
+        },
+        "createdBy": {
+          "target": "com.amazonaws.deadline#CreatedBy",
+          "traits": { "smithy.api#required": {} }
+        },
+        "updatedAt": {
+          "target": "com.amazonaws.deadline#UpdatedAt",
+          "traits": { "smithy.api#timestampFormat": "date-time" }
+        },
+        "updatedBy": { "target": "com.amazonaws.deadline#UpdatedBy" },
+        "arn": {
+          "target": "com.amazonaws.deadline#String",
+          "traits": { "smithy.api#required": {} }
+        }
+      }
+    },
+
+    "com.amazonaws.deadline#GetJobResponse": {
+      "type": "structure",
+      "members": {
+        "jobId": {
+          "target": "com.amazonaws.deadline#JobId",
+          "traits": { "smithy.api#required": {} }
+        },
+        "name": {
+          "target": "com.amazonaws.deadline#JobName",
+          "traits": { "smithy.api#required": {} }
+        },
+        "lifecycleStatus": {
+          "target": "com.amazonaws.deadline#JobLifecycleStatus",
+          "traits": { "smithy.api#required": {} }
+        },
+        "lifecycleStatusMessage": {
+          "target": "com.amazonaws.deadline#String",
+          "traits": { "smithy.api#required": {} }
+        },
+        "priority": {
+          "target": "com.amazonaws.deadline#JobPriority",
+          "traits": { "smithy.api#required": {} }
+        },
+        "createdAt": {
+          "target": "com.amazonaws.deadline#CreatedAt",
+          "traits": {
+            "smithy.api#required": {},
+            "smithy.api#timestampFormat": "date-time"
+          }
+        },
+        "createdBy": {
+          "target": "com.amazonaws.deadline#CreatedBy",
+          "traits": { "smithy.api#required": {} }
+        },
+        "updatedAt": {
+          "target": "com.amazonaws.deadline#UpdatedAt",
+          "traits": { "smithy.api#timestampFormat": "date-time" }
+        },
+        "updatedBy": { "target": "com.amazonaws.deadline#UpdatedBy" },
+        "startedAt": {
+          "target": "com.amazonaws.deadline#StartedAt",
+          "traits": { "smithy.api#timestampFormat": "date-time" }
+        },
+        "endedAt": {
+          "target": "com.amazonaws.deadline#EndedAt",
+          "traits": { "smithy.api#timestampFormat": "date-time" }
+        },
+        "taskRunStatus": { "target": "com.amazonaws.deadline#TaskRunStatus" },
+        "targetTaskRunStatus": {
+          "target": "com.amazonaws.deadline#JobTargetTaskRunStatus"
+        },
+        "taskRunStatusCounts": {
+          "target": "com.amazonaws.deadline#TaskRunStatusCounts"
+        },
+        "taskFailureRetryCount": {
+          "target": "com.amazonaws.deadline#TaskFailureRetryCount"
+        },
+        "storageProfileId": { "target": "com.amazonaws.deadline#StorageProfileId" },
+        "maxFailedTasksCount": {
+          "target": "com.amazonaws.deadline#MaxFailedTasksCount"
+        },
+        "maxRetriesPerTask": { "target": "com.amazonaws.deadline#MaxRetriesPerTask" },
+        "parameters": { "target": "com.amazonaws.deadline#JobParameters" },
+        "attachments": { "target": "com.amazonaws.deadline#Attachments" },
+        "description": { "target": "com.amazonaws.deadline#JobDescription" },
+        "maxWorkerCount": { "target": "com.amazonaws.deadline#MaxWorkerCount" },
+        "sourceJobId": { "target": "com.amazonaws.deadline#JobId" },
+        "arn": {
+          "target": "com.amazonaws.deadline#String",
+          "traits": { "smithy.api#required": {} }
+        }
+      }
+    },
+    "com.amazonaws.deadline#JobSummary": {
+      "type": "structure",
+      "members": {
+        "jobId": {
+          "target": "com.amazonaws.deadline#JobId",
+          "traits": { "smithy.api#required": {} }
+        },
+        "name": {
+          "target": "com.amazonaws.deadline#JobName",
+          "traits": { "smithy.api#required": {} }
+        },
+        "lifecycleStatus": {
+          "target": "com.amazonaws.deadline#JobLifecycleStatus",
+          "traits": { "smithy.api#required": {} }
+        },
+        "lifecycleStatusMessage": {
+          "target": "com.amazonaws.deadline#String",
+          "traits": { "smithy.api#required": {} }
+        },
+        "priority": {
+          "target": "com.amazonaws.deadline#JobPriority",
+          "traits": { "smithy.api#required": {} }
+        },
+        "createdAt": {
+          "target": "com.amazonaws.deadline#CreatedAt",
+          "traits": {
+            "smithy.api#required": {},
+            "smithy.api#timestampFormat": "date-time"
+          }
+        },
+        "createdBy": {
+          "target": "com.amazonaws.deadline#CreatedBy",
+          "traits": { "smithy.api#required": {} }
+        },
+        "updatedAt": {
+          "target": "com.amazonaws.deadline#UpdatedAt",
+          "traits": { "smithy.api#timestampFormat": "date-time" }
+        },
+        "updatedBy": { "target": "com.amazonaws.deadline#UpdatedBy" },
+        "startedAt": {
+          "target": "com.amazonaws.deadline#StartedAt",
+          "traits": { "smithy.api#timestampFormat": "date-time" }
+        },
+        "endedAt": {
+          "target": "com.amazonaws.deadline#EndedAt",
+          "traits": { "smithy.api#timestampFormat": "date-time" }
+        },
+        "taskRunStatus": { "target": "com.amazonaws.deadline#TaskRunStatus" },
+        "targetTaskRunStatus": {
+          "target": "com.amazonaws.deadline#JobTargetTaskRunStatus"
+        },
+        "taskRunStatusCounts": {
+          "target": "com.amazonaws.deadline#TaskRunStatusCounts"
+        },
+        "taskFailureRetryCount": {
+          "target": "com.amazonaws.deadline#TaskFailureRetryCount"
+        },
+        "maxFailedTasksCount": {
+          "target": "com.amazonaws.deadline#MaxFailedTasksCount"
+        },
+        "maxRetriesPerTask": { "target": "com.amazonaws.deadline#MaxRetriesPerTask" },
+        "maxWorkerCount": { "target": "com.amazonaws.deadline#MaxWorkerCount" },
+        "sourceJobId": { "target": "com.amazonaws.deadline#JobId" },
+        "arn": {
+          "target": "com.amazonaws.deadline#String",
+          "traits": { "smithy.api#required": {} }
+        }
+      }
+    },
+    "com.amazonaws.deadline#BatchGetJobItem": {
+      "type": "structure",
+      "members": {
+        "farmId": {
+          "target": "com.amazonaws.deadline#FarmId",
+          "traits": { "smithy.api#required": {} }
+        },
+        "queueId": {
+          "target": "com.amazonaws.deadline#QueueId",
+          "traits": { "smithy.api#required": {} }
+        },
+        "jobId": {
+          "target": "com.amazonaws.deadline#JobId",
+          "traits": { "smithy.api#required": {} }
+        },
+        "name": {
+          "target": "com.amazonaws.deadline#JobName",
+          "traits": { "smithy.api#required": {} }
+        },
+        "lifecycleStatus": {
+          "target": "com.amazonaws.deadline#JobLifecycleStatus",
+          "traits": { "smithy.api#required": {} }
+        },
+        "lifecycleStatusMessage": {
+          "target": "com.amazonaws.deadline#String",
+          "traits": { "smithy.api#required": {} }
+        },
+        "priority": {
+          "target": "com.amazonaws.deadline#JobPriority",
+          "traits": { "smithy.api#required": {} }
+        },
+        "createdAt": {
+          "target": "com.amazonaws.deadline#CreatedAt",
+          "traits": {
+            "smithy.api#required": {},
+            "smithy.api#timestampFormat": "date-time"
+          }
+        },
+        "createdBy": {
+          "target": "com.amazonaws.deadline#CreatedBy",
+          "traits": { "smithy.api#required": {} }
+        },
+        "updatedAt": {
+          "target": "com.amazonaws.deadline#UpdatedAt",
+          "traits": { "smithy.api#timestampFormat": "date-time" }
+        },
+        "updatedBy": { "target": "com.amazonaws.deadline#UpdatedBy" },
+        "startedAt": {
+          "target": "com.amazonaws.deadline#StartedAt",
+          "traits": { "smithy.api#timestampFormat": "date-time" }
+        },
+        "endedAt": {
+          "target": "com.amazonaws.deadline#EndedAt",
+          "traits": { "smithy.api#timestampFormat": "date-time" }
+        },
+        "taskRunStatus": { "target": "com.amazonaws.deadline#TaskRunStatus" },
+        "targetTaskRunStatus": {
+          "target": "com.amazonaws.deadline#JobTargetTaskRunStatus"
+        },
+        "taskRunStatusCounts": {
+          "target": "com.amazonaws.deadline#TaskRunStatusCounts"
+        },
+        "taskFailureRetryCount": {
+          "target": "com.amazonaws.deadline#TaskFailureRetryCount"
+        },
+        "storageProfileId": { "target": "com.amazonaws.deadline#StorageProfileId" },
+        "maxFailedTasksCount": {
+          "target": "com.amazonaws.deadline#MaxFailedTasksCount"
+        },
+        "maxRetriesPerTask": { "target": "com.amazonaws.deadline#MaxRetriesPerTask" },
+        "parameters": { "target": "com.amazonaws.deadline#JobParameters" },
+        "attachments": { "target": "com.amazonaws.deadline#Attachments" },
+        "description": { "target": "com.amazonaws.deadline#JobDescription" },
+        "maxWorkerCount": { "target": "com.amazonaws.deadline#MaxWorkerCount" },
+        "sourceJobId": { "target": "com.amazonaws.deadline#JobId" },
+        "arn": {
+          "target": "com.amazonaws.deadline#String",
+          "traits": { "smithy.api#required": {} }
+        }
+      }
+    },
+
+    "com.amazonaws.deadline#CreateBudgetResponse": {
+      "type": "structure",
+      "members": {
+        "budgetId": {
+          "target": "com.amazonaws.deadline#BudgetId",
+          "traits": { "smithy.api#required": {} }
+        },
+        "arn": {
+          "target": "com.amazonaws.deadline#String",
+          "traits": { "smithy.api#required": {} }
+        }
+      }
+    },
+
+    "com.amazonaws.deadline#String": { "type": "string" },
+    "com.amazonaws.deadline#FarmId": { "type": "string" },
+    "com.amazonaws.deadline#FleetId": { "type": "string" },
+    "com.amazonaws.deadline#QueueId": { "type": "string" },
+    "com.amazonaws.deadline#JobId": { "type": "string" },
+    "com.amazonaws.deadline#BudgetId": { "type": "string" },
+    "com.amazonaws.deadline#StorageProfileId": { "type": "string" },
+    "com.amazonaws.deadline#ResourceName": { "type": "string" },
+    "com.amazonaws.deadline#Description": { "type": "string" },
+    "com.amazonaws.deadline#KmsKeyArn": { "type": "string" },
+    "com.amazonaws.deadline#IamRoleArn": { "type": "string" },
+    "com.amazonaws.deadline#CreatedBy": { "type": "string" },
+    "com.amazonaws.deadline#UpdatedBy": { "type": "string" },
+    "com.amazonaws.deadline#JobName": { "type": "string" },
+    "com.amazonaws.deadline#JobDescription": { "type": "string" },
+    "com.amazonaws.deadline#FileSystemLocationName": { "type": "string" },
+    "com.amazonaws.deadline#CreatedAt": { "type": "timestamp" },
+    "com.amazonaws.deadline#UpdatedAt": { "type": "timestamp" },
+    "com.amazonaws.deadline#StartedAt": { "type": "timestamp" },
+    "com.amazonaws.deadline#EndedAt": { "type": "timestamp" },
+    "com.amazonaws.deadline#CostScaleFactor": { "type": "float" },
+    "com.amazonaws.deadline#Integer": { "type": "integer" },
+    "com.amazonaws.deadline#MinZeroMaxInteger": { "type": "integer" },
+    "com.amazonaws.deadline#JobPriority": { "type": "integer" },
+    "com.amazonaws.deadline#TaskFailureRetryCount": { "type": "integer" },
+    "com.amazonaws.deadline#MaxFailedTasksCount": { "type": "integer" },
+    "com.amazonaws.deadline#MaxRetriesPerTask": { "type": "integer" },
+    "com.amazonaws.deadline#MaxWorkerCount": { "type": "integer" },
+    "com.amazonaws.deadline#FleetStatus": { "type": "enum", "members": {} },
+    "com.amazonaws.deadline#AutoScalingStatus": { "type": "enum", "members": {} },
+    "com.amazonaws.deadline#QueueStatus": { "type": "enum", "members": {} },
+    "com.amazonaws.deadline#DefaultQueueBudgetAction": {
+      "type": "enum",
+      "members": {}
+    },
+    "com.amazonaws.deadline#QueueBlockedReason": { "type": "enum", "members": {} },
+    "com.amazonaws.deadline#JobLifecycleStatus": { "type": "enum", "members": {} },
+    "com.amazonaws.deadline#TaskRunStatus": { "type": "enum", "members": {} },
+    "com.amazonaws.deadline#JobTargetTaskRunStatus": {
+      "type": "enum",
+      "members": {}
+    },
+    "com.amazonaws.deadline#FleetConfiguration": { "type": "union", "members": {} },
+    "com.amazonaws.deadline#SchedulingConfiguration": {
+      "type": "union",
+      "members": {}
+    },
+    "com.amazonaws.deadline#JobParameter": { "type": "union", "members": {} },
+    "com.amazonaws.deadline#HostConfiguration": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.deadline#FleetCapabilities": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.deadline#JobAttachmentSettings": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.deadline#JobRunAsUser": { "type": "structure", "members": {} },
+    "com.amazonaws.deadline#Attachments": { "type": "structure", "members": {} },
+    "com.amazonaws.deadline#TaskRunStatusCounts": {
+      "type": "map",
+      "key": { "target": "com.amazonaws.deadline#TaskRunStatus" },
+      "value": { "target": "com.amazonaws.deadline#Integer" }
+    },
+    "com.amazonaws.deadline#JobParameters": {
+      "type": "map",
+      "key": { "target": "com.amazonaws.deadline#String" },
+      "value": { "target": "com.amazonaws.deadline#JobParameter" }
+    },
+    "com.amazonaws.deadline#RequiredFileSystemLocationNames": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.deadline#FileSystemLocationName" }
+    },
+    "com.amazonaws.deadline#AllowedStorageProfileIds": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.deadline#StorageProfileId" }
     }
   }
 }

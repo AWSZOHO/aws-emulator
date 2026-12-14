@@ -19,7 +19,13 @@ pub struct GetJobInput {
     pub job_id: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.deadline#GetJobResponse")]
+// Declared from this crate's overlay model rather than from the snapshot: the recorded 200
+// of this operation names the job's own `arn`, which the snapshot's `GetJobResponse` does
+// not declare (see `smithy-model/LOCAL-ADDITIONS.md`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.deadline#GetJobResponse",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone)]
 pub struct GetJobOutput {
     pub job_id: String,
@@ -45,5 +51,7 @@ pub struct GetJobOutput {
     pub description: Option<String>,
     pub max_worker_count: Option<i32>,
     pub source_job_id: Option<String>,
+    /// The job's own Amazon Resource Name (`crate::state::Job::arn` builds it).
+    pub arn: String,
 }
 

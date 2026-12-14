@@ -155,8 +155,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // A read: nothing here writes, so a later caller sees exactly what it would have
-        // seen had this call never happened.
-        let _ = ctx;
+        // seen had this call never happened. The Region the request was signed for is what
+        // the farm's ARN names (`crate::state::request_region`), read before the store's
+        // guard is taken because it is a question about the request alone.
+        let region = crate::state::request_region(ctx.parts());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetFarmErrorModeled::InternalServerErrorException(
                 crate::state::state_unavailable(),
@@ -182,6 +184,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             updated_by: farm.updated_by.clone(),
             description: Some(farm.description.clone()),
             cost_scale_factor: farm.cost_scale_factor,
+            // The farm's own ARN, built from the id it is stored under
+            // (`crate::state::Farm::arn`), so a read reports the same ARN the create did.
+            arn: farm.arn(&region),
         })
     }
 }

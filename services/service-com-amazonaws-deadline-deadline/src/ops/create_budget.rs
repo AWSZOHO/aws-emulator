@@ -191,6 +191,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut store = state.lock();
 
+        // The Region the request was signed for is what the budget's ARN names
+        // (`crate::state::request_region`): a question about the request, so it is read
+        // whichever way this call then goes.
+        let region = crate::state::request_region(ctx.parts());
+
         // A budget lives under its farm, so an unknown farm is a 404 and nothing is made.
         if store.farm(&input.farm_id).is_none() {
             return Err(CreateBudgetErrorModeled::ResourceNotFoundException(
@@ -218,7 +223,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(key) = token.as_deref() {
             if let Some(budget_id) = store.remembered_resource(key).map(str::to_string) {
                 if store.budget(&input.farm_id, &budget_id).is_some() {
-                    return Ok(CreateBudgetOutput { budget_id });
+                    return Ok(CreateBudgetOutput {
+                        arn: crate::state::budget_arn(&region, &input.farm_id, &budget_id),
+                        budget_id,
+                    });
                 }
             }
         }
@@ -282,6 +290,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.remember_resource(key, &budget_id);
         }
 
-        Ok(CreateBudgetOutput { budget_id })
+        // The answer names the budget that was created and the ARN that addresses it, built
+        // from the ids it was stored under (`crate::state::budget_arn`), so a caller can tag
+        // the budget or name it in a policy straight out of the create.
+        let arn = crate::state::budget_arn(&region, &input.farm_id, &budget_id);
+
+        Ok(CreateBudgetOutput { budget_id, arn })
     }
 }

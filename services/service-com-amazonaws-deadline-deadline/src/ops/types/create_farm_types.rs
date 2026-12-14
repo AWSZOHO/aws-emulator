@@ -22,9 +22,17 @@ pub struct CreateFarmInput {
     pub tags: Option<std::collections::HashMap<String, String>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.deadline#CreateFarmResponse")]
+// Declared from this crate's overlay model rather than from the snapshot: the recorded 200
+// of this operation names the farm's own `arn`, which the snapshot's `CreateFarmResponse`
+// does not declare (see `smithy-model/LOCAL-ADDITIONS.md`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.deadline#CreateFarmResponse",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreateFarmOutput {
     pub farm_id: String,
+    /// The created farm's own Amazon Resource Name (`crate::state::Farm::arn` builds it).
+    pub arn: String,
 }
 

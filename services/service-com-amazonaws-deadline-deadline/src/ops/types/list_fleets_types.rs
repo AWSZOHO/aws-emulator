@@ -29,7 +29,13 @@ pub struct ListFleetsOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.deadline#FleetSummary")]
+// Declared from this crate's overlay model rather than from the snapshot: the recorded 200
+// of this operation names each fleet's own `arn`, which the snapshot's `FleetSummary` does
+// not declare (see `smithy-model/LOCAL-ADDITIONS.md`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.deadline#FleetSummary",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone)]
 pub struct FleetSummary {
     pub fleet_id: String,
@@ -47,5 +53,7 @@ pub struct FleetSummary {
     pub created_by: String,
     pub updated_at: Option<::aws_smithy_types::DateTime>,
     pub updated_by: Option<String>,
+    /// The fleet's own Amazon Resource Name (`crate::state::Fleet::arn` builds it).
+    pub arn: String,
 }
 

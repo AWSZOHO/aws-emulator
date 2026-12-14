@@ -173,8 +173,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // A read: the only write below is the one the clock already made due, so a later
-        // caller sees exactly what it would have seen had this call never happened.
-        let _ = ctx;
+        // caller sees exactly what it would have seen had this call never happened. The
+        // Region the request was signed for is what the fleet's ARN names
+        // (`crate::state::request_region`), read before the store's guard is taken because
+        // it is a question about the request alone.
+        let region = crate::state::request_region(ctx.parts());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetFleetErrorModeled::InternalServerErrorException(
                 crate::state::state_unavailable(),
@@ -223,6 +226,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             host_configuration: fleet.host_configuration.clone(),
             capabilities: Some(fleet.capabilities()),
             role_arn: fleet.role_arn.clone(),
+            // The fleet's own ARN, built from the ids it is stored under
+            // (`crate::state::Fleet::arn`), so a read reports the same ARN the create did.
+            arn: fleet.arn(&region),
         })
     }
 }

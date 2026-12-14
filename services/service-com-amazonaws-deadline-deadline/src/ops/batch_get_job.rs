@@ -168,8 +168,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // A report, exactly as `GetJob` is: the only write it makes is materialising the
         // lifecycle transition the clock already made due on each job it reports (see
-        // `crate::state::Job::settle_lifecycle`).
-        let _ = ctx;
+        // `crate::state::Job::settle_lifecycle`). The Region the request was signed for is
+        // what each job's ARN names (`crate::state::request_region`), read before the
+        // store's guard is taken because it is a question about the request alone.
+        let region = crate::state::request_region(ctx.parts());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(BatchGetJobErrorModeled::InternalServerErrorException(
                 crate::state::state_unavailable(),
@@ -246,6 +248,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 description: job.description.clone(),
                 max_worker_count: job.max_worker_count,
                 source_job_id: job.source_job_id.clone(),
+                // Each job's own ARN, built from the ids it is stored under
+                // (`crate::state::Job::arn`), so this batch reports the same ARN a single
+                // read of that job does.
+                arn: job.arn(&region),
             });
         }
 

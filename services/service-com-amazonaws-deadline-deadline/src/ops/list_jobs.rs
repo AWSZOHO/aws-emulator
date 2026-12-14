@@ -153,8 +153,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // A report: the only writes it makes are the lifecycle transitions the clock
-        // already made due on the jobs it reports.
-        let _ = ctx;
+        // already made due on the jobs it reports. The Region the request was signed for is
+        // what each job's ARN names (`crate::state::request_region`), read before the
+        // store's guard is taken because it is a question about the request alone.
+        let region = crate::state::request_region(ctx.parts());
         // `principalId` asks for the jobs one Identity Center principal is a member of.
         // Job memberships are not persisted yet (AssociateMemberToJob / ListJobMembers are
         // still scaffolded), so that filter cannot be answered from state.
@@ -231,6 +233,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 max_retries_per_task: Some(job.max_retries_per_task),
                 max_worker_count: job.max_worker_count,
                 source_job_id: job.source_job_id.clone(),
+                // Each job's own ARN, built from the ids it is stored under
+                // (`crate::state::Job::arn`), so a listing reports the same ARN a read of
+                // that job does.
+                arn: job.arn(&region),
             });
         }
 

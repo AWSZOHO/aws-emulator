@@ -31,7 +31,7 @@
 
 use serde_json::{json, Value};
 
-use crate::farm_queue_job::{caller, string_at, Emulator, DEFAULT_ACCESS_KEY_ID};
+use crate::farm_queue_job::{caller, string_at, Emulator};
 use crate::resource_tags::{list_tags, tag_resource};
 use crate::worker::{
     create_fleet_with_max, create_worker, create_worker_path, expected_worker_arn,
@@ -95,31 +95,15 @@ fn summary_of<'a>(case: &str, listed: &'a [Value], worker_id: &str) -> &'a Value
 }
 
 /// `ListWorkers` for `fleet_id`, signed for `region` rather than for the harness's own.
-///
-/// The ONE thing that differs from [`Emulator::call`] is the credential scope's Region and
-/// the host it is sent to, which is what the ARNs in the answer are stamped with.
 async fn list_workers_signed_for(
     emulator: &Emulator,
     region: &str,
     farm_id: &str,
     fleet_id: &str,
 ) -> (u16, Value) {
-    let path = create_worker_path(farm_id, fleet_id);
-    let request = ::http::Request::builder()
-        .method("GET")
-        .uri(format!("https://deadline.{region}.amazonaws.com{path}"))
-        .header(
-            "authorization",
-            format!(
-                "AWS4-HMAC-SHA256 \
-                 Credential={DEFAULT_ACCESS_KEY_ID}/20231012/{region}/deadline/aws4_request, \
-                 SignedHeaders=host, Signature=0000"
-            ),
-        )
-        .header("host", format!("deadline.{region}.amazonaws.com"))
-        .body(::bytes::Bytes::new())
-        .expect("valid request");
-    emulator.send(request).await
+    emulator
+        .get_signed_for(region, &create_worker_path(farm_id, fleet_id))
+        .await
 }
 
 #[tokio::test]

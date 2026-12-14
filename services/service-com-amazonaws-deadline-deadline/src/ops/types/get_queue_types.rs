@@ -18,7 +18,13 @@ pub struct GetQueueInput {
     pub queue_id: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.deadline#GetQueueResponse")]
+// Declared from this crate's overlay model rather than from the snapshot: the recorded 200
+// of this operation names the queue's own `arn`, which the snapshot's `GetQueueResponse`
+// does not declare (see `smithy-model/LOCAL-ADDITIONS.md`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.deadline#GetQueueResponse",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone)]
 pub struct GetQueueOutput {
     pub farm_id: String,
@@ -38,5 +44,7 @@ pub struct GetQueueOutput {
     pub allowed_storage_profile_ids: Option<Vec<String>>,
     pub job_run_as_user: Option<JobRunAsUser>,
     pub scheduling_configuration: Option<SchedulingConfiguration>,
+    /// The queue's own Amazon Resource Name (`crate::state::Queue::arn` builds it).
+    pub arn: String,
 }
 

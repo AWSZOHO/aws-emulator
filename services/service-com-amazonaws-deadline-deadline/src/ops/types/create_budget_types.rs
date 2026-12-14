@@ -33,9 +33,18 @@ pub struct CreateBudgetInput {
     pub tags: Option<std::collections::HashMap<String, String>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.deadline#CreateBudgetResponse")]
+// Declared from this crate's overlay model rather than from the snapshot: the recorded 200
+// of this operation names the budget's own `arn`, which the snapshot's
+// `CreateBudgetResponse` does not declare (see `smithy-model/LOCAL-ADDITIONS.md`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.deadline#CreateBudgetResponse",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreateBudgetOutput {
     pub budget_id: String,
+    /// The created budget's own Amazon Resource Name (`crate::state::Budget::arn` builds
+    /// it).
+    pub arn: String,
 }
 

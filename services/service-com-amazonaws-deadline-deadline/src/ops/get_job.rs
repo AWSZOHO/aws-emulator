@@ -181,8 +181,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // A report: the only write it makes is materialising the lifecycle transition the
         // clock already made due, which was owed at this instant whether or not anybody
-        // called (see `crate::state::Job::settle_lifecycle`).
-        let _ = ctx;
+        // called (see `crate::state::Job::settle_lifecycle`). The Region the request was
+        // signed for is what the job's ARN names (`crate::state::request_region`), read
+        // before the store's guard is taken because it is a question about the request
+        // alone.
+        let region = crate::state::request_region(ctx.parts());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetJobErrorModeled::InternalServerErrorException(
                 crate::state::state_unavailable(),
@@ -239,6 +242,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             description: job.description.clone(),
             max_worker_count: job.max_worker_count,
             source_job_id: job.source_job_id.clone(),
+            // The job's own ARN, built from the ids it is stored under
+            // (`crate::state::Job::arn`), so a read reports the same ARN the create did.
+            arn: job.arn(&region),
         })
     }
 }

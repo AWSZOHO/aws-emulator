@@ -28,7 +28,13 @@ pub struct ListJobsOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.deadline#JobSummary")]
+// Declared from this crate's overlay model rather than from the snapshot: the recorded 200
+// of this operation names each job's own `arn`, which the snapshot's `JobSummary` does not
+// declare (see `smithy-model/LOCAL-ADDITIONS.md`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.deadline#JobSummary",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone)]
 pub struct JobSummary {
     pub job_id: String,
@@ -50,5 +56,7 @@ pub struct JobSummary {
     pub max_retries_per_task: Option<i32>,
     pub max_worker_count: Option<i32>,
     pub source_job_id: Option<String>,
+    /// The job's own Amazon Resource Name (`crate::state::Job::arn` builds it).
+    pub arn: String,
 }
 

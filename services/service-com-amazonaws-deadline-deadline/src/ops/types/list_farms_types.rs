@@ -26,7 +26,13 @@ pub struct ListFarmsOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.deadline#FarmSummary")]
+// Declared from this crate's overlay model rather than from the snapshot: the recorded 200
+// of this operation names each farm's own `arn`, which the snapshot's `FarmSummary` does not
+// declare (see `smithy-model/LOCAL-ADDITIONS.md`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.deadline#FarmSummary",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone)]
 pub struct FarmSummary {
     pub farm_id: String,
@@ -36,5 +42,7 @@ pub struct FarmSummary {
     pub created_by: String,
     pub updated_at: Option<::aws_smithy_types::DateTime>,
     pub updated_by: Option<String>,
+    /// The farm's own Amazon Resource Name (`crate::state::Farm::arn` builds it).
+    pub arn: String,
 }
 

@@ -178,6 +178,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut store = state.lock();
 
+        // The Region the request was signed for is what the queue's ARN names
+        // (`crate::state::request_region`): a question about the request, so it is read
+        // whichever way this call then goes.
+        let region = crate::state::request_region(ctx.parts());
+
         // A queue lives under its farm, so an unknown farm is a 404 and nothing is created.
         if store.farm(&input.farm_id).is_none() {
             return Err(CreateQueueErrorModeled::ResourceNotFoundException(
@@ -195,7 +200,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(key) = token.as_deref() {
             if let Some(queue_id) = store.remembered_resource(key).map(str::to_string) {
                 if store.queue(&input.farm_id, &queue_id).is_some() {
-                    return Ok(CreateQueueOutput { queue_id });
+                    return Ok(CreateQueueOutput {
+                        arn: crate::state::queue_arn(&region, &input.farm_id, &queue_id),
+                        queue_id,
+                    });
                 }
             }
         }
@@ -271,7 +279,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // store is the only other one taken ([`crate::state::open_queue_log_group`]).
         if !crate::state::open_queue_log_group(
             &*self.engine,
-            &crate::state::request_region(ctx.parts()),
+            &region,
             &input.farm_id,
             &queue_id,
             created_at,
@@ -284,6 +292,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        Ok(CreateQueueOutput { queue_id })
+        // The answer names the queue that was created and the ARN that addresses it, built
+        // from the ids it was stored under (`crate::state::queue_arn`), so a caller can tag
+        // the queue or name it in a policy straight out of the create.
+        let arn = crate::state::queue_arn(&region, &input.farm_id, &queue_id);
+
+        Ok(CreateQueueOutput { queue_id, arn })
     }
 }

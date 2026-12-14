@@ -159,8 +159,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // A read: nothing here writes.
-        let _ = ctx;
+        // A read: nothing here writes. The Region the request was signed for is what the
+        // budget's ARN names (`crate::state::request_region`), read before the store's
+        // guard is taken because it is a question about the request alone.
+        let region = crate::state::request_region(ctx.parts());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetBudgetErrorModeled::InternalServerErrorException(
                 crate::state::state_unavailable(),
@@ -200,6 +202,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             actions: budget.actions.clone(),
             schedule: budget.schedule.clone(),
             queue_stopped_at: budget.queue_stopped_at.map(crate::state::timestamp),
+            // The budget's own ARN, built from the ids it is stored under
+            // (`crate::state::Budget::arn`), so a read reports the same ARN the create did.
+            arn: budget.arn(&region),
         })
     }
 }

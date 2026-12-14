@@ -47,8 +47,17 @@ const ARN_NAMESPACE: &str = "deadline";
 /// `pub(crate)` with the calls below, because the suite that proves a resource of ANOTHER
 /// slice is reachable by this plane (`license_endpoint`) addresses it the same way.
 pub(crate) fn deadline_arn(resource: &str) -> String {
+    deadline_arn_in(REGION, resource)
+}
+
+/// [`deadline_arn`] for a call signed for `region`.
+///
+/// The Region field of an ARN this service reports is the Region the call that asked for it
+/// was signed for, so a suite that reads one store through several Regions builds every ARN
+/// it expects from here.
+pub(crate) fn deadline_arn_in(region: &str, resource: &str) -> String {
     format!(
-        "arn:aws:{ARN_NAMESPACE}:{REGION}:{}:{resource}",
+        "arn:aws:{ARN_NAMESPACE}:{region}:{}:{resource}",
         engine::emulator_account_id()
     )
 }

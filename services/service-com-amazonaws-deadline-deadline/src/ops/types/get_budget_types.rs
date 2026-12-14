@@ -6,13 +6,16 @@
 //! Each structure/union is declared exactly once across this service's `types/`
 //! modules, and `types/mod.rs` re-exports them all.
 //!
-//! `GetBudgetOutput`'s schema is written out rather than derived, for the reason
-//! `shared_types` states in full for [`FixedBudgetSchedule`]: `createdAt`, `updatedAt`
+//! `GetBudgetOutput`'s schema is written out rather than derived, for two reasons the
+//! derive cannot serve. The first is the one `shared_types` states in full for
+//! [`FixedBudgetSchedule`]: `createdAt`, `updatedAt`
 //! and `queueStoppedAt` all carry `@timestampFormat("date-time")`
 //! (`smithy_query(query="operation", operation="GetBudget")` reports
 //! `"timestampFormat": "date-time"` on each), and the vendored codegen never chains
 //! `.with_timestamp_format(..)`, so a derived member schema would put an epoch NUMBER on
-//! the wire where the model requires an RFC 3339 string.
+//! the wire where the model requires an RFC 3339 string. The second is the budget's own
+//! `arn`, which the snapshot declares on this shape no more than on any other of this
+//! service (see `smithy-model/LOCAL-ADDITIONS.md`).
 //!
 //! Everything else mirrors the macro's output for a structure: one `M_<MEMBER>` schema
 //! per member (index = position in the model's member list), a `SCHEMA` naming them in
@@ -50,6 +53,9 @@ pub struct GetBudgetOutput {
     pub actions: Vec<ResponseBudgetAction>,
     pub schedule: BudgetSchedule,
     pub queue_stopped_at: Option<::aws_smithy_types::DateTime>,
+    /// The budget's own Amazon Resource Name, which the snapshot does not declare on this
+    /// shape (`crate::state::Budget::arn` builds it).
+    pub arn: String,
 }
 
 /// One member schema of [`GetBudgetOutput`], named and indexed as the model orders it.
@@ -108,6 +114,10 @@ impl GetBudgetOutput {
     pub const M_QUEUE_STOPPED_AT: ::aws_smithy_schema::Schema =
         get_budget_output_member!("queueStoppedAt", Timestamp, 13)
             .with_timestamp_format(::aws_smithy_schema::traits::TimestampFormat::DateTime);
+    /// The member the snapshot does not declare, appended after the model's own fourteen
+    /// and in the recorded namespace (`crate::ops::types::recorded_arn_member`).
+    pub const M_ARN: ::aws_smithy_schema::Schema =
+        recorded_arn_member("com.amazonaws.deadline.recorded#GetBudgetResponse$arn", 14);
 
     pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
         ::aws_smithy_schema::ShapeId::from_static(
@@ -131,6 +141,7 @@ impl GetBudgetOutput {
             &Self::M_ACTIONS,
             &Self::M_SCHEDULE,
             &Self::M_QUEUE_STOPPED_AT,
+            &Self::M_ARN,
         ],
     );
 }
@@ -177,6 +188,7 @@ impl ::aws_smithy_schema::serde::SerializableStruct for GetBudgetOutput {
         if let Some(v) = self.queue_stopped_at.as_ref() {
             s.write_timestamp(&Self::M_QUEUE_STOPPED_AT, v)?;
         }
+        s.write_string(&Self::M_ARN, self.arn.as_str())?;
         Ok(())
     }
 }
@@ -199,6 +211,7 @@ impl ::aws_smithy_schema_server::DeserializableStruct for GetBudgetOutput {
         let mut actions: Vec<ResponseBudgetAction> = Vec::new();
         let mut schedule: Option<BudgetSchedule> = None;
         let mut queue_stopped_at: Option<::aws_smithy_types::DateTime> = None;
+        let mut arn: Option<String> = None;
         d.read_struct(&Self::SCHEMA, &mut |member, d| {
             match member.member_index() {
                 Some(0) => budget_id = Some(d.read_string(&Self::M_BUDGET_ID)?),
@@ -233,6 +246,7 @@ impl ::aws_smithy_schema_server::DeserializableStruct for GetBudgetOutput {
                         ::aws_smithy_schema_server::DeserializableStruct>::deserialize(d)?)
                 }
                 Some(13) => queue_stopped_at = Some(d.read_timestamp(&Self::M_QUEUE_STOPPED_AT)?),
+                Some(14) => arn = Some(d.read_string(&Self::M_ARN)?),
                 _ => {}
             }
             Ok(())
@@ -261,6 +275,7 @@ impl ::aws_smithy_schema_server::DeserializableStruct for GetBudgetOutput {
             schedule: schedule
                 .ok_or_else(|| ::aws_smithy_schema_server::missing_member("schedule"))?,
             queue_stopped_at,
+            arn: arn.unwrap_or_default(),
         })
     }
 }

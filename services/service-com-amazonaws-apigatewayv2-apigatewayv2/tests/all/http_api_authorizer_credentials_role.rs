@@ -591,8 +591,8 @@ async fn a_request_authorizer_is_invoked_only_under_a_role_the_gateway_may_assum
         let case = row.case;
         // One emulator per row, so each row's records are its own.
         let (emulator, engine) = emulator();
-        let function = format!("credentials-row-{index}");
         given_execution_role(&emulator, case).await;
+        let function = format!("credentials-row-{index}");
         let function_arn =
             given_ungranted_function(&emulator, &engine, case, &function, GATE_AND_BACKEND).await;
         started(&emulator, case, &function).await;

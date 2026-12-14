@@ -156,8 +156,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // A read: the only write below is the one the clock already made due.
-        let _ = ctx;
+        // A read: the only write below is the one the clock already made due. The Region
+        // the request was signed for is what each fleet's ARN names
+        // (`crate::state::request_region`), read before the store's guard is taken because
+        // it is a question about the request alone.
+        let region = crate::state::request_region(ctx.parts());
         // `principalId` asks for the fleets one Identity Center principal is a member of.
         // Fleet memberships are not persisted yet (AssociateMemberToFleet /
         // ListFleetMembers are still scaffolded), so that filter cannot be answered from
@@ -239,6 +242,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 created_by: fleet.created_by.clone(),
                 updated_at: fleet.updated_at.map(crate::state::timestamp),
                 updated_by: fleet.updated_by.clone(),
+                // Each fleet's own ARN, built from the ids it is stored under
+                // (`crate::state::Fleet::arn`), so a listing reports the same ARN a read of
+                // that fleet does.
+                arn: fleet.arn(&region),
             })
             .collect();
 

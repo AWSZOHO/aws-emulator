@@ -18,7 +18,13 @@ pub struct GetFleetInput {
     pub fleet_id: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.deadline#GetFleetResponse")]
+// Declared from this crate's overlay model rather than from the snapshot: the recorded 200
+// of this operation names the fleet's own `arn`, which the snapshot's `GetFleetResponse`
+// does not declare (see `smithy-model/LOCAL-ADDITIONS.md`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.deadline#GetFleetResponse",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone)]
 pub struct GetFleetOutput {
     pub fleet_id: String,
@@ -40,6 +46,8 @@ pub struct GetFleetOutput {
     pub host_configuration: Option<HostConfiguration>,
     pub capabilities: Option<FleetCapabilities>,
     pub role_arn: String,
+    /// The fleet's own Amazon Resource Name (`crate::state::Fleet::arn` builds it).
+    pub arn: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.deadline#FleetCapabilities")]

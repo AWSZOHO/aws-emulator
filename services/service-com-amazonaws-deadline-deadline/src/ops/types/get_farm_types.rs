@@ -17,7 +17,13 @@ pub struct GetFarmInput {
     pub farm_id: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.deadline#GetFarmResponse")]
+// Declared from this crate's overlay model rather than from the snapshot: the recorded 200
+// of this operation names the farm's own `arn`, which the snapshot's `GetFarmResponse` does
+// not declare (see `smithy-model/LOCAL-ADDITIONS.md`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.deadline#GetFarmResponse",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone)]
 pub struct GetFarmOutput {
     pub farm_id: String,
@@ -29,5 +35,7 @@ pub struct GetFarmOutput {
     pub updated_by: Option<String>,
     pub description: Option<String>,
     pub cost_scale_factor: f32,
+    /// The farm's own Amazon Resource Name (`crate::state::Farm::arn` builds it).
+    pub arn: String,
 }
 

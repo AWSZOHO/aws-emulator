@@ -168,6 +168,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut store = state.lock();
 
+        // The Region the request was signed for is what the farm's ARN names
+        // (`crate::state::request_region`): a question about the request, so it is read
+        // whichever way this call then goes.
+        let region = crate::state::request_region(ctx.parts());
+
         // `clientToken` is `@idempotencyToken`: a retry of the same create must answer
         // with the resource the first call made, not make a second one.
         let token = input
@@ -178,6 +183,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(farm_id) = store.remembered_resource(key) {
                 if store.farms.contains_key(farm_id) {
                     return Ok(CreateFarmOutput {
+                        arn: crate::state::farm_arn(&region, farm_id),
                         farm_id: farm_id.to_string(),
                     });
                 }
@@ -222,6 +228,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.remember_resource(key, &farm_id);
         }
 
-        Ok(CreateFarmOutput { farm_id })
+        // The answer names the farm that was created and the ARN that addresses it, built
+        // from the id it was stored under (`crate::state::farm_arn`), so a caller can tag
+        // the farm or name it in a policy straight out of the create.
+        let arn = crate::state::farm_arn(&region, &farm_id);
+
+        Ok(CreateFarmOutput { farm_id, arn })
     }
 }

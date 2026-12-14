@@ -155,8 +155,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // A read: nothing here writes, so a later caller sees exactly what it would have
-        // seen had this call never happened.
-        let _ = ctx;
+        // seen had this call never happened. The Region the request was signed for is what
+        // each queue's ARN names (`crate::state::request_region`), read before the store's
+        // guard is taken because it is a question about the request alone.
+        let region = crate::state::request_region(ctx.parts());
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListQueuesErrorModeled::InternalServerErrorException(
@@ -223,6 +225,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 created_by: queue.created_by.clone(),
                 updated_at: queue.updated_at.map(crate::state::timestamp),
                 updated_by: queue.updated_by.clone(),
+                // Each queue's own ARN, built from the ids it is stored under
+                // (`crate::state::Queue::arn`), so a listing reports the same ARN a read of
+                // that queue does.
+                arn: queue.arn(&region),
             })
             .collect();
 

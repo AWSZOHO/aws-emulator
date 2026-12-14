@@ -28,9 +28,17 @@ pub struct CreateQueueInput {
     pub scheduling_configuration: Option<SchedulingConfiguration>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.deadline#CreateQueueResponse")]
+// Declared from this crate's overlay model rather than from the snapshot: the recorded 200
+// of this operation names the queue's own `arn`, which the snapshot's `CreateQueueResponse`
+// does not declare (see `smithy-model/LOCAL-ADDITIONS.md`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.deadline#CreateQueueResponse",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreateQueueOutput {
     pub queue_id: String,
+    /// The created queue's own Amazon Resource Name (`crate::state::Queue::arn` builds it).
+    pub arn: String,
 }
 

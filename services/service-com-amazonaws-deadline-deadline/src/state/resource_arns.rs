@@ -40,6 +40,133 @@ pub fn resource_arn(region: &str, resource: &str) -> String {
     )
 }
 
+/// The resource path of the farm `farm_id`, as the resource field of its ARN spells it.
+///
+/// A farm is the top of this service's hierarchy — every other resource nests under one —
+/// so its path is the farm segment and its own id, exactly as the model's path for the farm
+/// does (`/2023-10-12/farms/{farmId}`).
+pub fn farm_resource_path(farm_id: &str) -> String {
+    format!("{}/{farm_id}", super::RESOURCE_TYPE_FARM)
+}
+
+/// The ARN of the farm `farm_id`, in `region`.
+///
+/// What [`super::Farm::arn`] answers for a STORED farm, reachable from the id alone so that
+/// an answer about a farm it does not hold a record in hand for — the create's own reply —
+/// names the same ARN every later read of that farm will.
+pub fn farm_arn(region: &str, farm_id: &str) -> String {
+    resource_arn(region, &farm_resource_path(farm_id))
+}
+
+impl super::Farm {
+    /// This farm's own ARN, as an answer that reports the farm reports it.
+    ///
+    /// Built from the id the farm is stored under and the Region the request naming it was
+    /// signed for, so every reader of one farm reports one ARN for it.
+    pub fn arn(&self, region: &str) -> String {
+        farm_arn(region, &self.farm_id)
+    }
+}
+
+/// The resource path of the fleet `fleet_id` of the farm `farm_id`, as the resource field of
+/// its ARN spells it.
+///
+/// The fleet nests under its farm, exactly as the model's path for the fleet does
+/// (`/2023-10-12/farms/{farmId}/fleets/{fleetId}`), and each segment is named by the
+/// constant the rest of this service names that level with.
+pub fn fleet_resource_path(farm_id: &str, fleet_id: &str) -> String {
+    format!(
+        "{}/{farm_id}/{}/{fleet_id}",
+        super::RESOURCE_TYPE_FARM,
+        super::RESOURCE_TYPE_FLEET
+    )
+}
+
+/// The ARN of the fleet `fleet_id` of the farm `farm_id`, in `region`.
+///
+/// What [`super::Fleet::arn`] answers for a STORED fleet, reachable from the ids alone so
+/// that an answer about a fleet it does not hold a record in hand for — the create's own
+/// reply — names the same ARN every later read of that fleet will.
+pub fn fleet_arn(region: &str, farm_id: &str, fleet_id: &str) -> String {
+    resource_arn(region, &fleet_resource_path(farm_id, fleet_id))
+}
+
+impl super::Fleet {
+    /// This fleet's own ARN, as an answer that reports the fleet reports it.
+    ///
+    /// Built from the ids the fleet is stored under and the Region the request naming it was
+    /// signed for, so every reader of one fleet reports one ARN for it.
+    pub fn arn(&self, region: &str) -> String {
+        fleet_arn(region, &self.farm_id, &self.fleet_id)
+    }
+}
+
+/// The resource path of the queue `queue_id` of the farm `farm_id`, as the resource field of
+/// its ARN spells it.
+///
+/// The queue nests under its farm, exactly as the model's path for the queue does
+/// (`/2023-10-12/farms/{farmId}/queues/{queueId}`), and each segment is named by the
+/// constant the rest of this service names that level with.
+pub fn queue_resource_path(farm_id: &str, queue_id: &str) -> String {
+    format!(
+        "{}/{farm_id}/{}/{queue_id}",
+        super::RESOURCE_TYPE_FARM,
+        super::RESOURCE_TYPE_QUEUE
+    )
+}
+
+/// The ARN of the queue `queue_id` of the farm `farm_id`, in `region`.
+///
+/// What [`super::Queue::arn`] answers for a STORED queue, reachable from the ids alone so
+/// that an answer about a queue it does not hold a record in hand for — the create's own
+/// reply — names the same ARN every later read of that queue will.
+pub fn queue_arn(region: &str, farm_id: &str, queue_id: &str) -> String {
+    resource_arn(region, &queue_resource_path(farm_id, queue_id))
+}
+
+impl super::Queue {
+    /// This queue's own ARN, as an answer that reports the queue reports it.
+    ///
+    /// Built from the ids the queue is stored under and the Region the request naming it was
+    /// signed for, so every reader of one queue reports one ARN for it.
+    pub fn arn(&self, region: &str) -> String {
+        queue_arn(region, &self.farm_id, &self.queue_id)
+    }
+}
+
+/// The resource path of the budget `budget_id` of the farm `farm_id`, as the resource field
+/// of its ARN spells it.
+///
+/// The budget nests under its farm, exactly as the model's path for the budget does
+/// (`/2023-10-12/farms/{farmId}/budgets/{budgetId}`), and each segment is named by the
+/// constant the rest of this service names that level with.
+pub fn budget_resource_path(farm_id: &str, budget_id: &str) -> String {
+    format!(
+        "{}/{farm_id}/{}/{budget_id}",
+        super::RESOURCE_TYPE_FARM,
+        super::RESOURCE_TYPE_BUDGET
+    )
+}
+
+/// The ARN of the budget `budget_id` of the farm `farm_id`, in `region`.
+///
+/// What [`super::Budget::arn`] answers for a STORED budget, reachable from the ids alone so
+/// that an answer about a budget it does not hold a record in hand for — the create's own
+/// reply — names the same ARN every later read of that budget will.
+pub fn budget_arn(region: &str, farm_id: &str, budget_id: &str) -> String {
+    resource_arn(region, &budget_resource_path(farm_id, budget_id))
+}
+
+impl super::Budget {
+    /// This budget's own ARN, as an answer that reports the budget reports it.
+    ///
+    /// Built from the ids the budget is stored under and the Region the request naming it
+    /// was signed for, so every reader of one budget reports one ARN for it.
+    pub fn arn(&self, region: &str) -> String {
+        budget_arn(region, &self.farm_id, &self.budget_id)
+    }
+}
+
 /// The resource path of the worker `worker_id` of the fleet `fleet_id` of the farm
 /// `farm_id`, as the resource field of its ARN spells it.
 ///
