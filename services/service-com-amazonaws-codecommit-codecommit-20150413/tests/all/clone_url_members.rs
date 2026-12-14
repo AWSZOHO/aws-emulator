@@ -289,15 +289,11 @@ async fn metadata_arriving_at(
     serde_json::from_slice(response.body()).expect("a JSON response")
 }
 
-#[tokio::test]
-async fn both_members_name_the_endpoint_the_read_reached_when_this_process_holds_none_open() {
-    let (router, engine) = emulator_with_engine();
-    // This store was never written through `CreateRepository`, so this process holds no
-    // git address of its own open (`crate::state::git_endpoint`): the announcement is
-    // then the endpoint the READ reached this emulator at, which is where the client
-    // handed the URL is already talking.
-    let repository = "fallback-endpoint";
-    let seeded_key = crate::harness::seeded_encryption_key(&engine, REGION);
+/// Put `repository` in the store WITHOUT going through `CreateRepository`, so this
+/// process holds no git address of its own open (`crate::state::git_endpoint`) and the
+/// announcement is composed from the reading request alone.
+fn seeded_repository(engine: &engine::InMemoryEngine, repository: &str) {
+    let seeded_key = crate::harness::seeded_encryption_key(engine, REGION);
     engine
         .state::<service_com_amazonaws_codecommit_codecommit_20150413::ComAmazonawsCodecommitCodecommit20150413State>()
         .lock()
@@ -313,16 +309,40 @@ async fn both_members_name_the_endpoint_the_read_reached_when_this_process_holds
                 std::time::SystemTime::now(),
             ),
         );
+}
 
-    // The rows span the forms an endpoint's authority takes: a host with no port, a
-    // host with one, a loopback address with one, an IPv6 literal with one (whose
-    // brackets hold colons of their own), and no endpoint at all — a request that
-    // reached no address, which is answered CodeCommit's published git host.
+/// The authority announced to a read that reached this emulator at no address of its OWN
+/// — one addressed to a host of AWS's, and one that named no host at all: the ONE
+/// endpoint this process is served at, read off the base
+/// `OperationContext::endpoint` reports, which for a router nothing is serving is the
+/// host RFC 6761 reserves so that nothing resolves it
+/// ([`smithy_server_runtime::UNSERVED_URL_BASE`]) — the truth about such a deployment,
+/// and still not a host of AWS's own.
+fn unserved_authority() -> String {
+    smithy_server_runtime::UNSERVED_URL_BASE
+        .trim_start_matches("https://")
+        .to_string()
+}
+
+#[tokio::test]
+async fn both_members_name_the_endpoint_the_read_reached_when_this_process_holds_none_open() {
+    let (router, engine) = emulator_with_engine();
+    // The announcement is then the endpoint the READ reached this emulator at, which is
+    // where the client handed the URL is already talking.
+    let repository = "fallback-endpoint";
+    seeded_repository(&engine, repository);
+
+    // The rows span the forms an endpoint's authority takes: a host AWS publishes its own
+    // endpoints at (the one the harness addresses, which this emulator answers but is not
+    // reached at), a host with a port, a loopback address with one, an IPv6 literal with
+    // one (whose brackets hold colons of their own), and no endpoint at all — a request
+    // that reached no address. The last two are announced the endpoint this process is
+    // served at.
     let endpoints: [(&str, Option<&str>, String); 5] = [
         (
             "the endpoint the harness addresses",
             Some(ENDPOINT_AUTHORITY),
-            ENDPOINT_AUTHORITY.to_string(),
+            unserved_authority(),
         ),
         (
             "a container endpoint with a port",
@@ -340,11 +360,7 @@ async fn both_members_name_the_endpoint_the_read_reached_when_this_process_holds
             "[::1]:9297".to_string(),
         ),
         // Only an in-process caller sends no Host at all.
-        (
-            "no endpoint at all",
-            None,
-            format!("git-codecommit.{REGION}.amazonaws.com"),
-        ),
+        ("no endpoint at all", None, unserved_authority()),
     ];
 
     for (label, host, expected_authority) in endpoints {
@@ -382,6 +398,90 @@ async fn both_members_name_the_endpoint_the_read_reached_when_this_process_holds
             assert_eq!(
                 announced, expected_authority,
                 "case {case:?}: the announced host is the endpoint the read reached, got \
+                 {announced:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn no_face_announces_a_host_aws_publishes_its_own_endpoints_at() {
+    let (router, engine) = emulator_with_engine();
+    let repository = "aws-host-never-announced";
+    seeded_repository(&engine, repository);
+
+    // The rows span the zones AWS publishes its OWN endpoints in — `amazonaws.com`, the
+    // China partition's `amazonaws.com.cn`, and the dual-stack and short-form `api.aws`
+    // and `on.aws` (`service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES`) —
+    // including this service's own published git host, which this emulator CLAIMS a git
+    // request addressed to and is still not reached at, spelled with and without a port.
+    let aws_hosts = [
+        (
+            "this service's published git host",
+            format!("git-codecommit.{REGION}.amazonaws.com"),
+        ),
+        (
+            "that host carrying the port https is dialled on",
+            format!("git-codecommit.{REGION}.amazonaws.com:443"),
+        ),
+        (
+            "this service's control-plane endpoint host",
+            format!("codecommit.{REGION}.amazonaws.com"),
+        ),
+        (
+            "the China partition's endpoint host",
+            "codecommit.cn-north-1.amazonaws.com.cn".to_string(),
+        ),
+        (
+            "a dual-stack endpoint host",
+            format!("codecommit.{REGION}.api.aws"),
+        ),
+        (
+            "a short-form endpoint host",
+            format!("codecommit.{REGION}.on.aws"),
+        ),
+    ];
+
+    let served = unserved_authority();
+    for (label, host) in aws_hosts {
+        let read = metadata_arriving_at(
+            &router,
+            Some(&host),
+            "GetRepository",
+            &json!({ "repositoryName": repository }),
+        )
+        .await;
+        let batch = metadata_arriving_at(
+            &router,
+            Some(&host),
+            "BatchGetRepositories",
+            &json!({ "repositoryNames": [repository] }),
+        )
+        .await;
+        for (face, payload, http, ssh) in [
+            (
+                "GetRepository",
+                &read,
+                "/repositoryMetadata/cloneUrlHttp",
+                "/repositoryMetadata/cloneUrlSsh",
+            ),
+            (
+                "BatchGetRepositories",
+                &batch,
+                "/repositories/0/cloneUrlHttp",
+                "/repositories/0/cloneUrlSsh",
+            ),
+        ] {
+            let case = format!("{label} through {face}");
+            let announced = announced_host(&case, payload, http, ssh, &served, repository);
+            assert!(
+                !service_common::data_plane_addressing::addresses_an_aws_endpoint(&announced),
+                "case {case:?}: expected an address this emulator answers on, got \
+                 {announced:?}"
+            );
+            assert_eq!(
+                announced, served,
+                "case {case:?}: expected the endpoint this process is served at, got \
                  {announced:?}"
             );
         }

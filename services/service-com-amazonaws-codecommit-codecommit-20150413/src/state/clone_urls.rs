@@ -12,14 +12,17 @@
 //! CodeCommit addresses a repository by and the one this emulator's own transport is
 //! served at ([`crate::service::git_http`]).
 //!
-//! The endpoint half is the address THIS EMULATOR answers on, never
-//! `git-codecommit.<region>.amazonaws.com`: a clone URL exists to be handed to a git
-//! client, and a client that dials AWS's published host reaches the real service or
-//! nothing at all. So the announced authority is the address this machine holds open for
-//! the git transport ([`super::git_endpoint`]) when one is open, and otherwise the
-//! endpoint the reading request itself reached this emulator at — where the caller is
-//! already talking, and where a git request is claimed by path all the same
-//! ([`crate::service`]).
+//! The endpoint half is the address THIS EMULATOR answers on, never a host AWS publishes
+//! its OWN endpoints at (`git-codecommit.<region>.amazonaws.com` and every other host
+//! under those zones, [`::service_common::data_plane_addressing::addresses_an_aws_endpoint`]):
+//! a clone URL exists to be handed to a git client, and a client that dials one of those
+//! hosts reaches the real service or nothing at all. So the announced authority is the
+//! address this machine holds open for the git transport ([`super::git_endpoint`]) when
+//! one is open, and otherwise the endpoint the reading request itself reached this
+//! emulator at — where the caller is already talking, and where a git request is claimed
+//! by path all the same ([`crate::service`]) — and, for a request that reached this
+//! emulator at one of AWS's own hosts or named no host at all, the one endpoint this
+//! process is served at.
 //!
 //! Both members are rendered on every read, from the repository's current name and the
 //! endpoint of the call doing the reading, so a renamed repository announces its new
@@ -60,25 +63,37 @@ pub struct ServingEndpoint {
 }
 
 impl ServingEndpoint {
-    /// The endpoint the REQUEST being served reached this emulator at.
+    /// The endpoint the REQUEST being served reached this emulator at, and the one this
+    /// process is served at for a request that reached it at no address of its own.
     ///
     /// A URL an operation announces has to lead back to where the caller is already
-    /// talking, which is what [`::service_common::data_plane_addressing::reached_endpoint_host`]
-    /// reads: the host the request addressed, and the service's published git host for a
-    /// request that named none at all.
+    /// talking: the host the request ADDRESSED
+    /// ([`::service_common::data_plane_addressing::addressed_host`]), taken only where it
+    /// is shaped like a host and is not one AWS publishes its own endpoints at
+    /// ([`::service_common::data_plane_addressing::addresses_an_aws_endpoint`]) — this
+    /// emulator answers a request addressed to CodeCommit's own hosts, since a client may
+    /// point them here, but it is not reached at them, so announcing one would send the
+    /// git client it is handed to out of the emulated environment.
+    ///
+    /// Everything else — an AWS host, a value no host header may carry, a request that
+    /// named no host at all — is announced the ONE endpoint this emulator serves its
+    /// whole surface at
+    /// ([`::service_common::data_plane_addressing::emulator_endpoint_authority`], the base
+    /// `OperationContext::endpoint` reports), which is the address this process answers
+    /// on however the request reached it.
     #[must_use]
     pub fn from_request(ctx: &::smithy_server_runtime::OperationContext<'_>) -> Self {
+        use ::service_common::data_plane_addressing as addressing;
         let parts = ctx.parts();
         let host = parts
             .headers
             .get(::http::header::HOST)
             .and_then(|value| value.to_str().ok());
-        let authority = ::service_common::data_plane_addressing::reached_endpoint_host(
-            &parts.uri.to_string(),
-            host,
-            GIT_ENDPOINT_PREFIX,
-            &super::region_of(parts),
-        );
+        let authority = addressing::addressed_host(&parts.uri.to_string(), host)
+            .filter(|host| {
+                addressing::is_host_shaped(host) && !addressing::addresses_an_aws_endpoint(host)
+            })
+            .unwrap_or_else(|| addressing::emulator_endpoint_authority(ctx));
         Self {
             authority,
             scheme: DEFAULT_HTTP_SCHEME.to_string(),

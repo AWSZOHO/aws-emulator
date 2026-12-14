@@ -2338,16 +2338,22 @@ async fn the_announced_clone_urls_name_the_endpoint_the_read_reached() {
     //
     // Rows: an AWS endpoint of ANOTHER Region (with its credential scope), a loopback
     // address with a port, an IPv6 literal with a port, a container endpoint, and a
-    // request with no Host at all (only an in-process caller sends none, and it reached
-    // no address, so the published git host of its credential scope's Region is left).
+    // request with no Host at all (only an in-process caller sends none). The first and
+    // the last reached this emulator at no address of their own — a host AWS publishes
+    // its own endpoints at is answered here but is not an address this emulator is
+    // reached at — so both are announced the ONE endpoint this process is served at,
+    // whatever Region the call was signed for.
     let repository = "endpoints";
     let region = crate::repository_lifecycle::REGION;
+    let served = smithy_server_runtime::UNSERVED_URL_BASE
+        .trim_start_matches("https://")
+        .to_string();
     let cases: Vec<(&str, Option<&str>, &str, String)> = vec![
         (
             "another Region's endpoint",
             Some("codecommit.eu-west-1.amazonaws.com"),
             "eu-west-1",
-            "codecommit.eu-west-1.amazonaws.com".to_string(),
+            served.clone(),
         ),
         (
             "a loopback endpoint with a port",
@@ -2367,12 +2373,7 @@ async fn the_announced_clone_urls_name_the_endpoint_the_read_reached() {
             region,
             "emulator.internal:8080".to_string(),
         ),
-        (
-            "no endpoint at all",
-            None,
-            region,
-            format!("git-codecommit.{region}.amazonaws.com"),
-        ),
+        ("no endpoint at all", None, region, served),
     ];
 
     // One repository, created once in `region`: the URLs are not stored, so every read

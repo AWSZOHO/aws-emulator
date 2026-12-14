@@ -56,7 +56,8 @@ const REGION: &str = "us-east-1";
 /// The service principal API Gateway assumes a credentials role as, and the action a trust
 /// policy has to admit for it ("the trust relationship policy document that grants an entity
 /// permission to assume the role", `CreateRole$AssumeRolePolicyDocument`).
-const GATEWAY_PRINCIPAL: &str = "apigateway.amazonaws.com";const ASSUME_ROLE_ACTION: &str = "sts:AssumeRole";
+const GATEWAY_PRINCIPAL: &str = "apigateway.amazonaws.com";
+const ASSUME_ROLE_ACTION: &str = "sts:AssumeRole";
 
 /// The action an invocation of a function performs, which the credentials role has to hold for
 /// the authorizer to run ("`Invoke` … requires permission for the `lambda:InvokeFunction`
