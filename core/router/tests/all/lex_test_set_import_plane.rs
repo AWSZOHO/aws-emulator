@@ -789,7 +789,8 @@ async fn an_imported_test_set_is_renamed_paged_and_deleted() {
         "expected ListTestSets to serve both sets under their current names, got {listed:?}"
     );
 
-    // A rename onto a name another set carries is refused, and changes nothing.
+    // A rename onto a name another set carries is refused as a request field that is not
+    // valid, naming the kind of resource and the name it asked for, and changes nothing.
     let (status, refused) = lex(
         &router,
         "PUT",
@@ -798,8 +799,16 @@ async fn an_imported_test_set_is_renamed_paged_and_deleted() {
     )
     .await;
     assert_eq!(
-        (status, error_code(&refused)),
-        (409, "ConflictException".to_string()),
+        (
+            status,
+            error_code(&refused),
+            text(&refused, "message")
+        ),
+        (
+            412,
+            "PreconditionFailedException".to_string(),
+            "Test Set with name OtherSet already exists. Use another name.".to_string()
+        ),
         "expected a rename onto a taken name to be refused, got {status} {refused:?}"
     );
     let (_, described) = lex(

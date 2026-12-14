@@ -9,6 +9,12 @@
 //! itself resolves the resources the request names, records the execution and answers HTTP
 //! 202 with it, the way AWS answers a start that has not finished.
 //!
+//! What it will NOT start is refused with the modelled `ValidationException` (HTTP 400): a
+//! `target` carrying no `botAliasTarget`, a target whose bot, alias and locale address no
+//! record this control plane holds, and a run asked for in a modality the test set it names
+//! does not hold ([`crate::state::TestSet::supports_modality`]). Each states the sentence
+//! Amazon Lex V2 words for that class, naming the input the caller has to correct.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -175,14 +181,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The target bot for the test set execution", whose modelled shape carries one
         // optional member — the bot alias a conversation is addressed to
-        // (`smithy_query(query="shape",shape="TestExecutionTarget")`). A target naming no bot
-        // names nothing to run the set against, which the boundary validator cannot express.
+        // (`smithy_query(query="shape",shape="TestExecutionTarget")`). The member is not
+        // required at the shape level, so the boundary validator serves a target carrying
+        // none and this operation is what refuses it, naming the member it was given none of.
         let Some(target) = input.target.bot_alias_target.clone() else {
-            return Err(invalid(
-                "target must carry botAliasTarget: a test set execution names the bot alias it \
-                 is run against"
-                    .to_string(),
-            ));
+            return Err(invalid(crate::state::member_not_provided(
+                crate::state::BOT_ALIAS_TARGET_MEMBER_LABEL,
+                Self::NAME,
+            )));
         };
         // `apiMode` and `testExecutionModality` are modelled enums, which the wire renders as
         // plain strings: a value outside the enum is refused rather than recorded, the way
@@ -217,6 +223,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             let test_set_name = test_set.test_set_name.clone();
             let test_set_status = test_set.status.clone();
+            let test_set_modality = test_set.modality.clone();
+            let supports_modality = input
+                .test_execution_modality
+                .as_ref()
+                .is_none_or(|modality| test_set.supports_modality(modality));
             let records = test_set.records.clone();
             // A test set execution runs a test set that can be used: one Amazon Lex is still
             // importing, or that it could not read, is a resource in a conflicting state.
@@ -232,6 +243,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
                 .into());
+            }
+            // A run is taken in the modality the request asks for, and the set holds the turns
+            // of ONE modality: a run the set cannot be taken for is refused naming the set and
+            // both modalities, and records nothing.
+            if !supports_modality {
+                let requested = input
+                    .test_execution_modality
+                    .clone()
+                    .unwrap_or_else(|| test_set_modality.clone());
+                return Err(invalid(crate::state::test_set_modality_not_supported(
+                    &test_set_name,
+                    &test_set_modality,
+                    &requested,
+                )));
             }
 
             // The bot alias the target addresses, and the locale of the version that alias
@@ -335,17 +360,15 @@ fn not_found() -> StartTestExecutionError {
 /// The target is a request PARAMETER rather than the resource the request path names: the
 /// recorded response classifies a `target` that resolves to no bot alias as an input
 /// parameter that is not valid (the modelled `ValidationException`, HTTP 400) rather than as
-/// a resource a read could not find. The sentence states the three identifiers the target
-/// carried, each named as the modelled shape names it and carrying the value the REQUEST sent,
-/// so a caller reading it sees which of them it has to fix.
+/// a resource a read could not find. The three identifiers address one locale of the version
+/// one alias of one bot points at, so the whole triple is what the sentence reports as not
+/// found ([`crate::state::bot_alias_locale_not_found`]), each value copied from the REQUEST,
+/// whichever of them failed to resolve.
 fn target_not_valid(target: &BotAliasTestExecutionTarget) -> StartTestExecutionError {
-    invalid(crate::state::named_resource_missing(
-        crate::state::TEST_EXECUTION_TARGET_LABEL,
-        &[
-            ("botId", &target.bot_id),
-            ("botAliasId", &target.bot_alias_id),
-            ("localeId", &target.locale_id),
-        ],
+    invalid(crate::state::bot_alias_locale_not_found(
+        &target.bot_id,
+        &target.bot_alias_id,
+        &target.locale_id,
     ))
 }
 

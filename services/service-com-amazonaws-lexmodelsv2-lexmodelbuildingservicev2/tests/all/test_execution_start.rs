@@ -115,6 +115,24 @@ fn seed_test_set(
     status: &str,
     csv: &str,
 ) -> String {
+    seed_test_set_of_modality(
+        engine,
+        name,
+        status,
+        csv,
+        state::TEST_SET_MODALITY_TEXT,
+    )
+}
+
+/// The same, for a set imported under a stated `modality` — what the import's own
+/// specification carries, and what bounds the runs the set can be taken for.
+fn seed_test_set_of_modality(
+    engine: &engine::InMemoryEngine,
+    name: &str,
+    status: &str,
+    csv: &str,
+    modality: &str,
+) -> String {
     let records = state::read_test_set_records(csv.as_bytes())
         .unwrap_or_else(|refused| panic!("the seeded CSV must be readable, got {refused:?}"));
     let store = state::service_state(engine).expect("the Lex Models V2 store is there");
@@ -127,7 +145,7 @@ fn seed_test_set(
             test_set_id: test_set_id.clone(),
             test_set_name: name.to_string(),
             description: None,
-            modality: "Text".to_string(),
+            modality: modality.to_string(),
             status: status.to_string(),
             role_arn: ROLE_ARN.to_string(),
             storage_location: TestSetStorageLocation {
@@ -332,10 +350,7 @@ async fn a_start_naming_a_resource_the_store_does_not_hold_is_refused() {
     // than one of them is, and in which half of the request named it.
     let fixed = state::RESOURCE_NOT_FOUND_MESSAGE.to_string();
     let target_missing = |bot: &str, alias: &str, locale: &str| {
-        state::named_resource_missing(
-            state::TEST_EXECUTION_TARGET_LABEL,
-            &[("botId", bot), ("botAliasId", alias), ("localeId", locale)],
-        )
+        state::bot_alias_locale_not_found(bot, alias, locale)
     };
     let rows: Vec<(&str, String, Value, u16, &str, String)> = vec![
         (
@@ -568,7 +583,17 @@ async fn a_start_outside_what_the_model_declares_is_refused() {
     // Catalog source: every member of each modelled enum
     // (`smithy_query(query="shape",shape="TestExecutionApiMode")`: Streaming | NonStreaming;
     // `TestExecutionModality`: Text | Audio), plus the request that asks for no modality at
-    // all — each one is served, which is what makes the rows above about the value.
+    // all — each one is served, which is what makes the rows above about the value. Each run
+    // is taken against a set that HOLDS what it asks for, because the modality a set holds is
+    // its own rule (`a_start_in_a_modality_the_test_set_does_not_hold_is_refused`).
+    let audio_set_id = seed_test_set_of_modality(
+        &engine,
+        "EnumSetAudio",
+        state::TEST_SET_STATUS_READY,
+        "Conversation Id,Source,Input,Expected Output Intent\n\
+         c-1,User,hello there,Greeting\n",
+        state::TEST_SET_MODALITY_AUDIO,
+    );
     for api_mode in ["Streaming", "NonStreaming"] {
         for modality in [None, Some("Text"), Some("Audio")] {
             let case = format!("{api_mode} with modality {modality:?}");
@@ -576,7 +601,12 @@ async fn a_start_outside_what_the_model_declares_is_refused() {
             if let Some(modality) = modality {
                 body["testExecutionModality"] = json!(modality);
             }
-            let (status, started) = call(&router, "POST", &start_uri(&test_set_id), Some(body)).await;
+            let run_against = if modality == Some(state::TEST_SET_MODALITY_AUDIO) {
+                &audio_set_id
+            } else {
+                &test_set_id
+            };
+            let (status, started) = call(&router, "POST", &start_uri(run_against), Some(body)).await;
             assert_eq!(
                 (
                     status,
@@ -598,6 +628,266 @@ async fn a_start_outside_what_the_model_declares_is_refused() {
                  got {started:?}"
             );
         }
+    }
+}
+
+/// Each class of refusal a start is given states the sentence Amazon Lex V2 words for that
+/// class, naming what the caller has to correct.
+///
+/// RULE: a start that cannot be run is refused with the modelled `ValidationException` (HTTP
+/// 400) whose message names the input it could not use: a `target` carrying no
+/// `botAliasTarget` names the member it was given none of and the operation that needed it,
+/// and a target whose bot, alias and locale address no record of this control plane reports
+/// all three identifiers the REQUEST sent, whichever of them failed to resolve. Neither
+/// records an execution.
+#[tokio::test]
+async fn a_refused_start_states_the_sentence_its_refusal_class_has() {
+    let (router, engine) = emulator_with_runtime();
+    let bot_id = create_bot(&router, &create_body("WordingBot", 300, json!({}))).await;
+    let (status, created) = call(
+        &router,
+        "PUT",
+        &locales_uri(&bot_id, DRAFT),
+        Some(locale_body(LOCALE_ID, 0.4, json!({}))),
+    )
+    .await;
+    assert_eq!(status, 202, "setup CreateBotLocale: got {status} {created:?}");
+    let test_set_id = seed_test_set(
+        &engine,
+        "WordingSet",
+        state::TEST_SET_STATUS_READY,
+        "Conversation Id,Source,Input,Expected Output Intent\n\
+         c-1,User,hello there,Greeting\n",
+    );
+    let alias_id = state::TEST_BOT_ALIAS_ID;
+    // An alias id well formed under the modelled `BotAliasId` pattern
+    // (`^(\bTSTALIASID\b|[0-9a-zA-Z]+)$`) that this bot never issued: minting draws from the
+    // uppercase alphanumerics, so a lower-case id of the right length names no alias.
+    let unissued_alias_id = "neveralias";
+
+    // The rows differ in WHICH part of the request the refusal is about and, for the target,
+    // in which of its three identifiers resolves to nothing — and the locale rows differ in
+    // the locale, so the sentence is a template over the request rather than one case's text.
+    let rows: Vec<(&str, Value, String)> = vec![
+        (
+            "a target carrying no botAliasTarget",
+            json!({ "apiMode": "NonStreaming", "target": {} }),
+            "BotAliasTarget was not provided in input for StartTestExecution".to_string(),
+        ),
+        (
+            "a target carrying no botAliasTarget on a streaming run",
+            json!({ "apiMode": "Streaming", "target": {} }),
+            "BotAliasTarget was not provided in input for StartTestExecution".to_string(),
+        ),
+        (
+            "a target naming a bot this store never minted",
+            start_body(UNKNOWN_ID, alias_id, LOCALE_ID, "NonStreaming"),
+            format!(
+                "Bot with botId={UNKNOWN_ID}, botAliasId={alias_id}, and locale={LOCALE_ID} \
+                 was not found"
+            ),
+        ),
+        (
+            "a target naming an alias id the bot never issued",
+            start_body(&bot_id, unissued_alias_id, LOCALE_ID, "NonStreaming"),
+            format!(
+                "Bot with botId={bot_id}, botAliasId={unissued_alias_id}, and \
+                 locale={LOCALE_ID} was not found"
+            ),
+        ),
+        (
+            "a target naming a locale the bot does not have",
+            start_body(&bot_id, alias_id, "en_GB", "NonStreaming"),
+            format!(
+                "Bot with botId={bot_id}, botAliasId={alias_id}, and locale=en_GB was not \
+                 found"
+            ),
+        ),
+        (
+            "a target naming another locale the bot does not have",
+            start_body(&bot_id, alias_id, "ja_JP", "Streaming"),
+            format!(
+                "Bot with botId={bot_id}, botAliasId={alias_id}, and locale=ja_JP was not \
+                 found"
+            ),
+        ),
+    ];
+
+    for (case, body, message) in rows {
+        let before = held_executions(&engine);
+        let (status, refused) = call(&router, "POST", &start_uri(&test_set_id), Some(body)).await;
+        assert_eq!(
+            (status, error_code(&refused), text(&refused, "message")),
+            (400, "ValidationException", message.clone()),
+            "case {case:?}: expected the sentence this refusal class states, got {status} \
+             {refused:?}"
+        );
+        assert_eq!(
+            held_executions(&engine),
+            before,
+            "case {case:?}: a refused start must record no execution"
+        );
+    }
+}
+
+/// One row of the table [`a_start_in_a_modality_the_test_set_does_not_hold_is_refused`] drives:
+/// the set a start names and the modality that set holds, the modality the start asks for, and
+/// the sentence the start must be refused with — `None` where the set can be run that way and
+/// the start is served.
+struct ModalityCase<'a> {
+    case: &'a str,
+    test_set_id: &'a str,
+    set_modality: &'a str,
+    requested: Option<&'a str>,
+    refusal: Option<&'a str>,
+}
+
+/// A start asking for a modality the test set it names cannot be run in is refused naming the
+/// set; one the set can be run in is served.
+///
+/// RULE: a test set holds the turns of the file it was imported from under ONE modality, and
+/// that bounds the runs it can be taken for — a text set holds no audio, so an audio run of it
+/// is refused with the modelled `ValidationException` (HTTP 400) naming the set the
+/// `testSetId` resolved to and both modalities, while an audio set carries the written
+/// utterance beside the spoken one and serves a run in either. A refused start records no
+/// execution and leaves the set exactly as it was.
+#[tokio::test]
+async fn a_start_in_a_modality_the_test_set_does_not_hold_is_refused() {
+    let (router, engine) = emulator_with_runtime();
+    let bot_id = create_bot(&router, &create_body("ModalityBot", 300, json!({}))).await;
+    let (status, created) = call(
+        &router,
+        "PUT",
+        &locales_uri(&bot_id, DRAFT),
+        Some(locale_body(LOCALE_ID, 0.4, json!({}))),
+    )
+    .await;
+    assert_eq!(status, 202, "setup CreateBotLocale: got {status} {created:?}");
+    let csv = "Conversation Id,Source,Input,Expected Output Intent\n\
+               c-1,User,hello there,Greeting\n";
+    // Two text sets under DIFFERENT names, so the name the refusal states is the one the
+    // request's own `testSetId` resolved to rather than a single case's text, and one audio
+    // set, which is the modality that holds both.
+    let text_set = seed_test_set(&engine, "TextOnlySet", state::TEST_SET_STATUS_READY, csv);
+    let other_text_set = seed_test_set(&engine, "SecondTextSet", state::TEST_SET_STATUS_READY, csv);
+    let audio_set = seed_test_set_of_modality(
+        &engine,
+        "AudioSet",
+        state::TEST_SET_STATUS_READY,
+        csv,
+        state::TEST_SET_MODALITY_AUDIO,
+    );
+
+    // The rows cross every member of the modelled `TestSetModality` a set can hold with every
+    // `TestExecutionModality` a start can ask for, plus the start that asks for none.
+    let rows: Vec<ModalityCase<'_>> = vec![
+        ModalityCase {
+            case: "an audio run of a text set",
+            test_set_id: &text_set,
+            set_modality: state::TEST_SET_MODALITY_TEXT,
+            requested: Some("Audio"),
+            refusal: Some(
+                "Test-Set 'TextOnlySet' supports test execution only in text mode, but \
+                 requested test-execution was for audio",
+            ),
+        },
+        ModalityCase {
+            case: "an audio run of another text set",
+            test_set_id: &other_text_set,
+            set_modality: state::TEST_SET_MODALITY_TEXT,
+            requested: Some("Audio"),
+            refusal: Some(
+                "Test-Set 'SecondTextSet' supports test execution only in text mode, but \
+                 requested test-execution was for audio",
+            ),
+        },
+        ModalityCase {
+            case: "a text run of a text set",
+            test_set_id: &text_set,
+            set_modality: state::TEST_SET_MODALITY_TEXT,
+            requested: Some("Text"),
+            refusal: None,
+        },
+        ModalityCase {
+            case: "a run of a text set asking for no modality",
+            test_set_id: &text_set,
+            set_modality: state::TEST_SET_MODALITY_TEXT,
+            requested: None,
+            refusal: None,
+        },
+        ModalityCase {
+            case: "an audio run of an audio set",
+            test_set_id: &audio_set,
+            set_modality: state::TEST_SET_MODALITY_AUDIO,
+            requested: Some("Audio"),
+            refusal: None,
+        },
+        ModalityCase {
+            case: "a text run of an audio set",
+            test_set_id: &audio_set,
+            set_modality: state::TEST_SET_MODALITY_AUDIO,
+            requested: Some("Text"),
+            refusal: None,
+        },
+        ModalityCase {
+            case: "a run of an audio set asking for no modality",
+            test_set_id: &audio_set,
+            set_modality: state::TEST_SET_MODALITY_AUDIO,
+            requested: None,
+            refusal: None,
+        },
+    ];
+
+    for ModalityCase {
+        case,
+        test_set_id,
+        set_modality,
+        requested,
+        refusal,
+    } in rows
+    {
+        let before = held_executions(&engine);
+        let mut body = start_body(&bot_id, state::TEST_BOT_ALIAS_ID, LOCALE_ID, "NonStreaming");
+        if let Some(modality) = requested {
+            body["testExecutionModality"] = json!(modality);
+        }
+        let (status, answered) = call(&router, "POST", &start_uri(test_set_id), Some(body)).await;
+        match refusal {
+            Some(message) => {
+                assert_eq!(
+                    (status, error_code(&answered), text(&answered, "message")),
+                    (400, "ValidationException", message.to_string()),
+                    "case {case:?}: expected the modality refusal naming the set, got {status} \
+                     {answered:?}"
+                );
+                assert_eq!(
+                    held_executions(&engine),
+                    before,
+                    "case {case:?}: a refused start must record no execution"
+                );
+            }
+            None => assert_eq!(
+                status, 202,
+                "case {case:?}: a run the set holds must be served, got {status} {answered:?}"
+            ),
+        }
+        // The set is what it was: a refused start writes nothing, and a served one does not
+        // change the set it runs.
+        let (status, described) = call(&router, "GET", &format!("/testsets/{test_set_id}"), None).await;
+        assert_eq!(
+            (
+                status,
+                text(&described, "status"),
+                text(&described, "modality")
+            ),
+            (
+                200,
+                state::TEST_SET_STATUS_READY.to_string(),
+                set_modality.to_string()
+            ),
+            "case {case:?}: the test set must still read Ready in its own modality, got \
+             {status} {described:?}"
+        );
     }
 }
 

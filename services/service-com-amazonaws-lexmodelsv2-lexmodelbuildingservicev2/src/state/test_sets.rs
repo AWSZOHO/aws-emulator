@@ -34,10 +34,39 @@ pub const TEST_SET_STATUS_IMPORTING: &str = "Importing";
 /// what a completed import leaves behind.
 pub const TEST_SET_STATUS_READY: &str = "Ready";
 
+/// `TestSetModality` members this crate names
+/// (`smithy_query(query="shape",shape="TestSetModality")`: Text | Audio). This one is the
+/// modality of a set whose turns carry the written utterance only.
+pub const TEST_SET_MODALITY_TEXT: &str = "Text";
+/// See [`TEST_SET_MODALITY_TEXT`]: the modality of a set whose turns carry the spoken
+/// utterance, which the written one is the transcription of.
+pub const TEST_SET_MODALITY_AUDIO: &str = "Audio";
+
 /// Every member of the modelled `TestSetModality` enum
 /// (`smithy_query(query="shape",shape="TestSetModality")`), which is what a refusal tells a
 /// caller it may send instead.
-pub const TEST_SET_MODALITIES: [&str; 2] = ["Text", "Audio"];
+pub const TEST_SET_MODALITIES: [&str; 2] = [TEST_SET_MODALITY_TEXT, TEST_SET_MODALITY_AUDIO];
+
+/// What this control plane says when a test set execution is asked for in a modality the set
+/// it names cannot be run in.
+///
+/// The fixed text is `Test-Set '`, `' supports test execution only in `, ` mode, but
+/// requested test-execution was for `; the variable parts are the NAME of the set the
+/// `testSetId` resolved to, read from state, and the two modalities — the one the set holds
+/// and the one the request asked for — stated as the mode each names, which is the modality
+/// in lower case. See [`TestSet::supports_modality`] for which run a set can be taken for.
+pub fn test_set_modality_not_supported(
+    test_set_name: &str,
+    supported: &str,
+    requested: &str,
+) -> String {
+    format!(
+        "Test-Set '{test_set_name}' supports test execution only in {} mode, but requested \
+         test-execution was for {}",
+        supported.to_lowercase(),
+        requested.to_lowercase()
+    )
+}
 
 /// Every member of the modelled `TestSetSortAttribute` enum
 /// (`smithy_query(query="shape",shape="TestSetSortAttribute")`), which is what `ListTestSets`
@@ -125,6 +154,19 @@ impl TestSet {
             failure_reasons: Vec::new(),
         });
         test_set
+    }
+
+    /// Can a test set execution asked for in `modality` be taken against this set?
+    ///
+    /// A set holds the turns of the file it was imported from under ONE modality
+    /// ([`TEST_SET_MODALITIES`]), and that is what bounds the runs it can be taken for: a set
+    /// imported as text holds no audio at all, so only a text run can be taken against it,
+    /// while an audio set carries the written utterance beside the spoken one and so serves a
+    /// run in either. A start asking for a run the set cannot be taken for is refused
+    /// ([`test_set_modality_not_supported`]) rather than recorded.
+    #[must_use]
+    pub fn supports_modality(&self, modality: &str) -> bool {
+        self.modality == modality || self.modality == TEST_SET_MODALITY_AUDIO
     }
 
     /// How many turns this test set holds, as `numTurns` reports it.

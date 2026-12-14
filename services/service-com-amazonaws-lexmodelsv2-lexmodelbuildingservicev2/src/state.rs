@@ -1061,23 +1061,8 @@ pub fn request_path_resource_missing(resource: &str, clauses: &[(&str, &str)]) -
     )
 }
 
-/// The same, for a resource a request names in its BODY rather than in its path — the bot
-/// alias a test set execution's `target` addresses.
-///
-/// The sibling of [`request_path_resource_missing`] with the clause that places the resource
-/// in the request path left off, because the identifiers are the target's own members: `Bot
-/// alias with botId <botId> and botAliasId <botAliasId> and localeId <localeId> does not
-/// exist.` Each identifier is named as the modelled shape names it and carries the value the
-/// REQUEST sent for it, in the order the shape declares them, so a caller reading the message
-/// sees which of them it has to fix — unlike the fixed sentence [`RESOURCE_NOT_FOUND_MESSAGE`],
-/// which a read identifying its resource by one id states.
-pub fn named_resource_missing(resource: &str, clauses: &[(&str, &str)]) -> String {
-    format!("{resource} with {} does not exist.", stated_clauses(clauses))
-}
-
-/// The identifiers a sentence about a missing resource states, as the two sentences above
-/// render them: `<name> <value>` per clause, in the order they were given, joined with `and`.
-/// Both read it from here, so they cannot drift apart in how they state a pair.
+/// The identifiers a sentence about a missing resource states, as the sentence above
+/// renders them: `<name> <value>` per clause, in the order they were given, joined with `and`.
 fn stated_clauses(clauses: &[(&str, &str)]) -> String {
     clauses
         .iter()
@@ -1086,10 +1071,38 @@ fn stated_clauses(clauses: &[(&str, &str)]) -> String {
         .join(" and ")
 }
 
-/// How Amazon Lex V2 names the resource a test set execution's `target` addresses: the bot
-/// ALIAS, which is what a conversation of the execution is held with. See
-/// [`named_resource_missing`].
-pub const TEST_EXECUTION_TARGET_LABEL: &str = "Bot alias";
+/// What this control plane says when the bot a conversation is to be held with — the bot,
+/// the alias of it and the locale of that alias's version, all three named TOGETHER in a
+/// request's BODY — resolves to no record it holds.
+///
+/// A conversation is addressed to ONE locale of the version ONE alias of ONE bot points at,
+/// so the three identifiers name a single addressable thing and the service reports the
+/// whole triple as the thing it could not find rather than whichever part of it failed to
+/// resolve. The fixed text is `Bot with botId=`, `, botAliasId=`, `, and locale=` and
+/// ` was not found`; the three variable parts are the identifiers the REQUEST sent, copied
+/// verbatim and each named as the message names it (`locale`, not the member's own
+/// `localeId`), so a caller reading it sees which of them it has to fix.
+pub fn bot_alias_locale_not_found(bot_id: &str, bot_alias_id: &str, locale_id: &str) -> String {
+    format!("Bot with botId={bot_id}, botAliasId={bot_alias_id}, and locale={locale_id} was not found")
+}
+
+/// What this front door says when a request carries a shape the operation needs a member of
+/// and that member is absent — a member the MODEL does not mark required, so the boundary
+/// validator serves the request and the operation itself is what refuses it.
+///
+/// The fixed text is ` was not provided in input for `; the variable parts are how the
+/// service names the missing member ([`BOT_ALIAS_TARGET_MEMBER_LABEL`]) and the operation
+/// that needed it, so a caller reading it sees which member of which call to add. Nothing is
+/// taken from the request or from state.
+pub fn member_not_provided(member: &str, operation: &str) -> String {
+    format!("{member} was not provided in input for {operation}")
+}
+
+/// How Amazon Lex V2 names the member of a test set execution's `target` that addresses the
+/// bot alias a conversation is held with: the modelled member is `botAliasTarget`
+/// (`smithy_query(query="shape",shape="TestExecutionTarget")`) and a message about it names
+/// it capitalised. See [`member_not_provided`].
+pub const BOT_ALIAS_TARGET_MEMBER_LABEL: &str = "BotAliasTarget";
 
 /// The prefix the modelled `BuiltInOrCustomSlotTypeId` shape gives a reference to a slot
 /// type Amazon Lex supplies rather than one defined in the bot: its pattern

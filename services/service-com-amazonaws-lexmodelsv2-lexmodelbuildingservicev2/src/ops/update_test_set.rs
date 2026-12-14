@@ -14,8 +14,9 @@
 //! `PreconditionFailedException` (HTTP 412): this operation does not declare
 //! `ResourceNotFoundException`
 //! (`smithy_query(query="operation",operation="UpdateTestSet")`). A name another set already
-//! carries is refused with the modelled `ConflictException` (HTTP 409), since the name has
-//! to identify one set.
+//! carries is refused with that same modelled error, since the name has to identify one set
+//! and a `testSetName` another set holds is a request field that is not valid rather than a
+//! resource in a conflicting state.
 //!
 //! ## Shape of an operation
 //!
@@ -187,15 +188,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let mut store = state.lock();
-        // The name has to identify one test set, so a name another set already carries is
-        // the conflict this operation models — resolved before anything is written, so a
-        // refused rename leaves the stored set exactly as it was.
+        // The name has to identify one test set, so a name another set already carries is a
+        // request field that is not valid: the recorded refusal is the modelled
+        // `PreconditionFailedException` (HTTP 412) — "your request couldn't be completed
+        // because one or more request fields aren't valid" — rather than the conflicting
+        // STATE this operation's `ConflictException` reports. It is resolved before anything
+        // is written, so a refused rename leaves the stored set exactly as it was.
         if store
             .test_set_named(&input.test_set_name, Some(&input.test_set_id))
             .is_some()
         {
-            return Err(UpdateTestSetErrorModeled::ConflictException(
-                ConflictException {
+            return Err(UpdateTestSetErrorModeled::PreconditionFailedException(
+                PreconditionFailedException {
                     message: Some(crate::state::name_already_exists(
                         crate::state::TEST_SET_RESOURCE_LABEL,
                         &input.test_set_name,
