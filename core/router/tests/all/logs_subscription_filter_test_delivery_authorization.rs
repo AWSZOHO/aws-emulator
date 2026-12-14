@@ -18,7 +18,8 @@
 //! whose documents in force mention the write nowhere earns the answer of an implicit deny, while a
 //! role carrying NO permissions document at all has an empty policy set, so nothing judged the
 //! write and the refusal states the stream to check instead
-//! (`logs_subscription_probe_refusal_wording.rs` is that half of the rule's own suite). A
+//! (`logs_subscription_filter_refusal_separates_grant_from_stream.rs` is that half of the
+//! rule's own suite). A
 //! configuration the write is allowed for is stored and reported back.
 //!
 //! The rows differ along what the rule generalises over: the VENDOR that owns the destination
@@ -735,7 +736,8 @@ fn resolved(
 /// documents grant the write nowhere by IAM's default deny, which names the action nothing granted.
 /// A row carrying NO permissions document at all states nothing for anything to judge, so its
 /// refusal is the class's own sentence about the stream to check
-/// ([`crate::logs_subscription_probe_refusal_wording`] is that half of the rule's own suite).
+/// ([`crate::logs_subscription_filter_refusal_separates_grant_from_stream`] is that half of the
+/// rule's own suite).
 fn refusal_message(row: &Row, target: &str) -> String {
     let documents: Vec<&(&str, &str, Resource)> = row
         .inline

@@ -364,12 +364,13 @@ const UNKNOWN_FUNCTION_PREFIX: &str = "Unrecognized function name: ";
 ///
 /// WHICH SENTENCE the refusal states follows from how the compiler reads the call:
 ///
-/// * a function the compiler resolves BY NAME is called as a call, and the count is judged
-///   after that call is read — so the refusal names which way the count is wrong and the span
-///   of the offending command, the way this service's positional diagnostics state one
-///   ([`TOO_FEW_ARGUMENTS_LABEL`], [`super::already_defined_failure`]);
-/// * a function the query grammar admits only in a FORM OF ITS OWN
-///   ([`GRAMMAR_FORM_FUNCTIONS`]) is not read as a call at all when its operands are not the
+/// * a function the compiler reads AS A CALL — one it resolves by name, and one whose grammar
+///   form is written over a LIST of operands, where the list itself is what that form writes —
+///   has its operands counted after the call is read, so the refusal names which way the count
+///   is wrong and the span of the offending command, the way this service's positional
+///   diagnostics state one ([`TOO_FEW_ARGUMENTS_LABEL`], [`super::already_defined_failure`]);
+/// * a function the query grammar admits only in a FIXED operand form of its own
+///   ([`is_fixed_operand_form`]) is not read as a call at all when its operands are not the
 ///   ones that form writes, so there is no call for the compiler to report a count for: the
 ///   refusal is the fixed text a compile failure the service states no diagnosis for carries
 ///   ([`super::QUERY_NOT_COMPILED_MESSAGE`]), naming nothing of the query and no place.
@@ -383,7 +384,7 @@ fn argument_count_failure(
     clause: (usize, usize),
 ) -> QueryCompileFailure {
     let (start_char_offset, end_char_offset) = clause;
-    let refusal = if is_grammar_form(name) {
+    let refusal = if is_fixed_operand_form(name) {
         super::QUERY_NOT_COMPILED_MESSAGE.to_string()
     } else {
         let label = if too_few {
@@ -422,9 +423,12 @@ const TOO_MANY_ARGUMENTS_LABEL: &str = "Too Many Arguments";
 ///
 /// A call to one of these with operands that form does not write is no expression the compiler
 /// can read, so it is refused as a query that does not compile rather than with a count
-/// ([`argument_count_failure`]).
+/// ([`argument_count_failure`]) — but only where the form writes a DEFINITE number of operands,
+/// which is what [`is_fixed_operand_form`] decides.
 const GRAMMAR_FORM_FUNCTIONS: [&str; 11] = [
-    // Arithmetic.
+    // Arithmetic. The two written over a LIST of operands (`greatest`, `least`) stand here with
+    // the rest of the group, and are read as calls all the same because that list is part of
+    // their form ([`is_fixed_operand_form`]).
     "abs",
     "ceil",
     "floor",
@@ -439,10 +443,20 @@ const GRAMMAR_FORM_FUNCTIONS: [&str; 11] = [
     "sortslast",
 ];
 
-/// Whether `name` names one of [`GRAMMAR_FORM_FUNCTIONS`], matched however the call cased it.
-fn is_grammar_form(name: &str) -> bool {
+/// Whether the grammar reads `name` ONLY in a form written over a definite number of operands,
+/// matched however the call cased it — one of [`GRAMMAR_FORM_FUNCTIONS`] whose signature has an
+/// upper count ([`FUNCTION_ARITIES`]).
+///
+/// A grammar-form function written over a LIST of operands instead — a signature with no upper
+/// count, which takes any number of them from the one it needs upwards — is read as a CALL all
+/// the same: the operand list is what that form writes, so the brackets and what stands between
+/// them parse, and the only thing left to judge is how many operands were written, which the
+/// compiler reports as a count ([`argument_count_failure`]). A fixed form has no such list to
+/// read, so a call outside the count it writes is no expression at all.
+fn is_fixed_operand_form(name: &str) -> bool {
     let lowercased = name.to_lowercase();
     GRAMMAR_FORM_FUNCTIONS.contains(&lowercased.as_str())
+        && function_arity(&lowercased).is_some_and(|arity| arity.most.is_some())
 }
 
 /// The first call in `arguments` to a function that computes over a GROUP, as the failure the
@@ -831,17 +845,18 @@ mod tests {
 
     /// RULE: a call outside the argument count its signature is written over is a failure, and
     /// WHICH sentence that failure states follows from how the compiler reads the call — the
-    /// count and the command's span for a function it resolves by name, and the fixed
-    /// undiagnosed sentence for one the grammar writes as a form of its own.
+    /// count and the command's span for a function it reads as a call, and the fixed
+    /// undiagnosed sentence for one the grammar writes in a FIXED operand form of its own.
     ///
     /// The rows span both directions of the count, a signature with a fixed number of operands,
     /// one whose last operand is optional, one written over a list, and both classes of
-    /// function.
+    /// function — including a form of the grammar's own that is written over a list, which is
+    /// read as a call for that reason.
     #[test]
     fn a_calls_argument_count_is_judged_against_its_signature() {
         // (case, command, arguments, the sentence the failure states — `None` for a count the
         // signature admits)
-        let cases: [(&str, &str, &str, Option<&str>); 14] = [
+        let cases: [(&str, &str, &str, Option<&str>); 17] = [
             ("a one-operand call given its operand", "fields", " isempty(v)", None),
             (
                 "the same call given two",
@@ -903,6 +918,26 @@ mod tests {
                 "stats",
                 " earliest() as e",
                 Some("Query cannot be compiled"),
+            ),
+            (
+                // An arithmetic function written over a LIST of operands: the list is part of
+                // its form, so the call is read as a call and its count is reported as one.
+                "a list-form arithmetic call given no operand",
+                "fields",
+                " greatest()",
+                Some("Too Few Arguments ([0,11])"),
+            ),
+            (
+                "the other list-form arithmetic call given no operand",
+                "fields",
+                " least()",
+                Some("Too Few Arguments ([0,8])"),
+            ),
+            (
+                "the same call given a list of operands",
+                "fields",
+                " greatest(a, b, c)",
+                None,
             ),
         ];
         for (case, command, arguments, expected) in cases {

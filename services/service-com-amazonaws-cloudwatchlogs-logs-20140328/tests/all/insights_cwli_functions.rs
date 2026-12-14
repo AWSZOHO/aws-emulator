@@ -873,8 +873,8 @@ async fn a_string_function_whose_result_would_be_too_long_computes_nothing() {
 /// RULE, the other way round: a call handed a number of arguments its signature is not written
 /// over compiles no query, so `StartQuery` refuses it with `MalformedQueryException` — stating
 /// WHICH WAY the count is wrong and the span of the offending command for a function the
-/// compiler resolves by name, and the fixed sentence of an undiagnosed compile failure for one
-/// the grammar admits only in a form of its own.
+/// compiler reads as a call, and the fixed sentence of an undiagnosed compile failure for one
+/// the grammar admits only in a FIXED operand form of its own.
 ///
 /// The rows span the functions the rule holds for — a datetime truncation, a string function,
 /// an arithmetic one and an IP-address one — the two ways a truncation can be short of its
@@ -907,6 +907,10 @@ async fn a_call_short_of_a_required_argument_compiles_no_query() {
         ("a strcontains with nothing to look for", "fields strcontains(v) as c"),
         ("a strlen with no string", "fields strlen() as n"),
         ("a subnet test with no subnet", "fields isIpInSubnet(v) as i"),
+        // An arithmetic function written over a LIST of operands: the list is part of the form
+        // the grammar writes it in, so the call is read as a call and the count is reported.
+        ("a greatest with no operand", "fields greatest() as g"),
+        ("a least with no operand", "fields least() as l"),
         ("a toMillis with no timestamp", "fields toMillis() as t"),
     ];
     for (case, query_string) in cases {
@@ -955,12 +959,13 @@ async fn a_call_short_of_a_required_argument_compiles_no_query() {
         );
     }
 
-    // The functions the grammar writes as a form of their own — an arithmetic operation, and
-    // the selections a `stats` command computes over its group — are no expression at all when
-    // they are written with operands that form does not admit, so their queries read the fixed
-    // sentence of a compile failure the service states no diagnosis for.
+    // The functions the grammar writes in a FIXED operand form of its own — a one-operand
+    // arithmetic operation, and the selections a `stats` command computes over its group — are
+    // no expression at all when they are written with operands that form does not admit, so
+    // their queries read the fixed sentence of a compile failure the service states no
+    // diagnosis for. A form written over a LIST of operands is read as a call instead, and is
+    // refused with the count above.
     for (case, query_string) in [
-        ("a greatest with no operand", "fields greatest() as g"),
         ("an absolute value with no operand", "fields abs() as a"),
         ("an absolute value given two", "fields abs(ms, 2) as a"),
         ("an earliest with no field", "stats earliest() as first by v"),

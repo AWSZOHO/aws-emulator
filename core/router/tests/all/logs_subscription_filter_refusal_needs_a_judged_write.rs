@@ -25,9 +25,10 @@
 //! CloudWatch Logs crate. Its harness and its wordings are
 //! `logs_subscription_filter_test_delivery_authorization.rs`'s, so the suites of this rule cannot
 //! drift apart. WHICH refusal each form of document earns is graded by
-//! `logs_subscription_probe_refusal_wording.rs`, when the stream's own state is answered about
-//! instead by `logs_subscription_probe_stream_state_sentence.rs`, and that a grant resolves the
-//! refusal by `logs_subscription_probe_refusal_resolved_by_a_grant.rs`; this suite grades that
+//! `logs_subscription_filter_refusal_separates_grant_from_stream.rs`, what the authorization
+//! answer itself says by `logs_subscription_filter_refusal_names_the_withheld_write.rs`, and when
+//! the stream's own state is answered about instead by
+//! `logs_subscription_probe_stream_state_sentence.rs`; this suite grades that
 //! attaching and detaching a document that grants the write nothing moves the answer from the
 //! stream sentence to the authorization answer and back.
 
