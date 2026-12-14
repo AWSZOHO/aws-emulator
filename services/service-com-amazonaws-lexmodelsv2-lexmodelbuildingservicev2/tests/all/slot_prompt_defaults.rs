@@ -11,9 +11,9 @@
 //! The rule under test, asserted over a TABLE of inputs rather than one case: a prompt
 //! specification is stored with the service's defaults filled in — the message selection
 //! strategy, and one advanced per-attempt entry for every attempt the prompt has (the
-//! initial attempt plus one per retry) — and every operation that reports a resource
-//! holding one reports what was stored, while any member the request did supply is
-//! reported exactly as it supplied it.
+//! initial attempt plus one per retry), each carrying the prompt's own barge-in setting —
+//! and every operation that reports a resource holding one reports what was stored, while
+//! any member the request did supply is reported exactly as it supplied it.
 //!
 //! The rows differ in the number of retries the prompt allows (every value the modelled
 //! `maxRetries` range admits, plus one past each bound), in which of the two defaulted
@@ -38,12 +38,12 @@ const PROMPT_ATTEMPTS: [&str; 6] = ["Initial", "Retry1", "Retry2", "Retry3", "Re
 const DEFAULT_STRATEGY: &str = "Random";
 
 /// The advanced settings the service materializes for one attempt of a prompt nobody
-/// customized: both input types allowed, the user free to interrupt, and the default
-/// audio, DTMF and text timeouts. Written out here rather than read from the crate, so
-/// the suite pins the document a client sees.
-fn default_attempt() -> Value {
+/// customized: both input types allowed, the default audio, DTMF and text timeouts, and
+/// the barge-in setting of the prompt that holds the attempt. Written out here rather
+/// than read from the crate, so the suite pins the document a client sees.
+fn attempt_allowing_interrupt(allow_interrupt: bool) -> Value {
     json!({
-        "allowInterrupt": true,
+        "allowInterrupt": allow_interrupt,
         "allowedInputTypes": { "allowAudioInput": true, "allowDTMFInput": true },
         "audioAndDTMFInputSpecification": {
             "startTimeoutMs": 4000,
@@ -60,13 +60,29 @@ fn default_attempt() -> Value {
 }
 
 /// The `promptAttemptsSpecification` a prompt allowing `max_retries` retries is stored
-/// with: one default entry per attempt, which is the initial attempt plus one per retry.
-fn expected_attempts(max_retries: usize) -> Value {
+/// with: one default entry per attempt, which is the initial attempt plus one per retry,
+/// each carrying the barge-in setting of the prompt that holds it.
+fn expected_attempts_allowing_interrupt(max_retries: usize, allow_interrupt: bool) -> Value {
     let mut map = Map::new();
     for attempt in PROMPT_ATTEMPTS.iter().take(max_retries + 1) {
-        map.insert((*attempt).to_string(), default_attempt());
+        map.insert(
+            (*attempt).to_string(),
+            attempt_allowing_interrupt(allow_interrupt),
+        );
     }
     Value::Object(map)
+}
+
+/// The advanced settings materialized for one attempt of a prompt that named no barge-in
+/// setting either, which the service lets the user interrupt.
+fn default_attempt() -> Value {
+    attempt_allowing_interrupt(true)
+}
+
+/// See [`expected_attempts_allowing_interrupt`], for a prompt that named no barge-in
+/// setting of its own.
+fn expected_attempts(max_retries: usize) -> Value {
+    expected_attempts_allowing_interrupt(max_retries, true)
 }
 
 /// A prompt specification carrying the two members the model requires, plus `extra`.
@@ -400,7 +416,8 @@ async fn every_resource_that_stores_a_prompt_carries_the_defaults() {
     let described = describe_slot(&router, &bot_id, &intent_id, &slot_id, case).await;
     for reader in [&created, &described] {
         let specifications = member(&member(reader, "subSlotSetting"), "slotSpecifications");
-        for (sub_slot, retries) in [("Crust", 0usize), ("Toppings", 3)] {
+        for (sub_slot, retries, allow_interrupt) in [("Crust", 0usize, true), ("Toppings", 3, false)]
+        {
             let sub_prompt = member(
                 &member(&member(&specifications, sub_slot), "valueElicitationSetting"),
                 "promptSpecification",
@@ -413,7 +430,7 @@ async fn every_resource_that_stores_a_prompt_carries_the_defaults() {
             );
             assert_eq!(
                 member(&sub_prompt, "promptAttemptsSpecification"),
-                expected_attempts(retries),
+                expected_attempts_allowing_interrupt(retries, allow_interrupt),
                 "case {case:?}: sub slot {sub_slot} must carry one default entry per \
                  attempt, got {sub_prompt:?}"
             );

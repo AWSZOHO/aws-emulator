@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateSlotType
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateSlotType`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateSlotType::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Replaces the definition of one stored slot type of [`crate::state`] with the one the
+//! request carries and reports it back off the record it wrote, so `DescribeSlotType` and
+//! `ListSlotTypes` observe the update. Every reference the write has to resolve — the
+//! locale the slot type is defined in, and the slot type itself — is resolved BEFORE
+//! anything is written, so a refused call leaves the stored slot type exactly as it was.
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -194,18 +192,147 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateSlotType` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateSlotTypeErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateSlotType"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateSlotTypeErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the Lex Models V2 store is unavailable".to_string()),
+            })
+        })?;
+
+        // `parentSlotTypeSignature` is a plain string in the model, so the single
+        // built-in signature its documentation supports is checked here rather than by
+        // the boundary validator — the same check the create makes on the same member.
+        if let Some(parent) = input.parent_slot_type_signature.as_deref() {
+            if parent != crate::state::SUPPORTED_PARENT_SLOT_TYPE_SIGNATURE {
+                return Err(UpdateSlotTypeErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(format!(
+                            "parentSlotTypeSignature must be {}; received {parent}",
+                            crate::state::SUPPORTED_PARENT_SLOT_TYPE_SIGNATURE
+                        )),
+                    },
+                )
+                .into());
+            }
+        }
+
+        let mut store = state.lock();
+
+        // A slot type is defined inside one locale of one bot version, so that locale is
+        // the parent this call resolves first: without it there is nothing holding a slot
+        // type to update.
+        if !store.bot_locale_exists(&input.bot_id, &input.bot_version, &input.locale_id) {
+            return Err(UpdateSlotTypeErrorModeled::PreconditionFailedException(
+                PreconditionFailedException {
+                    // The sentence this service states when a parent the request names
+                    // does not resolve, whatever the parent and whatever identified it.
+                    message: Some(crate::state::PARENT_RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // The slot type itself is the resource this call names: an id that names no slot
+        // type of that locale — one never minted, or one a delete has already taken away
+        // — is the service's statement that the resource is absent, reported on this
+        // operation's precondition channel because it models no not-found error.
+        if store
+            .slot_type(
+                &input.bot_id,
+                &input.bot_version,
+                &input.locale_id,
+                &input.slot_type_id,
+            )
+            .is_none()
+        {
+            return Err(UpdateSlotTypeErrorModeled::PreconditionFailedException(
+                PreconditionFailedException {
+                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // "A slot type name must be unique" where it is defined, so a rename onto the name
+        // of ANOTHER slot type of the same locale is refused and the stored slot type is
+        // left as it was. The slot type's own name is not a clash.
+        let name_clash = store
+            .slot_types_in_locale(&input.bot_id, &input.bot_version, &input.locale_id)
+            .any(|slot_type| {
+                slot_type.slot_type_name == input.slot_type_name
+                    && slot_type.slot_type_id != input.slot_type_id
+            });
+        if name_clash {
+            return Err(UpdateSlotTypeErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::name_already_exists(
+                        crate::state::SLOT_TYPE_RESOURCE_LABEL,
+                        &input.slot_type_name,
+                    )),
+                },
+            )
+            .into());
+        }
+
+        // A stored slot type always resolves values under some strategy, so an update that
+        // names none settles on the documented default exactly as a create does.
+        let value_selection_setting =
+            Some(
+                input
+                    .value_selection_setting
+                    .unwrap_or_else(|| SlotValueSelectionSetting {
+                        resolution_strategy: crate::state::DEFAULT_RESOLUTION_STRATEGY.to_string(),
+                        regex_filter: None,
+                        advanced_recognition_setting: None,
+                    }),
+            );
+
+        let Some(slot_type) = store.slot_type_mut(
+            &input.bot_id,
+            &input.bot_version,
+            &input.locale_id,
+            &input.slot_type_id,
+        ) else {
+            return Err(UpdateSlotTypeErrorModeled::PreconditionFailedException(
+                PreconditionFailedException {
+                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        };
+
+        // Every member of the request is the NEW value of that member, so the stored
+        // record is replaced rather than patched: what the request left out the updated
+        // slot type no longer carries. The identity of the slot type — its id, the locale
+        // it is defined in and when it was created — is not the request's to change.
+        slot_type.slot_type_name = input.slot_type_name;
+        slot_type.description = input.description;
+        slot_type.slot_type_values = input.slot_type_values;
+        slot_type.value_selection_setting = value_selection_setting;
+        slot_type.parent_slot_type_signature = input.parent_slot_type_signature;
+        slot_type.external_source_setting = input.external_source_setting;
+        slot_type.composite_slot_type_setting = input.composite_slot_type_setting;
+        slot_type.last_updated_date_time = ::std::time::SystemTime::now();
+
+        // The response is read back off the record that was just stored, so what this call
+        // reports is what a later read reports.
+        Ok(UpdateSlotTypeOutput {
+            slot_type_id: Some(slot_type.slot_type_id.clone()),
+            slot_type_name: Some(slot_type.slot_type_name.clone()),
+            description: slot_type.description.clone(),
+            slot_type_values: slot_type.slot_type_values.clone(),
+            value_selection_setting: slot_type.value_selection_setting.clone(),
+            parent_slot_type_signature: slot_type.parent_slot_type_signature.clone(),
+            bot_id: Some(slot_type.bot_id.clone()),
+            bot_version: Some(slot_type.bot_version.clone()),
+            locale_id: Some(slot_type.locale_id.clone()),
+            creation_date_time: Some(crate::state::to_date_time(slot_type.creation_date_time)),
+            last_updated_date_time: Some(crate::state::to_date_time(
+                slot_type.last_updated_date_time,
+            )),
+            external_source_setting: slot_type.external_source_setting.clone(),
+            composite_slot_type_setting: slot_type.composite_slot_type_setting.clone(),
+        })
     }
 }

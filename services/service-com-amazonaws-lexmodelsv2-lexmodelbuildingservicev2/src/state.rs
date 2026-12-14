@@ -13,7 +13,8 @@
 //! names. A locale is the container every intent, slot type and slot of it is defined in,
 //! so deleting one takes those records with it ([`ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State::remove_bot_locale`]).
 //!
-//! The slot type slice (`CreateSlotType`, `DescribeSlotType`, `ListSlotTypes`) is served
+//! The slot type slice (`CreateSlotType`, `DescribeSlotType`, `UpdateSlotType`,
+//! `ListSlotTypes`) is served
 //! out of `slot_types`: a custom slot type is defined inside one locale of one bot
 //! version, so every record carries that triple and every read is scoped by it.
 //!
@@ -2248,6 +2249,20 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
     ) -> Option<&SlotType> {
         self.slot_types
             .get(&versioned_key(bot_version, slot_type_id))
+            .filter(|slot_type| slot_type.is_in_locale(bot_id, bot_version, locale_id))
+    }
+
+    /// The stored slot type the id names, mutably, but only when it is defined in the
+    /// locale the request scopes it to — what an update replaces.
+    pub fn slot_type_mut(
+        &mut self,
+        bot_id: &str,
+        bot_version: &str,
+        locale_id: &str,
+        slot_type_id: &str,
+    ) -> Option<&mut SlotType> {
+        self.slot_types
+            .get_mut(&versioned_key(bot_version, slot_type_id))
             .filter(|slot_type| slot_type.is_in_locale(bot_id, bot_version, locale_id))
     }
 

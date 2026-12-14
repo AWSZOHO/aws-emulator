@@ -247,11 +247,11 @@ async fn layers(router: &MultiServiceRouter, pass: &str) -> Vec<Answered> {
             status: 400,
         },
         Answered {
-            case: "a slot type update nobody has written yet",
+            case: "a slot type update a handler applied",
             method: "PUT",
             uri: format!("{slot_types}/{stored_slot_type}"),
             body: Some(slot_type_body("City", json!({}))),
-            status: 501,
+            status: 202,
         },
         Answered {
             case: "an intent a handler created",

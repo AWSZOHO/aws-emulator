@@ -6,9 +6,13 @@
 //! A prompt specification is accepted with only its two required members
 //! (`smithy_query(query="shape",shape="PromptSpecification")`: `messageGroups` and
 //! `maxRetries`), and the service fills the rest in BEFORE it persists the prompt: the
-//! message selection strategy, and the advanced per-attempt input settings for every
-//! attempt the prompt has. Every operation that reports the resource then reads those
-//! back off the stored record, so a create, a read and a listing agree.
+//! message selection strategy, whether the user may interrupt the prompt, and the
+//! advanced per-attempt input settings for every attempt the prompt has. Every operation
+//! that reports the resource then reads those back off the stored record, so a create, a
+//! read and a listing agree.
+//!
+//! Barge-in is one setting of one prompt, stated twice: an attempt entry that names no
+//! `allowInterrupt` of its own carries the prompt's.
 //!
 //! Normalizing at WRITE time (rather than per response) is what keeps the stored record
 //! and every reader consistent: the defaults are part of the resource, not of one
@@ -26,9 +30,12 @@ use crate::ops::types::{
 /// (`smithy_query(query="shape",shape="MessageSelectionStrategy")`: `Random | Ordered`).
 pub const MESSAGE_SELECTION_STRATEGY_DEFAULT: &str = "Random";
 
-/// Whether a synthesized attempt lets the user interrupt the prompt. Amazon Lex's
-/// default for an un-customized prompt attempt is to allow it.
-const DEFAULT_ATTEMPT_ALLOW_INTERRUPT: bool = true;
+/// Whether a stored prompt lets the user interrupt it when the request named nothing:
+/// Amazon Lex's default for an un-customized prompt is to allow the interruption, and
+/// that is the value it materializes onto the prompt it stores
+/// (`smithy_query(query="doc",shape="PromptSpecification",member="allowInterrupt")`:
+/// "Indicates whether the user can interrupt a speech prompt from the bot").
+const DEFAULT_ALLOW_INTERRUPT: bool = true;
 
 /// How long Amazon Lex waits for the user to start speaking or pressing a key, in
 /// milliseconds — the default start timeout shared by audio and DTMF input.
@@ -70,11 +77,13 @@ pub fn prompt_attempt_names(max_retries: i32) -> impl Iterator<Item = &'static s
 }
 
 /// The advanced settings Amazon Lex materializes for one attempt of a prompt nobody
-/// customized: both input types allowed, the user free to interrupt, and the default
-/// audio, DTMF and text timeouts.
-pub fn default_prompt_attempt_specification() -> PromptAttemptSpecification {
+/// customized: both input types allowed, the default audio, DTMF and text timeouts, and
+/// the prompt's own barge-in setting — an attempt of a prompt is interruptible exactly as
+/// the prompt that holds it is, since both members govern the same barge-in on the same
+/// prompt.
+pub fn default_prompt_attempt_specification(allow_interrupt: bool) -> PromptAttemptSpecification {
     PromptAttemptSpecification {
-        allow_interrupt: Some(DEFAULT_ATTEMPT_ALLOW_INTERRUPT),
+        allow_interrupt: Some(allow_interrupt),
         allowed_input_types: AllowedInputTypes {
             allow_audio_input: true,
             allow_dtmf_input: true,
@@ -100,23 +109,34 @@ pub fn default_prompt_attempt_specification() -> PromptAttemptSpecification {
 
 /// Fill one prompt specification's server-side defaults in, leaving every member the
 /// caller supplied exactly as it supplied it: a prompt that names no message selection
-/// strategy gets the service's, and a prompt that carries no per-attempt settings gets
-/// one default entry per attempt it has.
+/// strategy gets the service's, a prompt that names no barge-in setting gets the
+/// service's, and a prompt that carries no per-attempt settings gets one default entry
+/// per attempt it has. Every attempt entry that names no barge-in setting of its own —
+/// one this call synthesized, or one the request supplied without it — takes the
+/// prompt's.
 pub fn normalize_prompt_specification(prompt: &mut PromptSpecification) {
     if prompt.message_selection_strategy.is_none() {
         prompt.message_selection_strategy = Some(MESSAGE_SELECTION_STRATEGY_DEFAULT.to_string());
     }
-    if prompt.prompt_attempts_specification.is_none() {
-        prompt.prompt_attempts_specification = Some(
-            prompt_attempt_names(prompt.max_retries)
-                .map(|attempt| {
-                    (
-                        attempt.to_string(),
-                        default_prompt_attempt_specification(),
-                    )
-                })
-                .collect(),
-        );
+    let allow_interrupt = *prompt.allow_interrupt.get_or_insert(DEFAULT_ALLOW_INTERRUPT);
+    match prompt.prompt_attempts_specification.as_mut() {
+        None => {
+            prompt.prompt_attempts_specification = Some(
+                prompt_attempt_names(prompt.max_retries)
+                    .map(|attempt| {
+                        (
+                            attempt.to_string(),
+                            default_prompt_attempt_specification(allow_interrupt),
+                        )
+                    })
+                    .collect(),
+            );
+        }
+        Some(attempts) => {
+            for attempt in attempts.values_mut() {
+                attempt.allow_interrupt.get_or_insert(allow_interrupt);
+            }
+        }
     }
 }
 
