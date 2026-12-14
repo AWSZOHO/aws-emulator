@@ -16,9 +16,10 @@
 //! miss to standing in the census at all.
 //!
 //! The readings those suites share live here as well, so one rule is not held by two copies
-//! of the code that reads it: [`paired_status`], which is the status a PARAGRAPH pairs a
-//! class with, and [`assert_states_the_rule_answered`], which holds one file's statement to
-//! the statuses a run observed.
+//! of the code that reads it: [`names_status`], which is whether a statement gives a status
+//! at all, [`paired_status`], which is the status a PARAGRAPH pairs a class with, and
+//! [`assert_states_the_rule_answered`], which holds one file's statement to the statuses a
+//! run observed.
 //!
 //! The RULE under test: a census that claims to hold EVERY prose copy of a rule has to be
 //! DERIVED from the crate's files by a stated, mechanical criterion. A hand-kept list of
@@ -391,6 +392,131 @@ fn every_suite_that_holds_this_prose_reads_the_derived_census() {
     }
 }
 
+/// The constants this crate states the classification's own literals as: the message each
+/// class carries. A suite that drives the classification imports them from the suite that
+/// OWNS those rules rather than spelling them again, so such an import names that owner.
+const CLASS_LITERAL_CONSTANTS: [&str; 2] = ["WRONG_SCOPE_PHRASE", "READ_NOT_FOUND_MESSAGE"];
+
+/// The suite modules one file's CODE imports both class literals out of: the suites that
+/// file takes the classification's own rules from.
+fn classification_owners_imported_by(code: &str) -> Vec<String> {
+    const IMPORT: &str = "use crate::";
+    let mut owners: Vec<String> = Vec::new();
+    for (at, _) in code.match_indices(IMPORT) {
+        let rest = &code[at + IMPORT.len()..];
+        let Some(end) = rest.find(';') else {
+            continue;
+        };
+        let Some((module, imported)) = rest[..end].split_once("::") else {
+            continue;
+        };
+        if !CLASS_LITERAL_CONSTANTS
+            .iter()
+            .all(|constant| imported.contains(constant))
+        {
+            continue;
+        }
+        let owner = format!("tests/all/{}.rs", module.trim());
+        if !owners.contains(&owner) {
+            owners.push(owner);
+        }
+    }
+    owners
+}
+
+/// The suites of this crate the classification's own rules are TAKEN FROM: the modules
+/// another suite's code imports both class literals out of, derived from `tests/all` rather
+/// than named here, so a suite that takes over that role is found without a new list.
+pub(crate) fn suites_the_classification_is_taken_from() -> Vec<String> {
+    let mut owners: Vec<String> = Vec::new();
+    for (path, source) in rust_sources_under("tests/all") {
+        for owner in classification_owners_imported_by(&code_of(&source)) {
+            if owner != path && !owners.contains(&owner) {
+                owners.push(owner);
+            }
+        }
+    }
+    assert!(
+        !owners.is_empty(),
+        "the suites of this crate drive the classification through the literals of the suite \
+         that owns its rules, so the derivation must find that suite in tests/all, derived \
+         none"
+    );
+    owners.sort();
+    owners
+}
+
+/// The suite the classification's own rules are taken from states the rule itself, so it
+/// stands in the derived census and every case that holds a prose copy holds it too. The
+/// copy a reader of this crate is sent to for the rule is the one whose silent omission from
+/// a census costs the most, so it is derived into the census rather than trusted to be in it.
+#[test]
+fn every_suite_the_classification_is_taken_from_stands_in_the_census() {
+    let censused: Vec<String> = prose_copies().into_iter().map(|(path, _)| path).collect();
+
+    for owner in suites_the_classification_is_taken_from() {
+        assert!(
+            censused.contains(&owner),
+            "case {owner:?}: this crate takes the classification's own rules from this suite, \
+             so its module summary must state which class an id the service cannot resolve \
+             falls in (by where the id resolves, naming {:?}) and so stand in the derived \
+             census, got {censused:?}",
+            MissClass::ALL.map(|class| class.shape())
+        );
+    }
+}
+
+/// The derivation finds the module an import takes both class literals out of, and nothing
+/// else. The rows differ along what it generalises over: whether the import is grouped over
+/// several lines or written on one, how many of the literals it names, whether it imports
+/// anything of that module at all, whether the literals are defined in the file instead of
+/// imported, and whether the import stands in code or in a comment.
+#[test]
+fn the_derivation_finds_the_module_both_class_literals_are_imported_from() {
+    let rows: [(&str, &[&str], &str); 6] = [
+        (
+            "a grouped import of both literals",
+            &["tests/all/codegen_job_scope.rs"],
+            "use crate::codegen_job_scope::{\n    \
+             create, emulator, read, Kind, READ_NOT_FOUND_MESSAGE, WRONG_SCOPE_PHRASE,\n};\n",
+        ),
+        (
+            "both literals imported on one line",
+            &["tests/all/codegen_job_scope.rs"],
+            "use crate::codegen_job_scope::{READ_NOT_FOUND_MESSAGE, WRONG_SCOPE_PHRASE};\n",
+        ),
+        (
+            "an import naming one literal",
+            &[],
+            "use crate::codegen_job_scope::{create, emulator, read, WRONG_SCOPE_PHRASE};\n",
+        ),
+        (
+            "an import of the harness alone",
+            &[],
+            "use crate::codegen_job_scope::{create, emulator, read, Kind};\n",
+        ),
+        (
+            "the literals defined in the file rather than imported",
+            &[],
+            "const WRONG_SCOPE_PHRASE: &str = \"does not belong to that app or environment\";\n\
+             const READ_NOT_FOUND_MESSAGE: &str = \"The item specified was not found\";\n",
+        ),
+        (
+            "an import written in a comment",
+            &[],
+            "// use crate::codegen_job_scope::{READ_NOT_FOUND_MESSAGE, WRONG_SCOPE_PHRASE};\n",
+        ),
+    ];
+
+    for (case, expected, source) in rows {
+        let owners = classification_owners_imported_by(&code_of(source));
+        assert_eq!(
+            owners, expected,
+            "case {case:?}: expected the derivation to find {expected:?}, got {owners:?}"
+        );
+    }
+}
+
 /// Every character offset at which `paragraph` writes `status` as an HTTP status — the
 /// spellings this crate's prose uses, `HTTP 404`, `(404)` and a bare `404` in a table cell —
 /// and never the digits of a longer number that merely contains them.
@@ -407,6 +533,87 @@ fn status_offsets(paragraph: &str, status: u16) -> Vec<usize> {
         })
         .map(|(at, _)| at)
         .collect()
+}
+
+/// True when `paragraph` writes `status` as an HTTP status, in any spelling this crate's
+/// prose writes one in.
+///
+/// This crate's ONE reading of a status in prose: [`paired_status`] pairs a class with the
+/// status written nearest to it, and a suite that holds a copy to giving BOTH classes'
+/// statuses asks this, so a spelling one of those cases reads is a spelling the other reads
+/// too. A second, narrower reading beside it skips the copies that spell a status the way it
+/// does not, which is how the copy a crate sends its readers to for a rule ends up held to
+/// less than every other copy.
+pub(crate) fn names_status(paragraph: &str, status: u16) -> bool {
+    !status_offsets(paragraph, status).is_empty()
+}
+
+/// A status is read in every spelling this crate's prose writes one in, and in nothing that
+/// merely carries its digits. The rows differ along the spelling: the two spellings prose
+/// sentences use, the bare cell a doc TABLE writes, the digits inside a longer number, and a
+/// doc that writes the status not at all.
+#[test]
+fn a_status_is_read_in_every_spelling_this_crates_prose_writes_one_in() {
+    let rows: [(&str, u16, bool, &str); 7] = [
+        (
+            "the sentence spelling `HTTP 404`",
+            404,
+            true,
+            "//! An id that resolves nowhere answers HTTP 404.\n",
+        ),
+        (
+            "the parenthesised spelling `(400)`",
+            400,
+            true,
+            "//! An id another app environment owns answers\n\
+             //! `InvalidParameterException` (400).\n",
+        ),
+        (
+            "a bare status in a table cell",
+            404,
+            true,
+            "//! | the id ...        | status |\n\
+             //! |-------------------|--------|\n\
+             //! | resolves nowhere  | 404    |\n",
+        ),
+        (
+            "the other class's status, in the same table",
+            400,
+            true,
+            "//! | the id ...                              | status |\n\
+             //! |-----------------------------------------|--------|\n\
+             //! | resolves under another app environment  | 400    |\n\
+             //! | resolves nowhere                        | 404    |\n",
+        ),
+        (
+            "the digits inside a longer number",
+            400,
+            false,
+            "//! A page carries at most 1400 records.\n",
+        ),
+        (
+            "the digits a longer number opens with",
+            404,
+            false,
+            "//! The token is bounded at 4040 characters.\n",
+        ),
+        (
+            "a doc that writes the status not at all",
+            404,
+            false,
+            "//! An id that resolves nowhere is reported absent.\n",
+        ),
+    ];
+
+    for (case, status, expected, source) in rows {
+        let summary = module_doc_summary(source);
+        let read = names_status(&summary, status);
+        assert_eq!(
+            read, expected,
+            "case {case:?}: expected the status {status} to be read as given = {expected}, got \
+             {read} for {summary:?}"
+        );
+    }
 }
 
 /// The status the PARAGRAPH naming a class writes nearest to it, at `offset` — the status

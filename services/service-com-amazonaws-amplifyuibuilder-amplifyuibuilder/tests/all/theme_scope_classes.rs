@@ -44,7 +44,9 @@ use service_com_amazonaws_amplifyuibuilder_amplifyuibuilder::state::{
 use service_com_amazonaws_amplifyuibuilder_amplifyuibuilder::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::miss_rule_prose_census::{module_doc_summary, prose_copies};
+use crate::miss_rule_prose_census::{
+    module_doc_summary, names_status, prose_copies, suites_the_classification_is_taken_from,
+};
 
 /// A SigV4 credential scope naming this service: it is what routes a request here.
 const SIGNED_FOR_AMPLIFYUIBUILDER: &str = "AWS4-HMAC-SHA256 \
@@ -557,17 +559,14 @@ async fn a_theme_addressed_in_its_own_scope_is_served() {
 const WRONG_SCOPE_STATUS: u16 = 400;
 const ABSENT_STATUS: u16 = 404;
 
-/// True when `summary` gives `status` as an HTTP status — the two spellings this crate's
-/// prose uses, `HTTP 404` and `(404)` — so a length bound or a count that happens to be
-/// three digits is not read as one.
-fn names_status(summary: &str, status: u16) -> bool {
-    summary.contains(&format!("HTTP {status}")) || summary.contains(&format!("({status})"))
-}
-
 /// True when `summary` names a class of the pair, by the shape it is reported as or by the
 /// status it is answered with: `get_theme.rs` names the shapes and no status, while
 /// `codegen_job_scope.rs` writes its statuses in a table cell rather than in prose, and
 /// both state the pair.
+///
+/// Whether a status is given at all is `miss_rule_prose_census`'s reading, the one this
+/// crate makes everywhere, so every spelling its prose writes a status in is read here too
+/// — a table cell as much as a sentence.
 fn names_class(summary: &str, shape: &str, status: u16) -> bool {
     summary.contains(shape) || names_status(summary, status)
 }
@@ -611,6 +610,43 @@ fn every_stated_copy_of_the_miss_rule_names_both_classes() {
                 "case {path:?}: a stated rule that gives one class's status must give the \
                  other's — HTTP {WRONG_SCOPE_STATUS} for a wrong-scope id and \
                  HTTP {ABSENT_STATUS} for an id that resolves nowhere — got {summary:?}"
+            );
+        }
+    }
+}
+
+/// The status half of the case above REACHES the copy this crate takes the classification's
+/// own rules from, whatever spelling that copy writes its statuses in. A copy whose statuses
+/// go unread is held to naming the classes alone: its table could pair a class with the
+/// other's status, or drop a row and leave one refusal for every unresolvable id, and the
+/// case above would still pass. WHICH copy that is is derived from the code of this crate's
+/// suites (`miss_rule_prose_census`), not named here.
+#[test]
+fn the_copy_the_classification_is_taken_from_is_held_to_both_statuses() {
+    let copies = prose_copies();
+
+    for owner in suites_the_classification_is_taken_from() {
+        let (_, source) = copies
+            .iter()
+            .find(|(path, _)| *path == owner)
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {owner:?}: this crate takes the classification's own rules from this \
+                     suite, so the derived census must hold its stated copy, got {:?}",
+                    copies
+                        .iter()
+                        .map(|(path, _)| path.as_str())
+                        .collect::<Vec<&str>>()
+                )
+            });
+        let summary = module_doc_summary(source);
+
+        for status in [WRONG_SCOPE_STATUS, ABSENT_STATUS] {
+            assert!(
+                names_status(&summary, status),
+                "case {owner:?}: the copy the classification is taken from states the status of \
+                 both classes, so HTTP {status} must be read as given in its module summary \
+                 rather than skipped, got {summary:?}"
             );
         }
     }
