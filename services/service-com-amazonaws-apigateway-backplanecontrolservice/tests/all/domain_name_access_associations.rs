@@ -213,9 +213,12 @@ async fn a_created_access_association_is_persisted_and_read_back_member_for_memb
         );
         let arn = string_member(&answer.body, "domainNameAccessAssociationArn", case);
         assert!(
-            arn.starts_with("arn:aws:apigateway:")
-                && arn.contains("::/domainnameaccessassociations/"),
-            "case {case}: expected an API Gateway access association ARN, got {arn:?}"
+            arn.starts_with(&format!(
+                "arn:aws:apigateway:us-east-1:{}:/domainnameaccessassociations/",
+                engine::emulator_account_id()
+            )),
+            "case {case}: expected an API Gateway access association ARN naming the owning \
+             account, got {arn:?}"
         );
         created.push((arn, answer.body));
     }

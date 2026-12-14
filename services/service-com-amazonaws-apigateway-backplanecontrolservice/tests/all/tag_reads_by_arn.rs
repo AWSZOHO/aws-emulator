@@ -38,11 +38,23 @@ use crate::rest_api_lifecycle::{assert_failure, string_member, Answer, Gateway};
 /// their credential scope.
 const REGION: &str = "us-east-1";
 
-/// An API Gateway ARN for the resource portion `path`. API Gateway's own ARNs carry an
+/// An API Gateway ARN for the resource portion `path`. API Gateway's TAGGING ARNs carry an
 /// EMPTY account segment — `arn:aws:apigateway:{region}::/restapis/{id}` — which is the
 /// form an SDK puts in a tag call's `resourceArn`.
 pub(crate) fn apigateway_arn(path: &str) -> String {
     format!("arn:aws:apigateway:{REGION}::{path}")
+}
+
+/// The ARN API Gateway PUBLISHES for a custom-domain record — its own identity rather than
+/// the tagging form above: the same resource portion, with the account that OWNS the record
+/// in the ARN's fifth field. It is the form `domainNameArn` and
+/// `domainNameAccessAssociationArn` carry, and the account is the emulator's one account
+/// (`engine::emulator_account_id`), never a literal.
+pub(crate) fn published_apigateway_arn(path: &str) -> String {
+    format!(
+        "arn:aws:apigateway:{REGION}:{}:{path}",
+        engine::emulator_account_id()
+    )
 }
 
 /// Percent-encode one URI path segment the way an AWS SDK encodes a non-greedy

@@ -23,10 +23,10 @@
 //!   no association to reject: the modelled `NotFoundException` (404) carrying the sentence
 //!   API Gateway words that condition with.
 //!
-//! An ARN's fifth field is what a request says whose a resource is, and it is EMPTY on every
-//! ARN this service mints (API Gateway's own ARNs carry no account), so a pair of minted
-//! ARNs names one account — which is the recorded same-account case — while a caller that
-//! names another account in either member is asking about two.
+//! An ARN's fifth field is what a request says whose a resource is, and every ARN this
+//! service PUBLISHES for one of these records names the one account this emulator serves, so
+//! a pair of minted ARNs names one account — which is the recorded same-account case — while
+//! a caller that names another account in either member is asking about two.
 //!
 //! [`Gateway`], [`Answer`], [`assert_failure`] and [`string_member`] are this crate's one
 //! wire-test harness; `private_domain`, `association_body`, `create_association`,
@@ -120,9 +120,9 @@ async fn held_associations(gateway: &Gateway, case: &str) -> Vec<String> {
 
 #[tokio::test]
 async fn a_same_account_pair_is_refused_with_aws_fixed_sentence_and_changes_nothing() {
-    // Rows differ along how the pair SPELLS the one account it names: the empty field every
-    // ARN this service mints carries, that field written out explicitly, and two different
-    // explicit account ids — each on both members, so each row names one account.
+    // Rows differ along how the pair SPELLS the one account it names: the account every ARN
+    // this service publishes carries, an empty account field on both members, and two
+    // different explicit account ids — each on both members, so each row names one account.
     let rows: Vec<(&str, Option<&str>, Option<&str>)> = vec![
         ("both ARNs as the service minted them", None, None),
         ("both carrying an empty account field", Some(""), Some("")),

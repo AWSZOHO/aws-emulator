@@ -47,7 +47,7 @@ use service_com_amazonaws_apigateway_backplanecontrolservice::state::{
 use crate::rest_api_lifecycle::{
     assert_failure, page_items, string_member, without, Answer, Gateway,
 };
-use crate::tag_reads_by_arn::{apigateway_arn, get_tags};
+use crate::tag_reads_by_arn::{apigateway_arn, get_tags, published_apigateway_arn};
 
 const BAD_REQUEST: &str = "BadRequestException";
 const NOT_FOUND: &str = "NotFoundException";
@@ -266,7 +266,7 @@ async fn a_created_domain_name_is_persisted_and_read_back_for_every_endpoint_typ
         };
         assert_eq!(
             created["domainNameArn"].as_str(),
-            Some(apigateway_arn(&format!("/domainnames/{key}")).as_str()),
+            Some(published_apigateway_arn(&format!("/domainnames/{key}")).as_str()),
             "case {case}: expected the record's own ARN, got {:?}",
             created["domainNameArn"]
         );

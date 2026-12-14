@@ -4546,14 +4546,20 @@ pub fn request_region(parts: &http::request::Parts) -> String {
 /// `us-east-1`, AWS's own default Region for a client configured with none.
 pub const DEFAULT_REGION: &str = "us-east-1";
 
-/// The ARN of a stored resource of this service, whose resource portion is the URI of
-/// the operation that reads it (see the "Taggable resources" section above).
+/// The TAGGING ARN of a stored resource of this service, whose resource portion is the URI
+/// of the operation that reads it (see the "Taggable resources" section above).
 ///
-/// API Gateway's own ARNs carry an EMPTY account field —
-/// `arn:aws:apigateway:{region}::/domainnames/{domainName}` — so this is not
+/// API Gateway's tagging ARNs carry an EMPTY account field —
+/// `arn:aws:apigateway:{region}::/restapis/{restApiId}` — so this is not
 /// [`::emulator_server::emulator_arn`], which always writes the account in. The
 /// partition and the vendor are the ones [`parse_tagged_resource`] reads back, so an ARN
 /// this service REPORTS is one it can resolve again.
+///
+/// It is the form of an ARN that ADDRESSES a record of this account — what a tag call
+/// carries as its `resourceArn`, what the cross-service tag index reports and what the
+/// control-plane authorization gate judges a request on. An ARN this service publishes as a
+/// record's own IDENTITY names the account that owns it instead; see the
+/// `custom_domain_arn` module.
 pub fn service_arn(region: &str, resource_path: &str) -> String {
     format!("arn:aws:{ARN_SERVICE}:{region}::{resource_path}")
 }
@@ -4599,16 +4605,6 @@ pub fn associated_web_acl_arn<Eng: Send + Sync + 'static>(
         .map(|association| association.web_acl_arn.clone())
 }
 
-/// The ARN of the stored custom domain name addressed by `key` (a [`domain_name_key`]).
-pub fn domain_name_arn(region: &str, key: &str) -> String {
-    tagged_resource_arn(
-        region,
-        &TaggedResource::DomainName {
-            domain_name_key: key.to_string(),
-        },
-    )
-}
-
 /// The ARN, in `region`, of the resource a [`TaggedResource`] names.
 ///
 /// The inverse of [`parse_tagged_resource`]: the resource portion comes from
@@ -4617,29 +4613,6 @@ pub fn domain_name_arn(region: &str, key: &str) -> String {
 /// taggable records below — parses back to the record it was built from.
 pub fn tagged_resource_arn(region: &str, resource: &TaggedResource) -> String {
     service_arn(region, &tagged_resource_path(resource))
-}
-
-/// The ARN of the stored domain name access association of `access_association_source`
-/// with the private custom domain name `domain_name_key`.
-///
-/// The resource portion is the one [`parse_tagged_resource`] reads back, so the ARN this
-/// service REPORTS from a create is the ARN its readers, its tag operations,
-/// `DeleteDomainNameAccessAssociation` and `RejectDomainNameAccessAssociation` resolve
-/// again.
-pub fn domain_name_access_association_arn(
-    region: &str,
-    domain_name_key: &str,
-    access_association_source: &str,
-) -> String {
-    tagged_resource_arn(
-        region,
-        &TaggedResource::DomainNameAccessAssociation {
-            access_association_path: access_association_path(
-                domain_name_key,
-                access_association_source,
-            ),
-        },
-    )
 }
 
 /// The length of an API Gateway-minted API key value: 40 characters, as observed from
@@ -4930,3 +4903,9 @@ pub mod tls_connection_manager_grant;
 /// of a domain name this plane holds whose operations are modelled on API Gateway's second
 /// control plane; see that module.
 pub mod custom_domain_routing_rules;
+
+/// The ARNs this service PUBLISHES for a custom domain name and for an access association of
+/// one — the identities those records are reported under, which name the account that owns
+/// them; re-exported whole, so a handler still reaches each name as `crate::state::…`.
+mod custom_domain_arn;
+pub use custom_domain_arn::*;

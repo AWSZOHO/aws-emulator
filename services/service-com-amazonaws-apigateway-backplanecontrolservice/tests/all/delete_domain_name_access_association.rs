@@ -49,7 +49,7 @@ use crate::domain_name_access_associations::{
     association_body, create_association, list_associations, listed_arns, private_domain,
 };
 use crate::rest_api_lifecycle::{assert_failure, page_items, string_member, Answer, Gateway};
-use crate::tag_reads_by_arn::{apigateway_arn, encode_label, get_tags};
+use crate::tag_reads_by_arn::{apigateway_arn, encode_label, get_tags, published_apigateway_arn};
 
 const BAD_REQUEST: &str = "BadRequestException";
 const NOT_FOUND: &str = "NotFoundException";
@@ -75,8 +75,12 @@ async fn delete_association(gateway: &Gateway, arn: &str) -> Answer {
 /// association IS — the private custom domain name it is for and the source that may invoke
 /// it — spelled the way this service's access-association collection spells it (the
 /// `domainNameAccessAssociationArn` a create reports is this, for the pair it stored).
+///
+/// It carries the account that OWNS the record, which is what this service PUBLISHES a
+/// record's own ARN with; a reader of one of these ARNs resolves the record from the
+/// resource portion, so the tagging spelling addresses the same record.
 fn association_arn(domain_name_key: &str, access_association_source: &str) -> String {
-    apigateway_arn(&format!(
+    published_apigateway_arn(&format!(
         "/domainnameaccessassociations/domainname/{domain_name_key}/vpcesource/\
          {access_association_source}"
     ))
