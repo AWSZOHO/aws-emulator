@@ -27,11 +27,11 @@
 //!
 //! * `Session$ServerUrl` — "the Spark Connect server URL for the session" — is the address
 //!   of the server a client of this session connects to. It is reported by every read of a
-//!   session, for the whole of that session's life, the end included: it is minted with the
-//!   record ([`ClusterRecord::start_session`]) rather than being a state the session reaches.
-//!   The address is this emulator's own ([`super::session_server_url`]) — the one place a
-//!   client of this session arrives at, which the endpoint read answers with too — rather
-//!   than a host AWS publishes its endpoints at.
+//!   session, for the whole of that session's life, the end included, and it is a fact of the
+//!   REQUEST being served rather than of the record: it is the address this emulator answers
+//!   on for that request ([`super::session_server_url`]), so every reader is published an
+//!   address it can dial rather than the one some earlier request was served on. Which is why
+//!   the projection takes it ([`SessionRecord::to_session`]) instead of the record holding it.
 //! * `Session$StateChangeReason` — "a human-readable message describing the most recent
 //!   state change" — explains the END of a session, which is the one change of a session's
 //!   state that has a cause outside the walk above: a caller asked for it
@@ -279,6 +279,22 @@ pub struct SessionRecord {
 }
 
 impl SessionRecord {
+    /// The wire `Session` a read of this record answers with, reached at `server_url`.
+    ///
+    /// Every member but one is the record's own. The exception is `Session$ServerUrl`, the
+    /// address of the Spark Connect server a client of this session connects to: that is the
+    /// address THIS emulator answers on for the request being served
+    /// ([`super::session_server_url`]), which no record can hold because it belongs to the
+    /// request rather than to the session — a reader that reached this process at another
+    /// address would otherwise be handed the one the request that started the session came in
+    /// on, and dial a host it cannot reach.
+    pub fn to_session(&self, server_url: &str) -> Session {
+        Session {
+            server_url: Some(server_url.to_string()),
+            ..self.session.clone()
+        }
+    }
+
     /// Materialise every state the clock already made due, and nothing else.
     ///
     /// A session moves one state at a time, so a read that comes several spans late applies
@@ -470,15 +486,13 @@ impl ClusterRecord {
     /// — and what belongs to the CLUSTER is read off this record, so a session reports the
     /// release its cluster runs rather than one its request named.
     ///
-    /// `server_url` is the address of the server a client of this session connects to
-    /// ([`super::session_server_url`]), minted by the operation that is being served because
-    /// it names the address this emulator is reached at. It is held on the record from here
-    /// on and reported by every read of the session.
+    /// The address of the server a client of this session connects to is no part of what is
+    /// recorded: it is the address this emulator answers on for whichever request READS the
+    /// session, which the projection fills in ([`SessionRecord::to_session`]).
     pub fn start_session(
         &mut self,
         session_id: String,
         arn: String,
-        server_url: String,
         input: StartSessionInput,
         now: SystemTime,
     ) -> &SessionRecord {
@@ -505,9 +519,10 @@ impl ClusterRecord {
                 monitoring_configuration: input.monitoring_configuration,
                 session_idle_timeout_in_minutes: input.session_idle_timeout_in_minutes,
                 // "The Spark Connect server URL for the session" (`Session$ServerUrl` doc):
-                // the address of the server a client of this session connects to, reported
-                // for as long as the record lives.
-                server_url: Some(server_url),
+                // filled in by every read out of the address this emulator answers on for
+                // that read ([`SessionRecord::to_session`]), so nothing of one request's
+                // address is frozen onto the record.
+                server_url: None,
                 // Reported only when the session actually carries tags, the way a studio's
                 // are ([`TagSetMut::Optional`]).
                 tags: input.tags.filter(|tags| !tags.is_empty()),

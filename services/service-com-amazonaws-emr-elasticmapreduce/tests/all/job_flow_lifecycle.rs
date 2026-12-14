@@ -137,12 +137,38 @@ impl Emr {
         operation: &str,
         body: Value,
     ) -> (u16, Value) {
+        self.call_addressed_as(akid, &[], operation, body).await
+    }
+
+    /// [`Emr::call_as`] for a request that STATES the address it reached this emulator at in
+    /// `addressing` — the `host` field a client wrote, or the fields a forwarding front end
+    /// adds — which is what every address this service publishes for a client to dial is
+    /// built over. An entry named `host` replaces the harness's default; every other entry is
+    /// added to the request as it stands.
+    pub(crate) async fn call_addressed_as(
+        &self,
+        akid: Option<&str>,
+        addressing: &[(&str, &str)],
+        operation: &str,
+        body: Value,
+    ) -> (u16, Value) {
+        let served = format!("elasticmapreduce.{}.amazonaws.com", self.region);
+        let host = addressing
+            .iter()
+            .find(|(field, _)| field.eq_ignore_ascii_case("host"))
+            .map_or(served.as_str(), |(_, stated)| *stated);
         let mut builder = http::Request::builder()
             .method("POST")
             .uri("/")
-            .header("host", format!("elasticmapreduce.{}.amazonaws.com", self.region))
+            .header("host", host)
             .header("content-type", "application/x-amz-json-1.1")
             .header("x-amz-target", format!("ElasticMapReduce.{operation}"));
+        for (field, stated) in addressing
+            .iter()
+            .filter(|(field, _)| !field.eq_ignore_ascii_case("host"))
+        {
+            builder = builder.header(*field, *stated);
+        }
         // `None` is an UNSIGNED request — the emulator attributes it to the `default`
         // user — while `Some` overrides this emulator's own [`Emr::with_akid`] key.
         if let Some(akid) = akid {
@@ -172,6 +198,24 @@ impl Emr {
 
     pub(crate) async fn ok(&self, operation: &str, body: Value) -> Value {
         let (status, payload) = self.call(operation, body).await;
+        assert_eq!(
+            status, 200,
+            "{operation} must answer 200, got {status} with {payload}"
+        );
+        payload
+    }
+
+    /// [`Emr::ok`] for a request that states the address it reached this emulator at, as
+    /// [`Emr::call_addressed_as`] takes it.
+    pub(crate) async fn ok_addressed(
+        &self,
+        addressing: &[(&str, &str)],
+        operation: &str,
+        body: Value,
+    ) -> Value {
+        let (status, payload) = self
+            .call_addressed_as(Some(self.akid), addressing, operation, body)
+            .await;
         assert_eq!(
             status, 200,
             "{operation} must answer 200, got {status} with {payload}"

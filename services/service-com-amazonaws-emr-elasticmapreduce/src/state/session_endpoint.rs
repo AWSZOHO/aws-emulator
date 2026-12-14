@@ -13,8 +13,10 @@
 //!   state ([`super::is_ready_session_state`]) has no endpoint to connect to and the call
 //!   is refused for the state the session is actually in
 //!   ([`session_not_ready_for_endpoint_message`]);
-//! * the endpoint is an address the caller then DIALS, so it leads back to this emulator
-//!   ([`session_endpoint_url`]) rather than to a host AWS publishes its own endpoints at;
+//! * the endpoint is an address the caller then DIALS, so it is the base URL this emulator
+//!   ANSWERS on for the request being served ([`session_server_url`]) — never a host AWS
+//!   publishes its own endpoints at, and never the local bind socket of a request that
+//!   reached this process somewhere else;
 //! * the token is a SECRET handed to that caller, minted per call and good for a bounded
 //!   span ([`mint_session_auth_token`], [`SESSION_AUTH_TOKEN_VALIDITY`]), which is what
 //!   "call this operation again when the token expires" asks of a client.
@@ -26,7 +28,9 @@
 //! `Session$ServerUrl` — authenticate to no such server here and are reported by none. The
 //! ADDRESS a session is reached at is this emulator's own, and it is ONE address: the value
 //! every read of a session reports ([`session_server_url`]) is the endpoint this operation
-//! answers with, because this process is the one place a client of that session arrives at.
+//! answers with, because this process is the one place a client of that session arrives at —
+//! one server for every session of it, the way one process serving a whole surface answers
+//! for every resource of it.
 
 use super::*;
 
@@ -47,17 +51,6 @@ pub const SESSION_AUTH_TOKEN_VALIDITY: Duration = SESSION_CREDENTIALS_LIFETIME;
 /// URL keeps ([`PRESIGNED_URL_TOKEN_LEN`]), which carries far more entropy than one
 /// session connection needs.
 const SESSION_AUTH_TOKEN_LEN: usize = PRESIGNED_URL_TOKEN_LEN;
-
-/// The longest endpoint this operation reports: the bound the member declares
-/// (`GetSessionEndpointOutput$Endpoint` targets `XmlString`, len 0..10280).
-const SESSION_ENDPOINT_MAX_CHARS: usize = 10_280;
-
-/// The path segment naming a cluster in a session's endpoint, as this service names the
-/// resource a session belongs to.
-const CLUSTERS_PATH_SEGMENT: &str = "clusters";
-
-/// The path segment naming the session itself.
-const SESSIONS_PATH_SEGMENT: &str = "sessions";
 
 /// How `GetSessionEndpoint` refuses a session that has not reached a ready state.
 ///
@@ -81,64 +74,64 @@ pub fn session_not_ready_for_endpoint(session_id: &str, state: &str) -> InvalidR
     }
 }
 
-/// The endpoint a client dials one session at: the address THIS emulator is reached at,
-/// with the path naming the cluster and the session the client is connecting to.
+/// The address of the server a client of a session CONNECTS to, for the request `ctx` is
+/// answering: the base URL this emulator answers on, and nothing beyond it.
 ///
-/// A client reads this value and then CONNECTS to it, so it has to lead back to this
-/// emulator: `served_base` is [`::smithy_server_runtime::OperationContext::endpoint`], "the
-/// base URL a later request addresses", and nothing of the value is derived from a host AWS
-/// publishes its own endpoints at — an address under one of those resolves nowhere near
-/// this process or, worse, to genuine AWS infrastructure, which takes the client out of the
-/// emulated environment carrying the credentials it is holding.
+/// It is what both members of this service's session surface carry — `Session$ServerUrl`,
+/// "the Spark Connect server URL for the session. Use this URL with the `Credentials`
+/// returned by `GetSessionEndpoint` to connect directly to the session over VPC peering",
+/// and `GetSessionEndpointOutput$Endpoint`, "the Spark Connect endpoint URL to use in the
+/// PySpark client" (their docs) — because this process is the one place a client of any of
+/// its sessions arrives at: AWS reports a direct address beside the endpoint a caller is
+/// handed with a token, and here the two report that one address and differ in what goes WITH
+/// it, the endpoint read minting the token.
 ///
-/// The cluster/session path is kept, so a client that reads the value for the session it
-/// names still finds it there: every call about one session reports the same endpoint, and
-/// two sessions never share one.
+/// Two things settle the value, and each is the tree's one reading of its question:
 ///
-/// What answers AT that address is this emulator's own API: it serves this service's
-/// control plane and runs no Spark Connect server behind the path, so a client that dials
-/// the endpoint reaches this emulator rather than a Spark Connect server. The value's
-/// authority is this process's, which is what the member is for — an endpoint naming a host
-/// nothing here answers on leads the client out of the emulated environment altogether.
-pub fn session_endpoint_url(served_base: &str, cluster_id: &str, session_id: &str) -> String {
-    let base = served_base.trim_end_matches('/');
-    // The session's whole path, and the shortest form that still names the session, for a
-    // base long enough that the first does not fit inside the member's bound: the value
-    // stays inside the modelled length while two sessions keep two endpoints.
-    for path in [
-        format!("/{CLUSTERS_PATH_SEGMENT}/{cluster_id}/{SESSIONS_PATH_SEGMENT}/{session_id}"),
-        format!("/{SESSIONS_PATH_SEGMENT}/{session_id}"),
-    ] {
-        let url = format!("{base}{path}");
-        if url.chars().count() <= SESSION_ENDPOINT_MAX_CHARS {
-            return url;
-        }
-    }
-    // A base so long that not even that fits is one no emulator of this process reports;
-    // the base alone still leads back here rather than past the modelled length.
-    base.to_string()
+/// * WHERE this emulator answers for this request
+///   ([`::service_common::data_plane_addressing::announced_emulator_base`]), which is the
+///   reading this service's cluster surface names a master node by ([`super::served_master_host`]):
+///   the endpoint the request ADDRESSED when it addressed this emulator's own — a client
+///   configured with one endpoint resolves nothing else, so it is handed back the very address
+///   it is already talking to — else the address a forwarding front end states the client
+///   dialled, else the address this process is SERVED at, which is what an in-process call of
+///   another service and a caller that addressed one of AWS's own hosts are told. So the value
+///   is the address the request was SERVED on rather than the socket this process happens to
+///   be bound to.
+/// * that the value is a SERVER's address and carries no resource path under it: a client
+///   reads it and opens a CONNECTION to it, and the address of a server is a host and a port.
+///   AWS writes this class of value as the bare address too — the sibling service whose model
+///   constrains the same member spells it `sc://` and nothing else
+///   (`com.amazonaws.glue#SessionEndpoint$Url` is `@pattern("^sc://.*$")`,
+///   `smithy_query(query="shape", shape="SessionEndpoint")` on that service's model).
+///
+/// The address is this emulator's own because a client reads the value and then CONNECTS: one
+/// derived from a host AWS publishes its own endpoints at resolves nowhere near this process
+/// or, worse, at genuine AWS infrastructure, taking that client out of the emulated
+/// environment carrying the credentials it is holding. An address a request states is at most
+/// the 255 characters a host may carry
+/// (`::service_common::data_plane_addressing::is_host_shaped`), so the value stays far inside
+/// the bound both members declare (`XmlString`, len 0..10280).
+///
+/// What answers AT that address is this emulator's own API: it serves this service's control
+/// plane and runs no Spark Connect server, so a client that dials it reaches this emulator
+/// rather than a Spark Connect server — which is what the module docs state the session data
+/// plane of this emulator is.
+pub fn session_server_url(ctx: &::smithy_server_runtime::OperationContext<'_>) -> String {
+    announced_session_server_url(ctx.parts(), ctx.endpoint().as_str())
 }
 
-/// The Spark Connect server URL of one session, which `Session$ServerUrl` reports — "the
-/// Spark Connect server URL for the session. Use this URL with the `Credentials` returned by
-/// `GetSessionEndpoint` to connect directly to the session over VPC peering" (its doc).
+/// [`session_server_url`] for the request `parts` and the base `served_base` this process
+/// reports for itself, which is what [`::smithy_server_runtime::OperationContext::endpoint`]
+/// answers.
 ///
-/// The member is the address of THAT session's server, so it names the session the way the
-/// endpoint read does ([`session_endpoint_url`]): AWS reports a direct address beside the
-/// endpoint a caller is handed with a token, and this emulator has one place a session is
-/// reached at, so the two members report it and differ in what goes with it — the endpoint
-/// read mints the token, this value is the address alone.
-///
-/// Which address that is is settled by that one function, so neither member can name a
-/// session the other does not, and neither can be derived from a host AWS publishes its own
-/// endpoints at: `served_base` is
-/// [`::smithy_server_runtime::OperationContext::endpoint`], "the base URL a later request
-/// addresses", so a client that connects arrives at THIS process rather than nowhere near it
-/// or, worse, at genuine AWS infrastructure, carrying the credentials it is holding. Both
-/// members declare the same bound (`XmlString`, len 0..10280), so the value stays inside this
-/// one's as well.
-pub fn session_server_url(served_base: &str, cluster_id: &str, session_id: &str) -> String {
-    session_endpoint_url(served_base, cluster_id, session_id)
+/// The whole of the value is composed here; the function above only reads the two off the
+/// context, so a case can state an address and read what this service publishes for it.
+pub fn announced_session_server_url(
+    parts: &::http::request::Parts,
+    served_base: &str,
+) -> String {
+    ::service_common::data_plane_addressing::announced_emulator_base(parts, served_base)
 }
 
 /// A fresh authentication token for connecting a client to one session's endpoint, or
@@ -157,88 +150,139 @@ pub fn mint_session_auth_token(store: &::emulator_server::CredentialStore) -> Op
 mod tests {
     use super::*;
 
-    /// RULE: the server URL every read of a session reports is the one place this emulator
-    /// reaches that session at — the address the endpoint read answers with — under the base
-    /// this emulator is served at, whatever form that base takes.
+    /// The longest address either session member may report: the bound they declare
+    /// (`Session$ServerUrl` and `GetSessionEndpointOutput$Endpoint` both target `XmlString`,
+    /// len 0..10280).
+    const SESSION_ENDPOINT_MAX_CHARS: usize = 10_280;
+
+    /// The request `parts` a case states its addressing in: the `host` field a client wrote,
+    /// and the fields a forwarding front end adds.
+    fn addressed(fields: &[(&str, &str)]) -> ::http::request::Parts {
+        let mut builder = ::http::Request::builder().method("POST").uri("/");
+        for (field, stated) in fields {
+            builder = builder.header(*field, *stated);
+        }
+        builder
+            .body(())
+            .expect("a well-formed request")
+            .into_parts()
+            .0
+    }
+
+    /// One row: the addressing a request states, the base this process reports for itself,
+    /// and the address this service must then publish for a session's server.
+    struct Row {
+        case: &'static str,
+        addressing: &'static [(&'static str, &'static str)],
+        served_base: &'static str,
+        expected: &'static str,
+    }
+
+    /// RULE: the address a session's server is reported at is the base URL this emulator
+    /// answers on for the request being served — the endpoint that request addressed, else
+    /// the address a forwarding front end states the client dialled, else the address this
+    /// process is served at — and nothing beyond it.
     ///
-    /// The rows differ along the form of the base: the served base, one with a trailing
-    /// slash, one with no port, and one at the member's bound.
+    /// The rows span where the request states that address and the form it takes: a loopback
+    /// socket, loopback by name, a bracketed IPv6 literal, an address a front end states, one
+    /// of AWS's own hosts (which leaves the served address standing), and a request that
+    /// states no address at all on a process served nowhere.
     #[test]
-    fn the_server_url_is_the_one_place_this_emulator_reaches_a_session_at() {
-        // A base at the member's bound leaves room for no path at all; the endpoint read
-        // answers the base itself there, and so does this.
-        let long_base = format!(
-            "https://{}",
-            "a".repeat(SESSION_ENDPOINT_MAX_CHARS - "https://".len())
-        );
-        let rows: [(&str, &str); 4] = [
-            ("the served base", "https://127.0.0.1:9297"),
-            ("a base with a trailing slash", "https://127.0.0.1:9297/"),
-            ("a base naming no port", "https://emulator.invalid"),
-            ("a base that leaves no room for a path", long_base.as_str()),
+    fn the_address_a_session_server_is_reported_at_is_the_base_this_emulator_answers_on() {
+        let rows = [
+            Row {
+                case: "a loopback socket",
+                addressing: &[("host", "127.0.0.1:9297")],
+                served_base: "https://127.0.0.1:9297",
+                expected: "https://127.0.0.1:9297",
+            },
+            Row {
+                case: "loopback by name, on a process served elsewhere",
+                addressing: &[("host", "localhost:39355")],
+                served_base: "https://127.0.0.1:9297",
+                expected: "https://localhost:39355",
+            },
+            Row {
+                case: "a bracketed IPv6 literal",
+                addressing: &[("host", "[::1]:8443")],
+                served_base: "https://127.0.0.1:9297",
+                expected: "https://[::1]:8443",
+            },
+            Row {
+                case: "an address a front end states the client dialled it at",
+                addressing: &[
+                    ("host", "127.0.0.1:9297"),
+                    ("x-forwarded-host", "198.51.100.7"),
+                    ("x-forwarded-port", "8443"),
+                ],
+                served_base: "https://127.0.0.1:9297",
+                expected: "https://198.51.100.7:8443",
+            },
+            Row {
+                case: "a client that resolves AWS's own hosts",
+                addressing: &[("host", "elasticmapreduce.us-east-1.amazonaws.com")],
+                served_base: "https://127.0.0.1:9297",
+                expected: "https://127.0.0.1:9297",
+            },
+            Row {
+                case: "a request stating no address, on a process served nowhere",
+                addressing: &[],
+                served_base: ::smithy_server_runtime::UNSERVED_URL_BASE,
+                expected: ::smithy_server_runtime::UNSERVED_URL_BASE,
+            },
         ];
-        for (case, base) in rows {
-            let url = session_server_url(base, "j-1", "is-1");
+        for row in rows {
+            let case = row.case;
+            let url = announced_session_server_url(&addressed(row.addressing), row.served_base);
             assert_eq!(
-                url,
-                session_endpoint_url(base, "j-1", "is-1"),
-                "case {case:?}: expected the address the endpoint read answers with, \
-                 got {url:?}"
+                url, row.expected,
+                "case {case:?}: expected {:?}, got {url:?}",
+                row.expected
+            );
+            // The scheme and the authority, with nothing under them: the value names a
+            // server, which is a host and a port.
+            let authority = ::service_common::data_plane_addressing::url_authority(&url);
+            assert!(
+                !authority.is_empty() && !authority.contains('/'),
+                "case {case:?}: the address of a server carries no path, got {url:?}"
+            );
+            assert!(
+                !::service_common::data_plane_addressing::addresses_an_aws_endpoint(
+                    ::service_common::data_plane_addressing::host_only(authority)
+                ),
+                "case {case:?}: no address of this emulator names a host AWS publishes its \
+                 own endpoints at, got {url:?}"
             );
             assert!(
                 url.chars().count() <= SESSION_ENDPOINT_MAX_CHARS,
                 "case {case:?}: expected at most {SESSION_ENDPOINT_MAX_CHARS} characters, \
                  got {} characters",
                 url.chars().count()
-            );
-            if case == "a base that leaves no room for a path" {
-                continue;
-            }
-            // Two sessions of one emulator are two places.
-            let other = session_server_url(base, "j-1", "is-2");
-            assert_ne!(
-                url, other,
-                "case {case:?}: expected an address of its own per session, got {url:?} \
-                 for both"
             );
         }
     }
 
-    /// RULE: the endpoint leads back to the base this emulator is served at, names the
-    /// cluster and the session under it, and stays inside the member's modelled length
-    /// whatever the base is.
+    /// RULE: the longest address a request may state at all still composes a value inside the
+    /// bound both members declare.
     #[test]
-    fn the_endpoint_leads_back_to_this_emulator_and_names_the_session() {
-        let rows: [(&str, &str); 4] = [
-            ("the served base", "https://127.0.0.1:9297"),
-            ("a base with a trailing slash", "https://127.0.0.1:9297/"),
-            ("an unserved base", "https://emulator.invalid"),
-            // A base at the member's bound leaves room for no path at all.
-            ("a base that leaves no room for a path", "https://"),
-        ];
-        for (case, base) in rows {
-            let base = if case == "a base that leaves no room for a path" {
-                format!("{base}{}", "a".repeat(SESSION_ENDPOINT_MAX_CHARS - base.len()))
-            } else {
-                base.to_string()
-            };
-            let url = session_endpoint_url(&base, "j-1", "is-1");
-            assert!(
-                url.chars().count() <= SESSION_ENDPOINT_MAX_CHARS,
-                "case {case:?}: expected at most {SESSION_ENDPOINT_MAX_CHARS} characters, \
-                 got {} characters",
-                url.chars().count()
-            );
-            assert!(
-                url.starts_with(base.trim_end_matches('/')),
-                "case {case:?}: expected an address under the base, got {url:?}"
-            );
-            if case != "a base that leaves no room for a path" {
-                assert!(
-                    url.ends_with("/clusters/j-1/sessions/is-1"),
-                    "case {case:?}: expected the session's own path, got {url:?}"
-                );
-            }
-        }
+    fn the_longest_address_a_request_may_state_stays_inside_the_modelled_bound() {
+        // The longest value the shared reading of an address admits (`is_host_shaped`: at
+        // most 255 characters), which is how far a request can push the announced value.
+        let longest = "1.".repeat(126) + "1.1";
+        assert!(
+            ::service_common::data_plane_addressing::is_host_shaped(&longest),
+            "the longest address a request may state is host-shaped, got {} characters",
+            longest.len()
+        );
+        let url = announced_session_server_url(
+            &addressed(&[("host", longest.as_str())]),
+            "https://127.0.0.1:9297",
+        );
+        assert!(
+            url.chars().count() <= SESSION_ENDPOINT_MAX_CHARS,
+            "expected at most {SESSION_ENDPOINT_MAX_CHARS} characters, got {} characters \
+             in {url:?}",
+            url.chars().count()
+        );
     }
 }

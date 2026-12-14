@@ -16,9 +16,9 @@
 //!   the `Credentials` returned by `GetSessionEndpoint` to connect directly to the session
 //!   over VPC peering" (its Smithy doc) — is the address of the server a client of the
 //!   session connects to: every read of a session reports it, at every point of that
-//!   session's life, the end included. It is an address under the base this emulator is
-//!   served at, naming the session — the one place this emulator reaches that session at, so
-//!   it is what the endpoint read answers with too, and one session's is nobody else's.
+//!   session's life, the end included. It is the base URL THIS emulator answers on for the
+//!   request being served and nothing beyond it — the address of a server is a host and a
+//!   port, so no resource path of this service's follows it.
 //! * `Session$StateChangeReason` — "a human-readable message describing the most recent
 //!   state change" — explains the END of a session: a caller asking for it, the session's
 //!   own idle timeout firing (`tests/all/session_idle_timeout.rs` drives that one), or the
@@ -26,9 +26,11 @@
 //!   explains nothing, and carries none.
 //!
 //! The rows span what the rule generalises over: the request a session was started with
-//! (bare, named, fully configured), how far along the session was when it was read (coming
-//! up, up and idle, ending, ended), and what ended it (a caller's request, with the session
-//! started and with it still coming up; the end of its cluster).
+//! (bare, named, fully configured), the address the request that READ the session reached
+//! this emulator at (a socket, a name, no port, an IPv6 literal, a forwarded address, one of
+//! AWS's own hosts), how far along the session was when it was read (coming up, up and idle,
+//! ending, ended), and what ended it (a caller's request, with the session started and with
+//! it still coming up; the end of its cluster).
 
 use std::collections::BTreeSet;
 
@@ -52,9 +54,9 @@ const IDLE: &str = "IDLE";
 /// The state a session that has ended reports.
 const TERMINATED: &str = "TERMINATED";
 
-/// The scheme the base this emulator is served at carries, which the address a session
-/// reports is under.
-const SERVED_SCHEME: &str = "https://";
+/// The scheme every address this emulator announces of its own is dialled over, each of its
+/// listeners presenting a certificate for it.
+const ANNOUNCED_SCHEME: &str = "https://";
 
 /// The `Session` `ListSessions` reports for `session_id` under `cluster_id`.
 async fn listed_session(emr: &Emr, cluster_id: &str, session_id: &str) -> Value {
@@ -72,32 +74,37 @@ fn server_url(session: &Value) -> Option<String> {
     at(session, &["ServerUrl"]).as_str().map(str::to_string)
 }
 
-/// Assert that `session` reports the address of the server a client of it connects to — under
-/// the base this emulator is served at, naming the session — and answer that value.
+/// Assert that `session` reports the address of the server a client of it connects to — the
+/// base URL this emulator answers on, with nothing beyond it — and answer that value.
 ///
 /// The invariant holds at every point of a session's life, whichever read reported it: the
 /// address is reported from the session's first read rather than from a state it reaches.
-fn assert_server_url(case: &str, cluster_id: &str, session: &Value) -> String {
+fn assert_server_url(case: &str, session: &Value) -> String {
     let url = server_url(session).unwrap_or_else(|| {
         panic!("case {case:?}: every session reports the URL of its server, got {session}")
     });
-    let session_id = at(session, &["Id"]).as_str().unwrap_or_default().to_string();
     assert!(
-        url.starts_with(SERVED_SCHEME),
-        "case {case:?}: expected an address under the base this emulator is served at, \
+        url.starts_with(ANNOUNCED_SCHEME),
+        "case {case:?}: expected an address this emulator is dialled at, got {url:?} \
+         in {session}"
+    );
+    let authority = &url[ANNOUNCED_SCHEME.len()..];
+    assert!(
+        !authority.is_empty() && !authority.contains('/'),
+        "case {case:?}: expected the address of a server and no path of this service's, \
          got {url:?} in {session}"
     );
     assert!(
-        url.ends_with(&format!("/clusters/{cluster_id}/sessions/{session_id}")),
-        "case {case:?}: expected the session's own path under that base, \
-         got {url:?} in {session}"
+        !authority.ends_with(".amazonaws.com"),
+        "case {case:?}: no address of this emulator names a host AWS publishes its own \
+         endpoints at, got {url:?} in {session}"
     );
     url
 }
 
 /// THE RULE's URL half: every session reports the address of the server a client of it
 /// connects to, both reads report the same one, it is the address the endpoint read answers
-/// with, every read of it answers the same value, and no two sessions share one.
+/// with, and every read of it answers the same value.
 #[tokio::test]
 async fn a_session_reports_the_address_of_the_server_a_client_of_it_connects_to() {
     // The rows differ along the request the session was started with, which the rule
@@ -140,14 +147,14 @@ async fn a_session_reports_the_address_of_the_server_a_client_of_it_connects_to(
         // Read straight away, wherever the clock has got the session to: the server is
         // reported before the session has started as well as after.
         let fresh = get_session(&emr, &cluster_id, &session_id).await;
-        let minted = assert_server_url(label, &cluster_id, &fresh);
+        let minted = assert_server_url(label, &fresh);
         sessions.push((label, session_id, minted));
     }
 
     let mut urls: BTreeSet<String> = BTreeSet::new();
     for (label, session_id, minted) in &sessions {
         let session = await_session_state(&emr, &cluster_id, session_id, label, IDLE).await;
-        let url = assert_server_url(label, &cluster_id, &session);
+        let url = assert_server_url(label, &session);
         assert_eq!(
             &url, minted,
             "case {label:?}: the address a session reports does not change as it comes up, \
@@ -187,11 +194,12 @@ async fn a_session_reports_the_address_of_the_server_a_client_of_it_connects_to(
         );
         urls.insert(url);
     }
-    // One session is reached in one place, and two sessions are two places.
+    // This process is the one place a client of any of its sessions arrives at, so the one
+    // address it answers on is the address every one of them reports.
     assert_eq!(
         urls.len(),
-        sessions.len(),
-        "each session reports an address of its own, got {urls:?}"
+        1,
+        "every session of one emulator reports the one address it answers on, got {urls:?}"
     );
 }
 
@@ -294,7 +302,7 @@ async fn the_reason_a_session_ended_is_reported_by_both_reads() {
         );
         // A session that has ended still reports the address it was reached at: the record
         // keeps what the session had.
-        let url = assert_server_url(label, cluster_id, &ended);
+        let url = assert_server_url(label, &ended);
 
         // The listing reports the same record: the same reason and the same address.
         let listed = listed_session(&emr, cluster_id, session_id).await;
@@ -316,4 +324,137 @@ async fn the_reason_a_session_ended_is_reported_by_both_reads() {
         USER_REQUESTED_TERMINATION, SESSION_CLUSTER_TERMINATED_REASON,
         "a caller's end and the end of a cluster report different reasons"
     );
+}
+
+/// How a row's request STATES the address it reached this emulator at, and the authority the
+/// session surface must then publish.
+struct Addressed {
+    label: &'static str,
+    /// The addressing fields the request carries, as the harness takes them.
+    addressing: &'static [(&'static str, &'static str)],
+    /// The `host[:port]` every address the session surface reports must be built over, or
+    /// `None` for a request that addressed one of AWS's own hosts — which is published the
+    /// address this process is served at.
+    expected: Option<&'static str>,
+}
+
+/// THE RULE's addressing half: the address a session's server is reported at is the one THIS
+/// emulator answers on for the request being SERVED — the endpoint that request addressed, or
+/// the address a forwarding front end states the client dialled — and never the socket some
+/// earlier request happened to be served on.
+///
+/// The rows differ along where the request states that address and what form it takes: a
+/// loopback socket, a loopback name, a host naming no port, a bracketed IPv6 literal, an
+/// address a front end states, and one of AWS's own hosts — a caller that resolves those is
+/// published the address this process is served at instead. Every row reads ONE session, so
+/// what the value follows is the request rather than anything the session holds.
+#[tokio::test]
+async fn the_server_a_session_reports_is_the_address_this_emulator_answers_on() {
+    let emr = Emr::new();
+    let cluster_id = ready_cluster(
+        &emr,
+        "the cluster the addressed reads run on",
+        launch_request("addressed session reads", Some(true)),
+    )
+    .await;
+    let session_id = start_session(&emr, &cluster_id, "a session read from several addresses").await;
+    await_session_state(&emr, &cluster_id, &session_id, "the read session", IDLE).await;
+
+    // The address this process is SERVED at, which a caller that resolves AWS's own hosts is
+    // published: an emulator driven in process is served on no port at all, and the base it
+    // reports for itself is then the one the runtime names.
+    let served = ::smithy_server_runtime::UNSERVED_URL_BASE
+        .split_once("://")
+        .map_or(::smithy_server_runtime::UNSERVED_URL_BASE, |(_, authority)| authority);
+
+    let rows = [
+        Addressed {
+            label: "a client that reached a loopback socket",
+            addressing: &[("host", "127.0.0.1:9297")],
+            expected: Some("127.0.0.1:9297"),
+        },
+        Addressed {
+            label: "a client that reached the loopback interface by name",
+            addressing: &[("host", "localhost:39355")],
+            expected: Some("localhost:39355"),
+        },
+        Addressed {
+            label: "a client whose address names no port",
+            addressing: &[("host", "localhost")],
+            expected: Some("localhost"),
+        },
+        Addressed {
+            label: "a client that reached a bracketed IPv6 literal",
+            addressing: &[("host", "[::1]:8443")],
+            expected: Some("[::1]:8443"),
+        },
+        Addressed {
+            label: "a request a front end states the client dialled it at",
+            addressing: &[
+                ("host", "127.0.0.1:9297"),
+                ("x-forwarded-host", "198.51.100.7"),
+                ("x-forwarded-port", "8443"),
+            ],
+            expected: Some("198.51.100.7:8443"),
+        },
+        Addressed {
+            label: "a client that resolves AWS's own hosts",
+            addressing: &[],
+            expected: None,
+        },
+    ];
+
+    for row in &rows {
+        let label = row.label;
+        let wanted = format!(
+            "{ANNOUNCED_SCHEME}{}",
+            row.expected.unwrap_or(served)
+        );
+
+        let session = emr
+            .ok_addressed(
+                row.addressing,
+                "GetSession",
+                json!({ "ClusterId": cluster_id.clone(), "SessionId": session_id.clone() }),
+            )
+            .await["Session"]
+            .clone();
+        assert_eq!(
+            server_url(&session).as_deref(),
+            Some(wanted.as_str()),
+            "case {label:?}: expected the address this emulator answers on for the request, \
+             got {session}"
+        );
+
+        // The listing is the same read of the same record, so it publishes the same address.
+        let listed = emr
+            .ok_addressed(
+                row.addressing,
+                "ListSessions",
+                json!({ "ClusterId": cluster_id.clone() }),
+            )
+            .await["Sessions"][0]
+            .clone();
+        assert_eq!(
+            server_url(&listed).as_deref(),
+            Some(wanted.as_str()),
+            "case {label:?}: ListSessions publishes the address GetSession publishes, \
+             got {listed}"
+        );
+
+        // "Use this URL with the Credentials returned by GetSessionEndpoint": the endpoint
+        // read answers for the same session at the same address.
+        let endpoint = emr
+            .ok_addressed(
+                row.addressing,
+                "GetSessionEndpoint",
+                json!({ "ClusterId": cluster_id.clone(), "SessionId": session_id.clone() }),
+            )
+            .await;
+        assert_eq!(
+            at(&endpoint, &["Endpoint"]).as_str(),
+            Some(wanted.as_str()),
+            "case {label:?}: expected the same address from the endpoint read, got {endpoint}"
+        );
+    }
 }

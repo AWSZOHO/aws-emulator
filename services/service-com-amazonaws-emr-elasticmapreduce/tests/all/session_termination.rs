@@ -330,9 +330,9 @@ async fn a_terminated_cluster_leaves_none_of_its_sessions_live() {
     }
 }
 
-/// THE RULE's endpoint half: `GetSessionEndpoint` reports an address under the base this
-/// emulator is served at, naming the session, with a freshly minted token and the instant
-/// it expires at — and refuses a session that is not up, naming the state it is in.
+/// THE RULE's endpoint half: `GetSessionEndpoint` reports the base URL this emulator answers
+/// on, with a freshly minted token and the instant it expires at — and refuses a session that
+/// is not up, naming the state it is in.
 ///
 /// The rows span the states a session passes through: still coming up, ready, being torn
 /// down, ended.
@@ -379,11 +379,12 @@ async fn the_session_endpoint_is_reported_for_a_ready_session_and_refused_otherw
     let endpoint = at(&first, &["Endpoint"]).as_str().unwrap_or_default().to_string();
     assert!(
         endpoint.starts_with("https://"),
-        "case {case:?}: expected an https endpoint, got {endpoint:?} in {first}"
+        "case {case:?}: expected an address this emulator is dialled at, got {endpoint:?} \
+         in {first}"
     );
     assert!(
-        endpoint.ends_with(&format!("/clusters/{cluster_id}/sessions/{session_id}")),
-        "case {case:?}: expected the session's own path under the served base, \
+        !endpoint["https://".len()..].is_empty() && !endpoint["https://".len()..].contains('/'),
+        "case {case:?}: expected the address of a server and no path of this service's, \
          got {endpoint:?} in {first}"
     );
     let token = at(&first, &["AuthToken"]).as_str().unwrap_or_default().to_string();

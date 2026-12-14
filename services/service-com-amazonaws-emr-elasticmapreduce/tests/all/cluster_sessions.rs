@@ -389,7 +389,7 @@ async fn a_session_enabled_cluster_starts_sessions_and_reports_them() {
         assert!(
             session["ServerUrl"]
                 .as_str()
-                .is_some_and(|url| url.ends_with(&format!("/sessions/{id}"))),
+                .is_some_and(|url| url.starts_with("https://") && !url["https://".len()..].contains('/')),
             "case {label:?}: a session reports the address of the server a client of it \
              connects to, got {session}"
         );

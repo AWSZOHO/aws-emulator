@@ -141,8 +141,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let now = ::std::time::SystemTime::now();
+        // The address of the Spark Connect server a client of this session connects to: the
+        // address THIS emulator answers on for the request being served, read off the request
+        // before any state is taken.
+        let server_url = crate::state::session_server_url(ctx);
 
         // The SHAPE of the cluster id is settled BEFORE any cluster is resolved: a value
         // carrying characters no cluster id is drawn from names no cluster the service
@@ -201,7 +204,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         Ok(GetSessionOutput {
-            session: session.session.clone(),
+            session: session.to_session(&server_url),
         })
     }
 }

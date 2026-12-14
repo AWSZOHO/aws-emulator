@@ -2,8 +2,8 @@
 
 //! @op GetSessionEndpoint
 //! Reports how a client REACHES one Spark Connect session of a cluster of the shared
-//! engine: the endpoint it dials — the address this emulator is served at, with the
-//! session's own path under it ([`crate::state::session_endpoint_url`]) — and a
+//! engine: the endpoint it dials — the base URL this emulator answers on for the request
+//! being served ([`crate::state::session_server_url`]) — and a
 //! time-limited authentication token minted for this call alone, with the instant it
 //! expires at.
 //!
@@ -222,9 +222,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(GetSessionEndpointErrorModeled::InvalidRequestException(refusal).into());
         }
 
-        // Every id the endpoint names is the STORED session's own, never the request's.
-        let cluster_id = session.session.cluster_id.clone();
-        let session_id = session.session.id.clone();
+        // Nothing of the endpoint is the request's: the address is this emulator's own, read
+        // off the request that reached it.
         drop(store);
 
         // A fresh token per call, which is what "call this operation again when the token
@@ -243,14 +242,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         Ok(GetSessionEndpointOutput {
-            // The address this emulator is REACHED at, with the session's own path under
-            // it: a client takes this value and connects to it, so it leads back here
-            // rather than to a host AWS publishes its own endpoints at.
-            endpoint: crate::state::session_endpoint_url(
-                ctx.endpoint().as_str(),
-                &cluster_id,
-                &session_id,
-            ),
+            // "The Spark Connect endpoint URL to use in the PySpark client": a client dials
+            // the value as it stands, so it is the base URL THIS emulator answers on for this
+            // request rather than a host AWS publishes its own endpoints at, and it carries no
+            // resource path of this service's — the value names a server.
+            endpoint: crate::state::session_server_url(ctx),
             auth_token: Some(auth_token),
             auth_token_expiration_time: Some(crate::state::timestamp(
                 now + crate::state::SESSION_AUTH_TOKEN_VALIDITY,

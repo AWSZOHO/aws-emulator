@@ -153,8 +153,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Reporting only: the writes below are the session states the clock already made
         // due, each owed at this instant whether or not anybody listed the sessions.
-        let _ = ctx;
         let now = ::std::time::SystemTime::now();
+        // The address of the Spark Connect server a client of a listed session connects to:
+        // the address THIS emulator answers on for the request being served, so every listed
+        // session is published an address the caller that listed it can dial.
+        let server_url = crate::state::session_server_url(ctx);
 
         if !crate::state::is_cluster_id_shaped(&input.cluster_id) {
             return Err(crate::scaffolded::Scaffolded::validation(
@@ -236,7 +239,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let end = matched.len().min(start.saturating_add(page));
         let sessions: Vec<Session> = matched[start..end]
             .iter()
-            .map(|record| record.session.clone())
+            .map(|record| record.to_session(&server_url))
             .collect();
         // "This field is absent when there are no more results."
         // (`ListSessionsOutput$NextToken` doc.)

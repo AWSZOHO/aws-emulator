@@ -14,11 +14,11 @@
 //! expires to obtain a new one." (its Smithy doc.) Three halves of that sentence are pinned
 //! here, beside the state refusals `tests/all/session_termination.rs` owns:
 //!
-//! * the endpoint is an address the caller then DIALS, so it is the base this emulator is
-//!   served at — never a host AWS publishes its own endpoints at, and never a function of
-//!   the Region the request was signed for — with the ONE session it is asked about named
-//!   under it: two sessions never share an endpoint, and every call about one session
-//!   reports the same one;
+//! * the endpoint is an address a client then DIALS, so it is the base URL THIS emulator
+//!   answers on — never a host AWS publishes its own endpoints at, and never a function of
+//!   the Region the request was signed for — with nothing beyond it, because the address of a
+//!   server is a host and a port; this process is the one place a client of any of its
+//!   sessions arrives at, so every call about every session reports that one address;
 //! * the token is minted for the call that asked for it, so each call answers a token of
 //!   its own, no two sessions share one, and each expires a bounded span after the call —
 //!   which is what "call this operation again when the token expires" asks of a client;
@@ -99,27 +99,32 @@ async fn listed_ids(emr: &Emr, cluster_id: &str) -> Vec<String> {
         .collect()
 }
 
-/// The base an endpoint is served under: the address with the session's own path taken off
-/// again, so a case reads the base this emulator reports rather than pinning a host.
-fn base_of(case: &str, endpoint: &str, cluster_id: &str, session_id: &str) -> String {
-    let path = format!("/clusters/{cluster_id}/sessions/{session_id}");
+/// The `host[:port]` an endpoint names: the value with the scheme every address this
+/// emulator announces is dialled over taken off, so a case reads the address this emulator
+/// reports rather than pinning a host.
+fn authority_of(case: &str, endpoint: &str) -> String {
     endpoint
-        .strip_suffix(&path)
+        .strip_prefix(ANNOUNCED_SCHEME)
         .unwrap_or_else(|| {
-            panic!("case {case:?}: expected an endpoint ending in {path:?}, got {endpoint:?}")
+            panic!(
+                "case {case:?}: expected an endpoint written with {ANNOUNCED_SCHEME:?}, \
+                 got {endpoint:?}"
+            )
         })
         .to_string()
 }
 
-/// THE RULE's endpoint half, over a set of sessions: every ready session is reached at an
-/// address under the ONE base this emulator is served at that names that session alone,
-/// every call about it reports the same address, and no two sessions share one.
+/// The scheme every address this emulator announces of its own is dialled over.
+const ANNOUNCED_SCHEME: &str = "https://";
+
+/// THE RULE's endpoint half, over a set of sessions: every ready session is reached at the
+/// ONE address this emulator answers on, and every call about any of them reports it.
 ///
 /// The rows differ along how many sessions the cluster holds, which cluster the session
 /// belongs to, and whether two sessions carry the same name — so what the endpoint is
-/// computed from is the session's recorded identity and nothing else.
+/// computed from is where this emulator answers and nothing else.
 #[tokio::test]
-async fn each_ready_session_is_reached_at_its_own_address_under_one_served_base() {
+async fn every_ready_session_is_reached_at_the_one_address_this_emulator_answers_on() {
     let emr = Emr::new();
     let case = "the endpoints of a set of sessions";
     let busy_cluster = ready_cluster(
@@ -155,7 +160,7 @@ async fn each_ready_session_is_reached_at_its_own_address_under_one_served_base(
         },
     ];
 
-    let mut bases: BTreeSet<String> = BTreeSet::new();
+    let mut authorities: BTreeSet<String> = BTreeSet::new();
     let mut endpoints: BTreeSet<String> = BTreeSet::new();
     let mut tokens: BTreeSet<String> = BTreeSet::new();
 
@@ -179,13 +184,13 @@ async fn each_ready_session_is_reached_at_its_own_address_under_one_served_base(
                     panic!("case {label:?} attempt {attempt}: an endpoint is reported, got {answer}")
                 })
                 .to_string();
-            let base = base_of(label, &endpoint, &row.cluster_id, &row.session_id);
+            let authority = authority_of(label, &endpoint);
             assert!(
-                base.starts_with("https://") && base.matches('/').count() == 2,
-                "case {label:?} attempt {attempt}: expected a scheme-and-authority base with \
-                 no path of its own, got {base:?} in {answer}"
+                !authority.is_empty() && !authority.contains('/'),
+                "case {label:?} attempt {attempt}: expected the address of a server and no \
+                 path of this service's, got {endpoint:?} in {answer}"
             );
-            bases.insert(base);
+            authorities.insert(authority);
             endpoints.insert(endpoint.clone());
             seen.push(endpoint);
 
@@ -237,28 +242,17 @@ async fn each_ready_session_is_reached_at_its_own_address_under_one_served_base(
     }
 
     assert_eq!(
-        bases.len(),
+        authorities.len(),
         1,
-        "every session is reached under the one base this emulator is served at, got {bases:?}"
+        "every session is reached at the one address this emulator answers on, \
+         got {authorities:?}"
     );
     assert_eq!(
         endpoints.len(),
-        reached.len(),
-        "each session is reached at an address of its own, got {endpoints:?}"
+        1,
+        "this process is the one place a client of any of its sessions arrives at, \
+         got {endpoints:?}"
     );
-    for row in &reached {
-        let wanted = format!(
-            "{base}/clusters/{cluster}/sessions/{session}",
-            base = bases.iter().next().expect("one base"),
-            cluster = row.cluster_id,
-            session = row.session_id
-        );
-        assert!(
-            endpoints.contains(&wanted),
-            "case {:?}: expected the session's own path under the base, got {endpoints:?}",
-            row.label
-        );
-    }
 }
 
 /// THE RULE's reporting half: however many times a session's endpoint is asked for, the
@@ -324,10 +318,10 @@ async fn reporting_a_session_endpoint_moves_no_session() {
 
 /// THE RULE's addressing half: the endpoint is where THIS emulator answers, so the Region a
 /// request is signed for does not enter it — two emulators asked under two credential
-/// scopes report the same base, and neither names the Region it was asked under.
+/// scopes report the same address, and neither names the Region it was asked under.
 #[tokio::test]
 async fn the_session_endpoint_does_not_follow_the_region_the_request_is_signed_for() {
-    let mut bases: BTreeSet<String> = BTreeSet::new();
+    let mut authorities: BTreeSet<String> = BTreeSet::new();
     // Two Regions of different partitions' usual shape, so a base built from
     // `<service>.<region>.amazonaws.com` would differ between the rows.
     for region in ["us-east-1", "eu-west-1"] {
@@ -354,12 +348,12 @@ async fn the_session_endpoint_does_not_follow_the_region_the_request_is_signed_f
             "case {region:?}: the Region the request was signed for does not enter the \
              endpoint, got {endpoint:?}"
         );
-        bases.insert(base_of(region, &endpoint, &cluster_id, &session_id));
+        authorities.insert(authority_of(region, &endpoint));
     }
     assert_eq!(
-        bases.len(),
+        authorities.len(),
         1,
         "the endpoint names where this emulator answers, whatever Region a request is \
-         signed for, got {bases:?}"
+         signed for, got {authorities:?}"
     );
 }
