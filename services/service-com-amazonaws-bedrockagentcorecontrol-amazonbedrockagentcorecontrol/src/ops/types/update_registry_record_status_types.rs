@@ -20,7 +20,12 @@ pub struct UpdateRegistryRecordStatusInput {
     pub status_reason: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#UpdateRegistryRecordStatusResponse")]
+/// `UpdateRegistryRecordStatusResponse`. Its schema and serializer come from
+/// [`agentcore_schema_and_serializer!`] rather than `#[smithy_macros::smithy(shape = ...)]`
+/// because `updatedAt` targets `DateTimestamp`, which carries
+/// `@timestampFormat("date-time")`
+/// (`smithy_query(query="operation",operation="UpdateRegistryRecordStatus")`), and the
+/// derive does not put that trait on a member schema — see `types/date_time_wire.rs`.
 #[derive(Debug, Clone)]
 pub struct UpdateRegistryRecordStatusOutput {
     pub registry_arn: String,
@@ -30,4 +35,18 @@ pub struct UpdateRegistryRecordStatusOutput {
     pub status_reason: String,
     pub updated_at: ::aws_smithy_types::DateTime,
 }
+
+agentcore_schema_and_serializer!(
+    UpdateRegistryRecordStatusOutput,
+    UPDATE_REGISTRY_RECORD_STATUS_OUTPUT_SCHEMA,
+    "com.amazonaws.bedrockagentcorecontrol#UpdateRegistryRecordStatusResponse",
+    "com.amazonaws.bedrockagentcorecontrol",
+    "UpdateRegistryRecordStatusResponse",
+    (M_REGISTRY_ARN, registry_arn, "registryArn", 0, req, string),
+    (M_RECORD_ARN, record_arn, "recordArn", 1, req, string),
+    (M_RECORD_ID, record_id, "recordId", 2, req, string),
+    (M_STATUS, status, "status", 3, req, string),
+    (M_STATUS_REASON, status_reason, "statusReason", 4, req, string),
+    (M_UPDATED_AT, updated_at, "updatedAt", 5, req, date_time),
+);
 

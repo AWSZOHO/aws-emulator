@@ -18,7 +18,12 @@ pub struct SubmitRegistryRecordForApprovalInput {
     pub record_id: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#SubmitRegistryRecordForApprovalResponse")]
+/// `SubmitRegistryRecordForApprovalResponse`. Its schema and serializer come from
+/// [`agentcore_schema_and_serializer!`] rather than `#[smithy_macros::smithy(shape = ...)]`
+/// because `updatedAt` targets `DateTimestamp`, which carries
+/// `@timestampFormat("date-time")`
+/// (`smithy_query(query="operation",operation="SubmitRegistryRecordForApproval")`), and the
+/// derive does not put that trait on a member schema — see `types/date_time_wire.rs`.
 #[derive(Debug, Clone)]
 pub struct SubmitRegistryRecordForApprovalOutput {
     pub registry_arn: String,
@@ -27,4 +32,17 @@ pub struct SubmitRegistryRecordForApprovalOutput {
     pub status: String,
     pub updated_at: ::aws_smithy_types::DateTime,
 }
+
+agentcore_schema_and_serializer!(
+    SubmitRegistryRecordForApprovalOutput,
+    SUBMIT_REGISTRY_RECORD_FOR_APPROVAL_OUTPUT_SCHEMA,
+    "com.amazonaws.bedrockagentcorecontrol#SubmitRegistryRecordForApprovalResponse",
+    "com.amazonaws.bedrockagentcorecontrol",
+    "SubmitRegistryRecordForApprovalResponse",
+    (M_REGISTRY_ARN, registry_arn, "registryArn", 0, req, string),
+    (M_RECORD_ARN, record_arn, "recordArn", 1, req, string),
+    (M_RECORD_ID, record_id, "recordId", 2, req, string),
+    (M_STATUS, status, "status", 3, req, string),
+    (M_UPDATED_AT, updated_at, "updatedAt", 4, req, date_time),
+);
 

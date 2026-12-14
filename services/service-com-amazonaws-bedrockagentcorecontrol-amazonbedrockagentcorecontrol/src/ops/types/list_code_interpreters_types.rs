@@ -26,7 +26,12 @@ pub struct ListCodeInterpretersOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#CodeInterpreterSummary")]
+/// `CodeInterpreterSummary`, the row `ListCodeInterpreters` carries. Its schema and codec
+/// come from [`agentcore_schema_and_codec!`] rather than
+/// `#[smithy_macros::smithy(shape = ...)]` because `createdAt` and `lastUpdatedAt` target
+/// `DateTimestamp`, which carries `@timestampFormat("date-time")`
+/// (`smithy_query(query="shape",shape="CodeInterpreterSummary")`), and the derive does not
+/// put that trait on a member schema — see `types/date_time_wire.rs`.
 #[derive(Debug, Clone)]
 pub struct CodeInterpreterSummary {
     pub code_interpreter_id: String,
@@ -37,4 +42,19 @@ pub struct CodeInterpreterSummary {
     pub created_at: ::aws_smithy_types::DateTime,
     pub last_updated_at: Option<::aws_smithy_types::DateTime>,
 }
+
+agentcore_schema_and_codec!(
+    CodeInterpreterSummary,
+    CODE_INTERPRETER_SUMMARY_SCHEMA,
+    "com.amazonaws.bedrockagentcorecontrol#CodeInterpreterSummary",
+    "com.amazonaws.bedrockagentcorecontrol",
+    "CodeInterpreterSummary",
+    (M_CODE_INTERPRETER_ID, code_interpreter_id, "codeInterpreterId", 0, req, string),
+    (M_CODE_INTERPRETER_ARN, code_interpreter_arn, "codeInterpreterArn", 1, req, string),
+    (M_NAME, name, "name", 2, opt, string),
+    (M_DESCRIPTION, description, "description", 3, opt, string),
+    (M_STATUS, status, "status", 4, req, string),
+    (M_CREATED_AT, created_at, "createdAt", 5, req, date_time),
+    (M_LAST_UPDATED_AT, last_updated_at, "lastUpdatedAt", 6, opt, date_time),
+);
 

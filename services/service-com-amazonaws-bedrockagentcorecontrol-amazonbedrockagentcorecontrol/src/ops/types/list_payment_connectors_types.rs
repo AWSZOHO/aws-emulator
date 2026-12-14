@@ -26,7 +26,12 @@ pub struct ListPaymentConnectorsOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#PaymentConnectorSummary")]
+/// `PaymentConnectorSummary`, the row `ListPaymentConnectors` carries. Its schema and codec
+/// come from [`agentcore_schema_and_codec!`] rather than
+/// `#[smithy_macros::smithy(shape = ...)]` because `lastUpdatedAt` targets `DateTimestamp`,
+/// which carries `@timestampFormat("date-time")`
+/// (`smithy_query(query="shape",shape="PaymentConnectorSummary")`), and the derive does not
+/// put that trait on a member schema — see `types/date_time_wire.rs`.
 #[derive(Debug, Clone)]
 pub struct PaymentConnectorSummary {
     pub payment_connector_id: String,
@@ -36,4 +41,18 @@ pub struct PaymentConnectorSummary {
     pub status: String,
     pub last_updated_at: ::aws_smithy_types::DateTime,
 }
+
+agentcore_schema_and_codec!(
+    PaymentConnectorSummary,
+    PAYMENT_CONNECTOR_SUMMARY_SCHEMA,
+    "com.amazonaws.bedrockagentcorecontrol#PaymentConnectorSummary",
+    "com.amazonaws.bedrockagentcorecontrol",
+    "PaymentConnectorSummary",
+    (M_PAYMENT_CONNECTOR_ID, payment_connector_id, "paymentConnectorId", 0, req, string),
+    (M_NAME, name, "name", 1, req, string),
+    (M_TYPE, r#type, "type", 2, req, string),
+    (M_PROVISION_MODE, provision_mode, "provisionMode", 3, opt, string),
+    (M_STATUS, status, "status", 4, req, string),
+    (M_LAST_UPDATED_AT, last_updated_at, "lastUpdatedAt", 5, req, date_time),
+);
 

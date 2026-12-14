@@ -27,7 +27,12 @@ pub struct ListRegistriesOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#RegistrySummary")]
+/// `RegistrySummary`, the row `ListRegistries` carries. Its schema and codec come from
+/// [`agentcore_schema_and_codec!`] rather than `#[smithy_macros::smithy(shape = ...)]`
+/// because `createdAt` and `updatedAt` target `DateTimestamp`, which carries
+/// `@timestampFormat("date-time")` (`smithy_query(query="shape",shape="RegistrySummary")`),
+/// and the derive does not put that trait on a member schema — see
+/// `types/date_time_wire.rs`.
 #[derive(Debug, Clone)]
 pub struct RegistrySummary {
     pub name: String,
@@ -40,4 +45,21 @@ pub struct RegistrySummary {
     pub created_at: ::aws_smithy_types::DateTime,
     pub updated_at: ::aws_smithy_types::DateTime,
 }
+
+agentcore_schema_and_codec!(
+    RegistrySummary,
+    REGISTRY_SUMMARY_SCHEMA,
+    "com.amazonaws.bedrockagentcorecontrol#RegistrySummary",
+    "com.amazonaws.bedrockagentcorecontrol",
+    "RegistrySummary",
+    (M_NAME, name, "name", 0, req, string),
+    (M_DESCRIPTION, description, "description", 1, opt, string),
+    (M_REGISTRY_ID, registry_id, "registryId", 2, req, string),
+    (M_REGISTRY_ARN, registry_arn, "registryArn", 3, req, string),
+    (M_AUTHORIZER_TYPE, authorizer_type, "authorizerType", 4, opt, string),
+    (M_STATUS, status, "status", 5, req, string),
+    (M_STATUS_REASON, status_reason, "statusReason", 6, opt, string),
+    (M_CREATED_AT, created_at, "createdAt", 7, req, date_time),
+    (M_UPDATED_AT, updated_at, "updatedAt", 8, req, date_time),
+);
 

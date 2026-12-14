@@ -18,7 +18,12 @@ pub struct GetRegistryRecordInput {
     pub record_id: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#GetRegistryRecordResponse")]
+/// `GetRegistryRecordResponse`. Its schema and serializer come from
+/// [`agentcore_schema_and_serializer!`] rather than `#[smithy_macros::smithy(shape = ...)]`
+/// because `createdAt` and `updatedAt` target `DateTimestamp`, which carries
+/// `@timestampFormat("date-time")`
+/// (`smithy_query(query="shape",shape="GetRegistryRecordResponse")`), and the derive does
+/// not put that trait on a member schema — see `types/date_time_wire.rs`.
 #[derive(Debug, Clone)]
 pub struct GetRegistryRecordOutput {
     pub registry_arn: String,
@@ -36,4 +41,40 @@ pub struct GetRegistryRecordOutput {
     pub synchronization_type: Option<String>,
     pub synchronization_configuration: Option<SynchronizationConfiguration>,
 }
+
+agentcore_schema_and_serializer!(
+    GetRegistryRecordOutput,
+    GET_REGISTRY_RECORD_OUTPUT_SCHEMA,
+    "com.amazonaws.bedrockagentcorecontrol#GetRegistryRecordResponse",
+    "com.amazonaws.bedrockagentcorecontrol",
+    "GetRegistryRecordResponse",
+    (M_REGISTRY_ARN, registry_arn, "registryArn", 0, req, string),
+    (M_RECORD_ARN, record_arn, "recordArn", 1, req, string),
+    (M_RECORD_ID, record_id, "recordId", 2, req, string),
+    (M_NAME, name, "name", 3, req, string),
+    (M_DESCRIPTION, description, "description", 4, opt, string),
+    (M_DESCRIPTOR_TYPE, descriptor_type, "descriptorType", 5, req, string),
+    (M_DESCRIPTORS, descriptors, "descriptors", 6, req, struct_of(Descriptors)),
+    (M_RECORD_VERSION, record_version, "recordVersion", 7, opt, string),
+    (M_STATUS, status, "status", 8, req, string),
+    (M_CREATED_AT, created_at, "createdAt", 9, req, date_time),
+    (M_UPDATED_AT, updated_at, "updatedAt", 10, req, date_time),
+    (M_STATUS_REASON, status_reason, "statusReason", 11, opt, string),
+    (
+        M_SYNCHRONIZATION_TYPE,
+        synchronization_type,
+        "synchronizationType",
+        12,
+        opt,
+        string
+    ),
+    (
+        M_SYNCHRONIZATION_CONFIGURATION,
+        synchronization_configuration,
+        "synchronizationConfiguration",
+        13,
+        opt,
+        struct_of(SynchronizationConfiguration)
+    ),
+);
 

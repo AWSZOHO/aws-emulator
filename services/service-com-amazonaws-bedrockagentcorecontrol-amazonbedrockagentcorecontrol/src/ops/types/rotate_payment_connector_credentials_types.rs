@@ -33,7 +33,12 @@ pub struct CoinbaseCdpRotationTargets {
     pub secrets: Vec<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#RotatePaymentConnectorCredentialsResponse")]
+/// `RotatePaymentConnectorCredentialsResponse`. Its schema and serializer come from
+/// [`agentcore_schema_and_serializer!`] rather than `#[smithy_macros::smithy(shape = ...)]`
+/// because `lastUpdatedAt` targets `DateTimestamp`, which carries
+/// `@timestampFormat("date-time")`
+/// (`smithy_query(query="operation",operation="RotatePaymentConnectorCredentials")`), and
+/// the derive does not put that trait on a member schema — see `types/date_time_wire.rs`.
 #[derive(Debug, Clone)]
 pub struct RotatePaymentConnectorCredentialsOutput {
     pub payment_connector_id: String,
@@ -41,4 +46,30 @@ pub struct RotatePaymentConnectorCredentialsOutput {
     pub last_updated_at: ::aws_smithy_types::DateTime,
     pub status: String,
 }
+
+agentcore_schema_and_serializer!(
+    RotatePaymentConnectorCredentialsOutput,
+    ROTATE_PAYMENT_CONNECTOR_CREDENTIALS_OUTPUT_SCHEMA,
+    "com.amazonaws.bedrockagentcorecontrol#RotatePaymentConnectorCredentialsResponse",
+    "com.amazonaws.bedrockagentcorecontrol",
+    "RotatePaymentConnectorCredentialsResponse",
+    (
+        M_PAYMENT_CONNECTOR_ID,
+        payment_connector_id,
+        "paymentConnectorId",
+        0,
+        req,
+        string
+    ),
+    (
+        M_PAYMENT_MANAGER_ID,
+        payment_manager_id,
+        "paymentManagerId",
+        1,
+        req,
+        string
+    ),
+    (M_LAST_UPDATED_AT, last_updated_at, "lastUpdatedAt", 2, req, date_time),
+    (M_STATUS, status, "status", 3, req, string),
+);
 

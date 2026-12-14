@@ -25,7 +25,12 @@ pub struct ListPaymentManagersOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#PaymentManagerSummary")]
+/// `PaymentManagerSummary`, the row `ListPaymentManagers` carries. Its schema and codec
+/// come from [`agentcore_schema_and_codec!`] rather than
+/// `#[smithy_macros::smithy(shape = ...)]` because `createdAt` and `lastUpdatedAt` target
+/// `DateTimestamp`, which carries `@timestampFormat("date-time")`
+/// (`smithy_query(query="shape",shape="PaymentManagerSummary")`), and the derive does not
+/// put that trait on a member schema — see `types/date_time_wire.rs`.
 #[derive(Debug, Clone)]
 pub struct PaymentManagerSummary {
     pub payment_manager_arn: String,
@@ -39,4 +44,22 @@ pub struct PaymentManagerSummary {
     pub last_updated_at: ::aws_smithy_types::DateTime,
     pub kms_key_arn: Option<String>,
 }
+
+agentcore_schema_and_codec!(
+    PaymentManagerSummary,
+    PAYMENT_MANAGER_SUMMARY_SCHEMA,
+    "com.amazonaws.bedrockagentcorecontrol#PaymentManagerSummary",
+    "com.amazonaws.bedrockagentcorecontrol",
+    "PaymentManagerSummary",
+    (M_PAYMENT_MANAGER_ARN, payment_manager_arn, "paymentManagerArn", 0, req, string),
+    (M_PAYMENT_MANAGER_ID, payment_manager_id, "paymentManagerId", 1, req, string),
+    (M_NAME, name, "name", 2, req, string),
+    (M_DESCRIPTION, description, "description", 3, opt, string),
+    (M_AUTHORIZER_TYPE, authorizer_type, "authorizerType", 4, req, string),
+    (M_ROLE_ARN, role_arn, "roleArn", 5, req, string),
+    (M_STATUS, status, "status", 6, req, string),
+    (M_CREATED_AT, created_at, "createdAt", 7, opt, date_time),
+    (M_LAST_UPDATED_AT, last_updated_at, "lastUpdatedAt", 8, req, date_time),
+    (M_KMS_KEY_ARN, kms_key_arn, "kmsKeyArn", 9, opt, string),
+);
 
