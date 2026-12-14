@@ -116,6 +116,14 @@ pub const NO_SCHEMA_VERSION: i64 = 0;
 /// arn:aws:glue:us-east-2::registry/default-registry…").
 pub const REGISTRY_ARN_SEGMENT: &str = "registry";
 
+/// How a refusal NAMES the member a registry's ARN is sent at: the model's
+/// `RegistryId$RegistryArn` in the lowerCamel spelling the service's own messages use
+/// ([`messages::parameter_value_not_valid`]).
+pub const REGISTRY_ARN_PARAMETER: &str = "registryArn";
+
+/// The same for the member a schema set's ARN is sent at, `SchemaId$SchemaArn`.
+pub const SCHEMA_ARN_PARAMETER: &str = "schemaArn";
+
 /// The ARN resource-type segment of a schema set. A schema lives inside a registry, so its
 /// resource portion carries BOTH names: `schema/<registry>/<schema>`.
 pub const SCHEMA_ARN_SEGMENT: &str = "schema";
@@ -224,27 +232,50 @@ pub enum Reference<T> {
 }
 
 /// The sentence a refusal carries for a `RegistryId` that names neither of the two members
-/// one has to carry. Stated by the model: "One of `RegistryArn` or `RegistryName` has to
-/// be provided" (`RegistryId$RegistryName`).
-pub const REGISTRY_ID_REQUIRES_ONE: &str =
-    "One of RegistryArn or RegistryName has to be provided.";
-
-/// The same for a `SchemaId`, from `SchemaId$SchemaArn`: "One of `SchemaArn` or
-/// `SchemaName` has to be provided."
-pub const SCHEMA_ID_REQUIRES_ONE: &str = "One of SchemaArn or SchemaName has to be provided.";
-
-/// The sentence the schema READ refuses a `SchemaId` that addresses no schema set
-/// COMPLETELY with ([`complete_schema_reference`]).
+/// one has to carry ("One of `RegistryArn` or `RegistryName` has to be provided",
+/// `RegistryId$RegistryName`).
 ///
-/// RECORDED constant, and the whole message: the read states the two ways a schema set is
+/// RECORDED constant, and the whole message: it states the requirement over the two members
+/// a registry is addressed by, each spelled the way a refusal spells a member, and
+/// interpolates nothing from the request. The ONE sentence every operation that resolves a
+/// `RegistryId` answers a wrapper addressing no registry with.
+pub const REGISTRY_ID_REQUIRES_ONE: &str =
+    "At least one of registryName or registryArn has to be provided.";
+
+/// The sentence a refusal carries for a `RegistryId` that carries BOTH of them.
+///
+/// RECORDED constant, and the whole message. A registry is addressed EITHER by its name or
+/// by its ARN: a wrapper carrying both states two addresses for one resource, which the
+/// service refuses as a bad parameter before it reads or writes anything — whether or not
+/// the two happen to agree, because what is refused is the shape of the reference and not
+/// what it resolves to.
+pub const REGISTRY_ID_ALLOWS_ONLY_ONE: &str =
+    "One of registryName or registryArn has to be provided, both cannot be provided.";
+
+/// The sentence a refusal carries for a `SchemaId` that addresses no schema set — the
+/// `SchemaId` counterpart of [`REGISTRY_ID_REQUIRES_ONE`], answered by the schema READ for a
+/// reference that addresses none COMPLETELY ([`complete_schema_reference`]) and by every
+/// other schema-registry operation for one that names neither the schema nor its ARN.
+///
+/// RECORDED constant, and the whole message: it states the two ways a schema set is
 /// addressed — the registry and the schema together, or the schema's own ARN — and
-/// interpolates nothing from the request. It is what the read answers for a reference
-/// naming the schema alone, so the model's own prose for the member ("One of SchemaArn or
-/// SchemaName has to be provided", [`SCHEMA_ID_REQUIRES_ONE`]) is not the whole rule: a
-/// `SchemaName` carrying no `RegistryName` addresses no schema set, and is a bad parameter
-/// rather than a miss of the registry a create would have defaulted to.
+/// interpolates nothing from the request. The model's own prose for the member ("One of
+/// SchemaArn or SchemaName has to be provided", `SchemaId$SchemaArn`) is not the whole rule:
+/// for the read, a `SchemaName` carrying no `RegistryName` addresses no schema set, and is a
+/// bad parameter rather than a miss of the registry a create would have defaulted to.
 pub const SCHEMA_ID_REQUIRES_PAIR_OR_ARN: &str =
     "At least one of (registryName and schemaName) or schemaArn has to be provided.";
+
+/// The sentence a refusal carries for a `SchemaId` that addresses a schema set BOTH ways —
+/// by its ARN and by a name of the registry-and-schema pair.
+///
+/// RECORDED constant, and the whole message, for the same reason as
+/// [`REGISTRY_ID_ALLOWS_ONLY_ONE`]: a schema set is addressed either by the pair or by its
+/// own ARN, so a wrapper carrying both states two addresses for one resource and is refused
+/// as a bad parameter before anything is resolved.
+pub const SCHEMA_ID_ALLOWS_ONLY_ONE: &str =
+    "One of (registryName and schemaName) or schemaArn has to be provided, both cannot be \
+     provided.";
 
 /// The sentence a refusal carries for a version READ that addresses no version at all.
 /// Stated by the model: "This field is required for fetching by schema ID. Either this or
@@ -296,46 +327,43 @@ pub fn schema_id_description(schema_id: &SchemaId) -> String {
 
 /// The registry a `RegistryId` names, as served in `region`.
 ///
-/// `Err` is a bad parameter — neither member carried, an `RegistryArn` that is not a Glue
-/// registry ARN, or two members naming different registries — and its string is the
-/// refusal's message, derived from the member that is wrong.
+/// `Err` is a bad parameter — neither member carried, BOTH of them carried, or a
+/// `RegistryArn` that is not a Glue registry ARN — and its string is the refusal's message,
+/// derived from the member that is wrong.
+///
+/// WHICH members the wrapper carries is answered FIRST, before the ARN is read at all: a
+/// registry is addressed either by its name or by its ARN, so a reference carrying neither
+/// addresses none and one carrying both states two addresses for one resource
+/// ([`REGISTRY_ID_REQUIRES_ONE`], [`REGISTRY_ID_ALLOWS_ONLY_ONE`]). Both are verdicts on the
+/// SHAPE of the reference, so neither depends on what the ARN would have resolved to.
 pub fn registry_reference(
     registry_id: &RegistryId,
     region: &str,
 ) -> Result<Reference<String>, String> {
-    let from_arn = match non_empty(registry_id.registry_arn.as_deref()) {
-        Some(arn) => {
-            let not_a_registry =
-                || format!("RegistryArn {arn:?} is not the ARN of a Glue schema registry");
-            let Some(parsed) = parse_glue_arn(arn) else {
-                return Err(not_a_registry());
-            };
-            // A registry's resource portion is its name alone; anything deeper names
-            // something else living under the segment, not a registry.
-            let name = parsed
-                .resource_of_type(REGISTRY_ARN_SEGMENT)
-                .filter(|name| !name.contains('/'))
-                .map(str::to_string);
-            let Some(name) = name else {
-                return Err(not_a_registry());
-            };
-            if !parsed.is_local(region) {
-                return Ok(Reference::Elsewhere(name));
-            }
-            Some(name)
-        }
-        None => None,
+    let name = non_empty(registry_id.registry_name.as_deref());
+    let arn = match (non_empty(registry_id.registry_arn.as_deref()), name) {
+        (None, None) => return Err(REGISTRY_ID_REQUIRES_ONE.to_string()),
+        (Some(_), Some(_)) => return Err(REGISTRY_ID_ALLOWS_ONLY_ONE.to_string()),
+        (None, Some(name)) => return Ok(Reference::Local(name.to_string())),
+        (Some(arn), None) => arn,
     };
-    match (from_arn, non_empty(registry_id.registry_name.as_deref())) {
-        (None, None) => Err(REGISTRY_ID_REQUIRES_ONE.to_string()),
-        (Some(name), None) => Ok(Reference::Local(name)),
-        (None, Some(name)) => Ok(Reference::Local(name.to_string())),
-        (Some(from_arn), Some(name)) if from_arn == name => Ok(Reference::Local(from_arn)),
-        (Some(from_arn), Some(name)) => Err(format!(
-            "RegistryArn names registry {from_arn} but RegistryName is {name}; both members \
-             must name the same registry"
-        )),
+    let not_a_registry = || messages::parameter_value_not_valid(REGISTRY_ARN_PARAMETER);
+    let Some(parsed) = parse_glue_arn(arn) else {
+        return Err(not_a_registry());
+    };
+    // A registry's resource portion is its name alone; anything deeper names something else
+    // living under the segment, not a registry.
+    let name = parsed
+        .resource_of_type(REGISTRY_ARN_SEGMENT)
+        .filter(|name| !name.contains('/'))
+        .map(str::to_string);
+    let Some(name) = name else {
+        return Err(not_a_registry());
+    };
+    if !parsed.is_local(region) {
+        return Ok(Reference::Elsewhere(name));
     }
+    Ok(Reference::Local(name))
 }
 
 /// The registry and schema names a `SchemaId` names for an operation that requires the
@@ -373,9 +401,19 @@ pub fn schema_reference(
     schema_id: &SchemaId,
     region: &str,
 ) -> Result<Reference<(String, String)>, String> {
+    // WHICH members the wrapper carries is answered FIRST, before the ARN is read: a schema
+    // set is addressed either by the registry-and-schema pair or by its own ARN, so a
+    // reference carrying an ARN beside either name states two addresses for one resource
+    // ([`SCHEMA_ID_ALLOWS_ONLY_ONE`]) — a verdict on the SHAPE of the reference, so it does
+    // not depend on what the ARN would have resolved to.
+    let named = non_empty(schema_id.schema_name.as_deref()).is_some()
+        || non_empty(schema_id.registry_name.as_deref()).is_some();
+    if non_empty(schema_id.schema_arn.as_deref()).is_some() && named {
+        return Err(SCHEMA_ID_ALLOWS_ONLY_ONE.to_string());
+    }
     let from_arn = match non_empty(schema_id.schema_arn.as_deref()) {
         Some(arn) => {
-            let not_a_schema = || format!("SchemaArn {arn:?} is not the ARN of a Glue schema");
+            let not_a_schema = || messages::parameter_value_not_valid(SCHEMA_ARN_PARAMETER);
             let Some(parsed) = parse_glue_arn(arn) else {
                 return Err(not_a_schema());
             };
@@ -403,15 +441,11 @@ pub fn schema_reference(
         (registry, schema.to_string())
     });
     match (from_arn, by_name) {
-        (None, None) => Err(SCHEMA_ID_REQUIRES_ONE.to_string()),
-        (Some(named), None) => Ok(Reference::Local(named)),
-        (None, Some(named)) => Ok(Reference::Local(named)),
-        (Some(from_arn), Some(by_name)) if from_arn == by_name => Ok(Reference::Local(from_arn)),
-        (Some(from_arn), Some(by_name)) => Err(format!(
-            "SchemaArn names schema {}/{} but SchemaName names {}/{}; both must name the \
-             same schema",
-            from_arn.0, from_arn.1, by_name.0, by_name.1
-        )),
+        (None, None) => Err(SCHEMA_ID_REQUIRES_PAIR_OR_ARN.to_string()),
+        (Some(named), None) | (None, Some(named)) => Ok(Reference::Local(named)),
+        // Unreachable: a wrapper carrying an ARN beside a name is refused above, before
+        // either is read.
+        (Some(_), Some(_)) => Err(SCHEMA_ID_ALLOWS_ONLY_ONE.to_string()),
     }
 }
 

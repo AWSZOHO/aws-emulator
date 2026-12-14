@@ -126,13 +126,27 @@ impl IndexRefusal {
 
 /// Why a table that is already stored cannot take ONE MORE partition index.
 ///
-/// The variants are the DISTINCTION the caller sees: a name the table already holds an index
-/// under is a duplicate resource, while one index too many is a limit on the resource.
+/// The variants are the DISTINCTION the caller sees: an index the table already holds —
+/// under the submitted name, or over the submitted keys — is a duplicate resource, while one
+/// index too many is a limit on the resource. The two duplicates are kept apart because the
+/// catalog words them apart: each names the index ALREADY HELD that the registration
+/// collides with, and says which of the two things it collides on
+/// ([`messages::index_name_already_exists`], [`messages::index_keys_already_exists`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IndexRegisterRefusal {
     /// The table already holds an index of the submitted `IndexName` — answered with
     /// `AlreadyExistsException`.
-    AlreadyExists,
+    NameAlreadyExists {
+        /// The `IndexName` the table already holds an index under, which the refusal names.
+        index_name: String,
+    },
+    /// The table already holds an index over the submitted keys, under a name of its own —
+    /// answered with `AlreadyExistsException`.
+    KeysAlreadyExists {
+        /// The `IndexName` of the index ALREADY HELD over those keys, which is what the
+        /// refusal names: it is the index the caller already has for them.
+        index_name: String,
+    },
     /// The table already holds [`MAX_INDEXES_PER_TABLE`] indexes — answered with
     /// `ResourceNumberLimitExceededException`.
     TooMany {
@@ -221,10 +235,25 @@ pub mod messages {
         )
     }
 
-    /// A registration naming an index the table already holds. Like the catalog's other
-    /// duplicate-create refusals (`Table already exists.`), the name is not disclosed: the
-    /// request carries it.
-    pub const PARTITION_INDEX_ALREADY_EXISTS: &str = "Partition index already exists.";
+    /// A registration naming an index the table already holds UNDER THAT NAME.
+    ///
+    /// RECORDED template: the fixed text is `Partition Index `, then the name, then ` already
+    /// exists with the same name.` — the name is the one the request submitted, which is also
+    /// the name the held index carries, and what the sentence says is WHICH of the two things
+    /// an index is addressed by the collision is on.
+    pub fn index_name_already_exists(index_name: &str) -> String {
+        format!("Partition Index {index_name} already exists with the same name.")
+    }
+
+    /// A registration whose keys the table already holds an index over, under another name.
+    ///
+    /// RECORDED template, the counterpart of [`index_name_already_exists`]: the fixed text
+    /// closes with ` already exists with the same keys.`, and the name is the one the HELD
+    /// index carries — the index the caller already has for those keys, which is the one thing
+    /// the request does not state.
+    pub fn index_keys_already_exists(index_name: &str) -> String {
+        format!("Partition Index {index_name} already exists with the same keys.")
+    }
 
     /// A delete addressing an `IndexName` the table holds no index under.
     ///
@@ -426,13 +455,16 @@ impl PartitionIndexStore {
     ///
     /// An index is addressed by its `IndexName` within its table, so a name the table
     /// already holds an index under is a DUPLICATE rather than an overwrite — whatever status
-    /// that index reached — and a table takes at most [`MAX_INDEXES_PER_TABLE`] of them,
+    /// that index reached — and so is a second index over the keys one it already holds
+    /// indexes, whatever name it is submitted under: the index the caller asks for is the
+    /// index the table already has. A table takes at most [`MAX_INDEXES_PER_TABLE`] of them,
     /// counting every index it already holds. The records of any earlier table of the same
     /// name go, exactly as [`Self::record`] drops them.
     ///
     /// `at` is the instant the registration is served, which is what says which of the
     /// table's records it still holds: an index whose removal that instant has reached is
-    /// gone, so neither its name nor its place against the per-table maximum is taken.
+    /// gone, so neither its name nor its keys nor its place against the per-table maximum is
+    /// taken.
     pub fn add(
         &mut self,
         table: TableIndexKey,
@@ -442,7 +474,7 @@ impl PartitionIndexStore {
         self.drop_removed(&table, at);
         // Decided BEFORE anything is written, so a registration the table cannot take
         // leaves this store exactly as it was.
-        if let Some(refusal) = self.refusal_for(&table, &index.index_name, at) {
+        if let Some(refusal) = self.refusal_for(&table, &index.index_name, &index.keys, at) {
             return Err(refusal);
         }
         self.tables
@@ -454,17 +486,23 @@ impl PartitionIndexStore {
         Ok(())
     }
 
-    /// Why `table` cannot take one more index named `index_name` at `at`, or `None` when it
-    /// can.
+    /// Why `table` cannot take one more index named `index_name` over `keys` at `at`, or
+    /// `None` when it can.
     ///
     /// The decision [`Self::add`] makes, answered WITHOUT the record to store, so a caller
     /// can learn a registration is refused before it does the work of building that record —
     /// and one place decides it either way. Only the records the table still holds at `at`
     /// count: one whose removal is due is not an index of the table any more.
+    ///
+    /// The KEYS are compared as the sequence they are, not as a set: an index covers the
+    /// partitions its keys name in the order it names them, so an index over the same keys in
+    /// another order is another index. Two indexes over one sequence are one index, which is
+    /// what the collision says.
     pub fn refusal_for(
         &self,
         table: &TableIndexKey,
         index_name: &str,
+        keys: &[KeySchemaElement],
         at: SystemTime,
     ) -> Option<IndexRegisterRefusal> {
         let held = self.tables.get(table);
@@ -472,7 +510,20 @@ impl PartitionIndexStore {
             held.get(index_name)
                 .is_some_and(|index| !index.removal_due(at))
         }) {
-            return Some(IndexRegisterRefusal::AlreadyExists);
+            return Some(IndexRegisterRefusal::NameAlreadyExists {
+                index_name: index_name.to_string(),
+            });
+        }
+        // The index already held over these keys, if the table holds one: the registration
+        // asks for an index that is already there, so the refusal names the one it has.
+        if let Some(over_same_keys) = held.and_then(|held| {
+            held.values()
+                .filter(|index| !index.removal_due(at))
+                .find(|index| indexes_same_keys(&index.keys, keys))
+        }) {
+            return Some(IndexRegisterRefusal::KeysAlreadyExists {
+                index_name: over_same_keys.index_name.clone(),
+            });
         }
         let count = held.map_or(0, |held| {
             held.values()
@@ -660,6 +711,26 @@ pub fn resolve_indexes(
         });
     }
     Ok(resolved)
+}
+
+/// Whether two indexes index the SAME keys: the same partition keys, named in the same
+/// order.
+///
+/// The ORDER is part of it because it is part of what an index covers: an index is "a list of
+/// one or more keys, as `KeySchemaElement` structures, for the partition index"
+/// (`PartitionIndexDescriptor$Keys`) — an ORDERED list, and Glue's own documentation of
+/// partition indexes states that a query uses an index when its filtered keys are a PREFIX of
+/// that list, so `[region, dt]` and `[dt, region]` serve different queries and are two
+/// indexes. Two indexes over one sequence, on the other hand, are one index, which is what the
+/// collision says. Only the key NAMES are compared — the type each key carries is the one the
+/// table declares for that partition key ([`resolve_index`]), so it is a property of the table
+/// and not something one registration can differ from another in.
+fn indexes_same_keys(held: &[KeySchemaElement], submitted: &[KeySchemaElement]) -> bool {
+    held.len() == submitted.len()
+        && held
+            .iter()
+            .zip(submitted.iter())
+            .all(|(held, submitted)| held.name == submitted.name)
 }
 
 /// The table's partition keys by name, so resolving a key is a lookup and not a walk.

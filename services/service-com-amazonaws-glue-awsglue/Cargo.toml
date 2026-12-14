@@ -24,6 +24,15 @@ tracing = { workspace = true }
 # Reads the hexadecimal an id drawn by this store is rendered in, so a value handed back is
 # compared as the bytes it stands for (`state::catalog`).
 hex = { workspace = true }
+# The regular expressions this service COMPILES to decide whether a caller's own pattern is
+# one at all: a custom entity type's `RegexString` (`state::classifiers`). Java's regular
+# expression flavour — which Glue's patterns are written in — carries lookaround and
+# backreferences, which the `regex` crate does not support, so a pattern using them is
+# compiled with this crate rather than refused as unparseable. It also compiles the validation
+# patterns the connection-type catalog PUBLISHES, so a suite matches values against the
+# published form itself rather than against a copy of it
+# (`tests/all/connection_type_published_descriptors.rs`).
+fancy-regex = "0.19"
 # The `Expression` filter of `GetTables` is a regular expression, matched here by the
 # regex crate rather than by a hand-rolled matcher; it is also the engine a caller-written
 # `RegexString` has to compile under for a custom entity type to be stored
@@ -153,12 +162,6 @@ emulator-core-build-support = { workspace = true }
 # The one integration-test target of this crate is rooted at `tests/all/main.rs`, which
 # declares every `tests/all/<name>.rs` beside it as a suite of that binary.
 automod = { workspace = true }
-# Compiles the validation patterns the connection-type catalog PUBLISHES, so a suite matches
-# values against the published form itself rather than against a copy of it. Those patterns
-# carry negative lookaheads (no credentials in a URL's authority, no carriage return or line
-# feed anywhere in it), which the `regex` crate does not support
-# (`tests/all/connection_type_published_descriptors.rs`).
-fancy-regex = "0.19"
 # Reads back the Apache Parquet objects a Spark job run's write left behind — its footer,
 # its row groups and its column statistics — so the output suite judges those objects with
 # a Parquet reader rather than with assumptions about their bytes

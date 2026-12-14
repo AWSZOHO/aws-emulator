@@ -605,9 +605,9 @@ async fn a_registration_of_a_name_the_table_already_holds_is_a_duplicate() {
         );
         assert_eq!(
             error_message(&body),
-            index_messages::PARTITION_INDEX_ALREADY_EXISTS,
+            index_messages::index_name_already_exists("held_idx"),
             "case {case}: expected {:?}, got {:?}",
-            index_messages::PARTITION_INDEX_ALREADY_EXISTS,
+            index_messages::index_name_already_exists("held_idx"),
             error_message(&body)
         );
 

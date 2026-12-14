@@ -250,9 +250,12 @@ async fn a_delete_takes_the_named_index_out_of_its_tables_indexes() {
         },
         RemovalCase {
             case: "one of two, the other registered on the stored table",
-            partition_keys: json!([ { "Name": "year", "Type": "string" } ]),
+            partition_keys: json!([
+                { "Name": "year", "Type": "string" },
+                { "Name": "month", "Type": "string" }
+            ]),
             with_table: Some(json!([ { "IndexName": "a_idx", "Keys": [ "year" ] } ])),
-            registered: vec![("z_idx", vec!["year"])],
+            registered: vec![("z_idx", vec!["month"])],
             deleted: "a_idx",
             remaining: vec!["z_idx"],
         },
@@ -682,8 +685,9 @@ async fn a_settled_removal_frees_the_name_and_its_place_on_the_table() {
     );
 
     // The table holds as many indexes as it can, so one more is refused while all three
-    // stand — the place the delete below frees.
-    let (status, body) = register(&router, "reuse_db", "events", "d_idx", &["year"]).await;
+    // stand — the place the delete below frees. Its keys are ones no held index covers, so
+    // what refuses it is the per-table maximum and not a collision with one of them.
+    let (status, body) = register(&router, "reuse_db", "events", "d_idx", &["month", "year"]).await;
     assert_eq!(
         status, 400,
         "a fourth index must be refused while three stand, got {status} with {body}"

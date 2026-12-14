@@ -9,8 +9,10 @@
 //! too.
 //!
 //! An index indexes the table's PARTITION keys, so a key the table does not partition by is
-//! refused and nothing is stored; a name the table already holds an index under is a
-//! duplicate; and a table takes at most `MAX_INDEXES_PER_TABLE` of them. Because the table
+//! refused and nothing is stored; an index the table ALREADY holds is a duplicate, under the
+//! submitted name or over the submitted keys, and the refusal names the index that is there
+//! ([`crate::service::partition_indexes::IndexRegisterRefusal`]); and a table takes at most
+//! `MAX_INDEXES_PER_TABLE` of them. Because the table
 //! already holds partitions, the registration BACKFILLS over them: a stored partition whose
 //! value for an indexed key is not a value of that key's declared type, or which states no
 //! value for it, is reported in the index's `BackfillErrors` and is what makes its build end
@@ -150,21 +152,32 @@ fn store_unavailable() -> CreatePartitionIndexError {
     .into()
 }
 
-/// The modelled error a store refusal is answered with: a name the table already holds an
-/// index under is a duplicate resource, one index too many is a limit on the resource.
+/// The modelled error a store refusal is answered with: an index the table already holds —
+/// under the submitted name or over the submitted keys — is a duplicate resource, one index
+/// too many is a limit on the resource.
 fn register_refusal(
     table_name: &str,
     refusal: crate::service::partition_indexes::IndexRegisterRefusal,
 ) -> CreatePartitionIndexErrorModeled {
     match refusal {
-        crate::service::partition_indexes::IndexRegisterRefusal::AlreadyExists => {
-            CreatePartitionIndexErrorModeled::AlreadyExistsException(AlreadyExistsException {
-                message: Some(
-                    crate::service::partition_indexes::messages::PARTITION_INDEX_ALREADY_EXISTS
-                        .to_string(),
+        crate::service::partition_indexes::IndexRegisterRefusal::NameAlreadyExists {
+            index_name,
+        } => CreatePartitionIndexErrorModeled::AlreadyExistsException(AlreadyExistsException {
+            message: Some(
+                crate::service::partition_indexes::messages::index_name_already_exists(
+                    &index_name,
                 ),
-            })
-        }
+            ),
+        }),
+        crate::service::partition_indexes::IndexRegisterRefusal::KeysAlreadyExists {
+            index_name,
+        } => CreatePartitionIndexErrorModeled::AlreadyExistsException(AlreadyExistsException {
+            message: Some(
+                crate::service::partition_indexes::messages::index_keys_already_exists(
+                    &index_name,
+                ),
+            ),
+        }),
         crate::service::partition_indexes::IndexRegisterRefusal::TooMany { held } => {
             CreatePartitionIndexErrorModeled::ResourceNumberLimitExceededException(
                 ResourceNumberLimitExceededException {
@@ -351,10 +364,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Whether the table can take this index AT ALL is decided before the backfill walks
         // its partitions, so a registration the store refuses does no work over them however
         // often it is re-issued.
-        if let Some(refusal) = index_records
-            .lock()
-            .refusal_for(&indexed_table, &index.index_name, registered_at)
-        {
+        if let Some(refusal) = index_records.lock().refusal_for(
+            &indexed_table,
+            &index.index_name,
+            &index.keys,
+            registered_at,
+        ) {
             return Err(refused(
                 &input,
                 &catalog_id,

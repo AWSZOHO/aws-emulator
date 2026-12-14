@@ -412,7 +412,7 @@ async fn a_disabled_schema_set_holding_no_version_takes_its_first() {
 // ---------------------------------------------------------------------------
 
 /// Rule 1 again, over the forms a `SchemaId` may take: each form resolves to the SAME
-/// schema set, so four registrations against it number 2, 3, 4 and 5 and the listing
+/// schema set, so three registrations against it number 2, 3 and 4 and the listing
 /// reports them in registration order.
 #[tokio::test]
 async fn every_schema_id_form_registers_against_the_same_schema_set() {
@@ -427,10 +427,6 @@ async fn every_schema_id_form_registers_against_the_same_schema_set() {
         (
             "SchemaName with RegistryName",
             json!({ "SchemaName": schema, "RegistryName": DEFAULT_REGISTRY_NAME }),
-        ),
-        (
-            "both members, naming the same schema",
-            json!({ "SchemaArn": arn, "SchemaName": schema }),
         ),
     ];
 
@@ -602,13 +598,21 @@ async fn a_registration_against_no_schema_set_is_refused() {
         (
             "a SchemaId carrying neither member",
             json!({}),
-            "One of SchemaArn or SchemaName has to be provided.",
+            "At least one of (registryName and schemaName) or schemaArn has to be provided.",
+        ),
+        (
+            // A schema set is addressed by the registry-and-schema pair OR by its own ARN,
+            // so a wrapper carrying both states two addresses for one schema set.
+            "a SchemaId carrying both members",
+            json!({ "SchemaArn": schema_arn(schema), "SchemaName": schema }),
+            "One of (registryName and schemaName) or schemaArn has to be provided, both \
+             cannot be provided.",
         ),
         (
             "a SchemaArn that is not a schema's",
             json!({ "SchemaArn": format!("arn:aws:glue:{REGION}:{ACCOUNT_ID}:registry/{DEFAULT_REGISTRY_NAME}") }),
-            "SchemaArn \"arn:aws:glue:us-east-1:000000000000:registry/default-registry\" is \
-             not the ARN of a Glue schema",
+            "The parameter value contains one or more characters that are not valid. \
+             Parameter Name: schemaArn",
         ),
     ];
     for (case, schema_id, expected) in bad_parameters {

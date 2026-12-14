@@ -292,7 +292,7 @@ async fn a_definition_outside_the_resolved_schema_set_is_refused() {
             json!({ "RegistryName": DEFAULT_REGISTRY_NAME }),
             BASE,
             "InvalidInputException",
-            "One of SchemaArn or SchemaName has to be provided.",
+            "At least one of (registryName and schemaName) or schemaArn has to be provided.",
         ),
     ];
     for (case, schema_id, definition, expected_code, expected_message) in refusals {

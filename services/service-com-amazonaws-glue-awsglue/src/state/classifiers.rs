@@ -456,25 +456,33 @@ pub struct CustomEntityTypeEntry {
 }
 
 /// Whether `expression` is a regular expression this service could detect sensitive data
-/// with: one the regular-expression engine COMPILES.
+/// with: one a regular-expression engine COMPILES.
 ///
 /// "A regular expression string that is used for detecting sensitive data in a custom
 /// pattern" (`CreateCustomEntityType$RegexString`) — a value that is no regular expression at
 /// all describes no detection, so the create is refused rather than storing a pattern nothing
 /// could ever be matched against. The question is the ENGINE's: the expression is handed to
-/// it, and nothing here reads the expression's text or assumes a syntax of its own. The engine
-/// is the one this crate already compiles every caller-written expression with — the
-/// `Expression` of a table listing goes to it too ([`super::compile_name_pattern`]) — so one
-/// engine decides what this service can match, and a second statement of that is not kept.
+/// it, and nothing here reads the expression's text or assumes a syntax of its own.
+///
+/// WHICH engine is the one that reads the flavour these patterns are WRITTEN in: Glue's
+/// custom patterns carry lookaround and backreferences, which the engine this crate matches
+/// catalog NAMES with does not support ([`super::compile_name_pattern`]) — so a pattern using
+/// them is compiled here by the engine that does ([`::fancy_regex`]) rather than refused as
+/// unparseable. The two questions are different ones: a name pattern is MATCHED against every
+/// stored name, and this one is only ever compiled.
 ///
 /// Only the COMPILE is done here, never a match: the input is bounded by the member's own
 /// modelled `@length` maximum (`NameString`, 255 characters), which the request boundary
-/// applies before this runs, and the compiled program is bounded by the engine's own default
-/// size limit, which answers an expression past it with an error rather than an allocation. So
-/// nothing a caller sends chooses the work or the memory this does.
+/// applies before this runs, and the program the expression may build is capped at
+/// [`super::MAX_PATTERN_PROGRAM_BYTES`] — the ceiling every other pattern this service
+/// compiles from request text is held to. So nothing a caller sends chooses the work or the
+/// memory this does.
 #[must_use]
 pub fn is_usable_custom_pattern(expression: &str) -> bool {
-    ::regex::Regex::new(expression).is_ok()
+    ::fancy_regex::RegexBuilder::new(expression)
+        .delegate_size_limit(super::MAX_PATTERN_PROGRAM_BYTES)
+        .build()
+        .is_ok()
 }
 
 impl CustomEntityTypeEntry {

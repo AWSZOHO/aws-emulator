@@ -340,14 +340,25 @@ async fn after_the_create_the_same_update_is_served_and_read_back() {
             &write_for(&resource_arn, table, created),
         )
         .await;
+        // The write answers with the RECORD it wrote — the pair it is held under and the
+        // configuration the write left on it — which is what
+        // `CreateIntegrationTablePropertiesResponse` carries as this crate's overlay model
+        // declares it (`src/ops/types/create_integration_table_properties_types.rs`), from the
+        // recorded wire traffic of that write.
         assert_eq!(
-            created_body,
-            json!({}),
-            "case {case}: the create must answer an empty body, got {created_body}"
+            created_body.get("ResourceArn").and_then(Value::as_str),
+            Some(resource_arn.as_str()),
+            "case {case}: the create must answer the resource it wrote under, got {created_body}"
+        );
+        assert_eq!(
+            created_body.get("TableName").and_then(Value::as_str),
+            Some(table.as_str()),
+            "case {case}: the create must answer the table it wrote, got {created_body}"
         );
 
-        // The identical update now lands, and reports the 200 and nothing else:
-        // `UpdateIntegrationTablePropertiesResponse` models no member at all.
+        // The identical update now lands, and answers with the record it left behind, as this
+        // crate's overlay model declares `UpdateIntegrationTablePropertiesResponse` from the
+        // recorded wire traffic of that write.
         let (status, answered) =
             update(&router, &write_for(&resource_arn, table, override_sent)).await;
         assert_eq!(
@@ -356,9 +367,9 @@ async fn after_the_create_the_same_update_is_served_and_read_back() {
              {answered}"
         );
         assert_eq!(
-            answered,
-            json!({}),
-            "case {case}: the update must answer an empty body, got {answered}"
+            answered.get("TableName").and_then(Value::as_str),
+            Some(table.as_str()),
+            "case {case}: the update must answer the table it wrote, got {answered}"
         );
 
         let (status, read_back) = read(&router, &resource_arn, table).await;

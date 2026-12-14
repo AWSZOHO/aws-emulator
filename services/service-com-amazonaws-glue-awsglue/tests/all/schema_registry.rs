@@ -214,12 +214,9 @@ fn cases() -> Vec<Case> {
             version: Some(FIRST_SCHEMA_VERSION),
         },
         Case {
-            label: "both RegistryId members, naming the same registry",
+            label: "a JSON schema in the registry the create names by name",
             body: json!({
-                "RegistryId": {
-                    "RegistryName": SEEDED_REGISTRY,
-                    "RegistryArn": registry_arn(SEEDED_REGISTRY),
-                },
+                "RegistryId": { "RegistryName": SEEDED_REGISTRY },
                 "SchemaName": "returns-json",
                 "DataFormat": "JSON",
                 "Compatibility": "BACKWARD_ALL",

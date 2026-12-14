@@ -446,14 +446,18 @@ async fn the_schema_id_is_resolved_before_the_span_is_acted_on() {
         ReferenceRow {
             case: "by both members naming the same schema",
             schema_id: json!({ "SchemaArn": local_arn, "SchemaName": SCHEMA }),
-            code: None,
-            message: String::new(),
+            code: Some("InvalidInputException"),
+            message: "One of (registryName and schemaName) or schemaArn has to be provided, \
+                      both cannot be provided."
+                .to_string(),
         },
         ReferenceRow {
             case: "naming neither member",
             schema_id: json!({}),
             code: Some("InvalidInputException"),
-            message: "One of SchemaArn or SchemaName has to be provided.".to_string(),
+            message: "At least one of (registryName and schemaName) or schemaArn has to be \
+                      provided."
+                .to_string(),
         },
         ReferenceRow {
             case: "a name no schema set has",
@@ -471,7 +475,9 @@ async fn the_schema_id_is_resolved_before_the_span_is_acted_on() {
             case: "an ARN that is no schema ARN",
             schema_id: json!({ "SchemaArn": not_a_schema_arn }),
             code: Some("InvalidInputException"),
-            message: format!("SchemaArn {not_a_schema_arn:?} is not the ARN of a Glue schema"),
+            message: "The parameter value contains one or more characters that are not \
+                      valid. Parameter Name: schemaArn"
+                .to_string(),
         },
     ];
 

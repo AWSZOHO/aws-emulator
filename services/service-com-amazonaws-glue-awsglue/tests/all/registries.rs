@@ -196,19 +196,13 @@ async fn created_registries_are_read_back_from_the_store() {
         );
 
         // Addressed every way a `RegistryId` can address one registry, the read answers
-        // the same record.
+        // the same record. Both members TOGETHER address no registry: that is the bad
+        // parameter `a_registry_id_that_names_nothing_is_a_bad_parameter` pins.
         let addressings = [
             ("by RegistryName", json!({ "RegistryName": case.name })),
             (
                 "by RegistryArn",
                 json!({ "RegistryArn": registry_arn(&case.name) }),
-            ),
-            (
-                "by both members",
-                json!({
-                    "RegistryName": case.name,
-                    "RegistryArn": registry_arn(&case.name),
-                }),
             ),
         ];
         for (addressing, registry_id) in addressings {
@@ -447,8 +441,10 @@ async fn a_registry_the_endpoint_does_not_hold_is_not_found() {
 }
 
 /// A `RegistryId` that names no registry at all is a bad parameter, not a miss: 400
-/// `InvalidInputException` for a wrapper carrying neither member, for two members naming
-/// different registries, and for a value that is not a registry ARN.
+/// `InvalidInputException` for a wrapper carrying neither member, for one carrying BOTH of
+/// them — whether or not the two name one registry, because a registry is addressed either
+/// by its name or by its ARN and a wrapper carrying both states two addresses — and for a
+/// value that is not a registry ARN.
 #[tokio::test]
 async fn a_registry_id_that_names_nothing_is_a_bad_parameter() {
     let router = emulator();
@@ -466,6 +462,13 @@ async fn a_registry_id_that_names_nothing_is_a_bad_parameter() {
             json!({
                 "RegistryName": "present-registry",
                 "RegistryArn": registry_arn("another-registry"),
+            }),
+        ),
+        (
+            "two members naming the same registry",
+            json!({
+                "RegistryName": "present-registry",
+                "RegistryArn": registry_arn("present-registry"),
             }),
         ),
         (

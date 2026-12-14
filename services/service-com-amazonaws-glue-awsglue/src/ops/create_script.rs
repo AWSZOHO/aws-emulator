@@ -42,10 +42,15 @@
 //!
 //! A graph the model's own shapes cannot describe is refused with `InvalidInputException`: a
 //! name bound by two nodes is not "unique within the node's graph" (`CodeGenNode$Id`), an
-//! edge naming an end no node of the graph binds names a frame the script could not read,
-//! and nodes that read one another's frames are not a directed ACYCLIC graph. A graph
-//! carrying more nodes than [`MAX_DAG_NODES`] or more edges than [`MAX_DAG_EDGES`] is refused
-//! for its size, before anything is generated.
+//! edge naming an end no node of the graph binds names a frame the script could not read
+//! ([`unknown_end_message`]), and nodes that read one another's frames are not a directed
+//! ACYCLIC graph. So is a graph whose nodes name something no script could DO: a node's type
+//! has to name one of the two dataset node types or a transformation the Glue ETL library
+//! publishes ([`TRANSFORMATION_TYPES`]), because the statement a node stands on is the call
+//! its type names, and any other type names a call no generated script could make
+//! ([`unknown_node_type_message`]). A graph carrying more nodes than [`MAX_DAG_NODES`] or more
+//! edges than [`MAX_DAG_EDGES`] is refused for its size. Every one of these is answered before
+//! anything is generated.
 //!
 //! ## Shape of an operation
 //!
@@ -164,6 +169,44 @@ const DATA_SOURCE_TYPE: &str = "DataSource";
 /// The node type that WRITES a frame out of the script.
 const DATA_SINK_TYPE: &str = "DataSink";
 
+/// The transformations a node may name, beside the two dataset node types above: the Glue
+/// ETL transforms the generated statement applies as `<Type>.apply(…)` in Python and
+/// `frame.<type>(…)` in Scala.
+///
+/// SOURCE: the AWS Glue PySpark transforms reference — the transform classes the Glue ETL
+/// library publishes, which is what a generated script imports from `awsglue.transforms` and
+/// what the transforms this emulator's own in-process library supplies are drawn from
+/// (`crate::state::glue_etl`). The model bounds `CodeGenNodeType` not at all (it is a plain
+/// string, `smithy_query(query="shape",shape="CodeGenNode")`), so the catalog is named here:
+/// a node naming a transformation outside it names a call no Glue ETL script could make, and
+/// is refused rather than written out ([`unknown_node_type_message`]).
+const TRANSFORMATION_TYPES: &[&str] = &[
+    "ApplyMapping",
+    "DropFields",
+    "DropNullFields",
+    "ErrorsAsDynamicFrame",
+    "EvaluateDataQuality",
+    "FillMissingValues",
+    "Filter",
+    "FindIncrementalMatches",
+    "FindMatches",
+    "FlatMap",
+    "Join",
+    "Map",
+    "MapToCollection",
+    "Relationalize",
+    "RenameField",
+    "ResolveChoice",
+    "SelectFields",
+    "SelectFromCollection",
+    "SimplifyDDBJson",
+    "Spigot",
+    "SplitFields",
+    "SplitRows",
+    "Unbox",
+    "UnnestFrame",
+];
+
 /// The property naming the kind of connection a source or sink is addressed by, which is
 /// what distinguishes one addressed by connection options from one addressed by a Data
 /// Catalog table ("connection_type" / "connectionType" in the Glue ETL library's reader and
@@ -277,6 +320,25 @@ fn duplicate_node_message(id: &str) -> String {
 /// one thing a caller fixing the request has to be told.
 fn unknown_end_message(missing: &str) -> String {
     format!("Missing Node Definition for {missing}")
+}
+
+/// The refusal for a node whose `NodeType` names no transformation a Glue ETL script can
+/// apply ([`TRANSFORMATION_TYPES`]).
+///
+/// RECORDED template: the fixed text is `Unknown transformation type `, followed by the type
+/// the node carried, echoed as the request spelled it — the one thing the caller has to
+/// change.
+fn unknown_node_type_message(node_type: &str) -> String {
+    format!("Unknown transformation type {node_type}")
+}
+
+/// Whether a node's `NodeType` names something a generated script can write a statement for:
+/// one of the two dataset node types, or one of the transformations the Glue ETL library
+/// publishes ([`TRANSFORMATION_TYPES`]).
+fn known_node_type(node_type: &str) -> bool {
+    node_type == DATA_SOURCE_TYPE
+        || node_type == DATA_SINK_TYPE
+        || TRANSFORMATION_TYPES.contains(&node_type)
 }
 
 /// The refusal for nodes that read one another's frames: a graph with a cycle in it is no
@@ -800,6 +862,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_input(edges_limit_message(edges.len())));
         }
         let scripted = ordered(nodes, edges)?;
+        // What each node DOES is answered before any of it is written out: a node naming a
+        // transformation no Glue ETL script can apply names a call the generated script could
+        // not make, so the graph is refused rather than written out around it. The whole
+        // graph is checked, in the order the request listed its nodes, so the first node at
+        // fault is the one the refusal names.
+        if let Some(unknown) = nodes.iter().find(|node| !known_node_type(&node.node_type)) {
+            return Err(invalid_input(unknown_node_type_message(&unknown.node_type)));
+        }
 
         // The answer carries the code in the language the request asked for, and only that
         // one: the other member states no code the caller asked for.

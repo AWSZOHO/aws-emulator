@@ -74,15 +74,16 @@ fn text(case: &str, body: &Value, member: &str) -> String {
         .to_string()
 }
 
-/// How one row's delete addresses its registry — every form a `RegistryId` can take.
+/// How one row's delete addresses its registry — either form a `RegistryId` can take. Both
+/// members TOGETHER address no registry: a registry is addressed by its name or by its ARN,
+/// so a wrapper carrying both is a bad parameter
+/// ([`a_registry_id_that_names_nothing_is_a_bad_parameter`] in `registries.rs`).
 #[derive(Debug, Clone, Copy)]
 enum Addressing {
     /// `RegistryName` alone.
     Name,
     /// `RegistryArn` alone.
     Arn,
-    /// Both members, naming the same registry.
-    Both,
 }
 
 impl Addressing {
@@ -91,10 +92,6 @@ impl Addressing {
         match self {
             Self::Name => json!({ "RegistryName": name }),
             Self::Arn => json!({ "RegistryArn": registry_arn(name) }),
-            Self::Both => json!({
-                "RegistryName": name,
-                "RegistryArn": registry_arn(name),
-            }),
         }
     }
 
@@ -105,7 +102,6 @@ impl Addressing {
         match self {
             Self::Name => registry_not_found_at(Some(name), None),
             Self::Arn => registry_not_found_at(None, Some(&arn)),
-            Self::Both => registry_not_found_at(Some(name), Some(&arn)),
         }
     }
 }
@@ -148,12 +144,12 @@ fn cases() -> Vec<Case> {
             addressing: Addressing::Arn,
         },
         Case {
-            label: "three schema sets, deleted by both members",
+            label: "three schema sets, deleted by ARN",
             name: "wide-registry".to_string(),
             description: Some("several schema sets under one registry"),
             schemas: &["orders", "payments", "shipments"],
             extra_versions: 0,
-            addressing: Addressing::Both,
+            addressing: Addressing::Arn,
         },
         Case {
             label: "one schema set of three versions, deleted by name",
@@ -185,7 +181,7 @@ fn cases() -> Vec<Case> {
             description: Some("punctuation the pattern admits"),
             schemas: &["payments"],
             extra_versions: 1,
-            addressing: Addressing::Both,
+            addressing: Addressing::Name,
         },
     ]
 }

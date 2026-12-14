@@ -501,18 +501,43 @@ fn as_glue_states_it(refusal: &Refusal) -> Refusal {
     }
 }
 
+/// The admissible values this service PUBLISHES for an enumerated type whose published set
+/// is not the one the model declares: the model's own value set, and the set the service
+/// states a refusal of that type with.
+///
+/// Reference data about the TYPE rather than something readable off the request: Glue's
+/// front door holds its own table of a type's admissible values, and for `Language` that
+/// table carries a value this model does not declare — the recorded refusal of a value
+/// outside the type lists `SQL` beside the two the model declares
+/// (`smithy_query(query="shape",shape="Language")` declares `PYTHON` and `SCALA`). Only the
+/// SET a refusal states moves here; which values a member admits stays the model's, so a
+/// request carrying a value the model does not declare is still refused.
+const PUBLISHED_ENUM_VALUE_SETS: &::service_common::validation_message::StatedEnumValueSets<
+    'static,
+> = &[(&["PYTHON", "SCALA"], &["PYTHON", "SCALA", "SQL"])];
+
 /// One violation as Glue's own clause states it: at the member path Glue's API spells
-/// ([`api_request_path`]), and with an enumerated type's admissible value set listed in the
-/// order the layer in front of this service enumerates that set
+/// ([`api_request_path`]), over the value set this service publishes for the enumerated type
+/// ([`PUBLISHED_ENUM_VALUE_SETS`]), and with that set listed in the order the layer in front
+/// of this service enumerates its own table of those values
 /// (`service_common::validation_message::in_hashed_enum_order` — the order of its own hash
 /// table over the value texts, which is neither the model's declaration order nor
 /// alphabetical).
 ///
+/// The published set is stated FIRST and the order taken over whatever set came out of it,
+/// so one derivation orders every set this service lists: a type the model declares whole is
+/// ordered exactly as before, and the one whose published set carries a further value is
+/// ordered as the front door's table holds that same set.
+///
 /// The clause, the requirement and the envelope stay the shared renderer's and the
-/// framework's: only the member path and the ORDER of a value set move, so every Glue
+/// framework's: only the member path, the value SET and its ORDER move, so every Glue
 /// refusal path words one constraint identically.
 fn as_glue_clause(violation: &Violation) -> Violation {
-    let stated = ::service_common::validation_message::in_hashed_enum_order(violation);
+    let published = ::service_common::validation_message::in_stated_enum_order(
+        violation,
+        PUBLISHED_ENUM_VALUE_SETS,
+    );
+    let stated = ::service_common::validation_message::in_hashed_enum_order(&published);
     Violation {
         path: api_request_path(&stated.path),
         ..stated
@@ -863,6 +888,52 @@ const SCHEMA_DEFINITION_OPERATIONS: [&str; 3] = [
 /// which is also the PARAMETER the registry's sentence names it by.
 const SCHEMA_DEFINITION_PATH: &str = "schemaDefinition";
 
+/// The members the registry holds to the `@length` of the type a registry and a schema set
+/// are NAMED by (`SchemaRegistryNameString`, length 1..255), as the framework's walk spells
+/// each — which is also the PARAMETER the registry's sentence names it by.
+///
+/// They are matched as the LAST segment of a violation path, because the same member is
+/// carried both at the top of a request (`CreateRegistry$RegistryName`,
+/// `CreateSchema$SchemaName`) and inside the wrapper a resource is addressed by
+/// (`RegistryId$RegistryName`, `SchemaId$SchemaName`, `SchemaId$RegistryName`), and the
+/// registry names the MEMBER either way.
+const SCHEMA_REGISTRY_NAME_PATHS: [&str; 2] = ["registryName", "schemaName"];
+
+/// The operations whose registry and schema NAMES the registry holds to that length itself:
+/// the schema-registry operations that address a REGISTRY or a SCHEMA SET by one of
+/// [`SCHEMA_REGISTRY_NAME_PATHS`], at the top of the request or inside the `RegistryId` or
+/// `SchemaId` it addresses its resource by
+/// (`smithy_query(query="operation",operation="GetRegistry,CreateSchema,…")`). The bound is
+/// the shape's, so it holds for every member targeting it, and all of these operations model
+/// the `InvalidInputException` the sentence is carried in.
+///
+/// The operations that address a schema VERSION's metadata (`PutSchemaVersionMetadata` and
+/// its two siblings) are NOT among them, for the reason [`SCHEMA_REGISTRY_LISTINGS`] leaves
+/// `QuerySchemaVersionMetadata` out of its own row: no recording words a bound of theirs, so
+/// they keep the boundary's constraint envelope.
+const SCHEMA_REGISTRY_NAME_OPERATIONS: [&str; 13] = [
+    "CreateRegistry",
+    "CreateSchema",
+    "DeleteRegistry",
+    "DeleteSchemaVersions",
+    "GetRegistry",
+    "GetSchema",
+    "GetSchemaByDefinition",
+    "GetSchemaVersion",
+    "ListSchemas",
+    "ListSchemaVersions",
+    "RegisterSchemaVersion",
+    "UpdateRegistry",
+    "UpdateSchema",
+];
+
+/// The member a violation path names, which is its LAST segment: the path of a member
+/// carried inside a wrapper is the wrapper's member and then its own
+/// (`registryId.registryName`), and a refusal names the member rather than the path to it.
+fn named_member(path: &str) -> &str {
+    path.rsplit('.').next().unwrap_or(path)
+}
+
 /// The registry's own sentence for `violations`, or `None` when it words none of them — which
 /// keeps the constraint validator's envelope.
 ///
@@ -914,6 +985,18 @@ fn registry_bound_message(operation: &str, violation: &Violation) -> Option<Stri
         ) if SCHEMA_DEFINITION_OPERATIONS.contains(&operation) => Some(
             crate::state::messages::parameter_length_outside_range(SCHEMA_DEFINITION_PATH),
         ),
+        // A registry's or a schema set's NAME past the length the type they are named by
+        // declares, stated with the member the request carried it at. A member carrying NO
+        // value is the other layer's refusal (see the block below), so only the maximum is
+        // worded here.
+        (path, ViolationKind::MaxLength(_))
+            if SCHEMA_REGISTRY_NAME_PATHS.contains(&named_member(path))
+                && SCHEMA_REGISTRY_NAME_OPERATIONS.contains(&operation) =>
+        {
+            Some(crate::state::messages::parameter_length_outside_range(
+                named_member(path),
+            ))
+        }
         _ => None,
     }
 }
@@ -1014,6 +1097,25 @@ fn glue_input_validation_table<Eng: Send + Sync + 'static>(
     register_input_validation::<
         crate::ops::check_schema_version_validity::CheckSchemaVersionValidity<Eng>,
     >(&mut refusals);
+    // The rest of the SCHEMA REGISTRY, wrapped for the other bound it states itself: a
+    // registry's or a schema set's NAME past the length the type they are named by declares
+    // ([`SCHEMA_REGISTRY_NAME_OPERATIONS`]). The three listings and the three definition
+    // operations above carry those members too, so they are already wrapped.
+    register_input_validation::<crate::ops::create_registry::CreateRegistry<Eng>>(&mut refusals);
+    register_input_validation::<crate::ops::get_registry::GetRegistry<Eng>>(&mut refusals);
+    register_input_validation::<crate::ops::delete_registry::DeleteRegistry<Eng>>(&mut refusals);
+    register_input_validation::<crate::ops::update_registry::UpdateRegistry<Eng>>(&mut refusals);
+    register_input_validation::<crate::ops::update_schema::UpdateSchema<Eng>>(&mut refusals);
+    register_input_validation::<crate::ops::get_schema::GetSchema<Eng>>(&mut refusals);
+    register_input_validation::<crate::ops::get_schema_by_definition::GetSchemaByDefinition<Eng>>(
+        &mut refusals,
+    );
+    register_input_validation::<crate::ops::get_schema_version::GetSchemaVersion<Eng>>(
+        &mut refusals,
+    );
+    register_input_validation::<crate::ops::delete_schema_versions::DeleteSchemaVersions<Eng>>(
+        &mut refusals,
+    );
     // The operations one of whose members they judge themselves and word with NOTHING
     // ([`UNWORDED_REQUIRED_MEMBERS`]).
     register_input_validation::<crate::ops::batch_stop_job_run::BatchStopJobRun<Eng>>(
@@ -1029,7 +1131,8 @@ fn glue_input_validation_table<Eng: Send + Sync + 'static>(
         &mut refusals,
     );
     // The custom entity type surface, for that same reason: each judges no member of its own,
-    // and each carries a LIST member whose clause has to quote the list the request sent.
+    // and each carries a LIST member whose clause has to quote the list the request sent — the
+    // context words a custom pattern carries among them.
     register_input_validation::<
         crate::ops::batch_get_custom_entity_types::BatchGetCustomEntityTypes<Eng>,
     >(&mut refusals);
@@ -1057,16 +1160,42 @@ fn glue_input_validation_table<Eng: Send + Sync + 'static>(
 /// from the model.
 ///
 /// The wrapper is composed inside the shared request-id report, so the refusal it words
-/// names the request it answered exactly as the generated operation's own answers do.
+/// names the request it answered exactly as the generated operation's own answers do — and it
+/// goes in behind a trait object ([`Wrapped`]), so that report is compiled once for the whole
+/// table rather than once per operation.
 fn register_input_validation<Op: Operation>(
     refusals: &mut HashMap<&'static str, Box<dyn ErasedOperation>>,
 ) {
     refusals.insert(
         Op::NAME,
-        Box::new(RequestIdReportingOperation::header(
+        Box::new(RequestIdReportingOperation::header(Wrapped(Box::new(
             GlueInputValidation::<Op>::new(),
-        )),
+        )))),
     );
+}
+
+/// One wrapped operation behind a trait object.
+///
+/// The request-id report is generic over WHAT it wraps, so composing it around each
+/// operation's own wrapper would compile that report once per operation. What it wraps here
+/// is always the same thing — an operation served through [`GlueInputValidation`] — so the
+/// wrapper goes in erased and the report is compiled once. Everything it does is the wrapped
+/// operation's own.
+struct Wrapped(Box<dyn ErasedOperation>);
+
+impl ErasedOperation for Wrapped {
+    fn run<'r>(
+        &'r self,
+        svc: &'r dyn Service,
+        req: &'r aws_smithy_runtime_api::http::Request,
+        ctx: &'r OperationContext<'r>,
+    ) -> BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
+        self.0.run(svc, req, ctx)
+    }
+
+    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
+        self.0.auth_schemes()
+    }
 }
 
 /// One modelled operation, served so that a request supplying no value for one of the
@@ -1105,94 +1234,20 @@ impl<Op: Operation> ErasedOperation for GlueInputValidation<Op> {
         req: &'r aws_smithy_runtime_api::http::Request,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
-        Box::pin(async move {
-            let started = std::time::Instant::now();
-            // The protocol is read, used and dropped inside this one block:
-            // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the await
-            // below would make this future non-`Send`.
-            let refused = {
-                let protocol: &dyn ServerHttpProtocol = svc.definition().protocol();
-                // The framework's OWN boundary walk, collected through the shared half
-                // every service that words its own pre-handler refusal uses — the
-                // protocol's deserializer plus `constraints::validate` over the built
-                // input — so this cannot find a different violation set from the sequence
-                // that follows it. It additionally hands back how a clause can state each
-                // violation's value, which only this side of the walk can do: the framework
-                // elides a long value and summarises a COLLECTION as how many elements it
-                // held, and AWS quotes the value the request carried ([`as_submitted`]).
-                let echoed =
-                    ::service_common::validation::refusing_violations_with_echoes::<Op>(
-                        protocol, req,
-                    );
-                // The LISTS the request carried, which no violation holds: a constraint one
-                // of a list's elements broke is stated at the list member quoting the whole
-                // list ([`glue_constraint_refusal_of`]), and only this side of the walk can
-                // read it back. Collected through the shared reading of the request
-                // (`service_common::validation::submitted_request_lists`, which owns every
-                // bound on what one clause may quote) and only for a request there is
-                // something to state about, so a served request pays nothing for it.
-                let submitted_lists = if echoed.is_empty() {
-                    HashMap::new()
-                } else {
-                    ::service_common::validation::submitted_request_lists::<Op>(protocol, req)
-                };
-                let quoted_collection =
-                    |collection: &str| submitted_lists.get(collection).cloned();
-                match stated_refusal(Op::NAME, Op::INPUT_SCHEMA, &echoed, &quoted_collection) {
-                    // Glue's own refusal, in the operation's own modelled error: a member
-                    // it was given no value for, or — for an operation that reports every
-                    // refusal of its input that way — the constraint envelope inside that
-                    // operation's JSON envelope. The `Message` member carries the sentence
-                    // the API states for the check, and nothing where the API states none
-                    // ([`UNWORDED_REQUIRED_MEMBERS`]).
-                    Some(StatedRefusal::Modelled(message)) => serialized_refusal(
-                        Op::NAME,
-                        protocol,
-                        &crate::ops::types::InvalidInputException {
-                            message,
-                            from_federation_source: None,
-                        },
-                        &crate::ops::types::SCHEMA_INVALID_INPUT_EXCEPTION,
-                        INVALID_INPUT_EXCEPTION,
-                        INVALID_INPUT_EXCEPTION_STATUS,
-                    ),
-                    // Every other violation is the constraint validator's, and is stated
-                    // the way AWS states one: the envelope and clauses the shared renderer
-                    // owns, over the restored values above, at the member paths Glue's own
-                    // API spells and in the member's own modelled form
-                    // ([`glue_constraint_refusal_of`]).
-                    Some(StatedRefusal::Constraint { code, message }) => {
-                        serialized_refusal(
-                            Op::NAME,
-                            protocol,
-                            &crate::scaffolded::ValidationException::new(message),
-                            &crate::scaffolded::VALIDATION_EXCEPTION_SCHEMA,
-                            &code,
-                            VALIDATION_EXCEPTION_STATUS,
-                        )
-                    }
-                    None => None,
-                }
-            };
-            if let Some(response) = refused {
-                // The row the framework sequence would have recorded for this request, so
-                // a refused one is not a hole in the telemetry series.
-                record_input_refusal(Op::NAME, ctx, started.elapsed());
-                return response;
-            }
-            // Nothing to state: the request is served by the generated operation, which
-            // runs the whole framework sequence (deserialize, validate, handle, serialize)
-            // plus its telemetry over the same bytes. Reached through the routing table
-            // rather than through `override_operation`, which would route straight back
-            // here.
-            match svc.definition().routing_table().get(Op::NAME) {
-                Some(operation) => operation.run(svc, req, ctx).await,
-                // Unreachable in practice: this wrapper is only reachable under the key
-                // the generated table registered. Answer the framework's own
-                // no-such-operation response rather than inventing one.
-                None => svc.definition().routing_error_response(req),
-            }
-        })
+        // Everything this wrapper does with the operation TYPE is read HERE — its name, its
+        // input schema and the two walks that have to be generic over it — and the request is
+        // then served by the one shared body below. So wrapping another operation costs a
+        // name, a schema and two function pointers rather than another copy of that body,
+        // which is what keeps the table above cheap to extend.
+        stated_then_served(
+            svc,
+            req,
+            ctx,
+            Op::NAME,
+            Op::INPUT_SCHEMA,
+            refusing_violations_of::<Op>,
+            submitted_lists_of::<Op>,
+        )
     }
 
     /// `None` — the framework reads the schemes off the MODELLED operation the request's
@@ -1201,6 +1256,136 @@ impl<Op: Operation> ErasedOperation for GlueInputValidation<Op> {
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
         None
     }
+}
+
+/// The framework's own boundary walk over ONE operation's input, as a function this file can
+/// hand to a body that is not generic over that operation ([`stated_then_served`]).
+fn refusing_violations_of<Op: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &aws_smithy_runtime_api::http::Request,
+) -> Vec<(Violation, SubmittedEcho)> {
+    ::service_common::validation::refusing_violations_with_echoes::<Op>(protocol, req)
+}
+
+/// The LISTS one operation's request carried, as the same kind of function
+/// ([`submitted_request_lists`]).
+fn submitted_lists_of<Op: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &aws_smithy_runtime_api::http::Request,
+) -> HashMap<String, String> {
+    ::service_common::validation::submitted_request_lists::<Op>(protocol, req)
+}
+
+/// How [`stated_then_served`] collects one request's violations: the operation's own walk
+/// ([`refusing_violations_of`]), passed as a pointer so the body below is compiled ONCE for
+/// every wrapped operation rather than once per operation.
+type ViolationWalk = fn(
+    &dyn ServerHttpProtocol,
+    &aws_smithy_runtime_api::http::Request,
+) -> Vec<(Violation, SubmittedEcho)>;
+
+/// The same for the LISTS that request carried ([`submitted_lists_of`]).
+type ListWalk =
+    fn(&dyn ServerHttpProtocol, &aws_smithy_runtime_api::http::Request) -> HashMap<String, String>;
+
+/// Serve one request of the operation named `operation`: refused in this service's own
+/// wording where the boundary walk finds something this file states
+/// ([`stated_refusal`]), and otherwise handed to the generated operation.
+///
+/// The ONE body behind [`GlueInputValidation`], shared by every operation the table above
+/// wraps: everything that depends on the operation is passed in — its name, the input schema
+/// a clause is stated against, and the two walks over its input.
+fn stated_then_served<'r>(
+    svc: &'r dyn Service,
+    req: &'r aws_smithy_runtime_api::http::Request,
+    ctx: &'r OperationContext<'r>,
+    operation: &'static str,
+    input_schema: &'static ::aws_smithy_schema::Schema,
+    walk: ViolationWalk,
+    lists: ListWalk,
+) -> BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
+    Box::pin(async move {
+        let started = std::time::Instant::now();
+        // The protocol is read, used and dropped inside this one block:
+        // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the await
+        // below would make this future non-`Send`.
+        let refused = {
+            let protocol: &dyn ServerHttpProtocol = svc.definition().protocol();
+            // The framework's OWN boundary walk, collected through the shared half
+            // every service that words its own pre-handler refusal uses — the
+            // protocol's deserializer plus `constraints::validate` over the built
+            // input — so this cannot find a different violation set from the sequence
+            // that follows it. It additionally hands back how a clause can state each
+            // violation's value, which only this side of the walk can do: the framework
+            // elides a long value and summarises a COLLECTION as how many elements it
+            // held, and AWS quotes the value the request carried ([`as_submitted`]).
+            let echoed = walk(protocol, req);
+            // The LISTS the request carried, which no violation holds: a constraint one of a
+            // list's elements broke is stated at the list member quoting the whole list
+            // ([`glue_constraint_refusal_of`]), and only this side of the walk can read it
+            // back. Collected through the shared reading of the request
+            // (`service_common::validation::submitted_request_lists`, which owns every bound
+            // on what one clause may quote) and only for a request there is something to
+            // state about, so a served request pays nothing for it.
+            let submitted_lists = if echoed.is_empty() {
+                HashMap::new()
+            } else {
+                lists(protocol, req)
+            };
+            let quoted_collection = |collection: &str| submitted_lists.get(collection).cloned();
+            match stated_refusal(operation, input_schema, &echoed, &quoted_collection) {
+                // Glue's own refusal, in the operation's own modelled error: a member
+                // it was given no value for, or — for an operation that reports every
+                // refusal of its input that way — the constraint envelope inside that
+                // operation's JSON envelope. The `Message` member carries the sentence
+                // the API states for the check, and nothing where the API states none
+                // ([`UNWORDED_REQUIRED_MEMBERS`]).
+                Some(StatedRefusal::Modelled(message)) => serialized_refusal(
+                    operation,
+                    protocol,
+                    &crate::ops::types::InvalidInputException {
+                        message,
+                        from_federation_source: None,
+                    },
+                    &crate::ops::types::SCHEMA_INVALID_INPUT_EXCEPTION,
+                    INVALID_INPUT_EXCEPTION,
+                    INVALID_INPUT_EXCEPTION_STATUS,
+                ),
+                // Every other violation is the constraint validator's, and is stated
+                // the way AWS states one: the envelope and clauses the shared renderer
+                // owns, over the restored values above, at the member paths Glue's own
+                // API spells and in the member's own modelled form
+                // ([`glue_constraint_refusal_of`]).
+                Some(StatedRefusal::Constraint { code, message }) => serialized_refusal(
+                    operation,
+                    protocol,
+                    &crate::scaffolded::ValidationException::new(message),
+                    &crate::scaffolded::VALIDATION_EXCEPTION_SCHEMA,
+                    &code,
+                    VALIDATION_EXCEPTION_STATUS,
+                ),
+                None => None,
+            }
+        };
+        if let Some(response) = refused {
+            // The row the framework sequence would have recorded for this request, so
+            // a refused one is not a hole in the telemetry series.
+            record_input_refusal(operation, ctx, started.elapsed());
+            return response;
+        }
+        // Nothing to state: the request is served by the generated operation, which
+        // runs the whole framework sequence (deserialize, validate, handle, serialize)
+        // plus its telemetry over the same bytes. Reached through the routing table
+        // rather than through `override_operation`, which would route straight back
+        // here.
+        match svc.definition().routing_table().get(operation) {
+            Some(served) => served.run(svc, req, ctx).await,
+            // Unreachable in practice: this wrapper is only reachable under the key
+            // the generated table registered. Answer the framework's own
+            // no-such-operation response rather than inventing one.
+            None => svc.definition().routing_error_response(req),
+        }
+    })
 }
 
 /// Serialize one refusal in the protocol the request is served in, or `None` when it will
@@ -1342,8 +1527,12 @@ enum StatedRefusal {
     Constraint { code: String, message: String },
 }
 
-/// How `Op` states the refusal `violations` carry, or `None` when there is nothing to state
-/// — which leaves the request to the operation itself.
+/// How `operation` states the refusal `violations` carry, or `None` when there is nothing to
+/// state — which leaves the request to the operation itself.
+///
+/// Takes the operation's NAME and its input `Schema` as values rather than as a type
+/// parameter, so one copy of this decision serves every wrapped operation
+/// ([`GlueInputValidation`]).
 ///
 /// The one place the two layers are chosen between, so a wrapped operation cannot word one
 /// of them differently from another: Glue's own requirement sentence when the request

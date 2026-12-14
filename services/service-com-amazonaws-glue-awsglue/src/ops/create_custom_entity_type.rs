@@ -4,8 +4,10 @@
 //!
 //! Registers a custom sensitive-data pattern in this account's per-account custom entity
 //! type namespace ([`crate::state::ComAmazonawsGlueAwsglueState::custom_entity_types`]):
-//! the whole definition comes from the request, the name must be free, and the create
-//! answers with the name it stored. `GetCustomEntityType` reads the record back.
+//! the whole definition comes from the request, the `RegexString` has to BE a regular
+//! expression ([`crate::state::is_usable_custom_pattern`]), the name must be free,
+//! and the create answers with the name it stored. `GetCustomEntityType` reads the record
+//! back — and finds none under the name of a create this refused.
 //!
 //! ## Shape of an operation
 //!
