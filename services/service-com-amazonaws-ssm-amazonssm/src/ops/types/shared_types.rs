@@ -790,7 +790,14 @@ pub struct PatchOrchestratorFilter {
     pub values: Option<Vec<String>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ssm#Patch")]
+/// `Epoch` is in `unsupported = [..]` rather than declared, which keeps it out of the schema
+/// and so out of the body a read writes: "the epoch of the patch… Applies to Linux-based
+/// managed nodes only" (`Patch$Epoch`) is modelled with a default of `0`, and a member whose
+/// value is its modelled default is not put on the wire — so no record of a catalogue that
+/// publishes no package at a raised epoch
+/// (`crate::state::patch_catalog::PUBLISHED_PACKAGE_EPOCH`) reports the member, and a Windows
+/// record, which is no package at all, could not report it either way.
+#[smithy_macros::smithy(shape = "com.amazonaws.ssm#Patch", unsupported = ["Epoch"])]
 #[derive(Debug, Clone, Default)]
 pub struct Patch {
     pub id: Option<String>,
@@ -810,7 +817,6 @@ pub struct Patch {
     pub bugzilla_ids: Option<Vec<String>>,
     pub cve_ids: Option<Vec<String>>,
     pub name: Option<String>,
-    pub epoch: i32,
     pub version: Option<String>,
     pub release: Option<String>,
     pub arch: Option<String>,

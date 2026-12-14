@@ -387,15 +387,16 @@ async fn a_narrowed_schema_read_projects_the_published_type_it_names() {
 }
 
 /// RULE: a custom type's schema is what its items say — the attributes their content carries,
-/// each with the data type of the values reported under it, in the same uppercase wire form a
-/// published attribute carries — and it is reported beside the published catalog.
+/// each with the text data type a type nothing declared a numeric attribute of publishes, in
+/// the same uppercase wire form a published attribute carries — and it is reported beside the
+/// published catalog.
 #[tokio::test]
 async fn a_custom_types_schema_is_what_its_items_say() {
     let (router, engine) = service();
     register(&engine, NODE);
     put(
         &router,
-        "a custom type of one text and one numeric attribute",
+        "a custom type of one text and one numeric-looking attribute",
         CUSTOM_TYPE,
         json!([{ "RackLocation": "Bay B/Row 4", "Units": "42" }]),
     )
@@ -417,7 +418,7 @@ async fn a_custom_types_schema_is_what_its_items_say() {
         attributes(case, &reported["Schemas"][0]),
         vec![
             ("RackLocation".to_string(), DATA_TYPE_STRING.to_string()),
-            ("Units".to_string(), DATA_TYPE_NUMBER.to_string()),
+            ("Units".to_string(), DATA_TYPE_STRING.to_string()),
         ],
         "case {case:?}: a custom schema's attributes are what its items say, in the wire data \
          types, got {reported}"

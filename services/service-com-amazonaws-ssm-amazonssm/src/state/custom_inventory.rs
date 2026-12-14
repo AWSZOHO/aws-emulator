@@ -537,7 +537,8 @@ impl InventoryDeletionRecord {
 pub const ATTRIBUTE_DATA_TYPE_STRING: &str = "STRING";
 
 /// See [`ATTRIBUTE_DATA_TYPE_STRING`]: the other value of that enum, in the same uppercase
-/// wire form, which an attribute carries when every value reported under it is a number.
+/// wire form, which an attribute of a type whose PUBLISHED schema declares it a number carries
+/// ([`super::inventory_catalog::PublishedInventoryType::numeric_attributes`]).
 pub const ATTRIBUTE_DATA_TYPE_NUMBER: &str = "NUMBER";
 
 /// The schema of the custom type `type_name`, read off the items `items` holds of it.
@@ -548,8 +549,16 @@ pub const ATTRIBUTE_DATA_TYPE_NUMBER: &str = "NUMBER";
 /// under, and the attributes are the ones the items of THAT version carry
 /// ([`registered_attributes`]), in the order the writes stated them: a schema states one
 /// version's attribute set, so the set this read reports is the set a write of that version is
-/// held to. Each attribute's data type is `number` only where every value reported under it is
-/// one ([`ATTRIBUTE_DATA_TYPE_NUMBER`]).
+/// held to.
+///
+/// Every attribute of such a type carries the TEXT data type
+/// ([`ATTRIBUTE_DATA_TYPE_STRING`]): "the data type of the inventory item attribute"
+/// (`InventoryItemAttribute$DataType`) is a property of the TYPE, and the only thing that
+/// defines a custom type here is a put, whose content is a map of string to string
+/// (`InventoryItemEntry`) — so nothing a caller writes declares an attribute to be a number,
+/// and the shape of one value is no declaration of its attribute's type. The number data type
+/// belongs to the types whose published schema declares it
+/// ([`super::inventory_catalog::PublishedInventoryType::numeric_attributes`]).
 ///
 /// `None` for a type whose items name no attribute at all: `InventoryItemSchema$Attributes`
 /// is `@required` with at least one attribute, so there is no schema to report for one.
@@ -569,36 +578,18 @@ pub fn custom_type_schema<'a>(
         }
     }
     let (_, reported) = version?;
-    let mut numeric: ::indexmap::IndexMap<String, bool> = ::indexmap::IndexMap::new();
-    for item in held
-        .iter()
-        .filter(|item| item.schema_version == reported)
-    {
-        for entry in &item.content {
-            for (name, value) in entry {
-                let numbers = value.parse::<f64>().is_ok();
-                numeric
-                    .entry(name.clone())
-                    .and_modify(|held| *held = *held && numbers)
-                    .or_insert(numbers);
-            }
-        }
-    }
-    if numeric.is_empty() {
+    let registered = registered_attributes(reported, held.iter().copied());
+    if registered.is_empty() {
         return None;
     }
     Some(InventoryItemSchema {
         type_name: type_name.to_string(),
         version: Some(reported.to_string()),
-        attributes: numeric
+        attributes: registered
             .into_iter()
-            .map(|(name, numbers)| InventoryItemAttribute {
+            .map(|name| InventoryItemAttribute {
                 name,
-                data_type: if numbers {
-                    ATTRIBUTE_DATA_TYPE_NUMBER.to_string()
-                } else {
-                    ATTRIBUTE_DATA_TYPE_STRING.to_string()
-                },
+                data_type: ATTRIBUTE_DATA_TYPE_STRING.to_string(),
             })
             .collect(),
         // "The alias name of the inventory type. The alias name is used for display

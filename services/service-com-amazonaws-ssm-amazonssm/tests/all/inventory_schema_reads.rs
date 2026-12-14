@@ -854,10 +854,10 @@ async fn the_schemas_are_the_ones_the_signed_region_holds_items_of() {
         );
     }
 
-    // The custom schema itself: the attribute names its items carry in name order, the
-    // uppercase wire data type the service serializes — `NUMBER` for the one whose every value
-    // is a number — and the version the put that wrote it carried, which differs from every
-    // other put's here.
+    // The custom schema itself: the attribute names its items carry in the order the put
+    // stated them, the uppercase wire data type the service serializes for a type nothing
+    // declared a numeric attribute of, and the version the put that wrote it carried, which
+    // differs from every other put's here.
     let narrowed = emulator
         .schemas(
             "the custom type of the first Region",
@@ -872,7 +872,7 @@ async fn the_schemas_are_the_ones_the_signed_region_holds_items_of() {
             "Version": RACK_INFO_VERSION,
             "Attributes": [
                 { "Name": "RackLocation", "DataType": "STRING" },
-                { "Name": "Units", "DataType": "NUMBER" },
+                { "Name": "Units", "DataType": "STRING" },
             ],
         }]),
         "case the custom type of the first Region: a custom schema is what its items say, got \

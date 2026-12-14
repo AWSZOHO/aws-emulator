@@ -801,6 +801,7 @@ async fn each_filter_key_narrows_by_the_property_it_names() {
     for (case, epoch, selects_all) in [
         ("the published epoch", "0", true),
         ("an epoch no package carries", "1", false),
+        ("another epoch no package carries", "7", false),
     ] {
         let selected = all_patches(
             &router,

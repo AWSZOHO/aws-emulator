@@ -534,9 +534,9 @@ async fn a_schema_read_reports_the_types_the_items_make() {
         "every type an item was written under has a schema, in type-name order, got {reported}"
     );
 
-    // The custom type's own schema: its attributes in name order, each with the data type
-    // its values carry in the case the service puts on the wire, and the schema version the
-    // put wrote.
+    // The custom type's own schema: its attributes in the order the put stated them, each
+    // with the text data type a custom type's attributes are published with, in the case the
+    // service puts on the wire, and the schema version the put wrote.
     let narrowed = schemas(&router, &json!({ "TypeName": CUSTOM_TYPE })).await;
     assert_eq!(
         narrowed["Schemas"],
@@ -545,7 +545,7 @@ async fn a_schema_read_reports_the_types_the_items_make() {
             "Version": VERSION,
             "Attributes": [
                 { "Name": "RackLocation", "DataType": "STRING" },
-                { "Name": "Units", "DataType": "NUMBER" },
+                { "Name": "Units", "DataType": "STRING" },
             ],
         }]),
         "a custom type's schema is what its items say, got {narrowed}"

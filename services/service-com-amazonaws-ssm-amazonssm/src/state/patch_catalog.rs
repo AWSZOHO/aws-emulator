@@ -114,6 +114,11 @@ pub const FILTER_KEY_BUGZILLA_ID: &str = "BUGZILLA_ID";
 /// (`Patch$Epoch`) is modelled with a default of `0`, and the catalogue publishes no
 /// package whose vendor has had to raise it, so every published package carries that
 /// default — which is what an `EPOCH` filter searches against.
+///
+/// A member whose value is its modelled default is not put on the wire, so this value is read
+/// by a filter rather than reported on a record: the member is kept out of the reported shape
+/// altogether (`crate::ops::types::Patch`), which is also what a record of the one operating
+/// system whose patches are no packages at all has to report for it.
 pub const PUBLISHED_PACKAGE_EPOCH: &str = "0";
 
 /// The classification a patch published through a SECURITY advisory carries, one of the
@@ -389,7 +394,6 @@ impl PublishedPatch {
             advisory_ids: (!self.advisory_ids.is_empty()).then(|| self.advisory_ids.clone()),
             cve_ids: (!self.cve_ids.is_empty()).then(|| self.cve_ids.clone()),
             bugzilla_ids: (!self.bugzilla_ids.is_empty()).then(|| self.bugzilla_ids.clone()),
-            ..Patch::default()
         }
     }
 
