@@ -135,13 +135,21 @@ const MEMBERSHIP_CASES: &[MembershipCase] = &[
 
 /// Create one RBAC user, asserting the create itself succeeded.
 pub async fn create_user(emulator: &Emulator, case: &str, id: &str) {
+    create_user_for(emulator, case, id, START_ENGINE).await
+}
+
+/// [`create_user`] for a user listed for `engine` rather than for this suite's own.
+///
+/// A user group holds users of its OWN engine, so a suite whose row varies the group's engine
+/// creates its members for that engine; the engine is the only thing that differs.
+pub async fn create_user_for(emulator: &Emulator, case: &str, id: &str, engine: &str) {
     let created = emulator
         .call(
             "CreateUser",
             &params(&[
                 ("UserId", id),
                 ("UserName", id),
-                ("Engine", START_ENGINE),
+                ("Engine", engine),
                 ("AccessString", "on ~* +@all"),
                 ("NoPasswordRequired", "true"),
             ]),

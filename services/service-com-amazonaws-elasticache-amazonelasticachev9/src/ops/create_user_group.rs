@@ -284,15 +284,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             };
+            // A user group lists ONE engine and so does every user, and the
+            // access control of one engine does not carry the other's users: a
+            // member created for another engine is refused before anything is
+            // stored, so no group is left holding a membership the engine could
+            // not serve (`crate::service::refusal_messages::cross_engine_member_refusal`).
+            if let Some(message) = crate::service::refusal_messages::cross_engine_member_refusal(
+                user,
+                &requested,
+                &engine,
+            ) {
+                return Err(CreateUserGroupErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
             // One user cannot be in a group twice: `DuplicateUserNameFault` is
             // "a user with this username already exists", which is what a
-            // repeated member amounts to.
+            // repeated member amounts to — the name it carries is then the name
+            // the membership holds twice.
             if members.contains(&user.user_id) {
                 return Err(CreateUserGroupErrorModeled::DuplicateUserNameFault(
                     DuplicateUserNameFault {
-                        message: Some(format!(
-                            "User {} is named more than once in UserIds.",
-                            user.user_name
+                        message: Some(crate::service::refusal_messages::duplicate_user_name_message(
+                            &user.user_name,
                         )),
                     },
                 )
@@ -302,14 +319,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "a user with this username already exists", and inside a group a
             // second user carrying a name already taken is a name the engine's
             // ACL could not resolve to one member.
-            if let Some((existing_id, name)) = member_names
+            if let Some((_, name)) = member_names
                 .iter()
                 .find(|(_, name)| *name == user.user_name)
             {
                 return Err(CreateUserGroupErrorModeled::DuplicateUserNameFault(
                     DuplicateUserNameFault {
-                        message: Some(format!(
-                            "User {existing_id} already has the username {name}."
+                        message: Some(crate::service::refusal_messages::duplicate_user_name_message(
+                            name,
                         )),
                     },
                 )
@@ -318,17 +335,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             member_names.push((user.user_id.clone(), user.user_name.clone()));
             members.push(user.user_id.clone());
         }
-        // A user group "needs to contain a user with the user name default"
-        // (`crate::state::DEFAULT_USER_REQUIRED_MESSAGE`), which is a rule about
-        // the NAME a member carries and not about which user holds it: the
-        // built-in user ([`crate::state::DEFAULT_USER_ID`]) satisfies it, and so
-        // does a user of the caller's own created with that name — the member a
-        // caller that wants the engine's unauthenticated traffic refused puts in
-        // the group instead. The refusal reads as the service words this error
-        // class, the same one sentence `ModifyUserGroup` answers with.
-        if !member_names
-            .iter()
-            .any(|(_, name)| name == crate::state::DEFAULT_USER_NAME)
+        // A REDIS OSS user group "needs to contain a user with the user name
+        // default" (`crate::state::DEFAULT_USER_REQUIRED_MESSAGE`), which is a
+        // rule about the NAME a member carries and not about which user holds
+        // it: the built-in user ([`crate::state::DEFAULT_USER_ID`]) satisfies it,
+        // and so does a user of the caller's own created with that name — the
+        // member a caller that wants the engine's unauthenticated traffic refused
+        // puts in the group instead. Which groups it is asked of is the one
+        // reading both writers of a membership go through
+        // (`crate::service::refusal_messages::default_user_required_of`). The
+        // refusal reads as the service words this error class, the same one
+        // sentence `ModifyUserGroup` answers with.
+        if crate::service::refusal_messages::default_user_required_of(&engine)
+            && !member_names
+                .iter()
+                .any(|(_, name)| name == crate::state::DEFAULT_USER_NAME)
         {
             return Err(CreateUserGroupErrorModeled::DefaultUserRequired(
                 DefaultUserRequired {

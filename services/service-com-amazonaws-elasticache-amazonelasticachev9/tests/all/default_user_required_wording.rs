@@ -3,19 +3,19 @@
 //! The WORDING of the `DefaultUserRequired` refusal, over the wire, at every entry point
 //! that raises it.
 //!
-//! The rule under test: a call that would leave a user group without a member whose user
-//! name is the built-in one is refused with `DefaultUserRequired` (HTTP 400, awsQuery code
+//! The rule under test: a call that would leave a REDIS OSS user group without a member whose
+//! user name is the built-in one is refused with `DefaultUserRequired` (HTTP 400, awsQuery code
 //! `DefaultUserRequired`) carrying the service's ONE sentence for that error class — fixed
 //! text, with no part of the request and no part of the store spliced into it — and it
 //! changes nothing. The same sentence answers both writers of a membership: a
 //! `CreateUserGroup` whose `UserIds` does not name that user, and a `ModifyUserGroup` whose
-//! `UserIdsToRemove` does.
+//! `UserIdsToRemove` does. A group listed for VALKEY carries whichever members it was given,
+//! which is the boundary the last test of this suite asserts.
 //!
 //! The rows differ along what the rule generalises over — which writer is called, how many
 //! members the group has, how many ids the call names, where the built-in user sits in the
-//! list, the case it is written in, whether an addition rides along, and the engine the
-//! group is listed for — and the recorded `UserIdsToRemove=['default']` case is a single
-//! row.
+//! list, the case it is written in, and whether an addition rides along — and the recorded
+//! `UserIdsToRemove=['default']` case is a single row.
 //!
 //! The expected sentence is spelled out here on purpose: a test that read it from the
 //! constant the handlers share would pass whatever that constant happened to say.
@@ -24,7 +24,7 @@ use service_com_amazonaws_elasticache_amazonelasticachev9::state;
 
 use crate::harness::{params, Emulator, Reply};
 use crate::user_group_membership::{
-    create_user, describe_user_group, modify_user_group, wait_out_the_transition,
+    create_user_for, describe_user_group, modify_user_group, wait_out_the_transition,
 };
 
 /// The sentence ElastiCache refuses a user group without the built-in user with. Fixed
@@ -87,8 +87,7 @@ struct RemovalCase {
 }
 
 /// The axis: the size of the membership, the number of ids removed, the position of the
-/// built-in user in that list, the case it is written in, an addition riding along, and
-/// the engine.
+/// built-in user in that list, the case it is written in, and an addition riding along.
 const REMOVAL_CASES: &[RemovalCase] = &[
     RemovalCase {
         case: "the built-in user alone",
@@ -113,7 +112,7 @@ const REMOVAL_CASES: &[RemovalCase] = &[
     },
     RemovalCase {
         case: "the built-in user before another member",
-        engine: "valkey",
+        engine: START_ENGINE,
         start: &["default", "member-one", "member-two"],
         add: &[],
         remove: &["default", "member-two"],
@@ -153,7 +152,7 @@ async fn removing_the_built_in_user_is_refused_with_the_services_sentence() {
                 // The user the service itself owns; nothing creates it.
                 continue;
             }
-            create_user(&emulator, row.case, &key).await;
+            create_user_for(&emulator, row.case, &key, row.engine).await;
         }
         let created = create_user_group(&emulator, "wording-group", row.engine, row.start).await;
         assert_eq!(
@@ -223,7 +222,7 @@ const CREATE_CASES: &[CreateCase] = &[
     (
         "two non-default members",
         "CreateTwo",
-        "valkey",
+        START_ENGINE,
         &["member-one", "member-two"],
     ),
     (
@@ -240,7 +239,7 @@ async fn creating_a_group_without_the_built_in_user_is_refused_with_the_same_sen
     for (case, id, engine, members) in CREATE_CASES {
         let emulator = Emulator::new();
         for member in *members {
-            create_user(&emulator, case, &member.to_ascii_lowercase()).await;
+            create_user_for(&emulator, case, &member.to_ascii_lowercase(), engine).await;
         }
 
         let refused = create_user_group(&emulator, id, engine, members).await;
@@ -273,12 +272,73 @@ async fn creating_a_group_without_the_built_in_user_is_refused_with_the_same_sen
     }
 }
 
+/// The BOUNDARY of the rule: the `default`-named member is a REDIS OSS user group's
+/// requirement — the service's own sentence for it says so — so a group listed for VALKEY is
+/// created and changed with whichever members it was given.
+#[tokio::test]
+async fn a_valkey_user_group_carries_whichever_members_it_was_given() {
+    let emulator = Emulator::new();
+    create_user_for(&emulator, "the valkey boundary", "member-one", "valkey").await;
+    create_user_for(&emulator, "the valkey boundary", "member-two", "valkey").await;
+
+    // Created without a `default`-named member at all.
+    let created = create_user_group(
+        &emulator,
+        "valkey-no-default",
+        "valkey",
+        &["member-one", "member-two"],
+    )
+    .await;
+    assert_eq!(
+        created.status, 200,
+        "a valkey group needs no default-named member, got {} {}",
+        created.status, created.body
+    );
+    wait_out_the_transition();
+    assert_eq!(
+        describe_user_group(&emulator, "created without one", "valkey-no-default")
+            .await
+            .all("UserIds/member"),
+        vec!["member-one", "member-two"],
+        "the group must hold the members it was created with"
+    );
+
+    // And a valkey group that DOES hold the built-in user may lose it, which the same call
+    // against a Redis OSS group is refused for.
+    let created = create_user_group(
+        &emulator,
+        "valkey-with-default",
+        "valkey",
+        &[state::DEFAULT_USER_ID, "member-one"],
+    )
+    .await;
+    assert_eq!(
+        created.status, 200,
+        "the setup create must answer 200, got {} {}",
+        created.status, created.body
+    );
+    wait_out_the_transition();
+    let modified = modify_user_group(
+        &emulator,
+        "valkey-with-default",
+        &[],
+        &[state::DEFAULT_USER_ID],
+        None,
+    )
+    .await;
+    assert_eq!(
+        modified.status, 200,
+        "a valkey group may lose its default-named member, got {} {}",
+        modified.status, modified.body
+    );
+}
+
 /// Both writers of a membership answer the SAME sentence, so a client that branches on the
 /// refusal text sees one wording whichever call it made.
 #[tokio::test]
 async fn both_writers_of_a_membership_answer_one_sentence() {
     let emulator = Emulator::new();
-    create_user(&emulator, "shared wording", "member-one").await;
+    create_user_for(&emulator, "shared wording", "member-one", START_ENGINE).await;
 
     let refused_create =
         create_user_group(&emulator, "shared-wording", START_ENGINE, &["member-one"]).await;

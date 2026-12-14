@@ -141,9 +141,9 @@ async fn a_page_a_describe_cannot_serve_is_refused_as_a_bad_parameter_value() {
     // The axis: the page size, on each published bound of the window `MaxRecords` documents
     // ("minimum 20; maximum 100" — `state::MAX_RECORDS_MIN` / `MAX_RECORDS_MAX`, where this
     // crate states that window once), one past each bound, no page at all and a negative
-    // count. `DescribeUsers` documents no MINIMUM, so a page smaller than twenty records is
-    // served there; the ceiling is not the member's to widen, so a count past it is refused
-    // on every one of these describes.
+    // count. `DescribeUsers` and `DescribeUserGroups` document no MINIMUM, so a page smaller
+    // than twenty records is served there; the ceiling is not the member's to widen, so a count
+    // past it is refused on every one of these describes.
     let windowed: [(&str, i32, bool); 6] = [
         ("one below the minimum", state::MAX_RECORDS_MIN - 1, true),
         ("at the minimum", state::MAX_RECORDS_MIN, false),
@@ -153,7 +153,7 @@ async fn a_page_a_describe_cannot_serve_is_refused_as_a_bad_parameter_value() {
         ("a negative count", -5, true),
     ];
     for action in describes {
-        let no_minimum = action == "DescribeUsers";
+        let no_minimum = matches!(action, "DescribeUsers" | "DescribeUserGroups");
         for (case, max_records, refused_in_window) in windowed {
             let case = format!("{action} / MaxRecords {max_records} ({case})");
             // A minimum the member does not document cannot refuse a value for being below

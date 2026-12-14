@@ -341,6 +341,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         let members = group.user_ids.clone();
+        // The engine the group is listed for once this call is through: the one
+        // it asks for, else the one the group already carries. Every member the
+        // group ends up holding has to be a user of THAT engine.
+        let group_engine = engine.clone().unwrap_or_else(|| group.engine.clone());
 
         // Every id added has to name a user this account holds, and one already
         // in the group cannot be added again.
@@ -359,13 +363,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             };
+            // A user group lists ONE engine and so does every user, and the
+            // access control of one engine does not carry the other's users: an
+            // addition whose engine is not the group's is refused before the
+            // membership is touched, so the existing member list is left as it
+            // was (`crate::service::refusal_messages::cross_engine_member_refusal`).
+            if let Some(message) = crate::service::refusal_messages::cross_engine_member_refusal(
+                user,
+                requested,
+                &group_engine,
+            ) {
+                return Err(ModifyUserGroupErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
             if members.contains(&user.user_id) {
                 return Err(ModifyUserGroupErrorModeled::DuplicateUserNameFault(
                     DuplicateUserNameFault {
-                        message: Some(format!(
-                            "User {} is already a member of user group {}.",
-                            user.user_name, input.user_group_id
-                        )),
+                        message: Some(
+                            crate::service::refusal_messages::duplicate_user_name_message(
+                                &user.user_name,
+                            ),
+                        ),
                     },
                 )
                 .into());
@@ -415,30 +437,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let Some(user) = store.users.get(id) else {
                 continue;
             };
-            if let Some((existing_id, name)) = remaining_names
+            if let Some((_, name)) = remaining_names
                 .iter()
                 .find(|(_, name)| *name == user.user_name)
             {
                 return Err(ModifyUserGroupErrorModeled::DuplicateUserNameFault(
                     DuplicateUserNameFault {
-                        message: Some(format!(
-                            "User {existing_id} already has the username {name}."
-                        )),
+                        message: Some(
+                            crate::service::refusal_messages::duplicate_user_name_message(name),
+                        ),
                     },
                 )
                 .into());
             }
             remaining_names.push((id.clone(), user.user_name.clone()));
         }
-        // A user group "needs to contain a user with the user name default", so
-        // the membership this change leaves behind has to keep a member carrying
-        // that name — the built-in user (`crate::state::DEFAULT_USER_ID`) or a
-        // user of the caller's own created with it. The refusal reads as the
-        // service words this error class, which is one sentence for every
-        // handler that raises it (`crate::state::DEFAULT_USER_REQUIRED_MESSAGE`).
-        if !remaining_names
-            .iter()
-            .any(|(_, name)| name == crate::state::DEFAULT_USER_NAME)
+        // A REDIS OSS user group "needs to contain a user with the user name
+        // default", so the membership this change leaves behind has to keep a
+        // member carrying that name — the built-in user
+        // (`crate::state::DEFAULT_USER_ID`) or a user of the caller's own created
+        // with it. Which groups the rule is asked of is the one reading the
+        // create goes through as well
+        // (`crate::service::refusal_messages::default_user_required_of`), so a
+        // membership this modify leaves is one a create could have built. The
+        // refusal reads as the service words this error class, which is one
+        // sentence for every handler that raises it
+        // (`crate::state::DEFAULT_USER_REQUIRED_MESSAGE`).
+        if crate::service::refusal_messages::default_user_required_of(&group_engine)
+            && !remaining_names
+                .iter()
+                .any(|(_, name)| name == crate::state::DEFAULT_USER_NAME)
         {
             return Err(ModifyUserGroupErrorModeled::DefaultUserRequired(
                 DefaultUserRequired {

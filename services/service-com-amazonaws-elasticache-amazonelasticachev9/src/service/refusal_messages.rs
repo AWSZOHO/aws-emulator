@@ -18,7 +18,10 @@
 //! statuses a delete admits ([`crate::state::user_group_delete_state_refusal`]). Neither
 //! template carries anything from one call's values.
 
-use crate::state::{UserGroupRecord, DEFAULT_USER_ID, STATUS_DELETING, USER_STATUS_ACTIVE};
+use crate::state::{
+    UserGroupRecord, UserRecord, DEFAULT_ENGINE, DEFAULT_USER_ID, STATUS_DELETING,
+    USER_STATUS_ACTIVE,
+};
 
 /// How this service refuses a call that would CHANGE the built-in `default`
 /// user: `default user can't be <action>.`
@@ -63,4 +66,79 @@ fn user_group_state_sentence(group: &UserGroupRecord) -> String {
         "User group {} has status {}. Only {} user groups can be modified.",
         group.user_group_id, group.status, USER_STATUS_ACTIVE
     )
+}
+
+/// How ElastiCache words `DuplicateUserNameFault` for a membership in which two members carry
+/// one user name: `User group can't contain users with the same user name. Found conflict for
+/// <user name>.`
+///
+/// The conflict is about the GROUP, not about either user's own id: a user name is what the
+/// engine's ACL calls a member of a group by, so a membership carrying one name twice names no
+/// single member. The leading sentence is fixed and the one variable part is the shared user
+/// name, read off the users the membership resolves to.
+///
+/// Stated here once because the create that builds a membership and the modify that changes
+/// one refuse the same class, and the sentence is the whole difference a client matching on the
+/// message sees.
+pub fn duplicate_user_name_message(user_name: &str) -> String {
+    format!(
+        "User group can't contain users with the same user name. Found conflict for {user_name}."
+    )
+}
+
+/// Why the user `user` cannot be a member of a user group listed for `group_engine` — or `None`
+/// when it can.
+///
+/// A user group lists ONE engine (`CreateUserGroup$Engine`, "the options are valkey or redis")
+/// and so does every user the caller creates (`CreateUser$Engine`), and the access control of one
+/// engine does not carry the users of the other: a member whose engine is not the group's is
+/// refused with the modelled `InvalidParameterValueException`, on the create that would build such
+/// a membership and on the modify that would add one to a group that already exists.
+///
+/// The BUILT-IN user ([`DEFAULT_USER_ID`]) is the one exception, because it is not a user created
+/// for an engine of the caller's choosing: it is the `default`-named member a group gets when the
+/// caller brings none of its own, and a user group of either engine may hold it.
+///
+/// `requested` is the id as the request spelled it, which is what the sentence reports; the engine
+/// and the identity are read off the stored user. Each engine is named in the prose spelling the
+/// service words it with; the rest is fixed text.
+pub fn cross_engine_member_refusal(
+    user: &UserRecord,
+    requested: &str,
+    group_engine: &str,
+) -> Option<String> {
+    if user.user_id == DEFAULT_USER_ID || user.engine.eq_ignore_ascii_case(group_engine) {
+        return None;
+    }
+    Some(format!(
+        "{} user {requested} cannot be added to user group with engine {}",
+        engine_in_prose(&user.engine),
+        engine_in_prose(group_engine)
+    ))
+}
+
+/// How this service spells a stored engine name inside a sentence: the lowercase name it stores
+/// ([`crate::state::USER_ENGINES`]) with its first letter capitalised, which is how ElastiCache
+/// names an engine in prose.
+fn engine_in_prose(engine: &str) -> String {
+    let mut characters = engine.chars();
+    match characters.next() {
+        Some(first) => first.to_ascii_uppercase().to_string() + characters.as_str(),
+        None => String::new(),
+    }
+}
+
+/// Whether a user group listed for `engine` has to hold a member whose user name is the built-in
+/// one ([`crate::state::DEFAULT_USER_NAME`]).
+///
+/// It is the REDIS OSS access-control rule, which is what the service's own sentence for it
+/// states ("Redis user group needs to contain a user with the user name default.", see
+/// [`crate::state::DEFAULT_USER_REQUIRED_MESSAGE`]): a group listed for Redis OSS is refused
+/// without one, and a group listed for Valkey carries whichever members it was given.
+///
+/// Asked by both writers of a membership — the create that builds one and the modify that
+/// changes one — so the two cannot disagree about which groups the rule is asked of, which would
+/// leave a membership one of them accepted and the other could not reach.
+pub fn default_user_required_of(engine: &str) -> bool {
+    engine.eq_ignore_ascii_case(DEFAULT_ENGINE)
 }

@@ -299,6 +299,9 @@ async fn a_changed_resource_reads_back_settled_to_the_first_call_after_the_chang
     available_cluster(&emulator, "changed-cluster").await;
     available_cluster(&emulator, "rebooted-cluster").await;
     user(&emulator, "changed-user").await;
+    // A second user for the membership row: the row above changes `changed-user` onto another
+    // engine, and a user group holds users of its OWN engine.
+    user(&emulator, "added-user").await;
     active_user_group(&emulator, "changed-rbac").await;
 
     // The axis: which KIND of change the clock owes the resource — node work on a cluster, a
@@ -356,7 +359,7 @@ async fn a_changed_resource_reads_back_settled_to_the_first_call_after_the_chang
             start: "ModifyUserGroup",
             start_request: params(&[
                 ("UserGroupId", "changed-rbac"),
-                ("UserIdsToAdd.member.1", "changed-user"),
+                ("UserIdsToAdd.member.1", "added-user"),
             ]),
             transient_path: "Status",
             transient: "modifying",

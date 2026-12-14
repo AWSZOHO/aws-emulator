@@ -123,12 +123,18 @@ fn assert_reports_case(case: &Case, where_from: &str, reply: &Reply) {
             reply.body
         );
     }
-    // The datastore's ARN names the datastore, in the region it was created in.
+    // The datastore's ARN names the datastore and carries NO Region: a Global
+    // datastore spans Regions, so the Region field of its ARN is empty, as it is
+    // for every global AWS resource.
     let arn = reply.text("ARN").unwrap_or_default();
-    assert!(
-        arn.ends_with(&format!(":globalreplicationgroup:{}", case.stored_id))
-            && arn.contains(&format!(":{REGION}:")),
-        "case {:?} ({where_from}): expected an ARN of the datastore in {REGION}, got {arn:?} in {}",
+    assert_eq!(
+        arn,
+        format!(
+            "arn:aws:elasticache::{}:globalreplicationgroup:{}",
+            ::engine::emulator_account_id(),
+            case.stored_id
+        ),
+        "case {:?} ({where_from}): expected the ARN of a global resource, got {arn:?} in {}",
         case.suffix,
         reply.body
     );

@@ -191,6 +191,10 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
             &new.cache_cluster_id,
             &new.region,
             &new.announced_base,
+            cache_clusters::publishes_in_vpc_names(
+                &new.engine,
+                new.cache_subnet_group_name.as_deref(),
+            ),
         );
         let mut record = CacheClusterRecord {
             arn: cluster_arn(&new.region, &new.cache_cluster_id),

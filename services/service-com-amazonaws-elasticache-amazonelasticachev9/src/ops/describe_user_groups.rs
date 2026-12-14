@@ -169,12 +169,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
-        // A `MaxRecords` outside the documented bounds and a `Marker` this
-        // service did not mint are values the request cannot be served with, so
-        // each is refused with the `InvalidParameterValue` every paginated
-        // describe of this service answers one with.
+        // A `MaxRecords` outside the window this operation serves and a `Marker`
+        // this service did not mint are values the request cannot be served
+        // with, so each is refused with the `InvalidParameterValue` every
+        // paginated describe of this service answers one with. This operation's
+        // own `MaxRecords` documents no minimum — only "the maximum number of
+        // records to include in the response", unlike the cluster and
+        // parameter-group describes, which publish "minimum 20; maximum 100" —
+        // so the smallest page it serves is ONE record
+        // (`crate::state::capped_page_size`).
         let page_size =
-            crate::state::page_size(input.max_records).map_err(invalid_parameter_value)?;
+            crate::state::capped_page_size(input.max_records).map_err(invalid_parameter_value)?;
         let resume_from = match input.marker.as_deref() {
             Some(marker) => match crate::state::decode_marker(marker) {
                 Some(key) => Some(key),

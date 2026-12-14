@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The names a replication group's NODES answer at INSIDE the VPC it was placed in, as the
+//! The names a cache's NODES answer at INSIDE the VPC it was placed in, as the
 //! components of other crates that carry an in-VPC DNS query reach them.
 //!
 //! A node of a cache placed in a cache subnet group runs in the account's VPC, where it holds a
@@ -8,9 +8,11 @@
 //! ([`super::ec2_cache_node_interfaces`]) — and the name AWS gives such a node
 //! (`Endpoint$Address`, "the DNS hostname of the cache node") is a record of that VPC's own DNS.
 //! This module is that DNS: which names there are, and which address each stands for. What the
-//! control plane PUBLISHES for an endpoint is an address of this emulator's own instead
-//! ([`super::announced_addresses`]), because a client dials exactly what it was handed and
-//! nothing on the machine it runs on resolves a name of this service's composing.
+//! control plane PUBLISHES for an endpoint this emulator serves a socket for is an address of
+//! this emulator's own instead ([`super::announced_addresses`]), because such a client dials
+//! exactly what it was handed; what it publishes for an endpoint this emulator serves NO socket
+//! for is the name below, which is the one thing about that endpoint a client inside the VPC can
+//! still resolve.
 //!
 //! * a NODE's own name answers exactly the address that node's interface holds, one `A` record,
 //!   so the members of one group resolve to as many addresses as the group has nodes and each one
@@ -20,6 +22,9 @@
 //!   members a read is served from — so a client that resolves either is pointed at nodes of the
 //!   group and at nothing else, and a failover that moves the primary role moves what the writer
 //!   name answers with;
+//! * a standalone cluster's CONFIGURATION name ([`configuration_host_in`]) answers the addresses
+//!   of the nodes that cluster holds and of no others, so a client that resolves it is pointed
+//!   at the cluster's own nodes;
 //! * any OTHER name under the zone this service publishes a cache's names in — a cluster or node
 //!   index the group does not hold, a group of another VPC, or a group that has been deleted — is
 //!   a name that does not exist, which is what this service's own authority over that zone
@@ -54,7 +59,9 @@ use ::service_common::vpc_resource_names::{
 };
 
 use super::ec2_cache_node_interfaces::{interface_description, CACHE_INTERFACE_REQUESTER};
-use super::{ComAmazonawsElasticacheAmazonelasticachev9State, ReplicationGroupRecord};
+use super::{
+    CacheClusterRecord, ComAmazonawsElasticacheAmazonelasticachev9State, ReplicationGroupRecord,
+};
 
 /// The label every name of an ElastiCache resource carries ahead of the zone this emulator
 /// announces its own names in: the service's own label in the hostnames it publishes
@@ -120,6 +127,63 @@ pub fn group_zone(group: &ReplicationGroupRecord) -> String {
         &group.replication_group_id,
         &group.region,
         &group.announced_base,
+    )
+}
+
+/// The ONE zone the names of a STANDALONE cache cluster's nodes and of its configuration
+/// endpoint sit under: `<region>.cache.<zone>`, for a cluster in `region` on an emulator reached
+/// at `announced_base`.
+///
+/// A standalone cluster is named for itself rather than for a group, so its names carry the
+/// cluster's own id in their first label ([`node_host_in`], [`configuration_host_in`]) and sit
+/// directly under the Region's zone — which is the zone the groups' own zones sit under too, so
+/// one authority answers every name of a cache of this account.
+#[must_use]
+pub fn cluster_zone_of(region: &str, announced_base: &str) -> String {
+    format!(
+        "{}.{}",
+        addressing::dns_label(region),
+        cache_zone_of_base(announced_base)
+    )
+}
+
+/// [`cluster_zone_of`] for a cluster this store holds.
+#[must_use]
+pub fn cluster_zone(cluster: &CacheClusterRecord) -> String {
+    cluster_zone_of(&cluster.region, &cluster.announced_base)
+}
+
+/// The label ElastiCache gives the CONFIGURATION endpoint of a cache cluster, which its
+/// hostname "will always have … in it" (`CacheCluster$ConfigurationEndpoint`).
+pub const CONFIGURATION_LABEL: &str = "cfg";
+
+/// The hostname a cluster's CONFIGURATION endpoint is published at: the cluster's own label,
+/// [`CONFIGURATION_LABEL`] and the `zone` its names share ([`cluster_zone_of`]).
+///
+/// The one statement of that form, so the name this module composes and the name the in-VPC
+/// answer below reads back are one form — and it can never be a node's own name, which carries
+/// the node's id in its first label instead.
+#[must_use]
+pub fn configuration_host_in(zone: &str, cache_cluster_id: &str) -> String {
+    format!(
+        "{}.{CONFIGURATION_LABEL}.{zone}",
+        addressing::dns_label(cache_cluster_id)
+    )
+}
+
+/// [`configuration_host_in`] for a cluster this store holds.
+#[must_use]
+pub fn configuration_host(cluster: &CacheClusterRecord) -> String {
+    configuration_host_in(&cluster_zone(cluster), &cluster.cache_cluster_id)
+}
+
+/// [`node_host_in`] for a STANDALONE cluster this store holds.
+#[must_use]
+pub fn cluster_node_host(cluster: &CacheClusterRecord, cache_node_id: &str) -> String {
+    node_host_in(
+        &cluster_zone(cluster),
+        &cluster.cache_cluster_id,
+        cache_node_id,
     )
 }
 
@@ -324,6 +388,22 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
         (!placement.vpc_id.is_empty()).then(|| placement.vpc_id.clone())
     }
 
+    /// The VPC the cluster `cluster` was placed in, read off the cache subnet group it sits in —
+    /// and `None` for a cluster in no VPC of the account, whose node holds no address there and
+    /// is named in no VPC.
+    ///
+    /// The same reading as [`Self::replication_group_vpc`] over a standalone cluster's own
+    /// placement, so the VPC a cluster's names are answered in is the VPC its nodes' interfaces
+    /// were placed in ([`super::ec2_cache_node_interfaces`]).
+    fn cache_cluster_vpc(&self, cluster: &CacheClusterRecord) -> Option<String> {
+        let placement = cluster
+            .cache_subnet_group_name
+            .as_deref()
+            .map(super::stored_subnet_group_name)
+            .and_then(|name| self.cache_subnet_groups.get(&name))?;
+        (!placement.vpc_id.is_empty()).then(|| placement.vpc_id.clone())
+    }
+
     /// WHICH nodes the name `name` asked inside the VPC `vpc_id` stands for, and `None` for a
     /// name under no group's own zone — a name nothing of this service is known by.
     ///
@@ -349,6 +429,49 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
                 continue;
             }
             return Some(named_nodes_of(group, &asked));
+        }
+        // A STANDALONE cluster's names sit directly under its Region's zone, which every cluster
+        // of the Region shares, so each cluster is asked about the names it publishes rather
+        // than about the zone: its configuration endpoint, which stands for every node it holds,
+        // and each node's own name, which stands for that node alone. A cluster a delete has
+        // begun on, and a node a change has taken away, name nothing any longer — their
+        // interfaces go back with them — so their names fall through to the zone's own answer
+        // below, which is that they do not exist.
+        for cluster in self.cache_clusters.values() {
+            if cluster.status == super::STATUS_DELETING {
+                continue;
+            }
+            // A member of a replication group is named under its GROUP's zone, answered above.
+            if cluster.replication_group_id.is_some() {
+                continue;
+            }
+            if self.cache_cluster_vpc(cluster).as_deref() != Some(vpc_id) {
+                continue;
+            }
+            if asked == configuration_host(cluster) {
+                return Some(NamedNodes::Nodes(
+                    cluster
+                        .nodes
+                        .iter()
+                        .map(|node| {
+                            (
+                                cluster.cache_cluster_id.clone(),
+                                node.cache_node_id.clone(),
+                            )
+                        })
+                        .collect(),
+                ));
+            }
+            if let Some(node) = cluster
+                .nodes
+                .iter()
+                .find(|node| asked == cluster_node_host(cluster, &node.cache_node_id))
+            {
+                return Some(NamedNodes::Nodes(vec![(
+                    cluster.cache_cluster_id.clone(),
+                    node.cache_node_id.clone(),
+                )]));
+            }
         }
         // A name under a zone THIS SERVICE publishes its caches' names in that names no node of
         // this VPC — a group that has been deleted, a group of another VPC, a cluster or node

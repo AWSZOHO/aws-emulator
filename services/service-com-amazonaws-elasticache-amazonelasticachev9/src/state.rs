@@ -1928,10 +1928,10 @@ impl ResourceArnParts<'_> {
 ///
 /// The shape is the one every ARN this service mints has (see [`cluster_arn`]):
 /// `arn:<partition>:elasticache:<region>:<account>:<type>:<name>`, with a
-/// non-empty partition, Region and account, a resource type from
-/// [`RESOURCE_TYPE_SEGMENTS`] and a non-empty resource name. The service field
-/// must be this service's ([`ARN_NAMESPACE`]): another service's ARN names no
-/// ElastiCache resource.
+/// non-empty partition and account, a Region (empty only for the one GLOBAL
+/// kind), a resource type from [`RESOURCE_TYPE_SEGMENTS`] and a non-empty
+/// resource name. The service field must be this service's ([`ARN_NAMESPACE`]):
+/// another service's ARN names no ElastiCache resource.
 pub fn parse_resource_arn(resource_arn: &str) -> Option<ResourceArnParts<'_>> {
     let mut fields = resource_arn.splitn(6, ':');
     let prefix = fields.next()?;
@@ -1940,12 +1940,7 @@ pub fn parse_resource_arn(resource_arn: &str) -> Option<ResourceArnParts<'_>> {
     let region = fields.next()?;
     let account = fields.next()?;
     let resource = fields.next()?;
-    if prefix != "arn"
-        || partition.is_empty()
-        || service != ARN_NAMESPACE
-        || region.is_empty()
-        || account.is_empty()
-    {
+    if prefix != "arn" || partition.is_empty() || service != ARN_NAMESPACE || account.is_empty() {
         return None;
     }
     let (resource_type, name) = resource.split_once(':')?;
@@ -1955,6 +1950,12 @@ pub fn parse_resource_arn(resource_arn: &str) -> Option<ResourceArnParts<'_>> {
     let (_, kind) = RESOURCE_TYPE_SEGMENTS
         .iter()
         .find(|(segment, _)| *segment == resource_type)?;
+    // The Region field is empty on the ARN of a GLOBAL resource and on no other: a Global
+    // datastore spans Regions, while every other kind of ElastiCache resource lives in one and
+    // names it, so an ARN of such a kind with no Region names no resource this service holds.
+    if region.is_empty() && *kind != TaggedResourceKind::GlobalReplicationGroup {
+        return None;
+    }
     Some(ResourceArnParts {
         region,
         kind: *kind,
@@ -4400,10 +4401,17 @@ pub fn user_group_arn(region: &str, user_group_id: &str) -> String {
 }
 
 /// The ARN of a Global datastore.
+///
+/// A Global datastore spans Regions, so it is a GLOBAL resource and its ARN carries no Region
+/// at all — the Region field is EMPTY, the way every global AWS resource's ARN is written.
+/// `region` is the Region of the request reporting it, which such an ARN does not name; it is
+/// taken so this builder has the signature every ARN builder of this service has, which is what
+/// lets the one authorization table name them side by side.
 pub fn global_replication_group_arn(region: &str, global_replication_group_id: &str) -> String {
+    let _ = region;
     ::engine::emulator_arn(
         ARN_NAMESPACE,
-        region,
+        "",
         &format!("globalreplicationgroup:{global_replication_group_id}"),
     )
 }

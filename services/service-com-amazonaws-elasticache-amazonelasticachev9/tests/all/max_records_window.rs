@@ -16,8 +16,9 @@
 //! maximum 100." for the cluster, engine-version and subnet-group describes
 //! (`smithy_query(query="doc", shape="DescribeCacheClustersMessage", member="MaxRecords")`),
 //! and "The maximum number of records to include in the response" alone for the service-update,
-//! update-action and user describes (`smithy_query(query="doc",
-//! shape="DescribeServiceUpdatesMessage", member="MaxRecords")`).
+//! update-action, user, user-group and Global-datastore describes (`smithy_query(query="doc",
+//! shape="DescribeServiceUpdatesMessage", member="MaxRecords")`, `smithy_query(query="doc",
+//! shape="DescribeUserGroupsMessage", member="MaxRecords")`).
 //!
 //! The table is two-dimensional: one axis is the describe asked, the other is where the count
 //! falls relative to that describe's bounds — each bound, one past each bound, no records at
@@ -44,7 +45,7 @@ struct Window {
     max: i32,
 }
 
-/// Every paginated describe whose page size this suite judges: the three whose `MaxRecords`
+/// Every paginated describe whose page size this suite judges: the ones whose `MaxRecords`
 /// documents no minimum, and two of the ones that document the twenty-record minimum — so the
 /// rows show the ceiling holding everywhere and the floor differing per operation.
 const WINDOWS: &[Window] = &[
@@ -63,6 +64,18 @@ const WINDOWS: &[Window] = &[
     Window {
         action: "DescribeUsers",
         record: "UserId",
+        min: 1,
+        max: 100,
+    },
+    Window {
+        action: "DescribeUserGroups",
+        record: "UserGroupId",
+        min: 1,
+        max: 100,
+    },
+    Window {
+        action: "DescribeGlobalReplicationGroups",
+        record: "GlobalReplicationGroupId",
         min: 1,
         max: 100,
     },
@@ -125,6 +138,45 @@ fn invalid_page_size(min: i32, max: i32) -> String {
     format!("Invalid value for max records. Must be between {min} and {max}")
 }
 
+/// Create a `default`-named user and three user groups, so a describe whose `MaxRecords`
+/// documents no minimum has records of the ACCOUNT's own to page one at a time.
+async fn stand_up_user_groups(emulator: &Emulator) {
+    let created = emulator
+        .call(
+            "CreateUser",
+            &params(&[
+                ("UserId", "page-default"),
+                ("UserName", "default"),
+                ("Engine", "redis"),
+                ("AccessString", "on ~* +@all"),
+                ("NoPasswordRequired", "true"),
+            ]),
+        )
+        .await;
+    assert_eq!(
+        created.status, 200,
+        "setup: CreateUser must answer 200, got {} {}",
+        created.status, created.body
+    );
+    for id in ["page-group-one", "page-group-two", "page-group-three"] {
+        let created = emulator
+            .call(
+                "CreateUserGroup",
+                &params(&[
+                    ("UserGroupId", id),
+                    ("Engine", "redis"),
+                    ("UserIds.member.1", "page-default"),
+                ]),
+            )
+            .await;
+        assert_eq!(
+            created.status, 200,
+            "setup: CreateUserGroup {id} must answer 200, got {} {}",
+            created.status, created.body
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_page_size_outside_the_operations_window_names_that_operations_bounds() {
     let emulator = Emulator::new();
@@ -163,6 +215,10 @@ async fn a_page_size_outside_the_operations_window_names_that_operations_bounds(
 #[tokio::test]
 async fn the_smallest_page_a_window_serves_pages_the_whole_catalog() {
     let emulator = Emulator::new();
+    // The catalogues above are the ones this service publishes; the records a CALLER creates
+    // are paged by the same window, so the user groups below give the one-record floor
+    // something of the account's own to page.
+    stand_up_user_groups(&emulator).await;
 
     // The floor is a page size the service really serves, not merely one it accepts: a walk at
     // the smallest page each window admits reports every record the unpaged answer holds,

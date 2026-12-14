@@ -340,12 +340,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `RemoveUserGroup` takes the group away and `UserGroupId` attaches one:
         // a request that names both asks for opposite ends of the same
-        // association.
+        // association. The sentence is the one ElastiCache words for this
+        // combination, naming the two members as the service spells them on the
+        // wire of its own CLI.
         let removing_user_group = input.remove_user_group.unwrap_or(false);
         if removing_user_group && input.user_group_id.is_some() {
             return Err(invalid_combination(
-                "RemoveUserGroup and UserGroupId cannot both be named: one removes the serverless \
-                 cache's user group and the other attaches one.",
+                "Can't specify user-group-id and remove-user-group at the same time.",
+            ));
+        }
+        // And a group can only be taken away from a cache that carries one:
+        // `RemoveUserGroup` is "if true, removes the user group associated with
+        // the serverless cache", so a cache with no association has nothing for
+        // it to remove and such a request names a combination the service cannot
+        // serve rather than being answered as a change that did nothing.
+        if removing_user_group && stored_user_group.is_none() {
+            return Err(invalid_combination(
+                "Serverless cache doesn't have any associated user group.",
             ));
         }
         // The group the cache is attached to after this call: none when the

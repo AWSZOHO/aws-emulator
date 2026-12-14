@@ -172,22 +172,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // string", so that is the identity a cluster's
         // `CacheParameterGroupName` and a later describe resolve against.
         let name = input.cache_parameter_group_name.to_ascii_lowercase();
-        // The member carries no modelled `@length`, so an empty name reaches
-        // this handler; a group has to be named to be addressable later.
-        if name.is_empty() {
-            return Err(
-                CreateCacheParameterGroupErrorModeled::InvalidParameterValueException(
-                    InvalidParameterValueException {
-                        message: Some(
-                            "Invalid value for CacheParameterGroupName: the name of a cache \
-                             parameter group may not be empty."
-                                .to_string(),
-                        ),
-                    },
-                )
-                .into(),
-            );
-        }
 
         // The family is the one the group "can be used with", and only the
         // families this service publishes exist; see
@@ -269,6 +253,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                              groups.",
                             crate::state::DEFAULT_PARAMETER_GROUP_PREFIX
                         )),
+                    },
+                )
+                .into(),
+            );
+        }
+        // The FORM of the name, judged the one way every member ElastiCache
+        // names by its own parameter label states it
+        // (`crate::state::parameter_identifier_refusal`, which the delete and the
+        // reset of a group already go through for this same member): a value the
+        // service's identifier grammar does not admit — empty, not beginning
+        // with a letter, ending in a hyphen, carrying two consecutive hyphens or
+        // a character outside the set — names no group AWS could ever hold, so
+        // it is refused before anything is stored rather than persisted under a
+        // name no later create on the real service could reproduce.
+        if let Some(message) = crate::state::parameter_identifier_refusal(
+            "CacheParameterGroupName",
+            &name,
+            crate::state::PARAMETER_GROUP_NAME_MAX_LEN,
+        ) {
+            return Err(
+                CreateCacheParameterGroupErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(message),
                     },
                 )
                 .into(),

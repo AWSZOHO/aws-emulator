@@ -129,13 +129,33 @@ pub async fn unstated_members<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Unstated {
+    // The LOOP is not generic in the operation: only the pass itself is (it builds `O::Input`
+    // from `O::INPUT_SCHEMA`), and it travels as a function pointer. One body of the walk —
+    // its state machine, its vectors and its yield point — is then compiled for the whole
+    // workspace instead of one per operation of every service that reaches it, which is the
+    // same saving the sibling `walked!` macro makes for the violation walk
+    // (`crate::validation`).
+    unstated_members_through(protocol, req, one_pass::<O>).await
+}
+
+/// The pass of [`unstated_members`] over one request, as the loop drives it: the operation's
+/// own read, with the members an earlier pass found absent supplied.
+type OnePass = fn(&dyn ServerHttpProtocol, &RtRequest, &[String]) -> Option<Pass>;
+
+/// [`unstated_members`]'s walk, with the per-operation read handed in rather than named by a
+/// type parameter, so this body exists ONCE.
+async fn unstated_members_through(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    pass_of: OnePass,
+) -> Unstated {
     let mut omitted: Vec<String> = Vec::new();
     let mut unions: Vec<String> = Vec::new();
     let mut positions = 0usize;
     while omitted.len() < crate::validation::MAX_VIOLATIONS {
         // One pass, whose deserializer and built input are both dropped before it returns,
         // so nothing of the request is held across the yield below.
-        let Some(pass) = one_pass::<O>(protocol, req, &omitted) else {
+        let Some(pass) = pass_of(protocol, req, &omitted) else {
             return Unstated { omitted, unions };
         };
         positions = positions.saturating_add(pass.positions);

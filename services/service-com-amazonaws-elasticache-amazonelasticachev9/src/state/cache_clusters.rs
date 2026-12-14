@@ -2,6 +2,27 @@
 
 use super::*;
 
+/// Whether the endpoints of a cache cluster running `engine` and placed in `cache_subnet_group`
+/// are published as the DNS names the account's VPC answers for them rather than as addresses of
+/// this emulator's own.
+///
+/// TWO conditions, both about what a client can actually do with the endpoint:
+///
+/// * the cluster runs in the account's VPC (it was placed in a cache subnet group), so this
+///   service answers its names there ([`super::vpc_cache_node_names`]) with the address each
+///   node's interface holds;
+/// * this emulator opens NO socket for it ([`super::cache_data_plane::engine_speaks_resp`] is
+///   false, which is the Memcached case), so there is no address of its own at which a
+///   connection to the endpoint would be accepted — a client's only remaining use for the
+///   endpoint is to resolve it.
+///
+/// A cluster this emulator does serve keeps publishing the pair its socket accepts connections
+/// at, because a client dials exactly what it was handed; its nodes are NAMED in the VPC all the
+/// same, so a client that resolved a name reaches the same node.
+pub(super) fn publishes_in_vpc_names(engine: &str, cache_subnet_group: Option<&str>) -> bool {
+    cache_subnet_group.is_some() && !super::cache_data_plane::engine_speaks_resp(engine)
+}
+
 /// One cache node of a cluster, as this emulator persists it.
 #[derive(Debug, Clone)]
 pub struct CacheNodeRecord {
@@ -300,18 +321,36 @@ impl CacheClusterRecord {
     /// cluster endpoint which can be used by an application to connect to any
     /// node in the cluster", whose name "will always have `.cfg` in it. Example:
     /// `mem-3.9dvc4r.cfg.usw2.cache.amazonaws.com:11211`". That NAME is composed
-    /// here — the cluster's id, `cfg` and the Region — and what is PUBLISHED is
-    /// the address of the emulator's own that the name derives to
-    /// ([`announced_endpoint_address`]), because a name in ElastiCache's zone
-    /// resolves to nothing on the machine this emulator runs on and a name of
-    /// this service's own composing resolves nowhere either, while the address
-    /// keeps this endpoint's identity: no other endpoint of the account is
-    /// published at it. See [`crate::state::announced_addresses`].
+    /// here — the cluster's id, `cfg` and the Region.
+    ///
+    /// WHICH of the two a cluster publishes follows from what a client can reach:
+    ///
+    /// * a cluster this emulator opens a socket for publishes an ADDRESS of the
+    ///   emulator's own ([`announced_endpoint_address`]), because a name in
+    ///   ElastiCache's zone resolves to nothing on the machine this emulator runs
+    ///   on and the address keeps this endpoint's identity: no other endpoint of
+    ///   the account is published at it;
+    /// * a cluster it opens NONE for and that runs in the account's VPC
+    ///   ([`publishes_in_vpc_names`]) publishes that name on the zone this service
+    ///   is authoritative for inside the VPC
+    ///   ([`super::vpc_cache_node_names::configuration_host_in`]), where it
+    ///   resolves to the addresses the cluster's nodes hold in the account's
+    ///   network — which is the only thing a client inside that VPC can do with
+    ///   such an endpoint, there being no socket of this emulator's behind it.
+    ///
+    /// See [`crate::state::announced_addresses`].
     pub(super) fn configuration_endpoint_address(
         cache_cluster_id: &str,
         region: &str,
         announced_base: &str,
+        in_vpc_names: bool,
     ) -> String {
+        if in_vpc_names {
+            return super::vpc_cache_node_names::configuration_host_in(
+                &super::vpc_cache_node_names::cluster_zone_of(region, announced_base),
+                cache_cluster_id,
+            );
+        }
         announced_endpoint_address(announced_base, &format!("{cache_cluster_id}.cfg.{region}"))
     }
 
@@ -328,18 +367,35 @@ impl CacheClusterRecord {
     /// The ADDRESS of a cluster this emulator serves a data plane for is the one
     /// it publishes that cluster at ([`CacheClusterRecord::served_endpoint`]). A
     /// cluster it serves none for — a Memcached cluster, whose clients speak a
-    /// protocol this emulator has nothing to answer with — publishes each node at
-    /// an address of its own, derived from that NODE's own name (the cluster, the
-    /// node's 4-digit id and the Region), the way ElastiCache gives each node an
-    /// endpoint of its own; see [`Self::configuration_endpoint_address`].
+    /// protocol this emulator has nothing to answer with — publishes each node
+    /// under a NAME of that node's own the way ElastiCache gives each node an
+    /// endpoint of its own: the name the account's VPC resolves to the address
+    /// that node's interface holds there
+    /// ([`super::vpc_cache_node_names::node_host_in`]) for a cluster placed in a
+    /// cache subnet group, and an address of this emulator's own derived from
+    /// that name for a cluster in no VPC of the account, where no resolver
+    /// answers it; see [`Self::configuration_endpoint_address`].
     pub(super) fn node_endpoint_address(&self, cache_node_id: &str) -> String {
         match &self.served_endpoint {
             Some(served) => served.host.clone(),
+            None if self.publishes_in_vpc_names() => {
+                super::vpc_cache_node_names::cluster_node_host(self, cache_node_id)
+            }
             None => announced_endpoint_address(
                 &self.announced_base,
                 &format!("{}-{cache_node_id}.{}", self.cache_cluster_id, self.region),
             ),
         }
+    }
+
+    /// Whether this cluster's endpoints are published as the DNS names the account's VPC
+    /// answers for them rather than as addresses of this emulator's own.
+    ///
+    /// They are for a cluster this emulator opens no socket for that runs in the account's VPC;
+    /// see [`Self::configuration_endpoint_address`] for why, and
+    /// [`publishes_in_vpc_names`] for the reading a cluster that is not stored yet takes.
+    pub(super) fn publishes_in_vpc_names(&self) -> bool {
+        publishes_in_vpc_names(&self.engine, self.cache_subnet_group_name.as_deref())
     }
 
     /// Publish `served` as the endpoint this cluster is reached at: its
