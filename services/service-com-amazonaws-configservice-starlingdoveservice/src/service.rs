@@ -56,10 +56,16 @@
 //! property of the member or of the model rather than of one request:
 //!
 //! 1. a `@pattern` is advertised as the expression a value must satisfy, WITHOUT the
-//!    whole-value `^`/`$` anchors the public model spells it with ([`unanchored`]);
-//! 2. a member the input carries inside a WRAPPER structure is named by its own
-//!    declared name, read off the model's schema ([`wrapped_member`]) — `QueryName`,
-//!    not the path `storedQuery.queryName` — with the model's pattern verbatim;
+//!    whole-value `^`/`$` anchors the public model spells it with ([`unanchored`]) — and a
+//!    member carrying a Config RULE NAME advertises the character rule the service applies
+//!    rather than the placeholder the model gives that shape
+//!    ([`CONFIG_RULE_NAME_EXPRESSION`]);
+//! 2. a member refused by Config's OWN request validation rather than at the protocol
+//!    boundary is named by its declared name, read off the model's schema — `QueryName`,
+//!    not the path `storedQuery.queryName`, and `MaxResults`, not `maxResults` — with the
+//!    model's pattern verbatim, whether the input carries it inside a WRAPPER structure
+//!    ([`wrapped_member`]) or directly ([`declared_member`], over
+//!    [`SERVICE_VALIDATED_INPUTS`]);
 //! 3. the value submitted at a member Config does not echo back
 //!    ([`WITHHELD_MEMBERS`]) is withheld: the clause states the position and the
 //!    constraint alone;
@@ -77,7 +83,11 @@
 //!    list: each judges the name in its own handler;
 //! 6. a clause about any OTHER enumerated member lists the values that type admits in
 //!    the order this service lists them ([`enum_value_sets`]) rather than the order the
-//!    model declares them in.
+//!    model declares them in;
+//! 7. a clause of a refusal Config's own validation states quotes a modelled STRUCTURE the
+//!    way the AWS SDKs print one, `<Shape>(<member>=<value>, …)` ([`printing_walk`]), where
+//!    one the protocol boundary states prints the object the request was read into
+//!    ([`structure_element_identity`]).
 //!
 //! The status (400) and the error code ([`VALIDATION_EXCEPTION`]) are the framework's
 //! own choice for a constraint failure and are unchanged; only the sentence differs.
@@ -344,6 +354,55 @@ fn wrapped_member(violation_path: &str) -> Option<&'static str> {
     })
 }
 
+/// The operation inputs Config validates in its OWN service code rather than at the
+/// protocol boundary, as the model's own schemas: the STORED QUERY surface.
+///
+/// The model says that Config validates such an input itself — `ValidationException`'s doc
+/// enumerates the input-validation failures it reports for `PutStoredQuery` ("There are
+/// missing required fields", "The input value fails the validation", "You are trying to
+/// create more than 300 queries") — and the recorded refusals of that surface show what its
+/// own validator states: a member named as the MODEL DECLARES it (`QueryName` inside the
+/// wrapper the write takes, `Tags` and `MaxResults` carried directly) and the model's
+/// `@pattern` printed verbatim. The property belongs to the validator, so it holds for every
+/// operation that surface's validator serves and not only for the two a recording covers.
+///
+/// An input NOT listed here keeps the boundary's own spelling — the lowerCamel member path —
+/// which is the fail-safe direction.
+static SERVICE_VALIDATED_INPUTS: &[&::aws_smithy_schema::Schema] = &[
+    crate::ops::types::DELETE_STORED_QUERY_INPUT_SCHEMA,
+    crate::ops::types::GET_STORED_QUERY_INPUT_SCHEMA,
+    crate::ops::types::LIST_STORED_QUERIES_INPUT_SCHEMA,
+    crate::ops::types::PUT_STORED_QUERY_INPUT_SCHEMA,
+];
+
+/// Whether `input_schema` is one of the inputs Config validates itself
+/// ([`SERVICE_VALIDATED_INPUTS`]).
+fn is_service_validated(input_schema: &::aws_smithy_schema::Schema) -> bool {
+    SERVICE_VALIDATED_INPUTS.iter().any(|validated| {
+        validated.shape_id().shape_name() == input_schema.shape_id().shape_name()
+    })
+}
+
+/// The declared name of a member an input Config validates itself carries DIRECTLY, as the
+/// model's own schema spells it. `None` for every other input, and for a path that names
+/// anything but one of that input's own members.
+///
+/// The wrapper half of the same rule is [`wrapped_member`]: one validator states both, so a
+/// member it refuses is named as the model declares it wherever the input carries it.
+fn declared_member(
+    violation_path: &str,
+    input_schema: Option<&'static ::aws_smithy_schema::Schema>,
+) -> Option<&'static str> {
+    let schema = input_schema.filter(|schema| is_service_validated(schema))?;
+    if violation_path.contains('.') {
+        return None;
+    }
+    schema.members().iter().copied().find_map(|declared| {
+        let name = declared.member_name()?;
+        (path::member(name) == violation_path).then_some(name)
+    })
+}
+
 /// Whether the value submitted at a violation's member is one Config withholds from
 /// a clause. Keyed on the member the path ENDS at, so it holds wherever that member
 /// travels — directly on an input or inside a structure the input carries.
@@ -367,23 +426,32 @@ fn is_withheld(violation: &Violation) -> bool {
 /// no wording for (which lets [`constraint_envelope`] decline the whole refusal and
 /// keep the framework's).
 ///
-/// The two renderings are keyed on WHERE the member sits because that is what decides
-/// which validator produced the refusal, and each half rests on its own recorded
-/// evidence: `config.delete-pending-aggregation-request-malformed-identifiers-rejected`
-/// (a top-level `RequesterAccountId`) shows the model's `^\d{12}$` advertised as
-/// `\d{12}`, while `config.stored-query-invalid-name-rejected` (a `QueryName` inside
-/// the `StoredQuery` the operation wraps) shows `^[a-zA-Z0-9-_]+$` printed verbatim
-/// beside the member's own declared name — the operation whose input validation
-/// `ValidationException`'s model doc states Config performs itself. Where a third
-/// rendering appears for a wrapper this file cannot name, the framework's own clause
-/// stands (see [`wrapped_member`]).
-fn constraint_clause(violation: &Violation) -> Option<String> {
-    let (path, kind) = match wrapped_member(&violation.path) {
-        // A member inside a wrapper structure: its own declared name, and the
-        // model's `@pattern` printed as the model declares it.
-        Some(member) => (member.to_string(), violation.kind.clone()),
-        // A member the input carries directly: the framework's own path spelling,
-        // with a `@pattern` advertised without the model's whole-value anchors.
+/// The two renderings are keyed on WHICH VALIDATOR produced the refusal, and each half
+/// rests on its own recorded evidence:
+/// `config.delete-pending-aggregation-request-malformed-identifiers-rejected` (a top-level
+/// `RequesterAccountId` of an input the boundary validates) shows the model's `^\d{12}$`
+/// advertised as `\d{12}` under the framework's lowerCamel path, while
+/// `config.stored-query-invalid-name-rejected` (a `QueryName` inside the `StoredQuery` the
+/// write wraps) shows `^[a-zA-Z0-9-_]+$` printed verbatim beside the member's own declared
+/// name — Config's own input validation, which the model's `ValidationException` doc states
+/// it performs for that surface ([`SERVICE_VALIDATED_INPUTS`], [`wrapped_member`]). Where
+/// neither can name the member, the framework's own clause stands.
+fn constraint_clause(
+    violation: &Violation,
+    input_schema: Option<&'static ::aws_smithy_schema::Schema>,
+) -> Option<String> {
+    let stated_by_the_service =
+        declared_member(&violation.path, input_schema).or_else(|| wrapped_member(&violation.path));
+    let (path, kind) = match stated_by_the_service {
+        // A member Config's own validator names: its declared name, and the model's
+        // `@pattern` printed as the model declares it.
+        Some(member) => (
+            member.to_string(),
+            advertised_rule_name_expression(&violation.kind)
+                .unwrap_or_else(|| violation.kind.clone()),
+        ),
+        // A member refused at the boundary: the framework's own path spelling, with a
+        // `@pattern` advertised without the model's whole-value anchors.
         None => (violation.path.clone(), advertised(&violation.kind)),
     };
     if is_withheld(violation) {
@@ -422,9 +490,45 @@ fn constraint_clause(violation: &Violation) -> Option<String> {
 /// is ordered where it is read ([`element_requirements`]) — so neither path can order one
 /// twice.
 fn advertised(kind: &ViolationKind) -> ViolationKind {
+    if let Some(stated) = advertised_rule_name_expression(kind) {
+        return stated;
+    }
     match kind {
         ViolationKind::Pattern(pattern) => ViolationKind::Pattern(unanchored(pattern).to_string()),
         other => other.clone(),
+    }
+}
+
+/// The `@pattern` the model gives Config's rule-name shape
+/// (`smithy_query(query="shape", shape="ConfigRuleName")` gives `@length(1, 128)` and
+/// `@pattern("\\S")`): a placeholder that says only that the value holds a non-whitespace
+/// character, and so states no character rule at all.
+const CONFIG_RULE_NAME_PATTERN: &str = r"\S";
+
+/// The expression Config ADVERTISES a Config rule name has to satisfy: the characters a
+/// rule name may be written with.
+///
+/// A refusal's job is to tell the caller what to send instead, so the expression a clause
+/// quotes has to be the rule the service really applies — the model's placeholder above
+/// would tell a caller that any non-whitespace name is acceptable, and the retry it built
+/// from that would be refused again. RECORDED behaviour quotes this expression for a member
+/// carrying a rule name.
+///
+/// Keyed on the `@pattern` the violation carries, which IS the rule-name shape's own
+/// ([`implied_account_id_length`] keys the same way), so the expression holds wherever a
+/// member targeting that shape travels rather than being a property of one operation's
+/// input or of one request.
+const CONFIG_RULE_NAME_EXPRESSION: &str = "[A-Za-z0-9_-]+";
+
+/// [`CONFIG_RULE_NAME_EXPRESSION`] as the constraint a clause states, for a violation of the
+/// rule-name shape's own `@pattern`; `None` for every other constraint, which is advertised
+/// as the model declares it.
+fn advertised_rule_name_expression(kind: &ViolationKind) -> Option<ViolationKind> {
+    match kind {
+        ViolationKind::Pattern(pattern) if pattern == CONFIG_RULE_NAME_PATTERN => Some(
+            ViolationKind::Pattern(CONFIG_RULE_NAME_EXPRESSION.to_string()),
+        ),
+        _ => None,
     }
 }
 
@@ -482,12 +586,15 @@ fn implied_account_id_length(violation: &Violation) -> Option<Violation> {
 /// value broke, length before pattern — the order the validating walk itself checks
 /// them in, so a member that declares both reads the same whether the walk found both
 /// or this file supplied the implied one ([`implied_account_id_length`]).
-fn constraint_clauses(violation: &Violation) -> Option<Vec<String>> {
+fn constraint_clauses(
+    violation: &Violation,
+    input_schema: Option<&'static ::aws_smithy_schema::Schema>,
+) -> Option<Vec<String>> {
     let mut clauses = Vec::new();
     if let Some(implied) = implied_account_id_length(violation) {
-        clauses.push(constraint_clause(&implied)?);
+        clauses.push(constraint_clause(&implied, input_schema)?);
     }
-    clauses.push(constraint_clause(violation)?);
+    clauses.push(constraint_clause(violation, input_schema)?);
     Some(clauses)
 }
 
@@ -708,8 +815,11 @@ fn constraint_envelope(
         match element_set(violation, input_schema) {
             Some((collection, requirement)) => match lists.get(collection) {
                 Some(quoted) if stated.insert((collection, requirement.clone())) => {
+                    // The member as the validator that refused it names it: Config's own
+                    // validator states the name the model declares ([`declared_member`]).
+                    let stated_at = declared_member(collection, input_schema).unwrap_or(collection);
                     clauses.push(format!(
-                        "Value '{quoted}' at '{collection}'{CLAUSE_MARKER}{requirement}"
+                        "Value '{quoted}' at '{stated_at}'{CLAUSE_MARKER}{requirement}"
                     ));
                 }
                 // A repeat: that member's clause is already stated, however many of its
@@ -718,9 +828,9 @@ fn constraint_envelope(
                 // A list the collecting walk offered no rendering of — a clause may never
                 // state a list the caller did not send — so the framework's own
                 // per-element clause stands.
-                None => clauses.extend(constraint_clauses(violation)?),
+                None => clauses.extend(constraint_clauses(violation, input_schema)?),
             },
-            None => clauses.extend(constraint_clauses(violation)?),
+            None => clauses.extend(constraint_clauses(violation, input_schema)?),
         }
     }
     match clauses.len() {
@@ -891,16 +1001,19 @@ fn structure_element_identity(element: &::aws_smithy_schema::Schema) -> String {
 /// A `@length` on a list is checked ON THE MEMBER, before the walk descends into the
 /// elements, so the only rendering the walk has for the rejected value is `<n> items` —
 /// which is not a value any caller sent. Config prints the list itself there, the way a
-/// list prints: `[<element>, <element>, …]`, one entry per submitted element, each element
-/// printed as the object the request was read into
-/// ([`structure_element_identity`]). Only that one clause is touched: a violation whose
-/// stored value is already the caller's own bytes keeps it, as does a list this file cannot
-/// name the element shape of and one longer than [`MAX_PRINTED_ELEMENTS`].
+/// list prints: `[<element>, <element>, …]`, one entry per submitted element — the elements
+/// themselves where the walk collected them (`lists`), each element of a list of modelled
+/// structures printed as the object the request was read into
+/// ([`structure_element_identity`]), and nothing at all between the brackets for a list the
+/// request carried EMPTY. Only that one clause is touched: a violation whose stored value is
+/// already the caller's own bytes keeps it, as does a list this file can neither name the
+/// element shape of nor read the elements of, and one longer than [`MAX_PRINTED_ELEMENTS`].
 fn quoting_the_submitted_list(
     violation: Violation,
     input_schema: &::aws_smithy_schema::Schema,
+    lists: &HashMap<String, String>,
 ) -> Violation {
-    let printed = printed_list(&violation, input_schema);
+    let printed = printed_list(&violation, input_schema, lists);
     match printed {
         Some(value) => Violation {
             value: Some(value),
@@ -914,8 +1027,12 @@ fn quoting_the_submitted_list(
 }
 
 /// The list `violation` is about, printed element by element, when it is a length clause
-/// about one of this model's lists of structures.
-fn printed_list(violation: &Violation, input_schema: &::aws_smithy_schema::Schema) -> Option<String> {
+/// about a list this file can print.
+fn printed_list(
+    violation: &Violation,
+    input_schema: &::aws_smithy_schema::Schema,
+    lists: &HashMap<String, String>,
+) -> Option<String> {
     if !matches!(
         violation.kind,
         ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
@@ -928,6 +1045,16 @@ fn printed_list(violation: &Violation, input_schema: &::aws_smithy_schema::Schem
         ::service_common::validation_message::list_item_count(violation.value.as_deref()?)?;
     if elements > MAX_PRINTED_ELEMENTS {
         return None;
+    }
+    // The list the collecting walk rendered, where it has one: the elements the caller
+    // sent, as that walk reports them at this member.
+    if let Some(quoted) = lists.get(&violation.path) {
+        return Some(quoted.clone());
+    }
+    // A list the request carried EMPTY prints as the empty list, whatever its element shape
+    // — there is no element to name a class for, and `[]` is what the caller sent.
+    if elements == 0 {
+        return Some(::service_common::validation::rendered_list(&[]));
     }
     let element = structure_element_shape(input_schema, &violation.path)?;
     let printed: Vec<String> = (0..elements)
@@ -964,6 +1091,27 @@ macro_rules! wrap_operations {
                 <crate::ops::$module::$operation<Eng> as Operation>::NAME,
                 ::std::boxed::Box::new(
                     WithSubmittedValues::of::<crate::ops::$module::$operation<Eng>>(),
+                ) as ::std::boxed::Box<dyn ErasedOperation>,
+            );
+        )+
+    };
+}
+
+/// [`wrap_operations`] for the operations Config validates in its own service code
+/// ([`SERVICE_VALIDATED_INPUTS`]): the same wrapper over the walk that RENDERS the value a
+/// clause quotes ([`printing_walk`]).
+///
+/// A list of its own, rather than a test of the input schema inside
+/// [`WithSubmittedValues::of`], so the rendering walk is compiled for those operations alone
+/// — this model declares over a hundred, and a walk instantiated per operation is paid for
+/// in every binary that links this crate.
+macro_rules! wrap_service_validated_operations {
+    ($table:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
+        $(
+            $table.add_operation(
+                <crate::ops::$module::$operation<Eng> as Operation>::NAME,
+                ::std::boxed::Box::new(
+                    WithSubmittedValues::printing::<crate::ops::$module::$operation<Eng>>(),
                 ) as ::std::boxed::Box<dyn ErasedOperation>,
             );
         )+
@@ -1009,7 +1157,6 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             delete_resource_config::DeleteResourceConfig,
             delete_retention_configuration::DeleteRetentionConfiguration,
             delete_service_linked_configuration_recorder::DeleteServiceLinkedConfigurationRecorder,
-            delete_stored_query::DeleteStoredQuery,
             deliver_config_snapshot::DeliverConfigSnapshot,
             describe_aggregate_compliance_by_config_rules::DescribeAggregateComplianceByConfigRules,
             describe_aggregate_compliance_by_conformance_packs::DescribeAggregateComplianceByConformancePacks,
@@ -1056,14 +1203,12 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             get_organization_custom_rule_policy::GetOrganizationCustomRulePolicy,
             get_resource_config_history::GetResourceConfigHistory,
             get_resource_evaluation_summary::GetResourceEvaluationSummary,
-            get_stored_query::GetStoredQuery,
             list_aggregate_discovered_resources::ListAggregateDiscoveredResources,
             list_configuration_recorders::ListConfigurationRecorders,
             list_conformance_pack_compliance_scores::ListConformancePackComplianceScores,
             list_connectors::ListConnectors,
             list_discovered_resources::ListDiscoveredResources,
             list_resource_evaluations::ListResourceEvaluations,
-            list_stored_queries::ListStoredQueries,
             list_tags_for_resource::ListTagsForResource,
             put_aggregation_authorization::PutAggregationAuthorization,
             put_config_rule::PutConfigRule,
@@ -1081,7 +1226,6 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             put_resource_config::PutResourceConfig,
             put_retention_configuration::PutRetentionConfiguration,
             put_service_linked_configuration_recorder::PutServiceLinkedConfigurationRecorder,
-            put_stored_query::PutStoredQuery,
             put_third_party_service_linked_configuration_recorder::PutThirdPartyServiceLinkedConfigurationRecorder,
             select_aggregate_resource_config::SelectAggregateResourceConfig,
             select_resource_config::SelectResourceConfig,
@@ -1092,6 +1236,18 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             stop_configuration_recorder::StopConfigurationRecorder,
             tag_resource::TagResource,
             untag_resource::UntagResource,
+        );
+        // The STORED QUERY surface, whose refusals Config states from its own request
+        // validation: the same wrapper over the walk that renders the value a clause quotes
+        // ([`printing_walk`]). Its inputs are the ones [`SERVICE_VALIDATED_INPUTS`] names,
+        // which the inline test `every_service_validated_input_is_an_input_of_this_model`
+        // holds to the model's own surface.
+        wrap_service_validated_operations!(
+            table,
+            delete_stored_query::DeleteStoredQuery,
+            get_stored_query::GetStoredQuery,
+            list_stored_queries::ListStoredQueries,
+            put_stored_query::PutStoredQuery,
         );
         table
     }
@@ -1148,6 +1304,16 @@ impl WithSubmittedValues {
             collect: collecting_walk::<Op>,
         }
     }
+
+    /// [`Self::of`] for an operation Config validates in its own service code: the same
+    /// wrapper over the walk that RENDERS the value a clause quotes ([`printing_walk`]).
+    fn printing<Op: Operation>() -> Self {
+        Self {
+            name: Op::NAME,
+            input: Op::INPUT_SCHEMA,
+            collect: printing_walk::<Op>,
+        }
+    }
 }
 
 impl ErasedOperation for WithSubmittedValues {
@@ -1187,6 +1353,55 @@ fn collecting_walk<Op: Operation>(
         req,
         MAX_QUOTED_VALUE,
     )
+}
+
+/// How many member POSITIONS one request's values are rendered over ([`printing_walk`]).
+///
+/// A COMPOSITE renders only where every one of its children was walked, and a clause prints
+/// a list of up to [`MAX_PRINTED_ELEMENTS`] elements — an element of the one list of
+/// structures these inputs carry is a `Tag`, two members and the element itself, so four
+/// positions an element leaves room to spare. A MODEL constant: it is computed from the
+/// elements a clause may print and from the members the element shape declares, and from
+/// nothing a request carries.
+const MAX_RENDERED_POSITIONS: usize = 4 * MAX_PRINTED_ELEMENTS;
+
+/// [`CollectingWalk`] for an operation Config validates in its OWN service code: the same
+/// framework walk, with the value a clause quotes RENDERED where the walk has only its own
+/// summary of a collection — a list as `[<element>, …]` and a modelled structure as
+/// `<Shape>(<member>=<value>, …)`, the form the AWS SDKs print a modelled structure in, over
+/// the members the request SET.
+///
+/// That form is the one Config's own validator prints, as the recorded refusal of a tag list
+/// past its bound shows; the refusals the protocol BOUNDARY states print such an element as
+/// the object the request was read into instead ([`structure_element_identity`]), so the two
+/// walks are what keeps one rendering from standing in for the other.
+///
+/// Everything else is [`collecting_walk`]'s: the same framework deserializer and constraint
+/// walk, and the same lists a clause stated at a collection member quotes.
+fn printing_walk<Op: Operation>(
+    svc: &dyn Service,
+    req: &RtRequest,
+) -> (Vec<Violation>, HashMap<String, String>) {
+    let (echoed, lists) =
+        ::service_common::validation::refusing_violations_with_mapped_echoes_over::<Op>(
+            svc.definition().protocol(),
+            req,
+            MAX_RENDERED_POSITIONS,
+        );
+    let violations = echoed
+        .into_iter()
+        .map(|(violation, echo)| match echo {
+            // A value this walk rendered: the clause quotes that rendering.
+            ::service_common::validation::SubmittedEcho::Rendered(value) => Violation {
+                value: Some(value),
+                ..violation
+            },
+            // An ABSENT member, and a value past the bounds that walk renders within, keep
+            // what the validating walk itself stored: the fail-safe direction.
+            _ => violation,
+        })
+        .collect();
+    (violations, lists)
 }
 
 /// Serve one modelled operation through the two refusals this file owns, then through the
@@ -1234,7 +1449,7 @@ fn serving_one_operation<'r>(
             // collection instead ([`quoting_the_submitted_list`]).
             let violations: Vec<Violation> = violations
                 .into_iter()
-                .map(|violation| quoting_the_submitted_list(violation, input))
+                .map(|violation| quoting_the_submitted_list(violation, input, &lists))
                 .collect();
             // A violation set this service has no wording for leaves the request to
             // the layers behind this wrapper, which refuse it in the framework's own
@@ -1569,7 +1784,7 @@ mod tests {
                 value: Some(format!("{submitted} items")),
                 sensitive: false,
             };
-            let stated = quoting_the_submitted_list(found.clone(), input);
+            let stated = quoting_the_submitted_list(found.clone(), input, &HashMap::new());
             let value = stated
                 .value
                 .unwrap_or_else(|| panic!("case {case:?}: expected the list to be quoted"));
@@ -1648,10 +1863,68 @@ mod tests {
         ];
 
         for (case, input, found) in kept {
-            let stated = quoting_the_submitted_list(found.clone(), input);
+            let stated = quoting_the_submitted_list(found.clone(), input, &HashMap::new());
             assert_eq!(
                 stated.value, found.value,
                 "case {case:?}: expected the framework's own value to stand, got {:?}",
+                stated.value
+            );
+        }
+
+        // A list the request carried EMPTY is quoted as the empty list, whatever its
+        // element shape, and one the collecting walk rendered is quoted as that walk read
+        // it — both of which are the list the caller sent, where the walk's own summary of
+        // its size is not.
+        let quoted: [(&str, &'static ::aws_smithy_schema::Schema, Violation, &str, &str); 3] = [
+            (
+                "an empty list of structures",
+                crate::ops::types::TAG_RESOURCE_INPUT_SCHEMA,
+                Violation {
+                    path: "tags".to_string(),
+                    kind: ViolationKind::MinLength(1),
+                    value: Some("0 items".to_string()),
+                    sensitive: false,
+                },
+                "",
+                "[]",
+            ),
+            (
+                "an empty list of names",
+                crate::ops::types::GET_CONFORMANCE_PACK_COMPLIANCE_SUMMARY_INPUT_SCHEMA,
+                Violation {
+                    path: "conformancePackNames".to_string(),
+                    kind: ViolationKind::MinLength(1),
+                    value: Some("0 items".to_string()),
+                    sensitive: false,
+                },
+                "",
+                "[]",
+            ),
+            (
+                "a list of names the walk rendered",
+                crate::ops::types::GET_CONFORMANCE_PACK_COMPLIANCE_SUMMARY_INPUT_SCHEMA,
+                Violation {
+                    path: "conformancePackNames".to_string(),
+                    kind: ViolationKind::MaxLength(5),
+                    value: Some("6 items".to_string()),
+                    sensitive: false,
+                },
+                "[a, b, c, d, e, f]",
+                "[a, b, c, d, e, f]",
+            ),
+        ];
+
+        for (case, input, found, rendered, expected) in quoted {
+            let mut lists: HashMap<String, String> = HashMap::new();
+            if !rendered.is_empty() {
+                lists.insert(found.path.clone(), rendered.to_string());
+            }
+            let stated = quoting_the_submitted_list(found.clone(), input, &lists);
+            assert_eq!(
+                stated.value.as_deref(),
+                Some(expected),
+                "case {case:?}: expected the list the caller sent quoted as {expected:?}, got \
+                 {:?}",
                 stated.value
             );
         }
@@ -2200,6 +2473,149 @@ mod tests {
                  WithSubmittedValues; this one is missing from wrap_operations!, so a \
                  constraint refusal of it quotes the framework's bounded rendering of a \
                  value instead of the value the caller submitted"
+            );
+        }
+    }
+
+    /// Every input [`SERVICE_VALIDATED_INPUTS`] names is an operation INPUT of this model,
+    /// so a shape renamed or retargeted upstream cannot silently take the rule with it.
+    #[test]
+    fn every_service_validated_input_is_an_input_of_this_model() {
+        let service = EmulatedService::new(Arc::new(engine::InMemoryEngine::new()));
+        for input in SERVICE_VALIDATED_INPUTS {
+            let shape = input.shape_id().shape_name();
+            let operation = shape.strip_suffix("Request").unwrap_or_else(|| {
+                panic!("case {shape:?}: an operation input of this model is named <Operation>Request")
+            });
+            assert!(
+                service.entry.routing_table().get(operation).is_some(),
+                "case {shape:?}: the model declares no operation {operation}, so this input \
+                 no longer names one"
+            );
+            assert!(
+                !input.members().is_empty(),
+                "case {shape:?}: the input must declare the members a clause names"
+            );
+        }
+    }
+
+    /// A member of an input Config validates ITSELF is named as the model declares it,
+    /// whatever casing the model used; every other member keeps the boundary's own path.
+    #[test]
+    fn a_member_config_validates_itself_is_named_as_the_model_declares_it() {
+        // Rows differ along which self-validated input the request named, which of its
+        // members the walk reported, and what kind of member it is (a page size, a list, a
+        // name) — plus the controls: a nested path, an input the boundary validates, and
+        // no input at all. Sources: `smithy_query(query="operation",
+        // operation="ListStoredQueries,PutStoredQuery,GetStoredQuery,DeleteStoredQuery")`.
+        let rows: [(&str, Option<&'static ::aws_smithy_schema::Schema>, &str, Option<&str>); 8] = [
+            (
+                "a stored-query listing's page size",
+                Some(crate::ops::types::LIST_STORED_QUERIES_INPUT_SCHEMA),
+                "maxResults",
+                Some("MaxResults"),
+            ),
+            (
+                "a stored-query listing's token",
+                Some(crate::ops::types::LIST_STORED_QUERIES_INPUT_SCHEMA),
+                "nextToken",
+                Some("NextToken"),
+            ),
+            (
+                "a stored-query write's tag list",
+                Some(crate::ops::types::PUT_STORED_QUERY_INPUT_SCHEMA),
+                "tags",
+                Some("Tags"),
+            ),
+            (
+                "the name a stored-query read asks for",
+                Some(crate::ops::types::GET_STORED_QUERY_INPUT_SCHEMA),
+                "queryName",
+                Some("QueryName"),
+            ),
+            (
+                "the name a stored-query delete asks for",
+                Some(crate::ops::types::DELETE_STORED_QUERY_INPUT_SCHEMA),
+                "queryName",
+                Some("QueryName"),
+            ),
+            (
+                "a member no such input declares",
+                Some(crate::ops::types::LIST_STORED_QUERIES_INPUT_SCHEMA),
+                "notAMember",
+                None,
+            ),
+            (
+                "a path into the wrapper a stored-query write takes",
+                Some(crate::ops::types::PUT_STORED_QUERY_INPUT_SCHEMA),
+                "storedQuery.queryName",
+                None,
+            ),
+            (
+                "a tag list of an input the boundary validates",
+                Some(crate::ops::types::TAG_RESOURCE_INPUT_SCHEMA),
+                "tags",
+                None,
+            ),
+        ];
+
+        for (case, input_schema, violation_path, expected) in rows {
+            let actual = declared_member(violation_path, input_schema);
+            assert_eq!(
+                actual, expected,
+                "case {case:?} ({violation_path}): expected {expected:?}, got {actual:?}"
+            );
+        }
+        // The seam that is handed no input at all keeps the framework's path.
+        let actual = declared_member("maxResults", None);
+        assert_eq!(
+            actual, None,
+            "case \"no input shape at all\": expected None, got {actual:?}"
+        );
+    }
+
+    /// The expression a clause advertises for a member carrying a Config RULE NAME is the
+    /// character rule the service applies, and every other `@pattern` is the model's own.
+    #[test]
+    fn a_rule_names_clause_advertises_the_character_rule_the_service_applies() {
+        // Rows differ along the pattern the member declares: the rule-name shape's
+        // placeholder, and other patterns of this model — each of which keeps its own
+        // expression (`smithy_query(query="shape",
+        // shape="ConfigRuleName,AccountId,QueryName,TemplateS3Uri")`). The account-id row
+        // sends a value of the length its digits fix, so its clause is the pattern alone
+        // ([`implied_account_id_length`] states the other).
+        let rows: [(&str, &str, &str, &str); 4] = [
+            (
+                "a member carrying a Config rule name",
+                CONFIG_RULE_NAME_PATTERN,
+                "a b",
+                CONFIG_RULE_NAME_EXPRESSION,
+            ),
+            ("an account id", ACCOUNT_ID_PATTERN, "abcdefghijkl", r"\d{12}"),
+            (
+                "a stored query's name",
+                "^[a-zA-Z0-9-_]+$",
+                "a b",
+                "[a-zA-Z0-9-_]+",
+            ),
+            ("a template location", "^s3://", "a b", "^s3://"),
+        ];
+
+        for (case, declared, value, expected) in rows {
+            let violation = Violation {
+                path: "configRuleName".to_string(),
+                kind: ViolationKind::Pattern(declared.to_string()),
+                value: Some(value.to_string()),
+                sensitive: false,
+            };
+            let stated = without_the_request(&[violation]).unwrap_or_default();
+            let expected = format!(
+                "1 validation error detected: Value '{value}' at 'configRuleName'\
+                 {CLAUSE_MARKER}Member must satisfy regular expression pattern: {expected}"
+            );
+            assert_eq!(
+                stated, expected,
+                "case {case:?} ({declared}): expected {expected:?}, got {stated:?}"
             );
         }
     }

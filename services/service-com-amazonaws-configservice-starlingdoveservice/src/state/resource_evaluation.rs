@@ -317,9 +317,32 @@ pub const EVALUATION_TIMED_OUT_FAILURE_REASON: &str = "Resource evaluation timed
 /// How a request that named a resource evaluation this account does not hold is
 /// refused: a not-found, worded as the recorded refusals of this operation are, with
 /// the `ResourceEvaluationId` the caller sent as its only request-derived part.
+///
+/// For the operations that CAN report a missing execution, which are the ones whose model
+/// declares a not-found error for it (`smithy_query(query="operation",
+/// operation="GetResourceEvaluationSummary")` gives `ResourceNotFoundException`). An
+/// operation that declares none reports an id it cannot resolve as an id that is not valid
+/// ([`INVALID_RESOURCE_EVALUATION_ID_MESSAGE`]).
 pub fn no_such_resource_evaluation_message(id: &str) -> String {
     format!("Provided ResourceEvaluationId {id} not found.")
 }
+
+/// How an operation that can report NO missing execution refuses a `ResourceEvaluationId`
+/// that names none.
+///
+/// Whether a missing execution can be reported at all is a property of the operation's own
+/// modelled error set: a read that declares no not-found error
+/// (`smithy_query(query="operation", operation="GetComplianceDetailsByResource")` declares
+/// `InvalidParameterValueException` alone) has no way to say "no such execution", so an id
+/// that resolves to nothing is refused as an id that is NOT VALID — which is also the
+/// truthful report for an id Config could never have issued, and keeps a caller from
+/// polling for an execution that cannot exist.
+///
+/// FIXED text, carrying no part of the request: the id the caller sent is already in its
+/// hand, and this refusal does not echo it back.
+pub const INVALID_RESOURCE_EVALUATION_ID_MESSAGE: &str =
+    "The provided Resource Evaluation ID is not valid. Provide a valid request and try \
+     again.";
 
 /// How a `StartResourceEvaluation` retry that reused a `ClientToken` with different
 /// parameters is refused.

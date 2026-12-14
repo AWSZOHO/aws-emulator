@@ -76,14 +76,14 @@ pub fn service_linked_recorder_is_protected_message(
 /// How Config refuses a call that would delete or redefine a Config rule an AWS SERVICE
 /// owns, or destroy the verdicts recorded against it.
 ///
-/// `owner` is the owning service as the rule itself records it
-/// ([`ConfigRuleEntry::owning_service`]) — never a value the caller sent, because what
-/// is refused is who owns the rule rather than anything about the request. RECORDED
-/// behaviour: the refusal states that a service owns the rule, names that owner, and
-/// says the caller holds no permission to act on it.
-pub fn service_owned_config_rule_denied_message(owner: &str) -> String {
-    format!("An AWS service owns {owner}. You do not have permissions to take action on this rule.")
-}
+/// RECORDED behaviour: FIXED text naming the CLASS of resource the call was refused on — a
+/// service-linked Config rule — and carrying no part of the request. Neither the rule the
+/// request named nor the service that owns it appears in it: the caller already holds the
+/// name it sent, and WHICH service owns the rule is what the rule itself reports, in
+/// `CreatedBy` ([`ConfigRuleEntry::owning_service`]).
+pub const SERVICE_OWNED_CONFIG_RULE_DENIED_MESSAGE: &str =
+    "An AWS service owns ServiceLinkedConfigRule. You do not have permissions to take \
+     action on this rule.";
 
 impl ConfigRuleEntry {
     /// The AWS service that owns this rule, or `None` for a rule this account created

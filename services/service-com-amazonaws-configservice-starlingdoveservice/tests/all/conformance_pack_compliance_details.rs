@@ -546,10 +546,7 @@ async fn a_request_the_report_cannot_serve_is_refused() {
             "resource ids without the resource type that completes them",
             request("mine", &json!({ "Filters": { "ResourceIds": ["logs"] } })),
             "InvalidParameterValueException",
-            Some(
-                "If you specify a resource ID, you must also specify a type for ResourceType."
-                    .to_string(),
-            ),
+            Some("Resource type filter is mandatory to use resource ID filter".to_string()),
         ),
         (
             "a token that is not base64 at all",

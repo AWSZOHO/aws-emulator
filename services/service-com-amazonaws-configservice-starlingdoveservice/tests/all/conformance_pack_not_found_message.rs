@@ -154,18 +154,26 @@ async fn every_operation_words_the_no_such_pack_refusal_the_same_way() {
 async fn the_refusal_names_every_name_the_request_carried_that_resolves_to_no_pack() {
     // Rows differ along WHICH of the names a list request carried resolve to no pack, and
     // in which order it carried them — the refusal names those, as the request ordered
-    // them, and names no pack that does exist.
-    let cases: [(&str, &[&str], &str); 4] = [
-        ("one name beside a stored one", &["alpha", "ghost"], "ghost"),
-        ("two names no pack exists for", &["ghost", "phantom"], "ghost, phantom"),
+    // them, and names no pack that does exist. The summary read resolves the names in
+    // order and stops at the FIRST it cannot resolve, so its refusal names that one.
+    let cases: [(&str, &[&str], &str, &str); 4] = [
+        ("one name beside a stored one", &["alpha", "ghost"], "ghost", "ghost"),
+        (
+            "two names no pack exists for",
+            &["ghost", "phantom"],
+            "ghost, phantom",
+            "ghost",
+        ),
         (
             "the same two names in the other order",
             &["phantom", "ghost"],
             "phantom, ghost",
+            "phantom",
         ),
         (
             "an absent name between two stored ones",
             &["alpha", "ghost", "bravo"],
+            "ghost",
             "ghost",
         ),
     ];
@@ -181,7 +189,7 @@ async fn the_refusal_names_every_name_the_request_carried_that_resolves_to_no_pa
         tokio::time::sleep(past_the_deployment()).await;
     }
 
-    for (case, names, missing) in cases {
+    for (case, names, missing, first_missing) in cases {
         // The list read renders them inside square brackets ...
         let (status, code, message) = refusal(
             &emulator,
@@ -201,14 +209,15 @@ async fn the_refusal_names_every_name_the_request_carried_that_resolves_to_no_pa
             "case {case:?}: expected the message {expected:?}, got {message:?}"
         );
 
-        // ... and the summary read, which takes the same list of names, renders them bare.
+        // ... and the summary read, which takes the same list of names, renders the one
+        // name that stopped it, bare.
         let (status, code, message) = refusal(
             &emulator,
             "GetConformancePackComplianceSummary",
             &json!({ "ConformancePackNames": names }),
         )
         .await;
-        let expected = format!("{NO_SUCH_PACK_SENTENCE}{missing}");
+        let expected = format!("{NO_SUCH_PACK_SENTENCE}{first_missing}");
         assert_eq!(
             (status, code.as_str(), message.as_str()),
             (400, "NoSuchConformancePackException", expected.as_str()),

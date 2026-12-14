@@ -204,19 +204,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
 
         // "You specified one or more conformance packs that do not exist": a name that
-        // resolves to no pack is REFUSED rather than skipped, and the refusal names
-        // every such name the request carried, so a caller can fix them all at once.
-        let missing: Vec<String> = input
+        // resolves to no pack is REFUSED rather than skipped. The read resolves the names
+        // in the order the request carried them and stops at the FIRST it cannot resolve,
+        // so the refusal names that one pack — the name that stopped the read — and not
+        // every name the request carried.
+        let missing = input
             .conformance_pack_names
             .iter()
-            .filter(|name| !store.conformance_packs.contains_key(*name))
-            .cloned()
-            .collect();
-        if !missing.is_empty() {
+            .find(|name| !store.conformance_packs.contains_key(*name));
+        if let Some(missing) = missing {
             return Err(
                 GetConformancePackComplianceSummaryErrorModeled::NoSuchConformancePackException(
                     NoSuchConformancePackException {
-                        message: Some(crate::state::no_such_conformance_pack_message(&missing)),
+                        message: Some(crate::state::no_such_conformance_pack_message(
+                            ::std::slice::from_ref(missing),
+                        )),
                     },
                 )
                 .into(),

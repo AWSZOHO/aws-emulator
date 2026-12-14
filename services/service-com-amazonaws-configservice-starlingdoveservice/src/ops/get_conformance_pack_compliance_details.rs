@@ -274,14 +274,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A resource is identified by its type AND its id, so ids on their own name no
         // resource: "this is valid only when you provide resource type. If there is no
-        // resource type, you will see an error."
+        // resource type, you will see an error." What the caller has to fix is the FILTER
+        // combination it sent, which is what the refusal names.
         let filtered_resource_type = filters
             .resource_type
             .as_deref()
             .filter(|resource_type| !resource_type.is_empty());
         if !filtered_resource_ids.is_empty() && filtered_resource_type.is_none() {
             return Err(invalid_parameter(
-                crate::state::RESOURCE_TYPE_REQUIRED_MESSAGE.to_string(),
+                crate::state::RESOURCE_TYPE_FILTER_REQUIRED_MESSAGE.to_string(),
             ));
         }
 

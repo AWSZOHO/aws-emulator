@@ -54,6 +54,20 @@ pub const CONFORMANCE_PACK_KIND_IS_FIXED_MESSAGE: &str =
     "You cannot convert an existing conformance pack between a managed conformance pack \
      and a custom conformance pack";
 
+/// How a conformance-pack compliance read words `InvalidParameterValueException` for
+/// `Filters` that select resources by ID without the resource-TYPE filter that completes
+/// the selection.
+///
+/// `ConformancePackEvaluationFilters$ResourceIds` is "valid only when you provide resource
+/// type. If there is no resource type, you will see an error": the ids filter narrows the
+/// resources of ONE type, so on its own it selects nothing. What is refused is the
+/// combination of FILTERS the read carried, which is what the sentence names — a request
+/// that identifies a resource through members of its own states the rule of those members
+/// instead ([`crate::state::RESOURCE_TYPE_REQUIRED_MESSAGE`]). FIXED, and it carries no part
+/// of the request: the ids it was sent with are already in the caller's hand.
+pub const RESOURCE_TYPE_FILTER_REQUIRED_MESSAGE: &str =
+    "Resource type filter is mandatory to use resource ID filter";
+
 /// One conformance pack deployed in this account and Region.
 ///
 /// A conformance pack is deployed as a CloudFormation stack, which is why the pack

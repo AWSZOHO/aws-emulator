@@ -125,7 +125,8 @@ async fn one_clause_per_offending_list_in_one_request() {
     // clause per LIST, so the envelope counts two. The rule-name set also shows that the
     // set stated is the element shape's WHOLE set — the submitted name breaks only its
     // `@pattern`, and both length bounds are stated with it (`smithy_query(query="shape",
-    // shape="ConfigRuleName")` gives `@length` 1..128 and `@pattern` `\S`).
+    // shape="ConfigRuleName")` gives `@length` 1..128, and the expression a clause
+    // advertises for a rule name is the character rule the service applies).
     let emulator = Emulator::new();
     let body = json!({
         "ConfigRuleNames": [" ", "well-formed"],
@@ -134,7 +135,8 @@ async fn one_clause_per_offending_list_in_one_request() {
     let message = refusal(&emulator, "DescribeComplianceByConfigRule", &body).await;
     let rule_name_set = "Member must satisfy constraint: [Member must have length less than \
                          or equal to 128, Member must have length greater than or equal to \
-                         1, Member must satisfy regular expression pattern: \\S]";
+                         1, Member must satisfy regular expression pattern: \
+                         [A-Za-z0-9_-]+]";
     assert!(
         message.contains(&format!(
             "Value '[ , well-formed]' at 'configRuleNames' failed to satisfy constraint: \
@@ -204,7 +206,9 @@ async fn a_constraint_the_list_itself_broke_keeps_its_own_clause() {
     // The grouping is about a constraint the ELEMENTS broke. A constraint the list ITSELF
     // broke — its own `@length` — keeps its own clause at the same member, with no nested
     // set: `AccountAggregationSource$AccountIds` declares a minimum of one
-    // (`smithy_query(query="shape", shape="AccountAggregationSourceAccountList")`).
+    // (`smithy_query(query="shape", shape="AccountAggregationSourceAccountList")`). The
+    // value that clause quotes is still the list the request carried, which for an empty
+    // one is the empty list.
     let emulator = Emulator::new();
     let message = refusal(
         &emulator,
@@ -212,7 +216,7 @@ async fn a_constraint_the_list_itself_broke_keeps_its_own_clause() {
         &aggregator("no-ids", json!([])),
     )
     .await;
-    let expected = "1 validation error detected: Value '0 items' at \
+    let expected = "1 validation error detected: Value '[]' at \
                     'accountAggregationSources.1.member.accountIds' failed to satisfy \
                     constraint: Member must have length greater than or equal to 1";
     assert_eq!(

@@ -204,8 +204,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             Some(id) => {
                 let Some(evaluation) = store.resource_evaluations.get(id) else {
+                    // This report models no not-found error, so an id it cannot resolve is
+                    // reported as an id that is not valid rather than as a missing
+                    // execution — a caller is not sent polling for one that cannot exist.
                     return Err(invalid_parameter(
-                        crate::state::no_such_resource_evaluation_message(id),
+                        crate::state::INVALID_RESOURCE_EVALUATION_ID_MESSAGE.to_string(),
                     ));
                 };
                 (

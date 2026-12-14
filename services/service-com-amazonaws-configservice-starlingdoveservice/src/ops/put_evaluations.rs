@@ -179,11 +179,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if !crate::state::DELIVERED_EVALUATION_COMPLIANCE_TYPES
                 .contains(&evaluation.compliance_type.as_str())
             {
-                return Err(invalid_parameter(crate::state::unaccepted_value_message(
-                    "Evaluation.ComplianceType",
-                    &evaluation.compliance_type,
-                    &crate::state::DELIVERED_EVALUATION_COMPLIANCE_TYPES,
-                )));
+                // An allow-list of this operation's own rather than a value set the
+                // model declares — `ComplianceType` publishes a fourth value Config
+                // derives itself — so the refusal states that the type is NOT ALLOWED
+                // here ([`COMPLIANCE_TYPE_NOT_ALLOWED_MESSAGE`]).
+                return Err(invalid_parameter(
+                    COMPLIANCE_TYPE_NOT_ALLOWED_MESSAGE.to_string(),
+                ));
             }
             // The ordering timestamp is "the time of the event that triggered the
             // evaluation", and an instant is what this service stores, so a value it
@@ -268,6 +270,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// How this operation words `InvalidParameterValueException` for an
+/// `Evaluation$ComplianceType` it does not accept.
+///
+/// The modelled `ComplianceType` publishes four values while a DELIVERY may carry three
+/// ([`crate::state::DELIVERED_EVALUATION_COMPLIANCE_TYPES`]: "Config does not accept
+/// INSUFFICIENT_DATA as the value for ComplianceType from a PutEvaluations request"), so
+/// what is refused is a value this operation does not ALLOW rather than one outside the
+/// type's declared set. FIXED text, the allowed values it lists included — the sentence
+/// carries no part of the request and does not echo the rejected value back.
+const COMPLIANCE_TYPE_NOT_ALLOWED_MESSAGE: &str =
+    "The provided compliance type is not allowed. The valid values allowed are: \
+     [NOT_APPLICABLE, COMPLIANT, NON_COMPLIANT]. Provide a valid compliance type.";
 
 /// Refuse the request with this operation's modelled `InvalidParameterValueException`
 /// (HTTP 400) — "One or more of the specified parameters are not valid" — with a message

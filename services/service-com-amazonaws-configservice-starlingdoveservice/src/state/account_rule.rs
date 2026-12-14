@@ -31,6 +31,19 @@ use crate::ops::types::Source;
 /// type".
 pub const ACCOUNT_RESOURCE_TYPE: &str = EXTERNAL_EVALUATION_RESOURCE_TYPE;
 
+/// How `PutExternalEvaluation` words `InvalidParameterValueException` for a delivered
+/// evaluation whose `ComplianceResourceType` is not the ACCOUNT one.
+///
+/// A process check reports on a process of the ACCOUNT, so the account pseudo-resource type
+/// is the only type an external evaluation may name ("Config accepts `AWS::::Account`
+/// resource type", `ExternalEvaluation$ComplianceResourceType`, a `StringWithCharLimit256`
+/// and not a modelled enumeration). What is refused is therefore a MISMATCH with the account
+/// type rather than a value outside a declared value set, and the sentence states exactly
+/// that. FIXED text: it carries no part of the request, the type the caller sent included.
+pub const EXTERNAL_EVALUATION_RESOURCE_TYPE_MISMATCH_MESSAGE: &str =
+    "The compliance resource type provided in the external evaluation does not match with \
+     the AWS Account type";
+
 /// One AWS managed Config rule whose subject is the ACCOUNT.
 ///
 /// `identifier` is the `SourceIdentifier` Config knows the managed rule by

@@ -12,10 +12,10 @@
 //! evaluated reports. Because there is then nothing left to delete, the call repeats as
 //! a no-op; a name this account holds no rule under is refused and deletes nothing.
 //! A rule an AWS SERVICE owns is not the caller's to act on at all: the delete is
-//! refused with `AccessDeniedException` naming that owner and every verdict recorded
-//! against the rule survives, as are the two sibling calls that would act on such a
-//! rule (`DeleteConfigRule`, `PutConfigRule`) — while a verdict DELIVERED for it is
-//! still accepted, because reporting to a rule is not acting on it.
+//! refused with `AccessDeniedException` naming the CLASS of resource refused and every
+//! verdict recorded against the rule survives, as are the two sibling calls that would
+//! act on such a rule (`DeleteConfigRule`, `PutConfigRule`) — while a verdict DELIVERED
+//! for it is still accepted, because reporting to a rule is not acting on it.
 //!
 //! Every case drives the emulator the way a client does — an `awsJson1_1` `POST /`
 //! through the same `MultiServiceRouter` the production router builds — over a TABLE of
@@ -525,11 +525,11 @@ async fn refuses_a_name_this_account_holds_no_rule_under_and_deletes_nothing() {
     );
 }
 
-/// The fixed text the refusal of a call on a rule an AWS service owns OPENS with.
-const DENIED_PREFIX: &str = "An AWS service owns ";
-
-/// The fixed text that same refusal ENDS with.
-const DENIED_SUFFIX: &str = ". You do not have permissions to take action on this rule.";
+/// The FIXED sentence a call on a rule an AWS service owns is refused with, written out
+/// here rather than read from the crate's own constant so this suite PINS it. It names the
+/// CLASS of resource refused and carries no part of the request.
+const DENIED_MESSAGE: &str = "An AWS service owns ServiceLinkedConfigRule. You do not have \
+                             permissions to take action on this rule.";
 
 /// How long a poll waits for a condition the service owes before giving up. Generous:
 /// nothing here asserts on elapsed time, the loop only has to outlast a loaded host.
@@ -578,15 +578,9 @@ async fn deliver(emulator: &Emulator, name: &str, annotation: &str) {
         .await;
 }
 
-/// Call `operation` and require the refusal a call on a rule owned by `owner` answers:
-/// HTTP 400 `AccessDeniedException`, naming that owner between the two fixed texts.
-async fn refused_as_owned(
-    emulator: &Emulator,
-    case: &str,
-    operation: &str,
-    body: &Value,
-    owner: &str,
-) {
+/// Call `operation` and require the refusal a call on a rule an AWS service owns answers:
+/// HTTP 400 `AccessDeniedException` with the fixed sentence [`DENIED_MESSAGE`].
+async fn refused_as_owned(emulator: &Emulator, case: &str, operation: &str, body: &Value) {
     let (status, parsed) = emulator.call(operation, body).await;
     let code = parsed["__type"]
         .as_str()
@@ -600,7 +594,7 @@ async fn refused_as_owned(
          {code:?} with {parsed}"
     );
     let message = parsed["message"].as_str().unwrap_or("<none>");
-    let expected = format!("{DENIED_PREFIX}{owner}{DENIED_SUFFIX}");
+    let expected = DENIED_MESSAGE;
     assert_eq!(
         message, expected,
         "case {case:?}: expected {expected:?} from {operation}, got {message:?}"
@@ -676,26 +670,12 @@ async fn a_pack_deployed_rules_verdicts_survive_the_delete_its_owner_denies() {
         "case {case:?}: the delivered verdict must be recorded, got {delivered:#?}"
     );
 
-    // Every call that would act on the rule is refused, each naming the owner.
+    // Every call that would act on the rule is refused, each with the same sentence.
     let body = json!({ "ConfigRuleName": rule });
     for operation in ["DeleteEvaluationResults", "DeleteConfigRule"] {
-        refused_as_owned(
-            &emulator,
-            case,
-            operation,
-            &body,
-            CONFORMANCE_PACK_SERVICE_PRINCIPAL,
-        )
-        .await;
+        refused_as_owned(&emulator, case, operation, &body).await;
     }
-    refused_as_owned(
-        &emulator,
-        case,
-        "PutConfigRule",
-        &managed_rule(&rule),
-        CONFORMANCE_PACK_SERVICE_PRINCIPAL,
-    )
-    .await;
+    refused_as_owned(&emulator, case, "PutConfigRule", &managed_rule(&rule)).await;
 
     // Nothing moved: the rule is still the one the pack deployed, and the delivered
     // verdict survived the delete that was refused.
@@ -762,24 +742,17 @@ async fn whichever_service_owns_a_rule_the_calls_that_act_on_it_are_refused() {
 
         let body = json!({ "ConfigRuleName": UNDER_TEST });
         match owner {
-            Some(owner) => {
-                refused_as_owned(&emulator, case, "DeleteEvaluationResults", &body, owner).await;
+            Some(_) => {
+                refused_as_owned(&emulator, case, "DeleteEvaluationResults", &body).await;
                 assert_eq!(
                     reported(case, &emulator, UNDER_TEST).await,
                     delivered,
                     "case {case:?}: the refused delete must leave the verdict"
                 );
 
-                refused_as_owned(
-                    &emulator,
-                    case,
-                    "PutConfigRule",
-                    &managed_rule(UNDER_TEST),
-                    owner,
-                )
-                .await;
+                refused_as_owned(&emulator, case, "PutConfigRule", &managed_rule(UNDER_TEST)).await;
 
-                refused_as_owned(&emulator, case, "DeleteConfigRule", &body, owner).await;
+                refused_as_owned(&emulator, case, "DeleteConfigRule", &body).await;
                 assert!(
                     rule_names(case, &emulator).await.contains(UNDER_TEST),
                     "case {case:?}: the refused delete must leave the rule"

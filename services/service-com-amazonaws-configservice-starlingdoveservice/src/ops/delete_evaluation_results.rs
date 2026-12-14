@@ -183,12 +183,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A rule an AWS SERVICE owns is not this caller's to act on: the verdicts
         // recorded against it belong to the service that created the rule, so the
-        // delete is refused naming the owner the rule records. Taken BEFORE the clear
-        // below, which is what keeps a delivered evaluation alive across the refused
+        // delete is refused naming the rule the request asked about. Taken BEFORE the
+        // clear below, which is what keeps a delivered evaluation alive across the refused
         // call.
-        if let Some(owner) = rule.owning_service() {
+        if rule.owning_service().is_some() {
             return Err(crate::scaffolded::Scaffolded::access_denied(
-                crate::state::service_owned_config_rule_denied_message(owner),
+                crate::state::SERVICE_OWNED_CONFIG_RULE_DENIED_MESSAGE,
             ));
         }
 

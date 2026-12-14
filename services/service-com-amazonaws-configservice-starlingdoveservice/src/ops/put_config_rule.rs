@@ -316,13 +316,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let store = state.lock();
             // A rule an AWS SERVICE owns is not this caller's to redefine: the service
             // that created it is the one that maintains its definition, so the write is
-            // refused naming the owner the rule records, and the rule stays exactly as
-            // that service left it. Decided BEFORE the account's own preconditions,
+            // refused naming the rule the request asked about, and the rule stays exactly
+            // as that service left it. Decided BEFORE the account's own preconditions,
             // because whether the caller may act on the rule at all does not depend on
             // them.
-            if let Some(owner) = service_owner_of(&store, name) {
+            if service_owner_of(&store, name).is_some() {
                 return Err(crate::scaffolded::Scaffolded::access_denied(
-                    crate::state::service_owned_config_rule_denied_message(&owner),
+                    crate::state::SERVICE_OWNED_CONFIG_RULE_DENIED_MESSAGE,
                 ));
             }
             if let Some(refusal) = store_refusal(&store, name) {
@@ -377,9 +377,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // was released — a rule a service deployed under this name, the account's last
         // customer managed recorder deleted, or another write taking the last place under
         // the quota — is one no rule may be written under.
-        if let Some(owner) = service_owner_of(&store, name) {
+        if service_owner_of(&store, name).is_some() {
             return Err(crate::scaffolded::Scaffolded::access_denied(
-                crate::state::service_owned_config_rule_denied_message(&owner),
+                crate::state::SERVICE_OWNED_CONFIG_RULE_DENIED_MESSAGE,
             ));
         }
         if let Some(refusal) = store_refusal(&store, name) {

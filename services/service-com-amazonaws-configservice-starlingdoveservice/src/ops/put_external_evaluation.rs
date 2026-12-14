@@ -232,17 +232,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // and the only account one engine's store stands for is its own, so an
             // evaluation can only be delivered for that account. That is what bounds the
             // results a rule can hold to ONE per rule: a caller cannot name a new key.
+            // A different type is a MISMATCH with the account type — the member is no
+            // modelled enumeration — so the refusal states that rather than a value set.
             if delivered.compliance_resource_type
                 != crate::state::EXTERNAL_EVALUATION_RESOURCE_TYPE
             {
                 return Err(
                     PutExternalEvaluationErrorModeled::InvalidParameterValueException(
                         InvalidParameterValueException {
-                            message: Some(crate::state::unaccepted_value_message(
-                                "ExternalEvaluation.ComplianceResourceType",
-                                &delivered.compliance_resource_type,
-                                &[crate::state::EXTERNAL_EVALUATION_RESOURCE_TYPE],
-                            )),
+                            message: Some(
+                                crate::state::EXTERNAL_EVALUATION_RESOURCE_TYPE_MISMATCH_MESSAGE
+                                    .to_string(),
+                            ),
                         },
                     )
                     .into(),

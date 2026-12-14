@@ -296,8 +296,8 @@ impl<E> Scaffolded<E> {
     /// This service's model declares no shape for that refusal — no operation of it
     /// lists one and the service declares none — while recorded behaviour shows exactly
     /// that code answering a call made on a resource an AWS service owns, which is what
-    /// the wrapper exists for. `message` names the owner
-    /// (`crate::state::service_owned_config_rule_denied_message`).
+    /// the wrapper exists for. `message` names the CLASS of resource refused
+    /// (`crate::state::SERVICE_OWNED_CONFIG_RULE_DENIED_MESSAGE`).
     pub fn access_denied(message: impl Into<String>) -> Self {
         Self::AccessDenied(AccessDenied::new(message))
     }
