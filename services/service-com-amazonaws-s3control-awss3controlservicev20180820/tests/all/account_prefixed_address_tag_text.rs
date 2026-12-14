@@ -98,16 +98,20 @@ const S3_XMLNS: &str = "http://s3.amazonaws.com/doc/2006-03-01/";
 const EXCHANGE_DEADLINE: Duration = Duration::from_secs(60);
 
 /// One answer read off the socket: the status line's status and the body text.
-struct Answer {
-    status: u16,
-    body: String,
+///
+/// `pub(crate)` for the reason [`over_the_socket`] is: the sibling suite that dials the same
+/// kind of address for another surface reads its answers through this one reading
+/// ([`crate::account_prefixed_address_access_grants_lifecycle`]).
+pub(crate) struct Answer {
+    pub(crate) status: u16,
+    pub(crate) body: String,
 }
 
 impl Answer {
     /// The text of every `<name>` element of the answer, with the escaped forms this
     /// emulator's serializer writes resolved back — so a value carrying one compares as the
     /// service worded it rather than as its escaping.
-    fn texts(&self, name: &str) -> Vec<String> {
+    pub(crate) fn texts(&self, name: &str) -> Vec<String> {
         elements(&self.body, name)
             .iter()
             .map(|text| xml_unescape(text))
@@ -115,12 +119,12 @@ impl Answer {
     }
 
     /// The S3-style error code (`<Code>`) of a failure answer, or the empty string.
-    fn code(&self) -> String {
+    pub(crate) fn code(&self) -> String {
         self.texts("Code").into_iter().next().unwrap_or_default()
     }
 
     /// The `<Message>` of a failure answer, or the empty string.
-    fn message(&self) -> String {
+    pub(crate) fn message(&self) -> String {
         self.texts("Message").into_iter().next().unwrap_or_default()
     }
 
@@ -219,7 +223,11 @@ fn exchange(
 
 /// [`exchange`] off the runtime's worker threads: the exchange blocks, and what answers it is a
 /// task of this same runtime.
-async fn over_the_socket(
+///
+/// `pub(crate)` because the sibling suite that dials the account-prefixed address for the S3
+/// Access Grants chain ([`crate::account_prefixed_address_access_grants_lifecycle`]) writes its
+/// exchanges through this one connection path rather than a second copy of it.
+pub(crate) async fn over_the_socket(
     case: &str,
     port: u16,
     authority: &str,
@@ -535,7 +543,10 @@ fn served_port(base: &str) -> u16 {
 
 /// Amazon S3 beside S3 Control on one engine, SERVED on an ephemeral loopback socket; answers
 /// the port a client dials.
-async fn served_emulator() -> (u16, impl Sized) {
+///
+/// `pub(crate)` for the reason [`over_the_socket`] is: the sibling access-grants suite is served
+/// the same assembled emulator on a socket of its own.
+pub(crate) async fn served_emulator() -> (u16, impl Sized) {
     let store = ObjectStore::start();
     let (base, served) = ::emulator_server::serve_on_ephemeral_port(store.router.clone()).await;
     (served_port(&base), served)
