@@ -160,6 +160,19 @@ pub fn is_null_object_id(candidate: &str) -> bool {
     candidate.len() == NULL_OBJECT_ID.len() && candidate.bytes().all(|b| b == b'0')
 }
 
+/// Can this value name a git object AT ALL — an object name ([`is_object_id`])
+/// that is not the one git reserves to mean "no object" ([`NULL_OBJECT_ID`])?
+///
+/// The null name is 40 hexadecimal characters, so it has the FORM of an object
+/// name, and it still names nothing: git reserves it for the absence of an
+/// object (the old value of a reference being created, the new value of one
+/// being deleted), so no repository can ever hold an object under it. Being
+/// hexadecimal of the right width is therefore not enough to make a value an
+/// object name a caller could have obtained from a repository.
+pub fn names_an_object(candidate: &str) -> bool {
+    is_object_id(candidate) && !is_null_object_id(candidate)
+}
+
 /// The git mode of a subtree entry. Git writes it without the leading zero
 /// (`40000`, not `040000`), which is what the tree object's name is computed
 /// over.

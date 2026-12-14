@@ -4099,6 +4099,20 @@ pub fn is_object_id(candidate: &str) -> bool {
     git_object::is_object_id(candidate)
 }
 
+/// Can this value name a git object at all, rather than merely having the FORM of
+/// one ([`git_object::names_an_object`])?
+///
+/// The all-zero name is hexadecimal and of the right width, and git reserves it for
+/// the absence of an object, so no repository holds an object under it and no
+/// caller can have read it off one. Read where an operation REPORTS which class an
+/// object id it was handed falls into — one that is not a valid git object id, or
+/// one the repository holds no object for — rather than refusing the call through
+/// the object lookup itself, whose miss is worded as the lookup's own
+/// ([`commit_id_does_not_exist_message`], [`commit_object_missing_message`]).
+pub fn names_an_object(candidate: &str) -> bool {
+    git_object::names_an_object(candidate)
+}
+
 /// Can this commit specifier name a commit at all? `CommitName` is "the branch,
 /// tag, HEAD, or other fully qualified reference used to identify a commit (for
 /// example, a branch name or a full commit ID)", so a git object id and any git

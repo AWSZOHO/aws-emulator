@@ -119,9 +119,10 @@ fn commit_ids_limit_exceeded_message(operation: &str) -> String {
     )
 }
 
-/// The `errorCode` reported for a listed id that is not a git object name at all —
-/// the shortened SHA id the operation's own documentation names, a reference name, or
-/// anything else outside the form of an `ObjectId`.
+/// The `errorCode` reported for a listed id that cannot name a git object at all —
+/// the shortened SHA id the operation's own documentation names, a reference name,
+/// the all-zero name git reserves for no object, or anything else outside the form
+/// of an `ObjectId`.
 ///
 /// `errorCode` is a plain string in this operation's error shape, but this model words
 /// the per-entry codes of its sibling batch read as the EXCEPTION SHAPE NAME for the
@@ -286,11 +287,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if !seen.insert(commit_id.as_str()) {
                 continue;
             }
-            // A commit id is the FULL SHA id of a commit, so anything that is not a
-            // git object name — a shortened id, a reference name, an id carrying no
-            // character — is the "not in a valid format" half of the error entry, and
-            // never a lookup.
-            if !crate::state::is_object_id(commit_id) {
+            // A commit id is the FULL SHA id of a commit, so anything that cannot
+            // name a git object — a shortened id, a reference name, an id carrying no
+            // character, and the all-zero name git reserves for the ABSENCE of an
+            // object, which no repository can hold a commit under
+            // (`crate::state::names_an_object`) — is the "not in a valid format" half
+            // of the error entry, and never a lookup: being hexadecimal of the right
+            // width is not by itself what makes a value an object id.
+            if !crate::state::names_an_object(commit_id) {
                 errors.push(BatchGetCommitsError2 {
                     commit_id: Some(commit_id.clone()),
                     error_code: Some(ERROR_CODE_INVALID_COMMIT_ID.to_string()),

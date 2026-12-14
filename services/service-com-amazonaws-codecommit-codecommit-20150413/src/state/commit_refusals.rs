@@ -133,9 +133,10 @@ pub fn batch_commit_id_does_not_exist_message(commit_id: &str) -> String {
     )
 }
 
-/// The per-entry `errorMessage` the BATCH commit read reports for a listed id that is
-/// not a git object name at all — the shortened SHA id the operation's own
-/// documentation names, a reference name, or anything else outside the form of an
+/// The per-entry `errorMessage` the BATCH commit read reports for a listed id that
+/// cannot name a git object at all — the shortened SHA id the operation's own
+/// documentation names, a reference name, the all-zero name git reserves for no
+/// object ([`super::names_an_object`]), or anything else outside the form of an
 /// `ObjectId`.
 ///
 /// Worded as the served batch's other entry is
