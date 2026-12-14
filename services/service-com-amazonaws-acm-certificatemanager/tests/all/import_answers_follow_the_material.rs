@@ -6,9 +6,9 @@
 //! RULE under test: `ImportCertificate` judges the bodies the request carries — their encoding,
 //! the key pair they state, the names and the facts the certificate's own DER asserts, and the
 //! validity window the material states against the serving instant — so two calls carrying the
-//! same bodies get the same answer: material is stored both times and reports the window its own
-//! DER carries beside the status that window places it in (`ISSUED` inside the window, `EXPIRED`
-//! past its `NotAfter`), while material before its `NotBefore`, and material offered with a
+//! same bodies get the same answer: material inside its window is stored both times and reports
+//! the window its own DER carries beside `ISSUED`, while material outside its own window — on
+//! either side of it — and material offered with a
 //! certificate the chain frames that the serving instant falls outside the window of, is refused
 //! both times with `ValidationException` (HTTP 400) under the documented sentence, storing
 //! nothing either time.
@@ -35,7 +35,7 @@ use serde_json::{json, Value};
 use crate::certificate_import::{blob, generate, import, import_body, Authority, Blueprint};
 use crate::certificate_lifecycle::{call, describe, error_code, error_message, router};
 use crate::import_material_window_against_the_clock::{
-    Answer, CERTIFICATE_NOT_YET_VALID, CHAIN_OUTSIDE_WINDOW, STORED_EXPIRED, STORED_ISSUED,
+    Answer, CERTIFICATE_EXPIRED, CERTIFICATE_NOT_YET_VALID, CHAIN_OUTSIDE_WINDOW, STORED_ISSUED,
 };
 
 /// One row: what it exercises, the `(not_before, not_after)` years to generate the certificate
@@ -50,12 +50,12 @@ fn rows() -> Vec<Row<'static>> {
         (
             "a window that closed decades ago",
             (1998, 1999),
-            Answer::Stored(STORED_EXPIRED),
+            Answer::Refused(CERTIFICATE_EXPIRED),
         ),
         (
             "a window that closed recently",
             (2015, 2016),
-            Answer::Stored(STORED_EXPIRED),
+            Answer::Refused(CERTIFICATE_EXPIRED),
         ),
         (
             "a window open across any instant this runs at",
@@ -113,8 +113,8 @@ async fn refused(
 }
 
 /// RULE: one body, submitted twice, is answered the same way both times — stored and reporting
-/// the window its own DER carries beside the status that window places it in, or refused under
-/// the same sentence both times for the one placement no status describes.
+/// the window its own DER carries beside `ISSUED` while that window is open, or refused under
+/// the same sentence both times for material the serving instant falls outside the window of.
 #[tokio::test]
 async fn one_body_gets_one_answer_both_times() {
     let router = router();

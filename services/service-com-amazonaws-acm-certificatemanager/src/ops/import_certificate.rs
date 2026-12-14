@@ -12,16 +12,16 @@
 //! this service invented. The PEM bodies themselves are stored beside those facts, so
 //! `GetCertificate` hands back the content the import carried.
 //!
-//! The certificate's own VALIDITY WINDOW is a fact the stored record REPORTS — "the current
+//! The certificate's own VALIDITY WINDOW is a GUIDELINE the import is held to — "the current
 //! time must be between the Not Before and Not After certificate fields"
-//! (`ImportCertificate` doc) is read as the `CertificateStatus` that window places the
-//! resource in: stored as `NotBefore` and `NotAfter` ([`imported_certificate`]), `ISSUED`
-//! while the window is open and `EXPIRED` from the instant its `NotAfter` has passed, the
-//! status the model declares for exactly that and the one the record ENTERS the store in
-//! when that instant is already behind the import
-//! ([`crate::state::Certificate::materialize_due`]). The one placement no status of a stored
-//! certificate describes is a window that has not OPENED, which keeps the documented refusal
-//! ([`not_valid_yet`]). What else refuses an import is a defect
+//! (`ImportCertificate` doc) — so material the serving instant falls outside the window of is
+//! refused on EITHER side, under the sentence naming which side it fell on
+//! ([`not_valid_yet`], [`expired`]), and nothing is stored for it. The window the admitted
+//! material states is then reported as the record's `NotBefore` and `NotAfter`
+//! ([`imported_certificate`]), and the record moves to `EXPIRED` — the status the model
+//! declares for a certificate whose window has closed — when the CLOCK reaches that
+//! `NotAfter` after the import
+//! ([`crate::state::Certificate::materialize_due`]). What else refuses an import is a defect
 //! of the MATERIAL the request carries — an encoding this service cannot read, a private key
 //! that is encrypted or does not match the certificate, an empty issuer field.
 //!
@@ -603,14 +603,12 @@ impl ImportedCertificate {
 /// held to its encoding and its own windows ([`certificate_chain`]) rather than to the path
 /// it describes.
 ///
-/// The certificate's own VALIDITY WINDOW is read here and reported as the record's
-/// `NotBefore` and `NotAfter`, and it is what decides the `CertificateStatus` the stored
-/// resource is reported in: `ISSUED` while the window is open and `EXPIRED` once its
-/// `NotAfter` has passed, the one place that transition is decided
-/// ([`crate::state::Certificate::materialize_due`]). So a window that has CLOSED is answered
-/// by the status the resource reports rather than by a refusal, and the one placement no
-/// status of a stored certificate describes — a window that has not OPENED — keeps the
-/// documented refusal ([`not_valid_yet`]).
+/// The certificate's own VALIDITY WINDOW is read here and held to the documented guideline on
+/// BOTH sides — a window that has not opened ([`not_valid_yet`]) and one that has already
+/// closed ([`expired`]) are each refused, under the sentence naming that side — and reported
+/// as the admitted record's `NotBefore` and `NotAfter`, which is what a certificate admitted
+/// inside its window later EXPIRES by when the clock reaches that instant
+/// ([`crate::state::Certificate::materialize_due`]).
 ///
 /// Every refusal here is a defect of the MATERIAL the request carries rather than of a
 /// parameter naming what to operate on, so each is the modelled constraint failure for
@@ -637,15 +635,18 @@ fn imported_certificate(
     let not_before = tbs.validity.not_before.to_system_time();
     let not_after = tbs.validity.not_after.to_system_time();
     // "The current time must be between the Not Before and Not After certificate fields"
-    // (`ImportCertificate` doc), read on the side a stored certificate can REPORT and the
-    // side it cannot. Past the `NotAfter` the resource itself says so: `EXPIRED` is the
-    // `CertificateStatus` the model carries for a certificate whose window has closed, and
-    // the record enters the store in it ([`ImportedCertificate::record`]) — which is the
-    // answer the recorded traffic shows for material whose window closed before the call was
-    // served. Before the `NotBefore` there is no such status: no certificate ACM holds is
-    // reported as not yet valid, so that placement keeps the documented refusal.
+    // (`ImportCertificate` doc): a guideline the MATERIAL has to meet for the call to be
+    // served at all, so the instant falling outside that window is refused whichever side it
+    // falls on — the same reading every certificate the `CertificateChain` body frames is held
+    // to ([`certificate_chain`]) — and each side is told apart by its own sentence. A
+    // certificate admitted while its window was open is what `EXPIRED` describes: the record
+    // reaches that status when the clock reaches its `NotAfter`
+    // ([`crate::state::Certificate::materialize_due`]), which is a later instant than this one.
     if now < not_before {
         return Err(not_valid_yet());
+    }
+    if now > not_after {
+        return Err(expired());
     }
 
     // The chain, when the request carries one, is the material served back beside this
@@ -785,6 +786,19 @@ fn chain_outside_window() -> ImportCertificateError {
     validation_exception(
         "A certificate in the chain is expired. You can Import a certificate only during its \
          validity period.",
+    )
+}
+
+/// The refusal for the certificate being imported whose own validity window has already
+/// CLOSED at the instant the call is served — the documented guideline read on the side the
+/// window ends on, the counterpart of [`not_valid_yet`].
+///
+/// Fixed text, with nothing of the request or of the window interpolated: an import is
+/// admitted "only during its validity period".
+fn expired() -> ImportCertificateError {
+    validation_exception(
+        "The certificate is expired. You can Import a certificate only during its validity \
+         period.",
     )
 }
 

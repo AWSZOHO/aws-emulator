@@ -4,11 +4,10 @@
 //! against "the current time must be between the Not Before and Not After certificate fields"
 //! (`ImportCertificate` doc).
 //!
-//! RULE under test: the window the certificate being imported states decides the
-//! `CertificateStatus` its record is reported in — `EXPIRED` once its `NotAfter` has passed —
-//! and refuses the import only where the serving instant has not reached its `NotBefore`, the
-//! placement no status of a stored certificate describes; every certificate the
-//! `CertificateChain` body frames becomes no resource and is reported by no status, so one the
+//! RULE under test: the import is admitted only while the serving instant lies INSIDE the
+//! window the certificate being imported states, so material on EITHER side of that window is
+//! refused; every certificate the `CertificateChain` body frames is held to the same window,
+//! so one the
 //! serving instant falls outside the window of is refused with `ValidationException` (HTTP 400)
 //! under the fixed sentence naming the defect, nothing is stored for it, and every record
 //! already in the store is left byte-identical. What the rule does NOT read is the PATH the
@@ -35,7 +34,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::certificate_import::{blob, import};
 use crate::certificate_lifecycle::{call, describe, list_all_arns, router, KEY_ALGORITHMS};
 use crate::import_material_window_against_the_clock::{
-    import_body, mint, mint_issued_by, refused, stored_arns, Key, Minted,
+    import_body, mint, mint_issued_by, refused, stored_arns, Key, Minted, CERTIFICATE_EXPIRED,
     CERTIFICATE_NOT_YET_VALID, CHAIN_NOT_PEM, CHAIN_OUTSIDE_WINDOW, CHAIN_WRONG_PEM, DAY, HOUR,
 };
 
@@ -92,8 +91,9 @@ async fn stored_record(router: &MultiServiceRouter, case: &str, arn: &str) -> Va
     })
 }
 
-/// RULE: material the rule refuses — a certificate whose window has not opened, or a chain
-/// framing a certificate the serving instant falls outside the window of — is refused under the
+/// RULE: material the rule refuses — a certificate the serving instant falls outside the window
+/// of, on either side, or a chain framing a certificate the serving instant falls outside the
+/// window of — is refused under the
 /// sentence naming the defect, stores nothing, and leaves a record imported before it
 /// byte-identical.
 #[tokio::test]
@@ -122,6 +122,12 @@ async fn material_the_window_rule_refuses_is_refused_and_stores_nothing() {
         (HOUR, 200 * DAY),
         false,
     );
+    let already_expired = mint(
+        "stale.period.import.example.com",
+        Key::Rsa2048,
+        (-200 * DAY, -HOUR),
+        false,
+    );
     let open_leaf = mint("open.period.import.example.com", Key::EcP256, OPEN, false);
     let closed_authority = mint(
         "closed-ca.period.import.example.com",
@@ -145,6 +151,12 @@ async fn material_the_window_rule_refuses_is_refused_and_stores_nothing() {
             &not_yet_valid,
             Chain::None,
             CERTIFICATE_NOT_YET_VALID,
+        ),
+        (
+            "a certificate whose window has closed",
+            &already_expired,
+            Chain::None,
+            CERTIFICATE_EXPIRED,
         ),
         (
             "a chain of one whose window closed",
@@ -225,6 +237,121 @@ async fn material_the_window_rule_refuses_is_refused_and_stores_nothing() {
         control_chain.as_deref(),
         "case {:?}: expected the control's own chain back, got {before:?}",
         "the control after every refusal"
+    );
+}
+
+/// One row of [`the_window_the_imported_certificate_is_held_to_is_its_own`]: the case, the
+/// leaf's own window as `(opens, closes)` whole seconds from the instant the suite runs at, the
+/// key family carrying it, whether a chain open throughout is offered beside it, and the
+/// sentence the row is refused under (`None` for a row that is admitted).
+type OwnWindowRow<'a> = (&'a str, (i64, i64), Key, bool, Option<&'a str>);
+
+/// RULE, on WHICH body's window decides the certificate being imported: the window the leaf is
+/// held to is the one its OWN DER carries, so a leaf the serving instant falls outside the
+/// window of is refused under the certificate's own sentence even when every certificate the
+/// chain frames is open throughout, while a leaf inside its own window is admitted and stored
+/// `ISSUED` beside that window.
+///
+/// The rows span what the rule generalises over: which side of its own window the leaf falls on
+/// (past its `NotAfter`, before its `NotBefore`, inside it), the key family carrying the leaf,
+/// and whether a chain open throughout is offered beside it. Every bound is an hour or more
+/// from the instant the suite runs at, so no row's verdict turns on how fast the host runs.
+#[tokio::test]
+async fn the_window_the_imported_certificate_is_held_to_is_its_own() {
+    let router = router();
+
+    // One authority, open throughout, so no row's verdict can come from the chain.
+    let authority = mint("ca.own-window.import.example.com", Key::EcP384, OPEN, true);
+
+    // The rows: see [`OwnWindowRow`].
+    let rows: Vec<OwnWindowRow<'_>> = vec![
+        (
+            "a leaf whose window closed an hour ago, with no chain",
+            (-200 * DAY, -HOUR),
+            Key::EcP256,
+            false,
+            Some(CERTIFICATE_EXPIRED),
+        ),
+        (
+            "a leaf whose window closed a month ago, under an open chain",
+            (-400 * DAY, -30 * DAY),
+            Key::Rsa2048,
+            true,
+            Some(CERTIFICATE_EXPIRED),
+        ),
+        (
+            "a leaf whose window opens in an hour, under an open chain",
+            (HOUR, 200 * DAY),
+            Key::EcP384,
+            true,
+            Some(CERTIFICATE_NOT_YET_VALID),
+        ),
+        (
+            "a leaf inside its own window, under an open chain",
+            OPEN,
+            Key::EcP256,
+            true,
+            None,
+        ),
+    ];
+
+    let mut admitted: Vec<String> = Vec::new();
+    for (index, (case, window, key, with_chain, refusal)) in rows.iter().enumerate() {
+        let common_name = format!("leaf-{index}.own-window.import.example.com");
+        let leaf = mint_issued_by(&authority, &common_name, *key, *window, false);
+        let chain = match with_chain {
+            true => Chain::Members(vec![&authority]),
+            false => Chain::None,
+        };
+        let (body, _text) = body_for(&leaf, &chain);
+
+        if let Some(message) = refusal {
+            refused(&router, case, &body, message).await;
+            // Nothing of the refused material reached the store: only the rows admitted so
+            // far are held.
+            let stored = stored_arns(&router).await;
+            let mut expected = admitted.clone();
+            expected.sort();
+            assert_eq!(
+                stored, expected,
+                "case {case:?}: a refused import stores nothing, got {stored:?}"
+            );
+            continue;
+        }
+
+        let arn = import(&router, case, &body).await;
+        let detail = describe(&router, &arn).await;
+        assert_eq!(
+            detail["Status"].as_str(),
+            Some("ISSUED"),
+            "case {case:?}: a leaf inside its own window is stored issued, got {detail}"
+        );
+        assert_eq!(
+            (detail["NotBefore"].as_f64(), detail["NotAfter"].as_f64()),
+            (Some(leaf.not_before), Some(leaf.not_after)),
+            "case {case:?}: expected the window {:?} the leaf's own DER carries, got {detail}",
+            (leaf.not_before, leaf.not_after)
+        );
+        let (status, served) =
+            call(&router, "GetCertificate", &json!({ "CertificateArn": arn })).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetCertificate must answer 200, got {status} {served}"
+        );
+        assert_eq!(
+            served["Certificate"].as_str(),
+            Some(leaf.certificate.as_str()),
+            "case {case:?}: expected the admitted body back byte for byte, got {served}"
+        );
+        admitted.push(arn);
+    }
+
+    admitted.sort();
+    let stored = stored_arns(&router).await;
+    assert_eq!(
+        stored, admitted,
+        "case {:?}: only the row inside its own window is stored, got {stored:?}",
+        "every own-window row above"
     );
 }
 
