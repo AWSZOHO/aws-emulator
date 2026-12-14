@@ -77,6 +77,14 @@ mod automation_enablement;
 mod compute_optimizer_opt_in;
 pub use compute_optimizer_opt_in::*;
 
+// The selection a preview page token binds its walk to, and the reading of that
+// selection the token digests: one concern, so one file — and one home, so the
+// two preview operations cannot drift apart over which requests continue one
+// walk. Re-exported, so a handler reaches it under `crate::state::…` exactly
+// like everything else here.
+mod preview_fingerprint;
+pub use preview_fingerprint::*;
+
 /// The ARN namespace this service stamps on a rule ARN, from the model's
 /// `aws.api#service` trait (`arnNamespace: compute-optimizer`). The `RuleArn`
 /// pattern (`^arn:aws:compute-optimizer::[0-9]{12}:automation-rule/[a-zA-Z0-9_-]+$`)
@@ -676,9 +684,25 @@ pub fn page_fingerprint<T: std::fmt::Debug + ?Sized>(operation: &str, query: &T)
 /// must not matter.
 pub fn canonical_membership(values: &[String]) -> Vec<String> {
     let mut canonical = values.to_vec();
-    canonical.sort_unstable();
-    canonical.dedup();
+    canonical_value_set(&mut canonical, String::cmp);
     canonical
+}
+
+/// [`canonical_membership`]'s reading over a list of any comparand type: every
+/// distinct entry once, in the order `order` puts them in.
+///
+/// The one home for that reading, so a query member whose comparands are not
+/// strings — the whole numbers and the savings figures a criteria condition
+/// compares ([`preview_selection_fingerprint`]) — is read as the set it denotes
+/// by this same code rather than by a second copy of it. `order` names the total
+/// order of the comparand type, which is what decides the ONE order the set is
+/// spelled in.
+pub fn canonical_value_set<T: PartialEq>(
+    values: &mut Vec<T>,
+    order: impl FnMut(&T, &T) -> std::cmp::Ordering,
+) {
+    values.sort_by(order);
+    values.dedup();
 }
 
 /// One `name`/`values` filter of a paginated listing, read as the filter
@@ -1797,124 +1821,6 @@ pub fn preview_selection_violation(
         return Some(report);
     }
     criteria.and_then(criteria_violation)
-}
-
-/// The fingerprint a preview page token carries: the operation that issued it
-/// and the whole selection it was taken with.
-///
-/// Bound into the token ([`PageCursor::filter_fingerprint`]) so that resuming a
-/// walk with a different account scope, action-type list or criteria — or with
-/// the other preview operation's token — is refused instead of answered with a
-/// page of a different result set.
-///
-/// What it digests is the selection as [`previewed_actions`] PERFORMS it: the
-/// accounts the rule type and `organizationScope` derive to
-/// ([`preview_account_scope`]) as the SET of accounts they cover, the requested
-/// action types as the SET the selection tests membership of
-/// ([`canonical_membership`] for both), and the criteria after defaulting and
-/// with every criterion that constrains nothing spelled one way
-/// ([`canonical_criteria`]) — never the raw optional request members. Two
-/// spellings of one selection therefore digest to one fingerprint and continue
-/// one walk (`criteria` absent, `criteria: {}` and a criterion holding no
-/// condition all constrain nothing; a scope carrying no `accountIds` covers the
-/// same accounts as no scope at all; a reordered or repeat-carrying action-type
-/// or account list covers the same accounts and types), while a selection that
-/// really is different digests differently. The two preview operations are
-/// handed the same values they select by, so they cannot disagree about which
-/// requests continue one walk, and the normalisation matches every other
-/// paginated listing of this service, which digests its optional query member
-/// after `unwrap_or_default` and its filter list as the selection it performs
-/// ([`canonical_filters`]).
-pub fn preview_selection_fingerprint(
-    operation: &str,
-    scope: &AccountScope,
-    recommended_action_types: &[String],
-    criteria: &Criteria,
-) -> String {
-    page_fingerprint(
-        operation,
-        &(
-            scope.canonical(),
-            canonical_membership(recommended_action_types),
-            canonical_criteria(criteria),
-        ),
-    )
-}
-
-/// `criteria` with every criterion that constrains nothing spelled the ONE way
-/// the selection reads it (absent), and every condition's values spelled the way
-/// the comparison it names READS them.
-///
-/// A criterion the caller left out and a criterion present but holding no
-/// condition select identically — [`action_matches_criteria`] requires every
-/// condition of a criterion to hold, and a criterion with no condition has
-/// nothing to fail — so the two spellings name one selection and digest to one
-/// fingerprint. A condition compared without regard to case reads two differently
-/// cased values as one comparand, which is the same reading a filter's values are
-/// digested under ([`canonical_filter_value`]), so those values are digested
-/// case-folded. Nothing else is normalised: a condition is otherwise digested as
-/// the request spells it, so a selection that constrains anything differently is
-/// still a different fingerprint.
-fn canonical_criteria(criteria: &Criteria) -> Criteria {
-    let mut canonical = criteria.clone();
-    drop_unconstraining(&mut canonical.region);
-    drop_unconstraining(&mut canonical.resource_arn);
-    drop_unconstraining(&mut canonical.ebs_volume_type);
-    drop_unconstraining(&mut canonical.ebs_volume_size_in_gib);
-    drop_unconstraining(&mut canonical.estimated_monthly_savings);
-    drop_unconstraining(&mut canonical.resource_tag);
-    drop_unconstraining(&mut canonical.look_back_period_in_days);
-    drop_unconstraining(&mut canonical.restart_needed);
-    for criterion in [
-        &mut canonical.region,
-        &mut canonical.resource_arn,
-        &mut canonical.ebs_volume_type,
-        &mut canonical.restart_needed,
-    ] {
-        for condition in criterion.iter_mut().flatten() {
-            fold_case_insensitive_values(
-                condition.comparison.as_deref(),
-                condition.values.as_deref_mut(),
-            );
-        }
-    }
-    for condition in canonical.resource_tag.iter_mut().flatten() {
-        fold_case_insensitive_values(
-            condition.comparison.as_deref(),
-            condition.values.as_deref_mut(),
-        );
-    }
-    canonical
-}
-
-/// Spell a criterion that holds no condition the way an absent one is spelled.
-fn drop_unconstraining<T>(criterion: &mut Option<Vec<T>>) {
-    if criterion
-        .as_ref()
-        .is_some_and(|conditions| conditions.is_empty())
-    {
-        *criterion = None;
-    }
-}
-
-/// Case-fold `values` when `comparison` is one of the operators that compares
-/// without regard to case ([`string_comparison_holds`], which compares those by
-/// `eq_ignore_ascii_case`), so a page token digests the comparand rather than its
-/// spelling. Every other operator compares the value as written and leaves it
-/// alone.
-fn fold_case_insensitive_values(comparison: Option<&str>, values: Option<&mut [String]>) {
-    let Some(values) = values else {
-        return;
-    };
-    if !matches!(
-        split_comparison(comparison.unwrap_or_default()).0,
-        "StringEqualsIgnoreCase" | "StringNotEqualsIgnoreCase"
-    ) {
-        return;
-    }
-    for value in values {
-        *value = value.to_ascii_lowercase();
-    }
 }
 
 /// One group of summarised items a summaries list reports as a row — of

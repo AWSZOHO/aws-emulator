@@ -5,11 +5,13 @@
 //!
 //! The rule under test: a paginated preview's token carries the selection the
 //! handler derives from the request — the accounts the rule type and
-//! `organizationScope` cover, the requested action types, and the criteria after
-//! defaulting, with a criterion that holds no condition read as the absent one
-//! it is equivalent to — so any two requests that derive the SAME selection
-//! continue one walk, while a request deriving a different selection (or the
-//! sibling preview operation) is refused the token.
+//! `organizationScope` cover, the requested action types, and the criteria as
+//! the conditions they APPLY (a criterion that holds no condition read as the
+//! absent one it is equivalent to, each criterion's conditions as the set it
+//! ANDs, each condition's values as the set of alternatives its comparison reads
+//! them by) — so any two requests that derive the SAME selection continue one
+//! walk, while a request deriving a different selection (or the sibling preview
+//! operation) is refused the token.
 //!
 //! Both preview operations are driven for every row, over the wire (an
 //! awsJson1_0 `POST /` through the same router the emulator binary mounts), so
@@ -18,10 +20,11 @@
 //! aggregate row it reports per selection (one row, so it has no walk to
 //! continue). The recorded case the issue reports is one row of the equivalence
 //! table; the rows differ along what the rule generalises over: which optional
-//! member is spelled two ways (`criteria`, a criterion inside it,
+//! member is spelled two ways (`criteria`, a criterion inside it, a condition's
+//! values of each of the three value types a criterion carries,
 //! `organizationScope`), and whether the spelling difference is an absent
-//! member, an empty object, a reordered or repeat-carrying list, or a rule type
-//! that derives the same account scope.
+//! member, an empty object, a reordered or repeat-carrying list, a condition
+//! spelled twice, or a rule type that derives the same account scope.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_computeoptimizerautomation_computeoptimizerautomationservice::ops::types::{
@@ -154,6 +157,15 @@ fn account_preview(members: Value) -> Value {
     });
     splice(&mut request, members);
     request
+}
+
+/// The size in GiB the fixture's `stored` records every volume's configuration
+/// at, which a whole-number criterion over `ebsVolumeSizeInGib` compares.
+const VOLUME_SIZE_IN_GIB: i32 = 100;
+
+/// An account-scoped preview of both action types under `criteria`.
+fn criteria_preview(criteria: Value) -> Value {
+    account_preview(json!({ "criteria": criteria }))
 }
 
 /// An organization-wide preview of both action types, with `members` spliced in.
@@ -302,6 +314,110 @@ fn equivalent_spellings() -> Vec<(&'static str, Value, Value)> {
             })),
         ),
         (
+            "the values of one region condition permuted",
+            criteria_preview(json!({
+                "region": [{ "comparison": "StringEquals", "values": ["us-east-1", "us-west-2"] }]
+            })),
+            criteria_preview(json!({
+                "region": [{ "comparison": "StringEquals", "values": ["us-west-2", "us-east-1"] }]
+            })),
+        ),
+        (
+            "a value repeated in one region condition",
+            criteria_preview(json!({
+                "region": [{ "comparison": "StringEquals", "values": ["us-east-1"] }]
+            })),
+            criteria_preview(json!({
+                "region": [{
+                    "comparison": "StringEquals",
+                    "values": ["us-east-1", "us-east-1", "us-east-1"]
+                }]
+            })),
+        ),
+        (
+            "two conditions of one criterion in the opposite order",
+            criteria_preview(json!({
+                "region": [
+                    { "comparison": "StringEquals", "values": ["us-east-1", "us-west-2"] },
+                    { "comparison": "StringNotEquals", "values": ["eu-west-1"] },
+                ]
+            })),
+            criteria_preview(json!({
+                "region": [
+                    { "comparison": "StringNotEquals", "values": ["eu-west-1"] },
+                    { "comparison": "StringEquals", "values": ["us-west-2", "us-east-1"] },
+                ]
+            })),
+        ),
+        (
+            "one condition of a criterion spelled twice",
+            criteria_preview(json!({
+                "ebsVolumeType": [{ "comparison": "StringNotEquals", "values": ["io1"] }]
+            })),
+            criteria_preview(json!({
+                "ebsVolumeType": [
+                    { "comparison": "StringNotEquals", "values": ["io1"] },
+                    { "comparison": "StringNotEquals", "values": ["io1"] },
+                ]
+            })),
+        ),
+        (
+            "the values of a whole-number condition permuted",
+            criteria_preview(json!({
+                "lookBackPeriodInDays": [{ "comparison": "NumericEquals", "values": [14, 32, 93] }]
+            })),
+            criteria_preview(json!({
+                "lookBackPeriodInDays": [{ "comparison": "NumericEquals", "values": [93, 14, 32] }]
+            })),
+        ),
+        (
+            "a value repeated in a whole-number condition",
+            criteria_preview(json!({
+                "ebsVolumeSizeInGib": [{
+                    "comparison": "NumericEquals",
+                    "values": [VOLUME_SIZE_IN_GIB]
+                }]
+            })),
+            criteria_preview(json!({
+                "ebsVolumeSizeInGib": [{
+                    "comparison": "NumericEquals",
+                    "values": [VOLUME_SIZE_IN_GIB, VOLUME_SIZE_IN_GIB]
+                }]
+            })),
+        ),
+        (
+            "the values of a savings condition permuted",
+            criteria_preview(json!({
+                "estimatedMonthlySavings": [{
+                    "comparison": "NumericLessThan",
+                    "values": [100.5, 1000.0]
+                }]
+            })),
+            criteria_preview(json!({
+                "estimatedMonthlySavings": [{
+                    "comparison": "NumericLessThan",
+                    "values": [1000.0, 100.5]
+                }]
+            })),
+        ),
+        (
+            "the values of a resource-tag condition permuted",
+            criteria_preview(json!({
+                "resourceTag": [{
+                    "key": "Environment",
+                    "comparison": "StringEqualsIfExists",
+                    "values": ["Production", "Staging"]
+                }]
+            })),
+            criteria_preview(json!({
+                "resourceTag": [{
+                    "key": "Environment",
+                    "comparison": "StringEqualsIfExists",
+                    "values": ["Staging", "Production"]
+                }]
+            })),
+        ),
+        (
             "an organization scope naming two accounts, reordered and carrying a repeat",
             organization_preview(json!({
                 "organizationScope": { "accountIds": [caller_account_id(), MEMBER_ACCOUNT_ID] }
@@ -324,6 +440,12 @@ fn equivalent_spellings() -> Vec<(&'static str, Value, Value)> {
 
 /// Requests whose selections really DIFFER, as `(case, the request a token is
 /// taken under, the request it is then presented to)`.
+///
+/// The counterpart of the table above: reading a condition's values as the set of
+/// alternatives it offers, and a criterion's conditions as the set it ANDs, must
+/// not collapse two selections that are not one — a distinct value added to a
+/// condition still widens it, and one condition offering two alternatives (OR)
+/// still constrains differently from two conditions requiring both (AND).
 fn different_selections() -> Vec<(&'static str, Value, Value)> {
     vec![
         (
@@ -356,6 +478,27 @@ fn different_selections() -> Vec<(&'static str, Value, Value)> {
                 "criteria": {
                     "region": [{ "comparison": "StringNotEquals", "values": ["us-east-1"] }]
                 }
+            })),
+        ),
+        (
+            "a distinct value added to that criterion's condition",
+            criteria_preview(json!({
+                "region": [{ "comparison": "StringEquals", "values": ["us-east-1"] }]
+            })),
+            criteria_preview(json!({
+                "region": [{ "comparison": "StringEquals", "values": ["us-east-1", "us-west-2"] }]
+            })),
+        ),
+        (
+            "one condition offering two alternatives against two conditions requiring both",
+            criteria_preview(json!({
+                "region": [{ "comparison": "StringEquals", "values": ["us-east-1", "us-west-2"] }]
+            })),
+            criteria_preview(json!({
+                "region": [
+                    { "comparison": "StringEquals", "values": ["us-east-1"] },
+                    { "comparison": "StringEquals", "values": ["us-west-2"] },
+                ]
             })),
         ),
         (
