@@ -2388,8 +2388,34 @@ impl UserPool {
             software_token_mfa_configuration: self.software_token_mfa_configuration.clone(),
             email_mfa_configuration: self.email_mfa_configuration.clone(),
             mfa_configuration: self.mfa_configuration.clone(),
-            web_authn_configuration: self.web_authn_configuration.clone(),
+            web_authn_configuration: self.to_web_authn_config(),
         }
+    }
+
+    /// The modelled view of this pool's passkey configuration: the stored
+    /// structure with every member whose default the model documents reported at
+    /// its EFFECTIVE value, so a caller reads the setting in force rather than
+    /// the subset of it a request happened to name.
+    ///
+    /// `WebAuthnConfigurationType.FactorConfiguration` is documented "when set to
+    /// `SINGLE_FACTOR` or NOT SET, passkeys are a single authentication factor"
+    /// (this service's model), so a configuration that names none is in force as
+    /// [`WEB_AUTHN_SINGLE_FACTOR`] and reports it. `None` for a pool that stores
+    /// no passkey configuration at all: there is no setting to report the
+    /// default of.
+    pub fn to_web_authn_config(&self) -> Option<WebAuthnConfigurationType> {
+        let stored = self.web_authn_configuration.as_ref()?;
+        Some(WebAuthnConfigurationType {
+            relying_party_id: stored.relying_party_id.clone(),
+            user_verification: stored.user_verification.clone(),
+            factor_configuration: Some(
+                stored
+                    .factor_configuration
+                    .clone()
+                    .filter(|configuration| !configuration.is_empty())
+                    .unwrap_or_else(|| WEB_AUTHN_SINGLE_FACTOR.to_string()),
+            ),
+        })
     }
 
     /// The modelled view of this pool's SMS MFA configuration, rendered from the

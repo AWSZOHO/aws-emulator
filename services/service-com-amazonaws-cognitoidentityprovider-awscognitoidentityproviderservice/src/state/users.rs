@@ -624,11 +624,23 @@ impl User {
         Ok(())
     }
 
-    /// Register `credential` to this user, APPENDING it: the credentials are
+    /// Register `credential` to this user.
+    ///
+    /// A credential id identifies ONE passkey, so a credential this user already
+    /// holds under that id is RE-REGISTERED — the stored entry becomes what this
+    /// registration reported and keeps its place in registration order — and a
+    /// credential id this user holds none under is appended: the credentials are
     /// held in registration order ([`User::web_authn_credentials`]), so the
     /// passkey registered last is read last.
     pub fn register_web_authn_credential(&mut self, credential: WebAuthnCredential) {
-        self.web_authn_credentials.push(credential);
+        match self
+            .web_authn_credentials
+            .iter_mut()
+            .find(|held| held.credential_id == credential.credential_id)
+        {
+            Some(held) => *held = credential,
+            None => self.web_authn_credentials.push(credential),
+        }
     }
 
     /// Whether this user already holds the passkey credential `credential_id`.

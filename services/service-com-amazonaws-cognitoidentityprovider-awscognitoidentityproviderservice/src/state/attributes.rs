@@ -1261,6 +1261,12 @@ pub const AUTH_FACTOR_ORDER: [&str; 5] = [
 /// only other value makes passkeys a single authentication factor.
 pub const WEB_AUTHN_MULTI_FACTOR: &str = "MULTI_FACTOR_WITH_USER_VERIFICATION";
 
+/// The other `WebAuthnFactorConfigurationType` value, under which "passkeys are
+/// a single authentication factor" — the setting in force for a passkey
+/// configuration that names none, because the same member is documented "when
+/// set to `SINGLE_FACTOR` or not set" (this service's model).
+pub const WEB_AUTHN_SINGLE_FACTOR: &str = "SINGLE_FACTOR";
+
 /// The `AuthFactorType` value a `UserMFASettingList` setting activates as an MFA
 /// factor, or `None` for a setting that names no `AuthFactorType` value. The one
 /// place the two value sets are mapped to each other.

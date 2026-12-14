@@ -7,8 +7,9 @@
 //! collected client data carries, and a response that verifies registers one passkey
 //! credential to the STORED user — its credential id, the transports and attachment the
 //! authenticator reported, and the relying party the registration was started under.
-//! Completing a registration consumes its challenge, so one registration registers one
-//! passkey.
+//! The challenge stays answerable until the clock takes it past the window the creation
+//! options advertised, so each credential a provider presents against a live registration
+//! is registered.
 //!
 //! ## Shape of an operation
 //!
@@ -300,43 +301,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // One user holds a bounded number of passkeys, so a response that would
-        // take it past the bound registers nothing.
-        if registered >= crate::state::MAX_WEB_AUTHN_CREDENTIALS_PER_USER {
+        // take it past the bound registers nothing. A credential the user ALREADY
+        // holds is re-registered rather than added, so it reaches the bound no
+        // closer and is registered whatever the count is.
+        let already_held = guard
+            .pool(&user_pool_id)
+            .and_then(|pool| pool.user(&username))
+            .is_some_and(|user| user.holds_web_authn_credential(&presented.credential_id));
+        if !already_held && registered >= crate::state::MAX_WEB_AUTHN_CREDENTIALS_PER_USER {
             return Err(limit_exceeded(format!(
                 "The limit for registered WebAuthn credentials is: {}.",
                 crate::state::MAX_WEB_AUTHN_CREDENTIALS_PER_USER
             )));
         }
 
-        // "If credential.id is already registered to any user, the Relying Party
-        // SHOULD fail this registration ceremony" (W3C Web Authentication Level 2
-        // §7.1, step 27): a credential id identifies ONE passkey, so registering
-        // it twice would leave two entries no later call could tell apart.
-        if guard
-            .pool(&user_pool_id)
-            .and_then(|pool| pool.user(&username))
-            .is_some_and(|user| user.holds_web_authn_credential(&presented.credential_id))
-        {
-            return Err(credential_already_registered(&presented.credential_id));
-        }
-
-        // Completing the registration is what CONSUMES the challenge: a second
-        // response to the same challenge resolves nothing, so one registration
-        // registers one passkey. A refused response leaves the registration
-        // answerable until the clock expires it.
-        guard.end_web_authn_registration(&presented.challenge);
-
+        // Completing the registration does NOT retire the challenge: the
+        // registration stays answerable for the rest of the window its creation
+        // options advertised, because the CLOCK is what makes a challenge
+        // unanswerable — `WebAuthnChallengeNotFoundException` "is thrown when the
+        // challenge from StartWebAuthn registration has expired" (this service's
+        // model) — so every credential a provider presents against a live
+        // challenge is registered, and a refused response leaves it answerable
+        // just the same.
         let credential = crate::state::WebAuthnCredential {
-            credential_id: presented.credential_id,
             // `FriendlyCredentialName` is "an automatically-generated friendly
-            // name for the passkey credential" (this service's model). Nothing in
-            // a registration response names the provider the passkey lives in —
-            // the authenticator's own identity travels in an attestation
-            // statement, which these creation options ask for none of
-            // (`attestation: "none"`) — so the name generated here is the relying
-            // party the passkey was registered under, which is what identifies a
-            // passkey to the user holding it.
-            friendly_credential_name: registration.relying_party_id.clone(),
+            // name for the passkey credential" (this service's model): a label
+            // for the CLASS of authenticator the passkey lives in, generated
+            // from the attachment the registration response reported
+            // ([`friendly_credential_name`]).
+            friendly_credential_name: friendly_credential_name(
+                presented.authenticator_attachment.as_deref(),
+            ),
+            credential_id: presented.credential_id,
             relying_party_id: registration.relying_party_id,
             authenticator_attachment: presented.authenticator_attachment,
             authenticator_transports: presented.transports,
@@ -361,6 +357,51 @@ const PUBLIC_KEY_CREDENTIAL_TYPE: &str = "public-key";
 /// `webauthn.create`, which client data carries "when creating new credentials"
 /// (W3C Web Authentication Level 2 §5.8.1) and step 7 of §7.1 verifies.
 const CLIENT_DATA_CREATE_TYPE: &str = "webauthn.create";
+
+/// The `AuthenticatorAttachment` of an authenticator "attached using a
+/// client-device-specific transport" and usable only on that device (W3C Web
+/// Authentication Level 2 §5.4.5, `AuthenticatorAttachment.platform`), which
+/// `WebAuthnCredentialDescription.AuthenticatorAttachment` describes as "a
+/// platform, or on-device authenticator like a built-in fingerprint scanner"
+/// (this service's model).
+const ATTACHMENT_PLATFORM: &str = "platform";
+
+/// The generated label of a passkey held by a PLATFORM authenticator: the
+/// credential is bound to the device the authenticator is part of.
+const DEVICE_BOUND_PASSKEY_NAME: &str = "Device-bound Passkey";
+
+/// The generated label of a passkey held by a CROSS-PLATFORM authenticator,
+/// "a cross-platform device that's not attached to the device like a Bluetooth
+/// security key" (`WebAuthnCredentialDescription.AuthenticatorAttachment` in
+/// this service's model).
+const SECURITY_KEY_NAME: &str = "Security Key";
+
+/// The generated label of a passkey whose registration response reported NO
+/// attachment, so the class of authenticator holding it is not known: the
+/// credential is named for what it is.
+const PASSKEY_NAME: &str = "Passkey";
+
+/// The "automatically-generated friendly name for the passkey credential"
+/// (`WebAuthnCredentialDescription.FriendlyCredentialName` in this service's
+/// model) for a credential whose registration reported `attachment`.
+///
+/// The name is a human label for the CLASS of authenticator the passkey lives
+/// in, which is what the attachment reports: "the general category of the
+/// passkey authenticator. Can be a platform, or on-device authenticator like a
+/// built-in fingerprint scanner, or a cross-platform device that's not attached
+/// to the device like a Bluetooth security key"
+/// (`WebAuthnCredentialDescription.AuthenticatorAttachment`). It is NOT the
+/// relying party, which the same structure reports in a member of its own, nor
+/// the provider the passkey was minted by: that identity travels in an
+/// attestation statement, which these registrations ask for none of.
+fn friendly_credential_name(attachment: Option<&str>) -> String {
+    match attachment {
+        Some(ATTACHMENT_PLATFORM) => DEVICE_BOUND_PASSKEY_NAME,
+        Some(_) => SECURITY_KEY_NAME,
+        None => PASSKEY_NAME,
+    }
+    .to_string()
+}
 
 /// What the presented `RegistrationResponseJSON` reports, read out of the
 /// modelled `Document` the `Credential` member carries: "a
@@ -682,13 +723,6 @@ const INVALID_CREDENTIAL_DATA_MESSAGE: &str = "Credential data is not valid";
 /// service can read.
 fn invalid_credential_data() -> CompleteWebAuthnRegistrationError {
     invalid_parameter(INVALID_CREDENTIAL_DATA_MESSAGE.to_string())
-}
-
-/// The refusal for a credential id this user already holds a passkey under.
-fn credential_already_registered(credential_id: &str) -> CompleteWebAuthnRegistrationError {
-    invalid_parameter(format!(
-        "A passkey credential with ID {credential_id} is already registered."
-    ))
 }
 
 /// This operation's `InvalidParameterException`, which "is thrown when the

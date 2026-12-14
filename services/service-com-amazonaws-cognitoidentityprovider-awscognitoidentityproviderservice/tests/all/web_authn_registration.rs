@@ -75,7 +75,7 @@ const PASSKEY_FACTORS: [&str; 2] = ["PASSWORD", "WEB_AUTHN"];
 /// The `timeout` the creation options advertise, in milliseconds, which is also
 /// how long the registration is held
 /// (`state::WEB_AUTHN_REGISTRATION_TIMEOUT`).
-const TIMEOUT_MILLIS: u64 = 300_000;
+const TIMEOUT_MILLIS: u64 = 60_000;
 
 /// One emulator with just this service mounted, and the engine its state lives
 /// in, so a suite can plant the state a writer that is still a scaffold will
@@ -577,8 +577,8 @@ async fn creation_options_are_rendered_from_the_stored_pool_and_user() {
         );
         assert_eq!(
             options["rp"]["name"].as_str(),
-            Some(pool_name.as_str()),
-            "case {:?}: the relying party name is the pool's, got {}",
+            Some(case.expected_relying_party_id),
+            "case {:?}: the relying party name is the relying party in force, got {}",
             case.case,
             options["rp"]["name"]
         );

@@ -273,9 +273,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let user_verification = pool.web_authn_user_verification();
             let creation = CredentialCreation {
                 relying_party_id: relying_party_id.clone(),
-                // WebAuthn's `rp.name` is "a human-palatable identifier for the
-                // Relying Party" (§5.4.1), which is the stored pool's name.
-                relying_party_name: pool.name.clone(),
                 // WebAuthn's `user.id` is the user handle: an opaque byte
                 // sequence of at most 64 bytes that "MUST NOT contain personally
                 // identifying information" (§5.4.3). The stored user's immutable
@@ -341,7 +338,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// still held.
 struct CredentialCreation {
     relying_party_id: String,
-    relying_party_name: String,
     user_handle: String,
     username: String,
     display_name: String,
@@ -359,9 +355,17 @@ impl CredentialCreation {
     /// service's model).
     fn options(&self, challenge: &str) -> ::serde_json::Value {
         ::serde_json::json!({
+            // Both members of the relying party name the SAME thing: the
+            // authentication domain in force for the pool
+            // (`WebAuthnConfigurationType.RelyingPartyId` "sets or displays the
+            // authentication domain, typically your user pool domain, that
+            // passkey providers must use as a relying party (RP)", this
+            // service's model), which is what the authenticator binds the
+            // credential to and what the user is shown as the party registering
+            // it.
             "rp": {
                 "id": self.relying_party_id,
-                "name": self.relying_party_name,
+                "name": self.relying_party_id,
             },
             "user": {
                 "id": self.user_handle,
@@ -479,17 +483,19 @@ fn web_authn_not_enabled() -> StartWebAuthnRegistrationError {
     .into()
 }
 
+/// The sentence a pool that names no relying party is refused with. Fixed text
+/// for this error class: it names neither the pool nor the members the pool
+/// could have carried, so every such request is refused with the same sentence.
+const WEB_AUTHN_CONFIGURATION_MISSING_MESSAGE: &str =
+    "No relying party Id or domain configured for the user pool.";
+
 /// The refusal for a pool that offers passkeys but names no relying party: the
 /// exception "is thrown when a user pool doesn't have a configured relying party
 /// id or a user pool domain" (this service's model).
 fn web_authn_configuration_missing() -> StartWebAuthnRegistrationError {
     StartWebAuthnRegistrationErrorModeled::WebAuthnConfigurationMissingException(
         WebAuthnConfigurationMissingException {
-            message: Some(
-                "This user pool does not have a relying party ID or a user pool domain \
-                 configured."
-                    .to_string(),
-            ),
+            message: Some(WEB_AUTHN_CONFIGURATION_MISSING_MESSAGE.to_string()),
         },
     )
     .into()

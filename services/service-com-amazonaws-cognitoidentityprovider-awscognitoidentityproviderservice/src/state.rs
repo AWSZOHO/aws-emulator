@@ -1690,11 +1690,12 @@ pub fn job_not_running_message(status: &str) -> String {
 
 /// How long a passkey registration challenge stays answerable, which is also the
 /// `timeout` its credential creation options advertise, so the window the caller
-/// was told about is the window the emulator holds: W3C Web Authentication Level
-/// 2 §5.4 recommends a `PublicKeyCredentialCreationOptions.timeout` "between
-/// 300000 milliseconds (5 minutes) and 600000 milliseconds (10 minutes)" for a
-/// registration ceremony.
-pub const WEB_AUTHN_REGISTRATION_TIMEOUT: Duration = Duration::from_millis(300_000);
+/// was told about is the window this service holds: Amazon Cognito hands a
+/// passkey provider one minute to collect the registration response, which is
+/// the `PublicKeyCredentialCreationOptions.timeout` (W3C Web Authentication
+/// Level 2 §5.4, a "time, in milliseconds, that the caller is willing to wait
+/// for the call to complete") its creation options carry.
+pub const WEB_AUTHN_REGISTRATION_TIMEOUT: Duration = Duration::from_millis(60_000);
 
 /// `UserVerificationType`'s value for a pool that encourages but does not
 /// require user verification, which is what a pool configuring none asks for.
@@ -2143,7 +2144,8 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// are evicted if the store is still at [`MAX_WEB_AUTHN_REGISTRATIONS`], so
     /// repeating the registration cannot grow this map without limit. A started
     /// registration leaves every registration started before it answerable: each
-    /// one carries its own challenge.
+    /// one carries its own challenge, and the CLOCK is what retires one
+    /// ([`Self::web_authn_registration`]).
     pub fn start_web_authn_registration(
         &mut self,
         now: SystemTime,
@@ -2166,6 +2168,12 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// this emulator handed out no such challenge or the clock has already taken
     /// it past [`WebAuthnRegistration::expires_at`].
     ///
+    /// The CLOCK is the only thing that makes a challenge unanswerable:
+    /// `WebAuthnChallengeNotFoundException` "is thrown when the challenge from
+    /// StartWebAuthn registration has expired" (this service's model), so a
+    /// registration a completing call already answered stays answerable for the
+    /// rest of the window its creation options advertised.
+    ///
     /// A PURE read: an expired registration is refused where it stands rather
     /// than swept, so asking changes nothing a later caller sees.
     pub fn web_authn_registration(
@@ -2176,13 +2184,6 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         self.web_authn_registrations
             .get(challenge)
             .filter(|registration| registration.expires_at > now)
-    }
-
-    /// Forget the passkey registration `challenge` names: a challenge is answered
-    /// once, so the call that completes a registration consumes it and a second
-    /// response to the same challenge resolves nothing.
-    pub fn end_web_authn_registration(&mut self, challenge: &str) {
-        self.web_authn_registrations.remove(challenge);
     }
 
     /// The token record for `token`, or `None` when this emulator never issued it.

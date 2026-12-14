@@ -18,9 +18,11 @@
 //! PasswordType,SessionType,AttributeValueType,AttributeNameType,GroupNameType,\
 //! UserPoolIdType,ClientIdType")`), the constraint class (an expression, a length maximum, a
 //! length minimum), the operation carrying the member, where the member sits (a top-level
-//! member and a member inside a list element), and the length of the value a clause declines
-//! to quote. A member the request left out, and one submitted EMPTY, are the boundary: there
-//! is no value to withhold at either, and each keeps the half it is stated with.
+//! member and a member inside a list element), and the
+//! length of the value a clause declines to quote. A member the request left out, and one
+//! submitted EMPTY, are the boundary: there is no value to withhold at either — a marked
+//! member's clause names the member and the requirement alone there too, while an unmarked
+//! member's absence keeps the `null` the framework states one with.
 //!
 //! The harness is the one `log_delivery_configuration.rs` builds for this service, reached
 //! through the test crate root rather than copied.
@@ -78,7 +80,8 @@ fn withheld_clause(path: &str, requirement: &str) -> String {
     format!("Value at '{path}' failed to satisfy constraint: {requirement}")
 }
 
-/// The clause an ABSENT member earns: there was no value to quote.
+/// The clause an ABSENT member the model does NOT mark earns: there was no value to quote,
+/// which the clause says in the value half.
 fn absent_clause(path: &str, requirement: &str) -> String {
     format!("Value null at '{path}' failed to satisfy constraint: {requirement}")
 }
@@ -333,11 +336,27 @@ async fn a_clause_withholds_the_value_of_a_member_the_model_marks_sensitive() {
             withheld_value: None,
         },
         Row {
-            case: "an absent required member, which has no value to withhold",
+            // A member the request left OUT keeps the half its mark decides: a MARKED
+            // member's clause names the member and the requirement alone, with no `null`
+            // either, which is the form Amazon Cognito is recorded refusing a request
+            // carrying no access token with.
+            case: "an absent required member the model marks, which has no value to withhold",
             operation: "AdminGetUser",
             body: json!({ "UserPoolId": WELL_FORMED_POOL_ID }),
-            expected_message: one_validation_error(&absent_clause(
+            expected_message: one_validation_error(&withheld_clause(
                 "username",
+                "Member must not be null",
+            )),
+            withheld_value: None,
+        },
+        Row {
+            // The boundary: an absent member the model does NOT mark states the `null` the
+            // framework states an absence with.
+            case: "an absent required member the model does not mark",
+            operation: "CreateUserPoolClient",
+            body: json!({ "UserPoolId": WELL_FORMED_POOL_ID }),
+            expected_message: one_validation_error(&absent_clause(
+                "clientName",
                 "Member must not be null",
             )),
             withheld_value: None,

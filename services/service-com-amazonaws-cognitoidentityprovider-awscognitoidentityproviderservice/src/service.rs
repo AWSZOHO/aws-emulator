@@ -1001,6 +1001,91 @@ fn pattern_as_stated(operation: &str, path: &str, pattern: &str) -> String {
     unanchored(pattern)
 }
 
+/// `violation` with the value half of an ABSENT member's clause dropped where the model marks
+/// that member's value as one this endpoint does not disclose.
+///
+/// A clause of this endpoint about a marked member names the member and the requirement alone
+/// — `Value at '<member path>' failed to satisfy constraint: <requirement>`
+/// ([`withholds_the_submitted_value`]) — and that holds for a member the request left OUT as
+/// well: Amazon Cognito is recorded refusing a request carrying no access token at all with
+/// `Value at 'accessToken' … Member must not be null`, with no `null` in the value half
+/// either. The absence is found while READING the request, before any member's schema is
+/// walked, so nothing upstream reads the mark for such a member
+/// (`services/common/src/validation.rs` records it unmarked); it is read HERE, off the
+/// operation's own input schema, so no member, operation or shape is named and a member the
+/// model marks later is withheld with no row to add.
+///
+/// The one marked member whose value Amazon Cognito quotes anyway
+/// ([`VALUE_STATED_DESPITE_THE_MARK`]) keeps the `Value null at …` an absence is otherwise
+/// stated with, and so does every member the model does not mark.
+fn withholding_an_absent_marked_member(
+    schema: &::aws_smithy_schema::Schema,
+    violation: Violation,
+) -> Violation {
+    if violation.sensitive
+        || !matches!(violation.kind, ViolationKind::MissingRequiredMember)
+        || states_the_value_despite_the_mark(&violation.path)
+        || !marks_the_value_at(schema, &violation.path)
+    {
+        return violation;
+    }
+    Violation {
+        sensitive: true,
+        value: None,
+        ..violation
+    }
+}
+
+/// Whether the model marks the value the member at `path` carries `@sensitive`, read off
+/// `schema` — the operation's own input schema — rather than from any list of member names.
+///
+/// `@sensitive` on a shape covers everything inside it, so a path is marked as soon as one of
+/// the members it passes through is: the walk stops at the first marked step. A path this
+/// resolution cannot follow to the end is reported UNMARKED, which is the fail-safe
+/// direction for a clause whose value half the framework already dropped.
+fn marks_the_value_at(schema: &::aws_smithy_schema::Schema, path: &str) -> bool {
+    let mut current = schema;
+    for segment in path.split('.') {
+        let Some(next) = member_at(current, segment) else {
+            return false;
+        };
+        if marks_its_value(next) {
+            return true;
+        }
+        current = next;
+    }
+    false
+}
+
+/// The schema of the member `segment` names inside `schema`: the structure member whose name
+/// a clause spells that way, else the element or value member a collection carries — which is
+/// what the index and the `member`/`value` segments of a nested path step through.
+fn member_at<'s>(
+    schema: &'s ::aws_smithy_schema::Schema,
+    segment: &str,
+) -> Option<&'s ::aws_smithy_schema::Schema> {
+    schema
+        .members()
+        .iter()
+        .copied()
+        .find(|member| {
+            member.member_name().is_some_and(|name| {
+                ::aws_smithy_schema_server::constraints::path::member(name) == segment
+            })
+        })
+        .or_else(|| schema.member())
+}
+
+/// Whether `schema` carries the `@sensitive` trait, which the generated member schemas carry
+/// for a member whose own declaration or whose target shape the model marks.
+fn marks_its_value(schema: &::aws_smithy_schema::Schema) -> bool {
+    schema.traits().is_some_and(|traits| {
+        traits
+            .get(&::aws_smithy_schema::traits::SensitiveTrait::TRAIT_ID)
+            .is_some()
+    })
+}
+
 /// Whether the clause `violation` is stated as quotes NO value, the member's being one this
 /// endpoint does not disclose.
 ///
@@ -1738,6 +1823,138 @@ fn wire_protocol(svc: &dyn Service) -> &dyn ServerHttpProtocol {
         .unwrap_or_else(|| svc.definition().protocol())
 }
 
+/// The violations this service REFUSES on, each with its echo, the same violations without
+/// the echoes, and whether any violation is one this service SERVES despite the framework's
+/// own sequence refusing it.
+///
+/// Split out of the per-operation body below so it is compiled ONCE for every operation of
+/// this service rather than once per operation: nothing here is about the input TYPE the
+/// request was carried in — the walk and the published-expression readings that are hand it
+/// their violations.
+///
+/// `published` are the violations no walk reported ([`refused_by_the_published_expression`]
+/// and its siblings), each carrying the submitted text it was refused for, so each is
+/// rendered exactly like one the walk did report.
+fn refusing_and_served(
+    operation: &str,
+    collected: Vec<(Violation, SubmittedEcho)>,
+    published: Vec<Violation>,
+) -> (bool, Vec<(Violation, SubmittedEcho)>, Vec<Violation>) {
+    // A violation this service does not refuse on is left out of the refusal and noted,
+    // because the framework's own sequence WOULD refuse it.
+    let served = collected
+        .iter()
+        .any(|(violation, echo)| served_despite(operation, violation, echo));
+    let refusing: Vec<(Violation, SubmittedEcho)> = collected
+        .into_iter()
+        .filter(|(violation, echo)| !served_despite(operation, violation, echo))
+        .chain(published.into_iter().map(|violation| {
+            let submitted = violation.value.clone().unwrap_or_default();
+            (violation, SubmittedEcho::Rendered(submitted))
+        }))
+        .collect();
+    // Read off the violations this service REFUSES on, as the MODEL stated them and before
+    // the clause renderings requote the expression: the prose quotes the pattern a whole
+    // domain name must match, anchors included.
+    let refusing_violations: Vec<Violation> = refusing
+        .iter()
+        .map(|(violation, _)| violation.clone())
+        .collect();
+    (served, refusing, refusing_violations)
+}
+
+/// The sentence this endpoint answers IN PLACE OF a constraint report, with the error code it
+/// travels under — or `None` where the refusal is the report itself.
+///
+/// A request that names no pool to work on is answered by the null check that pool resolution
+/// opens with, which is ahead of every clause about a member; the sentences stated in place of
+/// a report follow it ([`scope_quota_sentence`], the attribute-value ceiling the caller
+/// computed at the request's own input type, [`domain_name_prose`]), each only for a request
+/// refused for that rule and nothing else.
+///
+/// Non-generic for the reason [`refusing_and_served`] is: only the ceiling sentence is read
+/// from the request at its input type, and it arrives here already read.
+fn stated_prose(
+    operation: &str,
+    refusing: &[(Violation, SubmittedEcho)],
+    refusing_violations: &[Violation],
+    attribute_ceiling: Option<String>,
+) -> Option<(&'static str, String)> {
+    absent_user_pool_id_sentence(refusing_violations.iter())
+        .map(|sentence| (INVALID_PARAMETER_EXCEPTION, sentence))
+        .or_else(|| {
+            scope_quota_sentence(refusing_violations)
+                .map(|sentence| (scope_quota_code(operation), sentence))
+        })
+        .or_else(|| attribute_ceiling.map(|sentence| (INVALID_PARAMETER_EXCEPTION, sentence)))
+        .or_else(|| domain_name_prose(refusing).map(|sentence| (INVALID_PARAMETER_EXCEPTION, sentence)))
+}
+
+/// The violations the refusal states, each with its clause rendered the way this endpoint
+/// renders one ([`quoting_the_submitted_value`], and [`withholding_an_absent_marked_member`]
+/// for a marked member the request left out), in the order this endpoint states its clauses
+/// ([`in_stated_clause_order`]) — which is the order the refusal reports them in as well, so
+/// one request's clauses cannot be ordered one way here and another there.
+///
+/// Non-generic for the reason [`refusing_and_served`] is: `schema` is the operation's own
+/// input schema, read as a value.
+fn stated_violations(
+    operation: &str,
+    schema: &::aws_smithy_schema::Schema,
+    req: &RtRequest,
+    refusing: Vec<(Violation, SubmittedEcho)>,
+) -> Vec<Violation> {
+    in_stated_clause_order(
+        operation,
+        &quoting_submitted_maps(
+            refusing
+                .into_iter()
+                .map(|(violation, echo)| {
+                    quoting_the_submitted_value(
+                        operation,
+                        withholding_an_absent_marked_member(schema, violation),
+                        echo,
+                    )
+                })
+                .collect::<Vec<Violation>>(),
+            req,
+            in_hashed_entry_order,
+        ),
+    )
+}
+
+/// The response this endpoint refuses `req` with, or `None` where there is nothing left to
+/// refuse.
+///
+/// The framework renders the refusal in this service's own envelope; the one thing it does not
+/// state on an awsJson error is the error shape in `x-amzn-errortype`, which this service
+/// answers on EVERY error, so the code chosen here names it there too (see [`error_wire`]).
+///
+/// Non-generic for the reason [`refusing_and_served`] is: the refusal is rendered from the
+/// service's definition and the violations, neither of which is about the input type.
+fn refusal_answer(
+    svc: &dyn Service,
+    req: &RtRequest,
+    prose: Option<(&'static str, String)>,
+    refused: Vec<Violation>,
+    grouped: &::std::collections::HashMap<String, String>,
+) -> Option<RtResponse> {
+    let (code, message) = prose.or_else(|| {
+        stated_report(&refused, grouped).map(|message| (INVALID_PARAMETER_EXCEPTION, message))
+    })?;
+    Some(error_wire::naming_the_error_shape(
+        svc.definition().refusal_response(
+            ProtocolError::Invalid(refused),
+            Some(Refused {
+                code: code.to_string(),
+                message,
+            }),
+            req,
+        ),
+        code,
+    ))
+}
+
 impl<O> ErasedOperation for WithSubmittedValues<O>
 where
     O: Operation + ErasedOperation,
@@ -1758,106 +1975,49 @@ where
                 MAX_ECHO_POSITIONS,
                 MAX_QUOTED_VALUE,
             );
-            // A violation this service does not refuse on is left out of the refusal and
-            // noted, because the framework's own sequence WOULD refuse it.
-            let served = collected
-                .iter()
-                .any(|(violation, echo)| served_despite(O::NAME, violation, echo));
-            let refusing: Vec<(Violation, SubmittedEcho)> = collected
-                .into_iter()
-                .filter(|(violation, echo)| !served_despite(O::NAME, violation, echo))
-                .chain(
-                    // The other half of the published-expression rule: a value this model's
-                    // own `@pattern` admitted and the expression this API publishes for that
-                    // member refuses ([`refused_by_the_published_expression`], and
-                    // [`published_constraints::refused_by_the_published_expression`] for the
-                    // members one OPERATION publishes its own grammar for). The walk
-                    // reports nothing about such a value, so the violation is added here and
-                    // rendered exactly like one it did report.
-                    refused_by_the_published_expression::<O>(svc.definition().protocol(), req)
-                        .into_iter()
-                        .chain(refused_by_the_published_maximum::<O>(
-                            svc.definition().protocol(),
-                            req,
-                        ))
-                        .chain(published_constraints::refused_by_the_published_expression::<O>(
-                            svc.definition().protocol(),
-                            req,
-                        ))
-                        .map(|violation| {
-                            let submitted = violation.value.clone().unwrap_or_default();
-                            (violation, SubmittedEcho::Rendered(submitted))
-                        }),
-                )
-                .collect();
-            // Read off the violations this service REFUSES on, as the MODEL stated them and
-            // before the clause renderings below requote the expression: the prose quotes the
-            // pattern a whole domain name must match, anchors included. A violation the
-            // service serves is no part of the refusal, so it states none of it. A request
-            // that names no pool to work on is answered by the null check that pool
-            // resolution opens with, which is ahead of every clause about a member; the two
-            // sentences stated in place of a constraint report follow it
-            // ([`scope_quota_sentence`], [`attribute_value_ceiling_sentence`]), each only
-            // for a request refused for that rule and nothing else.
-            let refusing_violations: Vec<Violation> = refusing
-                .iter()
-                .map(|(violation, _)| violation.clone())
-                .collect();
-            let prose = absent_user_pool_id_sentence(refusing_violations.iter())
-                .map(|sentence| (INVALID_PARAMETER_EXCEPTION, sentence))
-                .or_else(|| {
-                    scope_quota_sentence(&refusing_violations)
-                        .map(|sentence| (scope_quota_code(O::NAME), sentence))
-                })
-                .or_else(|| {
-                    attribute_value_ceiling_sentence::<O>(
+            // The other half of the published-expression rule: a value this model's own
+            // `@pattern` admitted and the expression this API publishes for that member
+            // refuses ([`refused_by_the_published_expression`], and
+            // [`published_constraints::refused_by_the_published_expression`] for the members
+            // one OPERATION publishes its own grammar for). The walk reports nothing about
+            // such a value, so the violation is added below and rendered exactly like one it
+            // did report.
+            let published: Vec<Violation> =
+                refused_by_the_published_expression::<O>(svc.definition().protocol(), req)
+                    .into_iter()
+                    .chain(refused_by_the_published_maximum::<O>(
                         svc.definition().protocol(),
                         req,
-                        &refusing_violations,
-                    )
-                    .map(|sentence| (INVALID_PARAMETER_EXCEPTION, sentence))
-                })
-                .or_else(|| {
-                    domain_name_prose(&refusing)
-                        .map(|sentence| (INVALID_PARAMETER_EXCEPTION, sentence))
-                });
-            // Stated in the order this endpoint states its clauses
-            // ([`in_stated_clause_order`]), which is the order the refusal below reports
-            // them in as well, so one request's clauses cannot be ordered one way here and
-            // another there.
-            let refused: Vec<Violation> = in_stated_clause_order(O::NAME, &quoting_submitted_maps(
-                refusing
-                    .into_iter()
-                    .map(|(violation, echo)| quoting_the_submitted_value(O::NAME, violation, echo))
-                    .collect::<Vec<Violation>>(),
+                    ))
+                    .chain(published_constraints::refused_by_the_published_expression::<O>(
+                        svc.definition().protocol(),
+                        req,
+                    ))
+                    .collect();
+            let (served, refusing, refusing_violations) =
+                refusing_and_served(O::NAME, collected, published);
+            // The one sentence of the three below that is read from the REQUEST at its own
+            // input type, so it is taken here and handed to the wording.
+            let attribute_ceiling = attribute_value_ceiling_sentence::<O>(
+                svc.definition().protocol(),
                 req,
-                in_hashed_entry_order,
-            ));
+                &refusing_violations,
+            );
+            let prose = stated_prose(
+                O::NAME,
+                &refusing,
+                &refusing_violations,
+                attribute_ceiling,
+            );
+            let refused = stated_violations(O::NAME, O::INPUT_SCHEMA, req, refusing);
             // A constraint one of a COLLECTION's elements or values broke is stated at that
             // collection, with the whole set the element or value shape declares
             // ([`collection_constraints`]) — which needs the request the collection was
             // carried in, so it is read here rather than in the refusal seam.
             let grouped =
                 collection_constraints::stated_clauses::<O>(svc.definition().protocol(), req, &refused);
-            if let Some((code, message)) = prose.or_else(|| {
-                stated_report(&refused, &grouped)
-                    .map(|message| (INVALID_PARAMETER_EXCEPTION, message))
-            }) {
-                // The framework renders the refusal in this service's own envelope; the
-                // one thing it does not state on an awsJson error is the error shape in
-                // `x-amzn-errortype`, which this service answers on EVERY error, so the
-                // code chosen here names it there too (see [`error_wire`]).
-                return error_wire::naming_the_error_shape(
-                    svc.definition().refusal_response(
-                        ProtocolError::Invalid(refused),
-                        Some(Refused {
-                            code: code.to_string(),
-                            message,
-                        }),
-                        req,
-                    ),
-                    code,
-                );
+            if let Some(response) = refusal_answer(svc, req, prose, refused, &grouped) {
+                return response;
             }
             // Nothing left to refuse. A request carrying a violation this service serves
             // is served HERE, because the framework's own sequence would refuse it; every

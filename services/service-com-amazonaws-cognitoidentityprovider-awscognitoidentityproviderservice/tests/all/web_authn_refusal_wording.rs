@@ -518,8 +518,8 @@ const UNANSWERABLE: [(&str, ChallengeCase); 3] = [
 
 /// Every challenge that names no answerable registration is refused with the
 /// same sentence, so the refusal tells an expired challenge from an unknown one
-/// in neither its code nor its message — and a challenge already ANSWERED, which
-/// the last step of this test replays, is reported the same way.
+/// in neither its code nor its message — while a challenge already ANSWERED,
+/// which the last step of this test presents again, is answerable still.
 #[tokio::test]
 async fn every_unanswerable_challenge_is_reported_with_the_same_sentence() {
     let Emulator { engine, router } = emulator();
@@ -554,28 +554,32 @@ async fn every_unanswerable_challenge_is_reported_with_the_same_sentence() {
     }
 
     // A challenge the emulator DID hand out to this very user, and which a
-    // completed registration has already consumed, is reported with the same
-    // sentence: one registration registers one passkey.
+    // completed registration already answered, is NOT one of them: the clock is
+    // what retires a challenge ("this exception is thrown when the challenge from
+    // StartWebAuthn registration has expired",
+    // `smithy_query(query="operation",operation="CompleteWebAuthnRegistration")`),
+    // so the same live challenge registers the next credential presented against
+    // it.
     let case = "a challenge a completed registration already answered";
     let challenge = register(&router, &mine, CREDENTIAL_ID, case).await;
-    let (status, payload) =
-        complete(&router, &mine, &credential_document(CREDENTIAL_ID, &challenge)).await;
+    let second_credential_id = "YS1zZWNvbmQtY3JlZGVudGlhbC1pZA";
+    let (status, payload) = complete(
+        &router,
+        &mine,
+        &credential_document(second_credential_id, &challenge),
+    )
+    .await;
     assert_eq!(
-        (status, error_code(&payload)),
-        (400, "WebAuthnChallengeNotFoundException"),
-        "case {case:?}: the replay is refused, got {status} with {payload}"
-    );
-    assert_eq!(
-        error_message(&payload),
-        CHALLENGE_NOT_FOUND_MESSAGE,
-        "case {case:?}: the one sentence for an unanswerable challenge, got {:?}",
-        error_message(&payload)
+        (status, &payload),
+        (200, &json!({})),
+        "case {case:?}: the live challenge registers the next credential, got {status} with \
+         {payload}"
     );
     let stored = stored_ids(&engine, &fixture.user_pool_id, "ana");
     assert_eq!(
         stored,
-        vec![CREDENTIAL_ID.to_string()],
-        "case {case:?}: the replay registers no second passkey, got {stored:?}"
+        vec![CREDENTIAL_ID.to_string(), second_credential_id.to_string()],
+        "case {case:?}: both credentials are registered, got {stored:?}"
     );
 }
 
