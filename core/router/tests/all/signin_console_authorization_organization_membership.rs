@@ -113,6 +113,11 @@ impl Emulator {
                 Arc::clone(&engine),
             ),
         );
+        // Mounting that control plane presents a membership of an organization ANOTHER
+        // account manages; the organization these cases are about is the one the account
+        // MANAGES, so the presented membership is left here and the create each case makes
+        // establishes it.
+        crate::organizations_presented_membership::leave_the_presented_organization(&engine);
         Self { engine, router }
     }
 

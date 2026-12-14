@@ -43,9 +43,11 @@ const REGION: &str = "us-west-2";
 const STAMPING: &str = ec2::state::AWS_ORGANIZATIONS_FEATURE_IMAGE_ORGANIZATION_PATH_STAMPING;
 
 /// EC2 and AWS Organizations over ONE shared engine, exactly as the assembled router mounts
-/// them, over the state of an account that belongs to NO organization: Organizations is opt-in
-/// per account, so mounting its control plane records no membership and a case creates one
-/// through its own API.
+/// them, over the state of an account that belongs to NO organization: mounting that control
+/// plane presents the environment it serves — this account a member of an organization another
+/// account manages — so the membership it presents is left behind here, the way that member
+/// account's own `LeaveOrganization` leaves it, and a case creates the organization it is
+/// about through Organizations' own API.
 fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
@@ -54,6 +56,10 @@ fn emulator() -> MultiServiceRouter {
     router.set_request_authentication(false);
     router.register_service(ec2::EmulatedService::new(Arc::clone(&engine)));
     router.register_service(organizations::EmulatedService::new(Arc::clone(&engine)));
+    organizations::state::service_state(&*engine)
+        .expect("the engine bears the AWS Organizations store")
+        .lock()
+        .clear_membership();
     router
 }
 

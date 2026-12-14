@@ -188,7 +188,10 @@ async fn a_member_accounts_leave_reaches_the_standalone_account_plane() {
 #[tokio::test]
 async fn the_management_accounts_delete_reaches_the_standalone_account_plane() {
     for feature_set in FEATURE_SETS {
-        let emulator = Emulator::mounted();
+        // The account first has to manage an organization, and an account belongs to at most
+        // one: the standalone harness is the member account a mount presents past its own
+        // `LeaveOrganization`, which is the state in which an account may create one.
+        let emulator = Emulator::standalone();
         let world = format!("the account deleted the organization it created with {feature_set}");
 
         // The account first has to manage an organization: the create is what makes the

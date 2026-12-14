@@ -124,13 +124,22 @@ struct Fixture {
 }
 
 impl Fixture {
-    /// This service mounted over a fresh store, the way the router mounts it.
-    fn mounted() -> Self {
+    /// This service mounted over a fresh store, the way the router mounts it, with the
+    /// account taken OUT of the organization a mounted control plane presents it as a
+    /// member of — the standalone position an invitation to join is answered from, which a
+    /// client reaches with that member account's own `LeaveOrganization`.
+    fn standalone() -> Self {
         let engine = Arc::new(engine::InMemoryEngine::new());
-        Self {
+        let fixture = Self {
             router: router_over(Arc::clone(&engine)),
             engine,
-        }
+        };
+        fixture
+            .engine
+            .state::<OrganizationsState>()
+            .lock()
+            .clear_membership();
+        fixture
     }
 
     /// Record an invitation this account received whose handshake is verified by a one-time
@@ -138,9 +147,9 @@ impl Fixture {
     ///
     /// An invitation to THIS account is sent by an organization outside this emulator, so
     /// it is part of the environment the control plane presents rather than something a
-    /// request creates — the same seam `member_router` reaches a membership topology
-    /// through. `received_at` is when it arrived, which is what the passcode's own 15
-    /// minutes and the wait before the next one are measured from.
+    /// request creates — the same seam the membership a mounted control plane presents is
+    /// recorded through. `received_at` is when it arrived, which is what the passcode's own
+    /// 15 minutes and the wait before the next one are measured from.
     fn receive_verified_invitation(&self, received_at: SystemTime) -> String {
         self.engine
             .state::<OrganizationsState>()
@@ -326,7 +335,7 @@ fn wrong_passcodes(in_force: &str) -> Vec<String> {
 /// presents a one-time passcode, and the handshake the mount records says it does not.
 #[tokio::test]
 async fn a_received_handshake_reports_whether_its_answer_presents_a_one_time_passcode() {
-    let fixture = Fixture::mounted();
+    let fixture = Fixture::standalone();
     let verified = fixture.receive_verified_invitation(SystemTime::now());
     let unverified = fixture.unverified_invitation();
 
@@ -363,7 +372,7 @@ async fn a_received_handshake_reports_whether_its_answer_presents_a_one_time_pas
 /// organization that invited it.
 #[tokio::test]
 async fn an_answer_presenting_the_passcode_in_force_joins_the_organization() {
-    let fixture = Fixture::mounted();
+    let fixture = Fixture::standalone();
     let handshake_id = fixture.receive_verified_invitation(SystemTime::now());
     assert_standalone("before the answer", &fixture).await;
 
@@ -417,7 +426,7 @@ async fn an_answer_presenting_the_passcode_in_force_joins_the_organization() {
 /// nothing more until a new one is sent.
 #[tokio::test]
 async fn an_answer_without_the_passcode_in_force_is_refused_and_joins_nothing() {
-    let fixture = Fixture::mounted();
+    let fixture = Fixture::standalone();
     let handshake_id = fixture.receive_verified_invitation(SystemTime::now());
     let in_force = fixture.passcode_in_force(&handshake_id);
 
@@ -491,7 +500,7 @@ async fn an_answer_without_the_passcode_in_force_is_refused_and_joins_nothing() 
 /// request is refused with the reason that names exactly that limit.
 #[tokio::test]
 async fn each_new_passcode_replaces_the_previous_one_and_counts_down_the_quota() {
-    let fixture = Fixture::mounted();
+    let fixture = Fixture::standalone();
     let handshake_id = fixture.receive_verified_invitation(SystemTime::now());
     let mut previous = fixture.passcode_in_force(&handshake_id);
 
@@ -557,7 +566,7 @@ async fn each_new_passcode_replaces_the_previous_one_and_counts_down_the_quota()
 /// can be asked for — after which it is served.
 #[tokio::test]
 async fn a_send_makes_the_next_passcode_wait_for_the_instant_the_refusal_names() {
-    let fixture = Fixture::mounted();
+    let fixture = Fixture::standalone();
     // The invitation arrives NOW, so the passcode sent with it is still inside the wait it
     // owes the next one.
     let received_at = SystemTime::now();
@@ -625,7 +634,7 @@ async fn a_send_makes_the_next_passcode_wait_for_the_instant_the_refusal_names()
 /// have passed, and a new one does.
 #[tokio::test]
 async fn a_passcode_past_its_published_lifetime_verifies_nothing() {
-    let fixture = Fixture::mounted();
+    let fixture = Fixture::standalone();
     // An invitation whose passcode was sent longer ago than the published lifetime: the
     // clock is driven by WHEN the invitation arrived, not by waiting for it to pass.
     let received_at = SystemTime::now() - PUBLISHED_PASSCODE_LIFETIME - Duration::from_secs(60);
@@ -676,7 +685,7 @@ async fn a_passcode_past_its_published_lifetime_verifies_nothing() {
 /// served for it — while the answer that presents none is.
 #[tokio::test]
 async fn a_one_time_passcode_does_not_apply_to_a_handshake_answered_without_one() {
-    let fixture = Fixture::mounted();
+    let fixture = Fixture::standalone();
     let handshake_id = fixture.unverified_invitation();
 
     for round in 1..=2 {
@@ -710,7 +719,7 @@ async fn a_one_time_passcode_does_not_apply_to_a_handshake_answered_without_one(
 /// caller — "Only the account that receives the one-time passcode can call this operation".
 #[tokio::test]
 async fn a_send_names_a_handshake_this_account_received() {
-    let fixture = Fixture::mounted();
+    let fixture = Fixture::standalone();
     let known = fixture.receive_verified_invitation(SystemTime::now());
 
     for unknown in unknown_resource_ids() {

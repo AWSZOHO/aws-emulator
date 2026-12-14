@@ -20,17 +20,21 @@
 //! management account", `InviteAccountToOrganization`), and this emulator presents a single
 //! account ([`::engine::emulator_account_id`]). The handshake an organization outside this
 //! emulator has sent this account is therefore part of the environment this control plane
-//! presents, recorded as the store's initial state
-//! ([`ComAmazonawsOrganizationsAwsorganizationsv20161128State::default`]) — the way the
-//! organization a client creates is part of what a REQUEST records.
+//! presents, recorded when the control plane is mounted
+//! ([`ComAmazonawsOrganizationsAwsorganizationsv20161128State::present_environment`]) — the
+//! way the organization a client creates is part of what a REQUEST records.
 //!
 //! What an invitation is NOT is membership. It is `REQUESTED` — "Handshake awaiting a
-//! response from the recipient" (`Handshake$State`) — until a request answers it, so an
-//! account that has answered none belongs to no organization, every organization-scoped
-//! read is refused for it (`AWSOrganizationsNotInUseException`), and which of the two
-//! topologies this account stands in is the client's to choose: accept the invitation and
-//! be a member of an organization another account manages, or create one and manage it.
-//! The way back out is that member account's own `LeaveOrganization`.
+//! response from the recipient" (`Handshake$State`) — until a request answers it, and an
+//! account belongs to at most one organization, so the answer it can be given depends on
+//! the organization the account belongs to when it answers: while it belongs to one,
+//! accepting is refused with the `ALREADY_IN_AN_ORGANIZATION` reason, and once its own
+//! `LeaveOrganization` has taken it out of that organization the same invitation is the
+//! way back into a membership of an organization another account manages. Which of the
+//! topologies this account stands in is therefore the client's to choose in either
+//! direction: leave the organization it belongs to and be in none — every
+//! organization-scoped read then refused (`AWSOrganizationsNotInUseException`) — then
+//! create one and manage it, or answer the invitation and be a member again.
 //!
 //! One concern in one file: a handshake's own vocabulary — the record, its parties, its
 //! states and its resources — is [`super::responsibility_transfers`]'s, because a

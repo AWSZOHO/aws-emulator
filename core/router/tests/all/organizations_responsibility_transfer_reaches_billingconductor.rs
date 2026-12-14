@@ -133,6 +133,11 @@ impl Emulator {
                 Arc::clone(&engine),
             ),
         );
+        // Mounting that control plane presents a membership of an organization ANOTHER
+        // account manages; a responsibility transfer is invited by the organization's own
+        // MANAGEMENT account, so the presented membership is left here and the create each
+        // case makes establishes the organization this account manages.
+        crate::organizations_presented_membership::leave_the_presented_organization(&engine);
         Self { engine, router }
     }
 

@@ -63,8 +63,9 @@ const LINKED_ACCOUNT: &str = "000000000001";
 /// same one `ListAccounts` would report.
 ///
 /// The organization itself is established first, through Organizations' own single
-/// organization writer: membership comes from a `CreateOrganization` request and not from
-/// mounting that control plane, so a store nobody has asked holds none.
+/// organization writer, when this account manages none yet: the organization a linked
+/// account belongs to is the one the emulated account MANAGES, which a mounted control
+/// plane's own membership — in an organization another account manages — is not.
 ///
 /// `pub(crate)` because the sibling suite
 /// `tests/all/billingconductor_payer_from_organizations.rs` puts a linked account in the

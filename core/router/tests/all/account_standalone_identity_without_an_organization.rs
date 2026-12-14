@@ -16,12 +16,13 @@
 //! `AccessDeniedException` and writes nothing, the caller's own account being reached by the
 //! standalone call that omits the member.
 //!
-//! The standalone store is the one a mount leaves ([`Emulator::standalone`]): AWS
-//! Organizations is opt-in per account, so mounting its control plane records no membership
-//! and the account this emulator presents belongs to no organization until a request says
-//! otherwise. The member-account side of the probe is arranged in that service's own store
-//! ([`Emulator::member_account`]), the one component that owns the fact. The REQUEST that
-//! moves an account between the two topologies is asserted by the sibling suite
+//! The member-account store is the one a mount presents ([`Emulator::member_account`]):
+//! mounting the AWS Organizations control plane presents the environment it serves, in which
+//! the account this emulator presents is a member of an organization another account
+//! manages. The standalone store is the one that member account's own `LeaveOrganization`
+//! leaves ([`Emulator::standalone`]), through the Organizations crate's own definition of
+//! belonging to no organization. The REQUEST that moves an account between the two
+//! topologies is asserted by the sibling suite
 //! `organization_membership_exit_reaches_the_standalone_account_plane`, which drives this
 //! same pair of control planes.
 //!
@@ -151,40 +152,34 @@ pub(crate) struct Emulator {
 }
 
 impl Emulator {
-    /// Both services mounted on one fresh engine, and nothing else: the account this
-    /// emulator presents, belonging to no organization at all — AWS Organizations is opt-in
-    /// per account, so mounting its control plane records no membership.
+    /// Both services mounted on one fresh engine, and nothing else: the environment the
+    /// mounted AWS Organizations control plane presents, in which the account this emulator
+    /// presents is a MEMBER of an organization another account manages.
     pub(crate) fn mounted() -> Self {
         Self::over(Arc::new(engine::InMemoryEngine::new()))
     }
 
     /// Both services on one engine whose Organizations store records NO membership for this
     /// account: it belongs to neither an organization of its own nor one another account
-    /// manages, which is the standalone account this suite is about — and which is what a
-    /// mount leaves, under the name the state goes by.
-    fn standalone() -> Self {
-        Self::mounted()
+    /// manages, which is the standalone account this suite is about — the state the member
+    /// account a mount presents reaches with its own `LeaveOrganization`.
+    ///
+    /// `pub(crate)` so a sibling suite reaches the same topology through this harness.
+    pub(crate) fn standalone() -> Self {
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let emulator = Self::over(Arc::clone(&engine));
+        crate::organizations_presented_membership::leave_the_presented_organization(&engine);
+        emulator
     }
 
     /// Both services on one engine whose Organizations store records a membership in an
     /// organization ANOTHER account manages, so the management account the probe reports is
-    /// never the caller's own.
-    ///
-    /// Written into that service's store rather than sent as a request, because no request
-    /// this emulator can be sent establishes it: an account joins an organization it did not
-    /// create by accepting an invitation, and only that organization's own management account
-    /// can issue one, while the emulator presents a single account
-    /// (`engine::emulator_account_id`).
+    /// never the caller's own — which is the environment a mount presents
+    /// ([`Emulator::mounted`]), under the name the topology goes by.
     ///
     /// `pub(crate)` so a sibling suite reaches the same topology through this harness.
     pub(crate) fn member_account() -> Self {
-        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-        let emulator = Self::over(Arc::clone(&engine));
-        let state = engine.state::<service_com_amazonaws_organizations_awsorganizationsv20161128::state::ComAmazonawsOrganizationsAwsorganizationsv20161128State>();
-        state.lock().join_member_organization(
-            service_com_amazonaws_organizations_awsorganizationsv20161128::state::DEFAULT_FEATURE_SET,
-        );
-        emulator
+        Self::mounted()
     }
 
     /// Both services mounted on `engine`, exactly as `core/router/src/lib.rs` mounts them.

@@ -1,140 +1,257 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for what MOUNTING this control plane records.
+//! End-to-end tests for the organization membership a MOUNTED control plane presents, and
+//! for the round trip a client can drive out of it and back into it.
 //!
-//! RULE: Organizations is opt-in per account. An account comes to belong to an
-//! organization only by a request — it creates one, which makes it that organization's
-//! management account ("the account whose user is calling the `CreateOrganization`
-//! operation automatically becomes the management account of the new organization"), or it
-//! accepts an invitation to join one another account created — so an account that has sent
-//! none of them belongs to none, and every organization-scoped read is refused for it with
-//! HTTP 404 `AWSOrganizationsNotInUseException` and that error's own fixed sentence.
-//! Constructing the service therefore persists nothing: a freshly booted emulator answers
-//! what a freshly opened account answers, and the membership a client can see is the
-//! membership a client wrote.
+//! RULE: the organization an account belongs to is part of the environment a control plane
+//! presents, not something that account's own write has to establish — an account the
+//! organization's management account creates inside the organization ("creates an Amazon
+//! Web Services account that is automatically a member of the organization",
+//! `CreateAccount`) belongs to it without ever having called Organizations — so the single
+//! account this emulator serves is a MEMBER of an organization another account manages:
+//! `DescribeOrganization` ("This operation can be called from any account in the
+//! organization") answers it with that organization, whose `MasterAccountId` is a
+//! well-formed account id other than the caller's, and nothing UNDER that organization is
+//! this account's to read. `AWSOrganizationsNotInUseException` ("Your account isn't a
+//! member of an organization") is the answer once a request has taken the account out of
+//! it, and never before.
 //!
-//! Asserted as a TABLE over what the rule generalises over: every organization-scoped
-//! request of the implemented slice, each made twice, over several independent boots, over
-//! one mount of the service and over repeated mounts on the SAME engine — plus the store's
-//! own records, read directly, so "records nothing" covers the slots a read does not
-//! reach. The second table drives the full round trip the rule allows — belongs to none,
-//! a request establishes a membership, a request ends it — over the model's whole
-//! `OrganizationFeatureSet` catalogue.
+//! Membership stays the client's to choose, in BOTH directions and over the wire: the
+//! member account's own `LeaveOrganization` makes it standalone, where every
+//! organization-scoped read is refused and it may create an organization it then manages,
+//! `DeleteOrganization` makes it standalone again, and accepting the standing invitation
+//! this environment also presents makes it a member of an organization another account
+//! manages once more.
+//!
+//! Asserted as a TABLE over what the rule generalises over: several independent boots, one
+//! mount of the service and repeated mounts on the SAME engine, each read taken twice (a
+//! read must not change what the next caller sees), the store's own records read directly
+//! so what a mount records covers the slots a read does not reach, and the full round trip
+//! driven over the model's whole `OrganizationFeatureSet` catalogue plus the create that
+//! names none.
 //!
 //! The wire harness is `organization_hierarchy_lifecycle`'s, so these assertions are about
 //! the same deserialize → handle → serialize walk a client drives.
 
 use std::sync::Arc;
 
-use serde_json::json;
+use serde_json::{json, Value};
 use service_com_amazonaws_organizations_awsorganizationsv20161128::ops::types::ORGANIZATION_FEATURE_SET_VALUES;
 use service_com_amazonaws_organizations_awsorganizationsv20161128::state::ComAmazonawsOrganizationsAwsorganizationsv20161128State;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::default_organization_membership::{assert_not_in_use, organization_scoped_calls};
-use crate::organization_hierarchy_lifecycle::{account_id, call, router_over};
+use crate::organization_hierarchy_lifecycle::{
+    account_id, call, mounted_router, router_over, Answer,
+};
 
 /// How many independent boots each rule is asserted over, so a store that happened to be
-/// empty once cannot carry the assertion.
+/// right once cannot carry the assertion.
 const BOOTS: usize = 3;
 
 /// How many times the service is mounted on one engine: mounting is what this suite is
 /// about, so a second and a third mount are driven too.
 const MOUNTS: usize = 3;
 
-/// Assert the store behind `engine` records no membership and nothing that hangs off one.
-fn assert_store_is_empty(case: &str, engine: &Arc<engine::InMemoryEngine>) {
+/// Whether `account` is a well-formed account id, as `AccountId`'s modelled pattern
+/// `^\d{12}$` spells it.
+fn is_account_id(account: &str) -> bool {
+    account.len() == 12 && account.chars().all(|digit| digit.is_ascii_digit())
+}
+
+/// Assert the store behind `engine` records the membership this environment presents — an
+/// organization another account manages — and nothing only that organization's own
+/// management account could read, and answer the management account it names.
+fn assert_store_holds_the_membership(case: &str, engine: &Arc<engine::InMemoryEngine>) -> String {
     let state = engine.state::<ComAmazonawsOrganizationsAwsorganizationsv20161128State>();
     let store = state.lock();
     assert!(
         store.organization.is_none(),
-        "case {case}: no organization is created, got {:?}",
+        "case {case}: this account manages no organization until it creates one, got {:?}",
         store.organization
     );
+    let membership = store.member_organization.clone().unwrap_or_else(|| {
+        panic!("case {case}: expected the membership this environment presents, got None")
+    });
     assert!(
-        store.member_organization.is_none(),
-        "case {case}: no membership is joined, got {:?}",
-        store.member_organization
+        is_account_id(&membership.master_account_id),
+        "case {case}: expected a MasterAccountId matching ^\\d{{12}}$, got {membership:?}"
     );
-    assert!(
-        store.caller_organization().is_none(),
-        "case {case}: the calling account belongs to no organization, got {:?}",
+    assert_ne!(
+        membership.master_account_id,
+        account_id(),
+        "case {case}: the account this emulator presents must not manage the organization \
+         it belongs to, got {membership:?}"
+    );
+    assert_eq!(
+        store
+            .caller_organization()
+            .map(|organization| organization.id.clone()),
+        Some(membership.id.clone()),
+        "case {case}: the one membership answer must report the organization this account \
+         belongs to, got {:?}",
         store.caller_organization()
     );
     assert!(
         store.roots.is_empty(),
-        "case {case}: an account in no organization holds no root, got {:?}",
+        "case {case}: an account that manages no organization holds no root, got {:?}",
         store.roots
     );
     assert!(
         store.organizational_units.is_empty(),
-        "case {case}: an account in no organization holds no organizational unit, got {:?}",
+        "case {case}: an account that manages no organization holds no organizational \
+         unit, got {:?}",
         store.organizational_units
     );
     assert!(
         store.children.is_empty(),
-        "case {case}: an account in no organization holds no hierarchy edge, got {:?}",
+        "case {case}: an account that manages no organization holds no hierarchy edge, \
+         got {:?}",
         store.children
     );
     assert!(
         store.accounts.is_empty(),
-        "case {case}: an account in no organization holds no account roster, got {:?}",
+        "case {case}: an account that manages no organization holds no account roster, \
+         got {:?}",
         store.accounts
+    );
+    assert_eq!(
+        store.invitations.len(),
+        1,
+        "case {case}: the environment presents one invitation this account has received, \
+         got {:?}",
+        store.invitations
+    );
+    membership.master_account_id
+}
+
+/// The `Organization` `DescribeOrganization` reports, asserted served and asserted to be
+/// an organization this account does NOT manage.
+async fn described_membership(router: &MultiServiceRouter, case: &str) -> Value {
+    let answer = call(router, "DescribeOrganization", &json!({})).await;
+    assert_eq!(
+        answer.status, 200,
+        "case {case}: a member account reads its organization back, got {} with {:?}",
+        answer.status, answer.body
+    );
+    let organization = answer.body["Organization"].clone();
+    let management = organization["MasterAccountId"].as_str().unwrap_or_default();
+    assert!(
+        is_account_id(management),
+        "case {case}: expected a MasterAccountId matching ^\\d{{12}}$, got {organization:?}"
+    );
+    assert_ne!(
+        management,
+        account_id(),
+        "case {case}: the organization this account belongs to is managed by another \
+         account, got {organization:?}"
+    );
+    organization
+}
+
+/// Assert `answer` is a served call whose modelled output is `smithy.api#Unit`.
+fn assert_served(case: &str, answer: &Answer) {
+    assert_eq!(
+        answer.status, 200,
+        "case {case}: expected 200, got {} with {:?}",
+        answer.status, answer.body
+    );
+    assert!(
+        answer.error.is_none(),
+        "case {case}: expected no error, got {:?} with {:?}",
+        answer.error,
+        answer.body
     );
 }
 
-/// Mounting the control plane — once, or repeatedly on the same engine — records no
-/// membership: every organization-scoped request of the implemented slice is refused the
-/// modelled not-in-use failure, twice over, and the store holds no record either.
+/// Mounting the control plane — once, or repeatedly on the same engine — presents the
+/// membership this environment holds: `DescribeOrganization` reports the organization
+/// another account manages, reports it identically twice, and the store holds that
+/// membership and nothing under it.
 #[tokio::test]
-async fn mounting_the_control_plane_records_no_membership() {
+async fn mounting_the_control_plane_presents_the_environment_membership() {
     for boot in 1..=BOOTS {
         let engine = Arc::new(engine::InMemoryEngine::new());
         let mut routers: Vec<MultiServiceRouter> = Vec::new();
+        let mut recorded: Option<String> = None;
         for mount in 1..=MOUNTS {
             routers.push(router_over(Arc::clone(&engine)));
-            assert_store_is_empty(&format!("boot {boot}, after mount {mount}"), &engine);
+            let management =
+                assert_store_holds_the_membership(&format!("boot {boot}, mount {mount}"), &engine);
+            match &recorded {
+                None => recorded = Some(management),
+                Some(first) => assert_eq!(
+                    first, &management,
+                    "case boot {boot}, mount {mount}: mounting the service again must not \
+                     write over the membership, got {first} then {management}"
+                ),
+            }
         }
 
+        let mut reported: Option<Value> = None;
         for (mount, router) in routers.iter().enumerate() {
-            for (operation, body) in organization_scoped_calls() {
-                for round in 1..=2 {
-                    let case =
-                        format!("{operation} on boot {boot}, mount {}, call {round}", mount + 1);
-                    let answer = call(router, operation, &body).await;
-                    assert_not_in_use(&case, &answer);
+            for round in 1..=2 {
+                let case = format!("boot {boot}, mount {}, read {round}", mount + 1);
+                let organization = described_membership(router, &case).await;
+                match &reported {
+                    None => reported = Some(organization),
+                    Some(first) => assert_eq!(
+                        first, &organization,
+                        "case {case}: every mount of one engine answers from one store, so \
+                         the organization reported must not change, got {first:?} then \
+                         {organization:?}"
+                    ),
                 }
             }
-            // ...and no read established the membership it needed.
-            assert_store_is_empty(
+            // ...and no read changed the membership it answered from.
+            assert_store_holds_the_membership(
                 &format!("boot {boot}, after the reads of mount {}", mount + 1),
                 &engine,
             );
         }
+        assert_eq!(
+            reported
+                .as_ref()
+                .and_then(|organization| organization["MasterAccountId"].as_str()),
+            recorded.as_deref(),
+            "case boot {boot}: the read must report the management account the store holds"
+        );
     }
 }
 
-/// Membership begins and ends with a REQUEST: the read is refused until a create
-/// establishes the organization this account manages, reports that organization while it
-/// holds it, and is refused again once the delete has ended it — for every feature set the
-/// model declares, and for the request that names none.
+/// The membership is the client's to change in both directions: the member account leaves
+/// the organization it belongs to and is in none, creates an organization it then manages,
+/// deletes it and is in none again, and answers the standing invitation to be a member of
+/// an organization another account manages once more — for every feature set the model
+/// declares, and for the create that names none.
 #[tokio::test]
-async fn membership_begins_only_when_a_request_establishes_it() {
-    // The model's own `OrganizationFeatureSet` catalogue, plus `None` for a request that
+async fn the_account_leaves_the_presented_organization_and_chooses_its_topology() {
+    // The model's own `OrganizationFeatureSet` catalogue, plus `None` for a create that
     // omits the optional member.
     let mut cases: Vec<Option<&str>> = vec![None];
     cases.extend(ORGANIZATION_FEATURE_SET_VALUES.iter().copied().map(Some));
 
     for requested in cases {
-        let engine = Arc::new(engine::InMemoryEngine::new());
-        let router = router_over(Arc::clone(&engine));
-        let case = format!("CreateOrganization(FeatureSet={requested:?})");
+        let case = format!("FeatureSet={requested:?}");
+        let router = mounted_router();
 
-        assert_not_in_use(
-            &format!("{case}, before the create"),
-            &call(&router, "DescribeOrganization", &json!({})).await,
-        );
+        // A mounted control plane presents the membership.
+        let presented = described_membership(&router, &format!("{case}, as mounted")).await;
 
+        // The member account takes itself out of that organization.
+        let left = call(&router, "LeaveOrganization", &json!({})).await;
+        assert_served(&format!("{case}, LeaveOrganization"), &left);
+
+        // Past it the account belongs to no organization, and every organization-scoped
+        // call of the implemented slice is refused the modelled not-in-use failure.
+        for (operation, body) in organization_scoped_calls() {
+            assert_not_in_use(
+                &format!("{case}, {operation} after the leave"),
+                &call(&router, operation, &body).await,
+            );
+        }
+
+        // It may now create an organization of its own, which it MANAGES.
         let created = call(
             &router,
             "CreateOrganization",
@@ -146,49 +263,67 @@ async fn membership_begins_only_when_a_request_establishes_it() {
         .await;
         assert_eq!(
             created.status, 200,
-            "case {case}: expected 200, got {} with {:?}",
+            "case {case}: a standalone account may create an organization, got {} with {:?}",
             created.status, created.body
         );
-
-        let read = call(&router, "DescribeOrganization", &json!({})).await;
         assert_eq!(
-            read.status, 200,
-            "case {case}: expected 200, got {} with {:?}",
-            read.status, read.body
-        );
-        assert_eq!(
-            read.body["Organization"], created.body["Organization"],
-            "case {case}: the read must report what the create persisted, got {:?}",
-            read.body
-        );
-        assert_eq!(
-            read.body["Organization"]["MasterAccountId"].as_str(),
+            created.body["Organization"]["MasterAccountId"].as_str(),
             Some(account_id()),
             "case {case}: the create makes the calling account the management account, \
              got {:?}",
-            read.body
+            created.body
         );
-
-        // A second mount on the same engine leaves the membership a request wrote alone.
-        let remounted = router_over(Arc::clone(&engine));
-        let after_remount = call(&remounted, "DescribeOrganization", &json!({})).await;
-        assert_eq!(
-            after_remount.body["Organization"], read.body["Organization"],
-            "case {case}: mounting the service again must not change the membership, \
+        assert_ne!(
+            created.body["Organization"]["Id"], presented["Id"],
+            "case {case}: the organization it creates is its own, not the one it left, \
              got {:?}",
-            after_remount.body
+            created.body
         );
 
+        // Deleting it leaves the account in no organization again.
         let deleted = call(&router, "DeleteOrganization", &json!({})).await;
-        assert_eq!(
-            deleted.status, 200,
-            "case {case}: expected 200, got {} with {:?}",
-            deleted.status, deleted.body
-        );
+        assert_served(&format!("{case}, DeleteOrganization"), &deleted);
         assert_not_in_use(
-            &format!("{case}, after the delete"),
+            &format!("{case}, DescribeOrganization after the delete"),
             &call(&router, "DescribeOrganization", &json!({})).await,
         );
-        assert_store_is_empty(&format!("{case}, after the delete"), &engine);
+
+        // And the standing invitation is the way back into a membership of an organization
+        // another account manages.
+        let handshakes = call(&router, "ListHandshakesForAccount", &json!({})).await;
+        assert_eq!(
+            handshakes.status, 200,
+            "case {case}: an account reads the handshakes it received, got {} with {:?}",
+            handshakes.status, handshakes.body
+        );
+        let invitations = handshakes.body["Handshakes"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            invitations.len(),
+            1,
+            "case {case}: the environment presents one invitation to answer, got \
+             {invitations:?}"
+        );
+        let handshake_id = invitations[0]["Id"].as_str().unwrap_or_default().to_owned();
+        let accepted = call(
+            &router,
+            "AcceptHandshake",
+            &json!({ "HandshakeId": handshake_id }),
+        )
+        .await;
+        assert_eq!(
+            accepted.status, 200,
+            "case {case}: a standalone account may accept its invitation, got {} with {:?}",
+            accepted.status, accepted.body
+        );
+        let rejoined = described_membership(&router, &format!("{case}, after the accept")).await;
+        assert_ne!(
+            rejoined["MasterAccountId"].as_str(),
+            Some(account_id()),
+            "case {case}: the organization it joined is managed by another account, \
+             got {rejoined:?}"
+        );
     }
 }

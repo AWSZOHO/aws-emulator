@@ -403,19 +403,40 @@ async fn the_role_follows_the_organization_the_account_currently_belongs_to() {
 }
 
 #[tokio::test]
-async fn the_router_as_mounted_presents_an_account_in_no_organization() {
+async fn the_router_as_mounted_presents_an_account_in_an_organization_it_does_not_manage() {
     // No state is arranged at all: both services are mounted on one fresh engine, exactly
-    // as the production router mounts them. Organizations is opt-in per account, so
-    // mounting its control plane records no membership, and Support App must read THAT
-    // through the same accessor — not a slot of the store it happens to find empty.
+    // as the production router mounts them. Mounting the Organizations control plane
+    // presents the environment it serves — the emulated account a MEMBER of an
+    // organization another account manages — and Support App must read THAT through the
+    // same accessor, not a slot of the store it happens to find empty.
     let label = "the router as mounted";
     let emulator = Emulator::as_mounted();
 
+    let management = described_management_account(&emulator, label)
+        .await
+        .unwrap_or_else(|| {
+            panic!(
+                "case {label:?}: a mounted control plane presents the organization this \
+                 account belongs to"
+            )
+        });
+    assert_eq!(
+        expected_account_type(&management),
+        ACCOUNT_TYPE_MEMBER,
+        "case {label:?}: the organization a mounted control plane presents is managed by \
+         another account, which makes the caller a member of it; it reported {management}"
+    );
+    let refused = register(&emulator, &team_ids()[0]).await;
+    assert_not_refused_as_outside_an_organization(label, &refused);
+    assert_member_conflict(label, &team_ids()[0], &refused);
+
+    // Leaving that organization is what takes the account out of every organization, and
+    // the very same request is then refused as one made from outside an organization.
+    leave_every_organization(&emulator);
     assert_eq!(
         described_management_account(&emulator, label).await,
         None,
-        "case {label:?}: a mounted control plane records no membership, so the account \
-         belongs to no organization"
+        "case {label:?}: the account that left every organization belongs to none"
     );
     assert_refused_as_outside_an_organization(label, &register(&emulator, &team_ids()[0]).await);
 

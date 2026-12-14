@@ -85,6 +85,18 @@ impl Emulator {
             ),
         );
         let emulator = Self { router, engine };
+        // Mounting the Organizations control plane presents the environment it serves, in
+        // which this account is a MEMBER of an organization another account manages. A team
+        // is created by the organization's MANAGEMENT account, so that membership is left
+        // behind here — the way that member account's own `LeaveOrganization` leaves it —
+        // and the create below makes this account the management account of its own
+        // organization.
+        service_com_amazonaws_organizations_awsorganizationsv20161128::state::service_state(
+            &*emulator.engine,
+        )
+        .expect("the engine bears the AWS Organizations store")
+        .lock()
+        .clear_membership();
         emulator.join_an_organization().await;
         emulator
     }

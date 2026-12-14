@@ -47,7 +47,9 @@ fn authorization(service: &str, region: &str) -> String {
 }
 
 /// The emulator with Firewall Manager and Organizations mounted on ONE engine,
-/// as `core/router/src/lib.rs` mounts them.
+/// as `core/router/src/lib.rs` mounts them, with the membership that mount presents —
+/// a member of an organization ANOTHER account manages — left behind, so each case
+/// below arranges the standing it is about from an account that belongs to none.
 fn build_router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
@@ -56,8 +58,11 @@ fn build_router() -> MultiServiceRouter {
         service_com_amazonaws_fms_awsfms_20180101::EmulatedService::new(Arc::clone(&engine)),
     );
     router.register_service(
-        service_com_amazonaws_organizations_awsorganizationsv20161128::EmulatedService::new(engine),
+        service_com_amazonaws_organizations_awsorganizationsv20161128::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
     );
+    crate::organizations_presented_membership::leave_the_presented_organization(&engine);
     router
 }
 

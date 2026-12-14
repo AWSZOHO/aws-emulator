@@ -73,8 +73,15 @@ fn build_router() -> MultiServiceRouter {
         )),
     );
     router.register_service(
-        service_com_amazonaws_organizations_awsorganizationsv20161128::EmulatedService::new(engine),
+        service_com_amazonaws_organizations_awsorganizationsv20161128::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
     );
+    // Mounting that control plane presents a membership of an organization ANOTHER account
+    // manages; trusted access is the management account's switch, so the presented membership
+    // is left — the way that member account's own `LeaveOrganization` leaves it — and each
+    // row's create establishes the organization the account manages.
+    crate::organizations_presented_membership::leave_the_presented_organization(&engine);
     router
 }
 

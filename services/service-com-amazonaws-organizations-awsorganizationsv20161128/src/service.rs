@@ -59,23 +59,33 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     ///
-    /// Mounting this control plane records NOTHING. Organizations is opt-in per account:
-    /// an account comes to belong to an organization only by a request — it CREATES one,
-    /// which makes it that organization's management account ("the account whose user is
-    /// calling the `CreateOrganization` operation automatically becomes the management
-    /// account of the new organization"), or it accepts an invitation to join one another
-    /// account created — so an account that has sent no such request belongs to none, and
-    /// every organization-scoped read is refused for it
-    /// (`AWSOrganizationsNotInUseException`, "Your account isn't a member of an
-    /// organization").
+    /// Mounting this control plane presents the environment it serves, once: into a store
+    /// that holds no record yet, it records the account this emulator presents as a MEMBER
+    /// of an organization another account manages, together with the one unanswered
+    /// invitation to join a different organization that it has received
+    /// ([`crate::state::ComAmazonawsOrganizationsAwsorganizationsv20161128State::present_environment`],
+    /// which says why a membership is part of an environment rather than something the
+    /// member account's own write has to establish).
     ///
-    /// That is why this constructor only builds the entry: a freshly booted emulator must
-    /// answer what a freshly opened account answers, so the store's membership pair
-    /// (`organization` / `member_organization`) stays empty until a REQUEST writes it, and
-    /// `DescribeOrganization` and its organization-scoped siblings serve their not-in-use
-    /// arm until one does
+    /// So `DescribeOrganization` ("This operation can be called from any account in the
+    /// organization") reports that organization, whose management account is an account
+    /// other than the caller's, and `AWSOrganizationsNotInUseException` ("Your account
+    /// isn't a member of an organization") is answered once a request has taken this
+    /// account out of it — the member account's own `LeaveOrganization` — after which it
+    /// may create an organization of its own or answer the standing invitation, so which
+    /// topology the account stands in is the client's to choose in either direction
     /// ([`crate::state::ComAmazonawsOrganizationsAwsorganizationsv20161128State::caller_organization`]).
+    ///
+    /// A store that already holds a record of any kind is left exactly as it is, so
+    /// mounting this service again on the same engine cannot write over the membership a
+    /// request has written since the first mount.
     pub fn new(engine: Arc<Eng>) -> Self {
+        if let Some(state) = crate::state::service_state(&*engine) {
+            let mut store = state.lock();
+            if store.holds_no_records() {
+                store.present_environment(crate::state::DEFAULT_FEATURE_SET);
+            }
+        }
         Self {
             entry: crate::ServiceDefinition::new(engine),
         }

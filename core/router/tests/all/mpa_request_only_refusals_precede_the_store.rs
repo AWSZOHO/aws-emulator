@@ -121,6 +121,12 @@ impl Emulator {
             ),
         );
         let emulator = Self { router, engine };
+        // Mounting the Organizations control plane presents a membership of an organization
+        // ANOTHER account manages; these cases are made from the organization's MANAGEMENT
+        // account, so the presented membership is left before the create below.
+        crate::organizations_presented_membership::leave_the_presented_organization(
+            &emulator.engine,
+        );
         given_an_organization(&emulator.router).await;
         emulator
     }

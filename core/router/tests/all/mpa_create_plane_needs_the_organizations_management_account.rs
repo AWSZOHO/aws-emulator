@@ -66,7 +66,10 @@ pub(crate) fn authorization(service: &str) -> String {
 }
 
 /// mpa and Organizations mounted on ONE engine, as `core/router/src/lib.rs` mounts them,
-/// over the state a freshly booted emulator holds: an account in no organization.
+/// over the state these rows start from: an account in no organization. Mounting that
+/// control plane presents a membership of an organization ANOTHER account manages, which
+/// this harness leaves — the way that member account's own `LeaveOrganization` does — so
+/// each row below arranges the standing it is about.
 fn build_router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
@@ -75,8 +78,11 @@ fn build_router() -> MultiServiceRouter {
         service_com_amazonaws_mpa_awsfluffycoreservice::EmulatedService::new(Arc::clone(&engine)),
     );
     router.register_service(
-        service_com_amazonaws_organizations_awsorganizationsv20161128::EmulatedService::new(engine),
+        service_com_amazonaws_organizations_awsorganizationsv20161128::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
     );
+    crate::organizations_presented_membership::leave_the_presented_organization(&engine);
     router
 }
 

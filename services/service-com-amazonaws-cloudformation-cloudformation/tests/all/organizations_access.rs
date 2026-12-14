@@ -52,6 +52,15 @@ async fn in_an_organization() -> (MultiServiceRouter, Arc<engine::InMemoryEngine
             Arc::clone(&engine),
         ),
     );
+    // Mounting that control plane presents the environment it serves, in which the account
+    // is a MEMBER of an organization another account manages. The organization these rows
+    // are about is the one the account MANAGES, so the presented membership is left behind
+    // here — the way that member account's own `LeaveOrganization` leaves it — and the
+    // create below is what establishes the organization the account manages.
+    engine
+        .state::<service_com_amazonaws_organizations_awsorganizationsv20161128::state::ComAmazonawsOrganizationsAwsorganizationsv20161128State>()
+        .lock()
+        .clear_membership();
     let request = http::Request::builder()
         .method("POST")
         .uri(format!("https://organizations.{REGION}.amazonaws.com/"))

@@ -81,6 +81,11 @@ fn build_router() -> (Arc<engine::InMemoryEngine>, MultiServiceRouter) {
             Arc::clone(&engine),
         ),
     );
+    // Mounting that control plane presents a membership of an organization ANOTHER account
+    // manages; the payer these rows are about is the management account of the organization
+    // this account creates, so the presented membership is left — the way that member
+    // account's own `LeaveOrganization` leaves it — before each row's create.
+    crate::organizations_presented_membership::leave_the_presented_organization(&engine);
     (engine, router)
 }
 

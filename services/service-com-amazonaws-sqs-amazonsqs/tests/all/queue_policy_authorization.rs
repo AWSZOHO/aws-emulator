@@ -87,16 +87,26 @@ impl Emulator {
                 Arc::clone(&engine),
             ),
         );
+        // Mounting that control plane presents the environment it serves, in which the
+        // emulated account is a member of an organization another account manages. What
+        // these cases are about is the organization the account OWNS, so the membership it
+        // presents is left behind here — the way that member account's own
+        // `LeaveOrganization` leaves it — and the account comes to belong to an
+        // organization by the `CreateOrganization` request [`Self::organization_id`] sends.
+        engine
+            .state::<service_com_amazonaws_organizations_awsorganizationsv20161128::state::ComAmazonawsOrganizationsAwsorganizationsv20161128State>()
+            .lock()
+            .clear_membership();
         Self { router }
     }
 
     /// The id of the organization the account belongs to, as AWS Organizations reports it —
     /// the value the queue-policy gate answers `aws:PrincipalOrgID` with.
     ///
-    /// Nothing is seeded here either: Organizations is opt-in per account, so mounting that
-    /// service records no membership, and the account comes to belong to an organization by
-    /// the `CreateOrganization` request this sends — which answers with the organization it
-    /// persisted, the same record that service's `DescribeOrganization` then reads.
+    /// Nothing is seeded here either: this harness starts from an account that belongs to no
+    /// organization, and the account comes to belong to one by the `CreateOrganization`
+    /// request this sends — which answers with the organization it persisted, the same
+    /// record that service's `DescribeOrganization` then reads.
     pub(super) async fn organization_id(&self, case: &str) -> String {
         let request = http::Request::builder()
             .method("POST")

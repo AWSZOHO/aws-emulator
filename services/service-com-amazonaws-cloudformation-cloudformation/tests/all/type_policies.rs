@@ -178,6 +178,15 @@ async fn sharing_registry() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>,
         ),
     );
     store(&engine).lock().extensions = seeded_records();
+    // Mounting the Organizations control plane presents the environment it serves, in which
+    // the account is a MEMBER of an organization another account manages. The organization
+    // a type policy is shared with is the one the account MANAGES, so that membership is
+    // left behind here — the way that member account's own `LeaveOrganization` leaves it —
+    // and the create below establishes the organization the account manages.
+    engine
+        .state::<service_com_amazonaws_organizations_awsorganizationsv20161128::state::ComAmazonawsOrganizationsAwsorganizationsv20161128State>()
+        .lock()
+        .clear_membership();
     let organization_id = create_organization(&router).await;
     (router, engine, organization_id)
 }

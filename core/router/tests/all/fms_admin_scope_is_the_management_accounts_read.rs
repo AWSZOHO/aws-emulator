@@ -85,6 +85,11 @@ pub(crate) fn build_router_with_engine() -> (MultiServiceRouter, Arc<engine::InM
             Arc::clone(&engine),
         ),
     );
+    // Mounting that control plane presents a membership of an organization ANOTHER account
+    // manages. WHICH organization the caller belongs to is what each case below arranges —
+    // including that very membership ([`build_member_router`]) — so the harness itself
+    // starts from the caller belonging to none.
+    leave_every_organization(&engine);
     (router, engine)
 }
 

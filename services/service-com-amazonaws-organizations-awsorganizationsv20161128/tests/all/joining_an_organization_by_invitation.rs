@@ -43,7 +43,7 @@ use service_com_amazonaws_organizations_awsorganizationsv20161128::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::organization_hierarchy_lifecycle::{
-    account_id, call, matches_id, mounted_router, standalone_router, Answer,
+    account_id, call, matches_id, standalone_router, Answer,
 };
 
 /// The `ActionType` of an invitation to join an organization and the `HandshakeState` it
@@ -436,7 +436,7 @@ async fn an_id_that_names_no_handshake_of_this_account_is_not_found() {
 /// for the party: the account that SENT it is not the party that answers it.
 #[tokio::test]
 async fn a_handshake_awaiting_another_partys_answer_is_not_this_accounts_to_accept() {
-    let router = mounted_router();
+    let router = standalone_router();
     let created = call(&router, "CreateOrganization", &json!({})).await;
     assert_eq!(
         created.status, 200,

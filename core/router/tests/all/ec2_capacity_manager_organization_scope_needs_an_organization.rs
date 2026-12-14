@@ -56,9 +56,10 @@ fn authorization(service: &str) -> String {
 }
 
 /// EC2 and Organizations mounted on ONE engine, as `core/router/src/lib.rs` mounts them, over
-/// the state of an account that belongs to NO organization: Organizations is opt-in per
-/// account, so mounting its control plane records no membership and the rows below start from
-/// an account that has no organization to aggregate across and may create one.
+/// the state of an account that belongs to NO organization: mounting that control plane
+/// presents a membership of an organization ANOTHER account manages, which this harness
+/// leaves — the way that member account's own `LeaveOrganization` does — so the rows below
+/// start from an account that has no organization to aggregate across and may create one.
 fn build_router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
@@ -71,6 +72,7 @@ fn build_router() -> MultiServiceRouter {
             Arc::clone(&engine),
         ),
     );
+    crate::organizations_presented_membership::leave_the_presented_organization(&engine);
     router
 }
 

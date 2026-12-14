@@ -113,10 +113,16 @@ impl Emulator {
             ),
         );
         let emulator = Self { engine, router };
+        // Mounting the Organizations control plane presents a membership of an organization
+        // ANOTHER account manages; WHICH topology a row is about is what it arranges from
+        // here, so the presented membership is left first.
+        crate::organizations_presented_membership::leave_the_presented_organization(
+            &emulator.engine,
+        );
         match topology {
             // An account that belongs to NO organization: neither one of its own nor one
-            // another account manages, which is what mounting the Organizations control
-            // plane leaves — the service is opt-in per account.
+            // another account manages, which is what the member account a mount presents
+            // reaches with its own `LeaveOrganization`.
             Topology::Standalone => {}
             Topology::CallerManages(feature_set) => {
                 let (status, created) = emulator

@@ -103,6 +103,12 @@ use crate::policy_lifecycle::{call_in, emulator_with_engine, error_code, ACCOUNT
 #[path = "management_account_only_calls/put_admin_account_organization_membership.rs"]
 mod put_admin_account_organization_membership;
 
+// What the same gate answers on a BOOTED emulator — every control plane mounted and no
+// store seeded, which is the environment a client first meets — is the child suite below,
+// declared here for the reason stated above and pointed at by a `#[path]` of its own.
+#[path = "management_account_only_calls/booted_emulator_gate.rs"]
+mod booted_emulator_gate;
+
 /// A second Region, to assert the refusal does not depend on which Region the
 /// request is signed for.
 ///

@@ -32,7 +32,7 @@ use service_com_amazonaws_organizations_awsorganizationsv20161128::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::organization_hierarchy_lifecycle::{
-    account_id, call, matches_id, mounted_router, standalone_router,
+    account_id, call, matches_id, standalone_router,
 };
 
 /// The one value `ResponsibilityTransferType` admits (`smithy_query(query="shape",
@@ -106,7 +106,7 @@ fn handshake_resource(handshake: &Value, resource_type: &str) -> Option<String> 
 /// request asked for, and the handshake that is still awaiting an answer.
 #[tokio::test]
 async fn an_invitation_records_the_transfer_every_read_then_answers_from() {
-    let router = mounted_router();
+    let router = standalone_router();
     let organization = create_organization(&router).await;
 
     // The rows span what the rule generalises over: how the party is named, the name
@@ -389,7 +389,7 @@ async fn the_slice_is_refused_while_the_account_is_in_no_organization() {
 /// `ResponsibilityTransferId`'s pattern admits.
 #[tokio::test]
 async fn an_id_no_invitation_minted_is_not_found() {
-    let router = mounted_router();
+    let router = standalone_router();
     create_organization(&router).await;
 
     // One real transfer, so the rows differ from a transfer that exists only in the id.
@@ -467,7 +467,7 @@ async fn an_id_no_invitation_minted_is_not_found() {
 /// fires only for a party that really holds one.
 #[tokio::test]
 async fn a_refused_invitation_records_neither_transfer_nor_handshake() {
-    let router = mounted_router();
+    let router = standalone_router();
     create_organization(&router).await;
     // The management account's own email, read off the organization's record rather than
     // spelled here, so the row below names the address this service itself reports.

@@ -113,9 +113,13 @@ impl Emulator {
         );
         router.register_service(
             service_com_amazonaws_organizations_awsorganizationsv20161128::EmulatedService::new(
-                engine,
+                Arc::clone(&engine),
             ),
         );
+        // Mounting the Organizations control plane presents a membership of an organization
+        // ANOTHER account manages; the standing these cases arrange is the account that
+        // MANAGES its own organization, so the presented one is left first.
+        crate::organizations_presented_membership::leave_the_presented_organization(&engine);
         let emulator = Self { router };
         emulator
             .automation_ok(

@@ -68,11 +68,13 @@ pub struct ComAmazonawsOrganizationsAwsorganizationsv20161128State {
     ///
     /// Written by
     /// [`ComAmazonawsOrganizationsAwsorganizationsv20161128State::accept_invitation`] — the
-    /// `AcceptHandshake` request a client answers an invitation to join with — and `None`
-    /// on a freshly mounted control plane: Organizations is opt-in per account, so mounting
-    /// the service records no membership at all
-    /// (`crate::service::EmulatedService::new`) and an account holds one only once a
-    /// request has written it.
+    /// `AcceptHandshake` request a client answers an invitation to join with — and by
+    /// [`ComAmazonawsOrganizationsAwsorganizationsv20161128State::join_member_organization`],
+    /// which is the membership a mounted control plane presents: an account the
+    /// organization's management account created inside the organization belongs to it
+    /// without a request of its own, so the organization this account belongs to is part of
+    /// the environment this control plane presents
+    /// ([`ComAmazonawsOrganizationsAwsorganizationsv20161128State::present_environment`]).
     ///
     /// While it is held, the account belongs to this organization, so a
     /// `CreateOrganization` request from that account is refused — an account belongs to
@@ -110,30 +112,19 @@ pub struct ComAmazonawsOrganizationsAwsorganizationsv20161128State {
     pub id_seed: u64,
 }
 
-/// The store a freshly mounted control plane holds: an account that belongs to NO
-/// organization, holding the one invitation to join an organization that an organization
-/// outside this emulator has sent it.
+/// The store before any control plane has been mounted over it: no record of any kind, so
+/// an account no Organizations control plane serves belongs to no organization and nothing
+/// hangs off one.
 ///
-/// Membership is not part of it, and cannot be: an account comes to belong to an
-/// organization only by a REQUEST — `CreateOrganization`, which makes it that
-/// organization's management account, or `AcceptHandshake`, which makes it a member of the
-/// organization that invited it — so a freshly booted emulator answers what a freshly
-/// opened account answers, and `DescribeOrganization` and its organization-scoped siblings
-/// serve their not-in-use arm until a request writes one
-/// ([`ComAmazonawsOrganizationsAwsorganizationsv20161128State::caller_organization`]).
-///
-/// The unanswered invitation is what makes the second of those requests reachable at all:
-/// only an organization's own management account can invite an account to join it, and
-/// this emulator presents a single account, so the sender of an invitation to THIS account
-/// is outside the emulator and the invitation it has sent is part of the environment this
-/// control plane presents rather than something a client could create (see the
-/// [`invitations`] module). It is an invitation, not a membership: until a request answers
-/// it, this account belongs to no organization.
+/// What a MOUNTED control plane holds is the environment it presents
+/// ([`ComAmazonawsOrganizationsAwsorganizationsv20161128State::present_environment`],
+/// recorded by `crate::service::EmulatedService::new` into a store that holds no record
+/// yet): the account this emulator serves as a MEMBER of an organization another account
+/// manages, plus the one unanswered invitation to join a different organization that it
+/// has received.
 impl Default for ComAmazonawsOrganizationsAwsorganizationsv20161128State {
     fn default() -> Self {
-        let mut store = Self::with_no_records();
-        store.receive_invitation_to_join(DEFAULT_FEATURE_SET);
-        store
+        Self::with_no_records()
     }
 }
 
@@ -515,6 +506,62 @@ impl ComAmazonawsOrganizationsAwsorganizationsv20161128State {
         }
     }
 
+    /// Whether this store holds no record of any kind — the state it is in before a
+    /// control plane has presented the environment it serves into it, and before any
+    /// request has written anything.
+    ///
+    /// Enumerates the same slots [`Self::with_no_records`] fills, apart from the id
+    /// counter, which records nothing: it only says which ids have been handed out.
+    pub fn holds_no_records(&self) -> bool {
+        self.organization.is_none()
+            && self.member_organization.is_none()
+            && self.roots.is_empty()
+            && self.organizational_units.is_empty()
+            && self.children.is_empty()
+            && self.accounts.is_empty()
+            && self.responsibility_transfers.is_empty()
+            && self.invitations.is_empty()
+    }
+
+    /// Record the environment this control plane presents, with `feature_set` the mode the
+    /// organizations in it hold: the account this emulator serves as a MEMBER of an
+    /// organization ANOTHER account manages, and the one unanswered invitation to join a
+    /// different organization that it has received.
+    ///
+    /// Membership is part of what a control plane presents because it is not something the
+    /// member account itself has to request: an account the organization's management
+    /// account creates inside the organization ("creates an Amazon Web Services account
+    /// that is automatically a member of the organization", `CreateAccount`) belongs to it
+    /// without ever having called Organizations. The account this emulator serves stands in
+    /// exactly that position, so `DescribeOrganization` ("This operation can be called from
+    /// any account in the organization") reports the organization it belongs to, whose
+    /// `MasterAccountId` is an account other than the caller's, and every call another
+    /// service reserves to the organization's management account is refused for this
+    /// caller. Nothing UNDER that organization is recorded: its roots, its OUs and its
+    /// account roster are the management account's to read, and this account is not it.
+    ///
+    /// `AWSOrganizationsNotInUseException` is the answer for an account that belongs to no
+    /// organization, which this account reaches the one way a member account can: its own
+    /// `LeaveOrganization` ([`Self::clear_membership`]). Past it the account may create an
+    /// organization of its own, which it then manages, or answer the standing invitation
+    /// and be a member again — so both topologies stay client-selected, in either
+    /// direction, and neither is baked in.
+    ///
+    /// That unanswered invitation is what makes the join REQUEST reachable at all: only an
+    /// organization's own management account can invite an account to join it, and this
+    /// emulator presents a single account, so the sender of an invitation to THIS account
+    /// is outside the emulator and the invitation it has sent is part of the environment
+    /// this control plane presents rather than something a client could create (see the
+    /// [`invitations`] module). It is an invitation, not a membership, and it is into an
+    /// organization other than the one this account belongs to: while that membership
+    /// stands, answering it is refused for the membership
+    /// (`HandshakeConstraintViolationException`/`ALREADY_IN_AN_ORGANIZATION`), because an
+    /// account belongs to at most one organization.
+    pub fn present_environment(&mut self, feature_set: &str) {
+        self.join_member_organization(feature_set);
+        self.receive_invitation_to_join(feature_set);
+    }
+
     /// Persist an organization with `feature_set`, its single root, and the emulated
     /// account as the management account.
     ///
@@ -601,12 +648,14 @@ impl ComAmazonawsOrganizationsAwsorganizationsv20161128State {
     /// another account created and this account joined, so its management account is an
     /// account other than the one this emulator presents.
     ///
-    /// A writer of [`Self::member_organization`] that takes no invitation, for a store set
-    /// straight into that topology; the REQUEST a client reaches it with is
-    /// [`Self::accept_invitation`], which records the organization its invitation was for.
-    /// Either way the record is [`Self::mint_organization_managed_by_another_account`]'s,
-    /// so there is one definition of what an organization this account does not manage
-    /// looks like.
+    /// A writer of [`Self::member_organization`] that takes no invitation: the membership
+    /// a mounted control plane presents ([`Self::present_environment`]), which an account
+    /// the organization created inside itself holds without a request of its own. The
+    /// REQUEST a client reaches the same topology with, once it has left that organization,
+    /// is [`Self::accept_invitation`], which records the organization its invitation was
+    /// for. Either way the record is
+    /// [`Self::mint_organization_managed_by_another_account`]'s, so there is one definition
+    /// of what an organization this account does not manage looks like.
     ///
     /// Nothing UNDER the organization is recorded: an account that is not the
     /// organization's management account cannot read its roots, its OUs or its account

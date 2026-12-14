@@ -365,23 +365,28 @@ async fn a_workspace_that_exists_for_nobody_is_the_miss_for_every_caller_role() 
 #[tokio::test]
 async fn the_default_mounted_topology_answers_the_miss_rather_than_a_conflict() {
     // Nothing is arranged at all: both services are mounted on one fresh engine exactly as
-    // the production router mounts them, which leaves the emulated account in NO
-    // organization — Organizations is opt-in per account, so mounting its control plane
-    // records no membership. A drawn `teamId` nothing authorized is the miss in that
+    // the production router mounts them, which leaves the emulated account a MEMBER of an
+    // organization another account manages — the environment mounting the Organizations
+    // control plane presents. A drawn `teamId` nothing authorized is the miss in that
     // topology too — the role the organization gives the caller does not decide whether the
     // workspace the request names exists.
     let emulator = Emulator::as_mounted();
     let described = emulator
         .organizations("DescribeOrganization", json!({}))
         .await;
-    assert!(
-        described
-            .error_type
-            .ends_with("AWSOrganizationsNotInUseException"),
-        "a mounted router records no membership, so the account belongs to no organization, \
-         it reported {} / {:?} / {}",
-        described.status,
-        described.error_type,
+    assert_eq!(
+        described.status, 200,
+        "a mounted router presents the organization this account belongs to, it reported \
+         {} / {:?} / {}",
+        described.status, described.error_type, described.body
+    );
+    let management = described.body["Organization"]["MasterAccountId"]
+        .as_str()
+        .unwrap_or_default();
+    assert_ne!(
+        management,
+        engine::emulator_account_id(),
+        "a mounted router presents an organization ANOTHER account manages, it reported {}",
         described.body
     );
 
@@ -395,14 +400,8 @@ async fn the_default_mounted_topology_answers_the_miss_rather_than_a_conflict() 
 
     // And the one workspace a fresh account's console authorizations DO hold is answered
     // by what a member account's call turns on, not by the miss: the two refusals are
-    // told apart once the account is a member of an organization another account manages.
-    emulator.ensure_organization().await;
-    organization_managed_by(
-        &emulator,
-        "the router as mounted",
-        OTHER_MANAGEMENT_ACCOUNT,
-    )
-    .await;
+    // told apart in this topology, which is already a membership of an organization
+    // another account manages — no arrangement needed.
     for team_id in CONSOLE_AUTHORIZED_SLACK_WORKSPACES {
         assert_member_conflict(
             &format!("the router as mounted, documented workspace {team_id}"),

@@ -120,13 +120,20 @@ impl Emulator {
                     Arc::clone(&engine),
                 ),
             );
+            // Mounting that control plane presents the environment it serves, in which the
+            // emulated account is a member of an organization another account manages.
+            // Which organization the account belongs to is what each world below arranges,
+            // so every world starts from the account belonging to none — the state that
+            // member account's own `LeaveOrganization` leaves it in — through the crate's
+            // one shared helper for the standing.
+            record_management_account(&engine, None);
         }
         let emulator = Self { engine, router };
 
         match world.organization {
-            // A freshly mounted control plane establishes no organization, and an engine
-            // with none mounted holds no Organizations surface for the account to belong
-            // to one through: both are the state the engine starts in, so this world
+            // An account that belongs to no organization: an engine with no Organizations
+            // surface mounted holds none for it to belong to one through, and a mounted
+            // one has had the membership it presents left behind above, so this world
             // arranges nothing.
             Organization::None => {}
             Organization::CreatedOverTheWire => {

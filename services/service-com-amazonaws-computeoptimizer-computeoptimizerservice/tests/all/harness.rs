@@ -993,6 +993,15 @@ pub(crate) fn emulator_with_organizations() -> (MultiServiceRouter, Arc<engine::
             Arc::clone(&engine),
         ),
     );
+    // Mounting that control plane presents the environment it serves, in which this account
+    // is a MEMBER of an organization another account manages. WHICH standing a suite drives
+    // is what each case arranges from here — including the member one
+    // ([`join_another_accounts_organization`]) — so the presented membership is left behind,
+    // the way that member account's own `LeaveOrganization` leaves it.
+    service_com_amazonaws_organizations_awsorganizationsv20161128::state::service_state(&*engine)
+        .expect("the engine bears the AWS Organizations store")
+        .lock()
+        .clear_membership();
     (router, engine)
 }
 

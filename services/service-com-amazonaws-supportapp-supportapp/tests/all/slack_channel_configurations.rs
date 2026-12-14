@@ -101,16 +101,25 @@ pub(crate) struct Emulator {
 impl Emulator {
     pub(crate) fn new() -> Self {
         let emulator = Self::as_mounted();
-        // The Organizations control plane records no membership at mount, so there is
-        // nothing to clear: what these cases arrange — and refuse — is the membership
-        // itself, which [`Emulator::create_organization`] establishes over the wire.
+        // Mounting the Organizations control plane presents the environment it serves, in
+        // which the emulated account is a MEMBER of an organization another account
+        // manages. What these cases arrange — and refuse — is the membership itself, so
+        // the account starts out in NO organization here, the state that member account's
+        // own `LeaveOrganization` leaves it in, and
+        // [`Emulator::create_organization`] establishes the membership over the wire.
+        let state = service_com_amazonaws_organizations_awsorganizationsv20161128::state::service_state(
+            &*emulator.engine,
+        )
+        .expect("the Organizations store must be reachable on the shared engine");
+        state.lock().clear_membership();
         emulator
     }
 
     /// Both services on one fresh engine, with their stores left exactly as MOUNTING
     /// them leaves them: nothing is cleared and nothing is arranged.
     ///
-    /// Mounting records no membership — Organizations is opt-in per account — so this is
+    /// Mounting the Organizations control plane presents the environment it serves — the
+    /// emulated account a MEMBER of an organization another account manages — so this is
     /// the state the emulated account is in on the production router before any request,
     /// and a suite whose rule is about that state starts here
     /// (see [`crate::joined_organization_membership`]).

@@ -97,8 +97,11 @@ const ORGANIZATIONS_TARGET_PREFIX: &str = "AWSOrganizationsV20161128";
 const HARNESS_REGION: &str = "us-east-1";
 
 /// One emulator carrying this service and the Organizations control plane, with NO
-/// organization established: the emulated account belongs to none until a call creates
-/// one, which is the state a case about that membership starts from.
+/// organization established: mounting that control plane presents the environment it
+/// serves — the emulated account a member of an organization another account manages — and
+/// this harness leaves that membership behind, the way that member account's own
+/// `LeaveOrganization` does, so the emulated account belongs to NO organization until a
+/// call creates one, which is the state a case about that membership starts from.
 pub fn emulator_with_organizations_mounted() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = router_over(Arc::clone(&engine));
@@ -107,6 +110,10 @@ pub fn emulator_with_organizations_mounted() -> (MultiServiceRouter, Arc<engine:
             Arc::clone(&engine),
         ),
     );
+    engine
+        .state::<service_com_amazonaws_organizations_awsorganizationsv20161128::state::ComAmazonawsOrganizationsAwsorganizationsv20161128State>()
+        .lock()
+        .clear_membership();
     (router, engine)
 }
 

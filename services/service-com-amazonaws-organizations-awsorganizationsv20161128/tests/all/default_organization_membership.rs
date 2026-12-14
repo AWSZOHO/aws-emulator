@@ -15,16 +15,18 @@
 //!
 //! The three states this suite asserts over:
 //!
-//! * what a freshly mounted control plane holds — no membership at all, because
-//!   Organizations is opt-in per account;
+//! * what a mounted control plane presents — a membership of an organization ANOTHER
+//!   account manages, which is the position an account created inside an organization
+//!   holds without a request of its own;
 //! * an account that belongs to an organization ANOTHER account manages, so the
 //!   management account it reports is an account other than the caller. That is the state
 //!   in which every organization-scoped service can be asked what it answers a member
 //!   account, and in which the account the emulator presents is never the management
 //!   account;
-//! * a GENUINELY STANDALONE account, which belongs to no organization at all: every
-//!   organization-scoped call of the implemented slice is refused, and the account may
-//!   create an organization of its own, which it then manages.
+//! * a GENUINELY STANDALONE account, which belongs to no organization at all — the state
+//!   its own `LeaveOrganization` takes it to: every organization-scoped call of the
+//!   implemented slice is refused, and the account may create an organization of its own,
+//!   which it then manages.
 //!
 //! Asserted over sets rather than over one call: every read of the implemented slice,
 //! each read taken twice (a read must not change what the next caller sees), over several
