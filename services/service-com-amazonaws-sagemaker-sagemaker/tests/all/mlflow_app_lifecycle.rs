@@ -33,11 +33,11 @@ const MODEL_REGISTRATION_MODES: [&str; 2] =
 /// `smithy_query(query="shape",shape="AccountDefaultStatus")`.
 const ACCOUNT_DEFAULT_STATUSES: [&str; 2] = ["ENABLED", "DISABLED"];
 
-/// The members `CreateMlflowApp` accepts that the model documents NO default for, so an
-/// absent one must stay absent in `DescribeMlflowApp`'s answer.
-const OPTIONAL_MEMBERS_WITHOUT_A_DEFAULT: [&str; 4] = [
+/// The members `CreateMlflowApp` accepts that the model documents NO default for and the
+/// service assigns none of its own, so an absent one must stay absent in
+/// `DescribeMlflowApp`'s answer.
+const OPTIONAL_MEMBERS_WITHOUT_A_DEFAULT: [&str; 3] = [
     "KmsKeyId",
-    "WeeklyMaintenanceWindowStart",
     "AccountDefaultStatus",
     "DefaultDomainIdList",
 ];
@@ -76,7 +76,7 @@ pub(crate) fn mlflow_app_id(arn: &str) -> &str {
 }
 
 /// RULE: a create persists the resource and answers the ARN it minted —
-/// `arn:aws:sagemaker:<signed region>:<account>:mlflow-app/<server-minted id>`, inside
+/// `arn:aws:sagemaker:<signed region>:<account>:mlflow-app/<server-minted app id>`, inside
 /// `MlflowAppArn`'s modelled `len 1..128` for every accepted name, with the id in place
 /// of the name because the model documents that the name is not part of the ARN.
 #[tokio::test]
@@ -109,18 +109,23 @@ async fn a_minted_mlflow_app_arn_names_the_region_the_account_and_a_server_minte
             arn.len()
         );
 
-        // The id is the ARN's identity: 32 lowercase hex characters, and never the name,
-        // whatever the name's length.
+        // The id is the ARN's identity: `app-` and twelve upper-case characters — the
+        // app-id form this service's app resources carry — and never the name, whatever
+        // the name's length.
         let id = mlflow_app_id(&arn);
+        let digits = id
+            .strip_prefix("app-")
+            .unwrap_or_else(|| panic!("case {case:?}: expected an app- id in the ARN, got {id:?}"));
         assert_eq!(
-            id.len(),
-            32,
-            "case {case:?}: expected a 32-character id in the ARN, got {id:?}"
+            digits.len(),
+            12,
+            "case {case:?}: expected twelve characters after `app-`, got {id:?}"
         );
         assert!(
-            id.bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
-            "case {case:?}: expected a lowercase hex id in the ARN, got {id:?}"
+            digits
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase()),
+            "case {case:?}: expected an upper-case alphanumeric id in the ARN, got {id:?}"
         );
         assert!(
             !arn.contains(name.as_str()) || name.len() == 1,
@@ -260,6 +265,16 @@ async fn describe_mlflow_app_replays_exactly_what_create_mlflow_app_stored() {
                 described.get(member),
                 body.get(member),
                 "case {case:?}: {member} must replay the request, got {described:?}"
+            );
+        }
+        // The window the request named is replayed unchanged; the service's own default
+        // for a request that named none is `mlflow_app_service_assigned_members`'s rule.
+        if let Some(window) = body.get("WeeklyMaintenanceWindowStart") {
+            assert_eq!(
+                described.get("WeeklyMaintenanceWindowStart"),
+                Some(window),
+                "case {case:?}: WeeklyMaintenanceWindowStart must replay the request, got \
+                 {described:?}"
             );
         }
         for member in OPTIONAL_MEMBERS_WITHOUT_A_DEFAULT {

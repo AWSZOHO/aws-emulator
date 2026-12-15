@@ -46,11 +46,11 @@ pub fn partner_app_base_url(region: &str, app_id: &str) -> String {
 /// `PartnerAppArn` pattern admits after it (`partner-app\/app-[A-Z0-9]{12}`).
 ///
 /// The caller never supplies it — a partner app is addressed by its ARN, so the id is the
-/// server's to generate, and it is derived from nothing in the request. Same scheme as
-/// every other id in this crate ([`mint_short_id`]), upper-cased to the alphabet this
-/// pattern admits.
+/// server's to generate, and it is derived from nothing in the request. The layout is the
+/// crate's one app-id layout ([`mint_app_id`]), which this operation's modelled pattern
+/// and the MLflow app's recorded ARN share.
 pub fn mint_partner_app_id() -> String {
-    format!("app-{}", mint_short_id().to_ascii_uppercase())
+    mint_app_id()
 }
 
 /// How the partner-app operations state an app this account holds none of.

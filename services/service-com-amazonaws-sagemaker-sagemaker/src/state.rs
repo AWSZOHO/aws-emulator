@@ -1085,6 +1085,18 @@ pub fn mint_short_id() -> String {
     mint_opaque_resource_id().chars().take(12).collect()
 }
 
+/// A fresh server-minted APP id: `app-` and twelve upper-case characters, the form this
+/// service's app resources carry in the resource segment of their ARNs (the modelled
+/// `PartnerAppArn` pattern fixes it as `partner-app\/app-[A-Z0-9]{12}`, and the recorded
+/// `MlflowAppArn` carries the same form).
+///
+/// Stated ONCE here, so the two resources addressed by such an id cannot drift on its
+/// layout. Same scheme as [`mint_short_id`], upper-cased to the alphabet those patterns
+/// admit.
+pub fn mint_app_id() -> String {
+    format!("app-{}", mint_short_id().to_ascii_uppercase())
+}
+
 /// A fresh EC2 instance id for a node that has reached `Running`: `i-` and 17 hex
 /// characters, the long form of the modelled `ClusterNodeId` pattern. Same scheme as
 /// [`mint_short_id`], cut to the length this pattern admits.
@@ -1496,6 +1508,11 @@ pub use lineage_vertex::*;
 
 /// Every lineage slice under one name, the way `state/lineage.rs` gathers them.
 pub mod lineage;
+
+/// The MLflow APP slice — the sibling resource of the tracking server below, with its
+/// own record and its own service-assigned values: see `state/mlflow_app.rs`.
+pub mod mlflow_app;
+pub use mlflow_app::*;
 
 /// The MLflow tracking-server slice: see `state/mlflow_tracking_server.rs`.
 pub mod mlflow_tracking_server;
@@ -2240,66 +2257,6 @@ impl TransformJob {
         self.transform_end_time = Some(self.ends_at);
         self.last_modified_time = self.ends_at;
         true
-    }
-}
-
-/// An MLflow app created by `CreateMlflowApp`, as `DescribeMlflowApp` replays it.
-///
-/// `created_at` is the instant the clock owes the `Creating` -> `Created` transition;
-/// like an endpoint's, it is stored and materialised by whichever reporting call first
-/// runs at or after it.
-///
-/// Every member mirrors what the create request carried, so a describe replays the
-/// request rather than a value invented on the read path. `model_registration_mode` is
-/// the one member with a DOCUMENTED default, so it is stored resolved; the others stay
-/// `None` when the request named none, because the model documents no default for them.
-///
-/// `created_by` is stored at creation (through [`caller_user_context`], as
-/// `CreateModelPackageGroup` does) rather than rebuilt per read, so every later read
-/// reports the identity that actually created the app.
-#[derive(Debug, Clone)]
-pub struct MlflowApp {
-    pub arn: String,
-    pub name: String,
-    pub artifact_store_uri: String,
-    pub role_arn: String,
-    pub kms_key_id: Option<String>,
-    /// The fine-grained access control configuration the create (or a later update)
-    /// declared, or `None` for an app that declared none: "If you don't specify this
-    /// parameter, the app doesn't use FGAC" (`AccessControlConfiguration$Status`).
-    pub access_control_configuration: Option<AccessControlConfiguration>,
-    pub model_registration_mode: String,
-    pub weekly_maintenance_window_start: Option<String>,
-    pub account_default_status: Option<String>,
-    pub default_domain_id_list: Option<Vec<String>>,
-    pub tags: Vec<Tag>,
-    pub status: String,
-    pub created_by: UserContext,
-    pub creation_time: SystemTime,
-    pub last_modified_time: SystemTime,
-    pub created_at: SystemTime,
-    /// Every presigned-URL grant `CreatePresignedMlflowAppUrl` minted for this app whose
-    /// session could still be in use, oldest first. Same record as a notebook instance's
-    /// and a partner app's ([`PresignedUrlGrant`]), written through the crate's one
-    /// presigned-grant record ([`record_presigned_grant`]), because the three carry the
-    /// same thing: the token the published URL authenticates the session with.
-    pub grants: Vec<PresignedUrlGrant>,
-}
-
-impl MlflowApp {
-    /// Materialise the `Creating` -> `Created` transition the clock already owes, the
-    /// way [`Endpoint::settle_status`] does: it was due at `created_at` whether or not
-    /// anybody described the app, and `LastModifiedTime` moves to the instant it was
-    /// due rather than to "now", so the value is stable across later reads.
-    ///
-    /// Answers whether the transition happened on this call.
-    pub fn settle_status(&mut self, now: SystemTime) -> bool {
-        if self.status == MLFLOW_APP_CREATING && now >= self.created_at {
-            self.status = MLFLOW_APP_CREATED.to_string();
-            self.last_modified_time = self.created_at;
-            return true;
-        }
-        false
     }
 }
 
@@ -4496,13 +4453,9 @@ pub fn lineage_group_arn(region: &str) -> String {
 }
 
 /// Mint the opaque id an ARN carries for a resource whose ARN does NOT contain the
-/// resource's name: 32 lowercase hex digits, the form SageMaker's `artifact/<id>` and
-/// `mlflow-app/<id>` ARNs take. The caller never supplies it — such a resource is named
-/// by its ARN, so the id is the server's to generate, and it is derived from nothing in
-/// the request. (`MlflowAppName` is `len 1..256` while `MlflowAppArn` is `len 1..128`,
-/// and the `CreateMlflowApp` model doc says the name "is not part of the ... ARN": an
-/// id-bearing ARN is what keeps a minted ARN inside the modelled length whatever the
-/// name's length.)
+/// resource's name: 32 lowercase hex digits, the form SageMaker's `artifact/<id>` ARNs
+/// take. The caller never supplies it — such a resource is named by its ARN, so the id is
+/// the server's to generate, and it is derived from nothing in the request.
 ///
 /// Emulator-grade and deliberately NOT cryptographic: the bits come from SHA-256 over
 /// three sources, which make an id unique within a run but no more unpredictable than

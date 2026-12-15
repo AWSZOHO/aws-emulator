@@ -118,7 +118,7 @@ async fn a_presigned_url_names_the_stored_app_its_region_and_a_minted_authorizat
         (
             "name-at-the-lower-bound-with-expiry",
             "eu-west-3",
-            // A single character outside the minted id's hex alphabet, so the
+            // A single character outside the minted id's upper-case alphabet, so the
             // "name is not in the URL" check below bites on this row too.
             minimal("z"),
             json!({ "ExpiresInSeconds": 60 }),
@@ -167,7 +167,7 @@ async fn a_presigned_url_names_the_stored_app_its_region_and_a_minted_authorizat
         // The app's name is never part of the URL's host or path: the ARN's id identifies
         // the app, and two apps may share one name. Only the authority and path are
         // checked — the token is random text, so a short name can occur inside it by
-        // chance — and every row's name carries a character outside the id's hex
+        // chance — and every row's name carries a character outside the id's upper-case
         // alphabet, so the check bites whatever the name's length.
         let name = str_field(create_body, "Name");
         let host_and_path = url.split('?').next().unwrap_or(url.as_str());

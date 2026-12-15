@@ -210,10 +210,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The URL is derived from the STORED ARN rather than from `input.arn`, so it
         // names the app that exists.
         let arn = app.arn.clone();
-        // The app's own opaque ARN id is what addresses it: two apps may carry one name
-        // (the model documents that the name is not part of the ARN), so a name-keyed
-        // address would address two apps at once. The id is read by `service_common::arn`,
-        // the ONE ARN parse this workspace has.
+        // The app's ARN resource segment is what addresses it, read by
+        // `service_common::arn`, the ONE ARN parse this workspace has.
         let id = ::service_common::arn::resource_id_of_type(
             &arn,
             crate::state::MLFLOW_APP_ARN_KIND,

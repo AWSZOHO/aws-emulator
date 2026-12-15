@@ -310,8 +310,8 @@ impl ComAmazonawsSagemakerSagemakerState {
             return Some((app.arn.clone(), &app.grants, serving));
         }
         if kind == MLFLOW_APP_ARN_KIND {
-            // An MLflow App is keyed by its ARN, and the address carries the opaque id
-            // that ARN's resource field holds — the app's name is not part of its ARN.
+            // An MLflow App is keyed by its ARN, and the address carries that ARN's
+            // resource segment.
             let app = self.mlflow_apps.values().find(|app| {
                 ::service_common::arn::resource_id_of_type(&app.arn, MLFLOW_APP_ARN_KIND)
                     == Some(resource)

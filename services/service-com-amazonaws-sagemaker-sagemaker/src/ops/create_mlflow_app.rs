@@ -10,12 +10,20 @@
 //! account's IAM answers SageMaker cannot assume is refused with 400 `ValidationException`
 //! and nothing is stored (see [`crate::state::admission`]).
 //!
-//! The ARN's resource segment is a server-minted id, NOT the app's name: the model doc
-//! for `Name` says the string "is not part of the ... ARN", and `MlflowAppArn` is
+//! The ARN's resource segment is a server-minted app id, NOT the app's name: the model
+//! doc for `Name` says the string "is not part of the ... ARN", and `MlflowAppArn` is
 //! `len 1..128` while `MlflowAppName` is `len 1..256`, so a name-bearing ARN could not
-//! satisfy the modelled constraint for every accepted name. The clock owes the app its
-//! `Created` status after [`crate::state::MLFLOW_APP_CREATED_AFTER`], which whichever
-//! reporting call first runs at or after it materialises.
+//! satisfy the modelled constraint for every accepted name. The id's FORM — `app-` and
+//! twelve upper-case characters — is what the recorded ARN of this operation carries, and
+//! the one the service's other app resource states in its own ARN pattern
+//! (`partner-app\/app-[A-Z0-9]{12}`); it is minted by
+//! [`crate::state::mint_mlflow_app_id`].
+//!
+//! The service assigns the app its MLflow release and, when the request names no
+//! maintenance window, the window it maintains the app in (see
+//! [`crate::state::mlflow_app`]). The clock owes the app its `Created` status after
+//! [`crate::state::MLFLOW_APP_CREATED_AFTER`], which whichever reporting call first runs
+//! at or after it materialises.
 //!
 //! ## Shape of an operation
 //!
@@ -186,8 +194,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let arn = crate::state::resource_arn(
             &region,
-            "mlflow-app",
-            &crate::state::mint_opaque_resource_id(),
+            crate::state::MLFLOW_APP_ARN_KIND,
+            &crate::state::mint_mlflow_app_id(),
         );
 
         let now = ::std::time::SystemTime::now();
@@ -240,9 +248,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 model_registration_mode: input.model_registration_mode.unwrap_or_else(|| {
                     crate::state::AUTO_MODEL_REGISTRATION_DISABLED.to_string()
                 }),
+                // The MLflow release the service runs this app on. No request member
+                // names one, so it is the service's to assign, and it is assigned here
+                // rather than on the read path: every later read reports the version the
+                // app was stood up on.
+                mlflow_version: crate::state::MLFLOW_APP_VERSION.to_string(),
+                // SageMaker maintains every app it holds, so the window is resolved at
+                // create time: the one the request named, or the window the service
+                // schedules for an app whose create named none.
+                weekly_maintenance_window_start: input
+                    .weekly_maintenance_window_start
+                    .unwrap_or_else(|| {
+                        crate::state::DEFAULT_WEEKLY_MAINTENANCE_WINDOW_START.to_string()
+                    }),
                 // The model documents no default for these, so an absent member stays
                 // absent rather than acquiring a value this emulator invented.
-                weekly_maintenance_window_start: input.weekly_maintenance_window_start,
                 account_default_status: input.account_default_status,
                 default_domain_id_list: input.default_domain_id_list,
                 tags: input.tags.unwrap_or_default(),

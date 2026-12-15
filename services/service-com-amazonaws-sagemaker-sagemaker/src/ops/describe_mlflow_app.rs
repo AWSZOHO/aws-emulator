@@ -9,13 +9,20 @@
 //! transition the clock already owed (see [`crate::state::MlflowApp::settle_status`]),
 //! which was due at the stored instant whether or not anybody described the app.
 //!
-//! Two output members this emulator leaves absent, because it holds nothing to report
-//! them from rather than because they are unimplemented: `MlflowVersion` (no MLflow
-//! server runs here and `CreateMlflowApp` takes no version, so there is no version to
-//! name) and `MaintenanceStatus` (no maintenance has run on an app this emulator
-//! holds). `CreatedBy` and `LastModifiedBy` report the identity the creating request
-//! signed with, as [`crate::state::caller_user_context`] builds it for every creator
-//! attribution in this crate.
+//! One output member this emulator leaves absent, because it holds nothing to report it
+//! from rather than because it is unimplemented: `MaintenanceStatus` (no maintenance has
+//! run on an app this emulator holds). `MlflowVersion` and
+//! `WeeklyMaintenanceWindowStart` are the service's own to assign, so they are reported
+//! from what the create resolved (see [`crate::state::mlflow_app`]). `CreatedBy` and
+//! `LastModifiedBy` report the identity the creating request signed with, as
+//! [`crate::state::caller_user_context`] builds it for every creator attribution in this
+//! crate.
+//!
+//! No address of the app's MLflow UI is reported: this emulator runs no MLflow server, so
+//! a host in a response would be one nothing answers on — the same reason
+//! `DescribeMlflowTrackingServer` reports no `TrackingServerUrl` for the sibling
+//! resource. The authenticated session this emulator DOES serve for an app is published
+//! by `CreatePresignedMlflowAppUrl`.
 //!
 //! ## Shape of an operation
 //!
@@ -196,9 +203,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             arn: Some(app.arn.clone()),
             name: Some(app.name.clone()),
             artifact_store_uri: Some(app.artifact_store_uri.clone()),
-            // See the module docs: nothing here runs MLflow, so there is no version to
-            // report.
-            mlflow_version: None,
+            // The MLflow release the app runs and the window it is maintained in: both
+            // assigned by the service at create time, so both are reported on every read.
+            mlflow_version: Some(app.mlflow_version.clone()),
             role_arn: Some(app.role_arn.clone()),
             kms_key_id: app.kms_key_id.clone(),
             // The access control the create declared, replayed as it was stored; an app
@@ -216,7 +223,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // behalf, and no update operation is implemented), so the last modifier is
             // the creator.
             last_modified_by: Some(app.created_by.clone()),
-            weekly_maintenance_window_start: app.weekly_maintenance_window_start.clone(),
+            weekly_maintenance_window_start: Some(app.weekly_maintenance_window_start.clone()),
             maintenance_status: None,
         };
         let arn = app.arn.clone();
