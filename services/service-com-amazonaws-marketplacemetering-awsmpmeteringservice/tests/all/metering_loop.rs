@@ -49,6 +49,12 @@ mod record_time_de_duplication;
 #[path = "metering_loop/redeemed_tokens.rs"]
 mod redeemed_tokens;
 
+/// What a `BatchMeterUsage` request that names a `ProductCode` BESIDE the licenses its
+/// records carry is answered — the migration the member's own documentation describes.
+/// A `#[path]` child of this suite for the same reason as the modules above.
+#[path = "metering_loop/product_code_beside_license_arns.rs"]
+mod product_code_beside_license_arns;
+
 /// The seller's published product every happy-path call in this suite meters against.
 const PRODUCT: &str = "7xkh1qv0ab2cd3ef4gh5ij6kl";
 /// A second published product, used to show a decision keys on the product rather
@@ -2845,10 +2851,11 @@ async fn batch_meter_usage_refuses_license_arns_that_do_not_resolve() {
 }
 
 /// `InvalidProductCodeException` stays the refusal of a request whose own `ProductCode`
-/// names a product nobody published, while a request that names NEITHER identifier names
-/// no product at all and is refused as the member it left unnamed — as no value where it
-/// carried none, as a too-short value where it submitted one. A request that names BOTH
-/// identifiers is refused for the member the license integration does not support.
+/// names a product nobody published — whatever its records carry — while a request that
+/// names NEITHER identifier names no product at all and is refused as the member it left
+/// unnamed: as no value where it carried none, as a too-short value where it submitted one.
+/// What a request naming BOTH identifiers is answered is pinned by the child suite
+/// [`product_code_beside_license_arns`].
 #[tokio::test]
 async fn an_unresolvable_product_code_is_refused_as_a_product_code() {
     let (router, _engine) = seeded();
@@ -2866,22 +2873,12 @@ async fn an_unresolvable_product_code_is_refused_as_a_product_code() {
             format!("ProductCode: {UNKNOWN_PRODUCT} is invalid"),
         ),
         (
-            "a product code beside the licenses the records carry",
+            "a product code nobody published, beside the licenses the records carry",
             json!({"ProductCode": UNKNOWN_PRODUCT, "UsageRecords": [
                 licensed_record(LICENSE_BY_ACCOUNT, CUSTOMER_BY_ACCOUNT, now - 3600),
             ]}),
             "InvalidProductCodeException",
-            "ProductCode is not supported for this product. Provide LicenseArn and retry"
-                .to_string(),
-        ),
-        (
-            "a PUBLISHED product code beside the licenses the records carry",
-            json!({"ProductCode": PRODUCT, "UsageRecords": [
-                licensed_record(LICENSE_BY_ACCOUNT, CUSTOMER_BY_ACCOUNT, now - 3600),
-            ]}),
-            "InvalidProductCodeException",
-            "ProductCode is not supported for this product. Provide LicenseArn and retry"
-                .to_string(),
+            format!("ProductCode: {UNKNOWN_PRODUCT} is invalid"),
         ),
         (
             "neither a product code nor a license anywhere in the request",

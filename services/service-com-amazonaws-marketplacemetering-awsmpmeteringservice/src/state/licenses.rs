@@ -6,7 +6,10 @@
 //! one, which names the product at the request level, and the Concurrent Agreements
 //! one, where "the `LicenseArn` in each `UsageRecord` identifies both the product and
 //! the specific agreement" and the caller is told NOT to send a `ProductCode` at all.
-//! This module is what the second style resolves against.
+//! This module is what the second style resolves against — and what a seller MIGRATING
+//! between the two, still naming a `ProductCode` beside the licenses its records carry,
+//! has those licenses checked against: a license is the agreement the usage is billed
+//! under either way.
 //!
 //! A license is granted by the buyer's purchase, exactly like a registration token, so it
 //! is published into this store by the service that holds the agreement that granted it
@@ -78,6 +81,21 @@ pub struct LicensedUsage<'a> {
 }
 
 impl MeteringState {
+    /// The license one record's claim resolves to, or `None` when that claim cannot be
+    /// metered as licensed usage.
+    ///
+    /// The one place `InvalidLicenseException`'s documented trigger is read — "Ensure the
+    /// LicenseArn is valid, matches the customer, and usage is within the license
+    /// activation period" — so a batch that resolves its product FROM the licenses and one
+    /// that checks them against the product its own member named judge a license alike. A
+    /// claim naming no license resolves to nothing here; what that means is the caller's.
+    #[must_use]
+    pub fn granted_license(&self, usage: LicensedUsage<'_>) -> Option<&License> {
+        let license = self.licenses.get(usage.license_arn?)?;
+        (license.names_customer(usage.customer) && license.active_at(usage.timestamp_secs))
+            .then_some(license)
+    }
+
     /// The one published product a set of license-named records meters against, or
     /// `None` when those records cannot be metered as licensed usage at all.
     ///
@@ -92,11 +110,8 @@ impl MeteringState {
     pub fn licensed_product(&self, usages: &[LicensedUsage<'_>]) -> Option<String> {
         let mut resolved: Option<&str> = None;
         for usage in usages {
-            let license = self.licenses.get(usage.license_arn?)?;
-            if !license.names_customer(usage.customer)
-                || !license.active_at(usage.timestamp_secs)
-                || !self.products.contains_key(&license.product_code)
-            {
+            let license = self.granted_license(*usage)?;
+            if !self.products.contains_key(&license.product_code) {
                 return None;
             }
             match resolved {
@@ -105,5 +120,22 @@ impl MeteringState {
             }
         }
         resolved.map(ToString::to_string)
+    }
+
+    /// Whether every claim that NAMES a license is an agreement of `product_code` the
+    /// record's buyer may report that usage under.
+    ///
+    /// What a batch whose own member names the product asks of the licenses its records
+    /// carry: the product is already resolved, so each named license must only be a valid,
+    /// active license OF IT for that record's customer. A record naming no license meters
+    /// against the product alone and makes no claim on an agreement, so it passes.
+    #[must_use]
+    pub fn licenses_grant_product(&self, product_code: &str, usages: &[LicensedUsage<'_>]) -> bool {
+        usages.iter().all(|usage| {
+            usage.license_arn.is_none()
+                || self
+                    .granted_license(*usage)
+                    .is_some_and(|license| license.product_code == product_code)
+        })
     }
 }
