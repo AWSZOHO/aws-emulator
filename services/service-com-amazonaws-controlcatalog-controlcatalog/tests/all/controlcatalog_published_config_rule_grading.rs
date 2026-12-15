@@ -127,7 +127,7 @@ const PUBLISHED_CONTROLS: &[PublishedControl] = &[
         aliases: &["CONFIG.IAM.DT.5"],
         severity: "LOW",
         parameter_requirement_summary: "NONE",
-        governed_resources: &["AWS::IAM::User", "AWS::IAM::Role", "AWS::IAM::Group"],
+        governed_resources: &["AWS::IAM::Group", "AWS::IAM::Role", "AWS::IAM::User"],
     },
     PublishedControl {
         rule: "IAM_POLICY_NO_STATEMENTS_WITH_FULL_ACCESS",

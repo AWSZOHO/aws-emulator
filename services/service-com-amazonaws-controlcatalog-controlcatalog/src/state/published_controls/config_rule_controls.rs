@@ -224,13 +224,14 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
     },
     ControlSeed {
         slug: "kms-cmk-not-scheduled-for-deletion",
-        // The implementing rule's own published text, which names the key by the one name
-        // the service publishes for it rather than glossing it with a second parenthetical.
-        name: "Checks if AWS KMS keys are not scheduled for deletion in AWS Key \
-               Management Service (AWS KMS)",
-        description: "Checks if AWS KMS keys are not scheduled for deletion in \
-                      AWS Key Management Service (AWS KMS). The rule is NON_COMPLIANT if \
-                      KMS keys are scheduled for deletion.",
+        // The implementing rule's own published text, which names the service in full where
+        // it introduces the abbreviation and by the abbreviation where it names the service
+        // the key lives in.
+        name: "Checks if AWS Key Management Service (AWS KMS) keys are not scheduled for \
+               deletion in AWS KMS",
+        description: "Checks if AWS Key Management Service (AWS KMS) keys are not scheduled \
+                      for deletion in AWS KMS. The rule is NON_COMPLIANT if KMS keys are \
+                      scheduled for deletion.",
         behavior: DETECTIVE,
         severity: CRITICAL,
         implementation_type: CONFIG_RULE,
@@ -380,12 +381,14 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
         slug: "subnet-auto-assign-public-ip-disabled",
         // Control Tower publishes this control, so the catalog publishes Control Tower's
         // own control name and description for it, which state the condition the control
-        // detects and both the compliant and the non-compliant outcome.
+        // detects and both the compliant and the non-compliant outcome, the description
+        // naming the governed service in full where it introduces the abbreviation.
         name: "Detect whether any Amazon VPC subnets are assigned a public IP address",
-        description: "Detects whether any Amazon VPC subnets are assigned a public IP \
-                      address. The rule is COMPLIANT if Amazon VPC subnets do not have a \
-                      public IP address assigned. The rule is NON_COMPLIANT if Amazon VPC \
-                      has subnets that are assigned a public IP address.",
+        description: "Detects whether Amazon Virtual Private Cloud (Amazon VPC) subnets are \
+                      assigned a public IP address. The rule is COMPLIANT if Amazon VPC \
+                      does not have subnets that are assigned a public IP address. The rule \
+                      is NON_COMPLIANT if Amazon VPC has subnets that are assigned a public \
+                      IP address.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
@@ -716,9 +719,9 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
         slug: "secretsmanager-secret-unused",
         // The implementing rule's own published text, which states the window the rule
         // judges a secret's last access against.
-        name: "Checks if AWS Secrets Manager secrets have been accessed within 90 days",
-        description: "Checks if AWS Secrets Manager secrets have been accessed within 90 \
-                      days. The rule is NON_COMPLIANT if a secret has not been accessed \
+        name: "Checks if AWS Secrets Manager secrets have been accessed in the past 90 days",
+        description: "Checks if AWS Secrets Manager secrets have been accessed in the past \
+                      90 days. This rule is NON_COMPLIANT if a secret has not been accessed \
                       in 90 days.",
         behavior: DETECTIVE,
         severity: MEDIUM,

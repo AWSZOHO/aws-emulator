@@ -86,11 +86,11 @@ const PUBLISHED_CONTROLS: &[PublishedControl] = &[
     PublishedControl {
         identifier: "4kbh6euysu0ufxhdzh76kq6rd",
         aliases: &["CONFIG.KMS.DT.1"],
-        name: "Checks if AWS KMS keys are not scheduled for deletion in AWS Key Management \
-               Service (AWS KMS)",
-        description: "Checks if AWS KMS keys are not scheduled for deletion in AWS Key \
-                      Management Service (AWS KMS). The rule is NON_COMPLIANT if KMS keys \
-                      are scheduled for deletion.",
+        name: "Checks if AWS Key Management Service (AWS KMS) keys are not scheduled for \
+               deletion in AWS KMS",
+        description: "Checks if AWS Key Management Service (AWS KMS) keys are not scheduled \
+                      for deletion in AWS KMS. The rule is NON_COMPLIANT if KMS keys are \
+                      scheduled for deletion.",
         release_time: 1_559_174_400,
         rule: "KMS_CMK_NOT_SCHEDULED_FOR_DELETION",
     },
@@ -132,10 +132,10 @@ const PUBLISHED_CONTROLS: &[PublishedControl] = &[
     PublishedControl {
         identifier: "cyhjhc3mpovjzguuvlzsneso3",
         aliases: &["CONFIG.SECRETSMANAGER.DT.3"],
-        name: "Checks if AWS Secrets Manager secrets have been accessed within 90 days",
-        description: "Checks if AWS Secrets Manager secrets have been accessed within 90 \
-                      days. The rule is NON_COMPLIANT if a secret has not been accessed in \
-                      90 days.",
+        name: "Checks if AWS Secrets Manager secrets have been accessed in the past 90 days",
+        description: "Checks if AWS Secrets Manager secrets have been accessed in the past \
+                      90 days. This rule is NON_COMPLIANT if a secret has not been accessed \
+                      in 90 days.",
         // Released with the control over certificate transparency logging: one instant.
         release_time: 1_779_840_000,
         rule: "SECRETSMANAGER_SECRET_UNUSED",
@@ -159,10 +159,11 @@ const PUBLISHED_CONTROLS: &[PublishedControl] = &[
         // Control Tower's own identifier for it, and the text is Control Tower's own.
         aliases: &["AWS-GR_SUBNET_AUTO_ASSIGN_PUBLIC_IP_DISABLED"],
         name: "Detect whether any Amazon VPC subnets are assigned a public IP address",
-        description: "Detects whether any Amazon VPC subnets are assigned a public IP \
-                      address. The rule is COMPLIANT if Amazon VPC subnets do not have a \
-                      public IP address assigned. The rule is NON_COMPLIANT if Amazon VPC \
-                      has subnets that are assigned a public IP address.",
+        description: "Detects whether Amazon Virtual Private Cloud (Amazon VPC) subnets are \
+                      assigned a public IP address. The rule is COMPLIANT if Amazon VPC \
+                      does not have subnets that are assigned a public IP address. The rule \
+                      is NON_COMPLIANT if Amazon VPC has subnets that are assigned a public \
+                      IP address.",
         release_time: 1_638_230_400,
         rule: "SUBNET_AUTO_ASSIGN_PUBLIC_IP_DISABLED",
     },

@@ -108,14 +108,15 @@ pub(super) const PUBLISHED_ACCESS_EXPOSURE_CONTROLS: &[ControlSeed] = &[
         // Control Tower's own published control name and description, which is what the
         // catalog publishes for the control it publishes under an `AWS-GR_…` designator —
         // not the implementing AWS Config managed rule's wording: the name states the
-        // condition the control detects and the description restates it, followed by the
-        // rule's own compliance criterion, as the other detective controls Control Tower
-        // publishes are worded.
+        // condition the control detects and the description states it with the governed
+        // service named first, followed by the rule's own compliance criterion, as the
+        // other detective controls Control Tower publishes are worded. Reproduced as the
+        // catalog publishes them, down to the criterion's own spelling of the field value.
         name: "Detect whether replication instances for AWS Database Migration Service are \
                public",
-        description: "Detects whether replication instances for AWS Database Migration \
-                      Service are public. The rule is NON_COMPLIANT if the \
-                      PubliclyAccessible field is set to true.",
+        description: "Detects whether AWS Database Migration Service replication instances \
+                      are public. The rule is NON_COMPLIANT if the value of the \
+                      PubliclyAccessible field is set as True.",
         behavior: DETECTIVE,
         severity: CRITICAL,
         implementation_type: CONFIG_RULE,
@@ -133,12 +134,13 @@ pub(super) const PUBLISHED_ACCESS_EXPOSURE_CONTROLS: &[ControlSeed] = &[
     ControlSeed {
         slug: "ssm-document-not-public",
         // Control Tower's own published control name and description, as on the control
-        // over public replication instances above.
+        // over public replication instances above, reproduced down to the abbreviation the
+        // description introduces and the criterion's own "This rule" opening.
         name: "Detect whether AWS Systems Manager documents owned by the account are \
                public",
-        description: "Detects whether AWS Systems Manager documents owned by the account \
-                      are public. The rule is NON_COMPLIANT if Systems Manager documents \
-                      with the owner 'Self' are public.",
+        description: "Detects whether AWS Systems Manager (SSM) documents owned by the \
+                      account are public. This rule is NON_COMPLIANT if any documents with \
+                      owner 'Self' are public.",
         behavior: DETECTIVE,
         severity: CRITICAL,
         implementation_type: CONFIG_RULE,
@@ -221,21 +223,22 @@ pub(super) const PUBLISHED_ACCESS_EXPOSURE_CONTROLS: &[ControlSeed] = &[
         scope: GLOBAL,
         deployable_regions: NO_REGIONS,
         parameters: NO_PARAMETERS,
-        governed_resources: &["AWS::IAM::User", "AWS::IAM::Role", "AWS::IAM::Group"],
+        // The resource types the catalog publishes for this control, in the order it
+        // publishes them: `GovernedResources` is an ordered list on the wire, so the
+        // published order is reproduced rather than re-sorted.
+        governed_resources: &["AWS::IAM::Group", "AWS::IAM::Role", "AWS::IAM::User"],
         governed_providers: AWS,
         implements: "privileged-access-approval",
         frameworks: NO_FRAMEWORK_ITEMS,
     },
     ControlSeed {
         slug: "iam-policy-no-statements-with-full-access",
-        name: "Checks if AWS Identity and Access Management (IAM) policies that you create \
-               have Allow statements that grant permissions to all actions on individual \
-               AWS resources",
-        description: "Checks if AWS Identity and Access Management (IAM) policies that you \
-                      create have Allow statements that grant permissions to all actions on \
-                      individual AWS resources. The rule is NON_COMPLIANT if the created \
-                      customer managed IAM policy allows full access to at least 1 AWS \
-                      service.",
+        name: "Checks if AWS Identity and Access Management (IAM) policies grant permissions \
+               to all actions on individual AWS resources",
+        description: "Checks if AWS Identity and Access Management (IAM) policies grant \
+                      permissions to all actions on individual AWS resources. The rule is \
+                      NON_COMPLIANT if the managed IAM policy allows full access to at \
+                      least 1 AWS service.",
         behavior: DETECTIVE,
         severity: LOW,
         implementation_type: CONFIG_RULE,
@@ -283,25 +286,30 @@ pub(super) const PUBLISHED_ACCESS_EXPOSURE_CATALOG_RECORDS: &[PublishedCatalogRe
         identifier: "csnvrw7mgr6rhsxaubf2tjvor",
         release_time: Some(1_779_840_000),
     },
+    // The catalog dates these two Control Tower controls over publicly reachable artefacts
+    // with the instant it also dates its control over public Amazon EMR master nodes with
+    // (above): one instant for one release.
     PublishedCatalogRecord {
         slug: "dms-replication-not-public",
         identifier: "dekrrxbiux86m6jdowdsbamze",
-        release_time: None,
+        release_time: Some(1_638_230_400),
     },
     PublishedCatalogRecord {
         slug: "ssm-document-not-public",
         identifier: "dfanrd8y5p7oj8fjyugqnakfr",
-        release_time: None,
+        release_time: Some(1_638_230_400),
     },
     PublishedCatalogRecord {
         slug: "iam-no-inline-policy-check",
         identifier: "bi738zni6ovf9d6dagobqtk6g",
-        release_time: None,
+        release_time: Some(1_594_166_400),
     },
+    // Released with the control over public bucket-level access above, which carries the
+    // same instant: one release, one instant.
     PublishedCatalogRecord {
         slug: "iam-policy-no-statements-with-full-access",
         identifier: "1y2qzm1bd1pnickalkqh0613s",
-        release_time: None,
+        release_time: Some(1_594_771_200),
     },
     PublishedCatalogRecord {
         slug: "root-account-mfa-enabled",

@@ -176,8 +176,8 @@ pub(super) const PUBLISHED_OBSERVABILITY_CONTROLS: &[ControlSeed] = &[
     // --- the detection that reads those records ------------------------------
     ControlSeed {
         slug: "security-hub-enabled",
-        name: "Checks if AWS Security Hub is enabled for an AWS account",
-        description: "Checks if AWS Security Hub is enabled for an AWS account. The rule \
+        name: "Checks if AWS Security Hub is enabled for an AWS Account",
+        description: "Checks if AWS Security Hub is enabled for an AWS Account. The rule \
                       is NON_COMPLIANT if AWS Security Hub is not enabled.",
         behavior: DETECTIVE,
         severity: HIGH,
@@ -199,11 +199,11 @@ pub(super) const PUBLISHED_OBSERVABILITY_CONTROLS: &[ControlSeed] = &[
     },
     ControlSeed {
         slug: "guardduty-non-archived-findings",
-        name: "Checks whether Amazon GuardDuty has findings that are non-archived",
-        description: "Checks whether Amazon GuardDuty has findings that are non-archived. \
-                      The rule is NON_COMPLIANT if Amazon GuardDuty has non-archived low, \
-                      medium or high severity findings older than the specified number in \
-                      the daysLowSev, daysMediumSev or daysHighSev parameter.",
+        name: "Checks if Amazon GuardDuty has findings that are non-archived",
+        description: "Checks if Amazon GuardDuty has findings that are non-archived. The \
+                      rule is NON_COMPLIANT if GuardDuty has non-archived \
+                      low/medium/high severity findings older than the specified number in \
+                      the daysLowSev/daysMediumSev/daysHighSev parameter.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
@@ -228,11 +228,13 @@ pub(super) const PUBLISHED_OBSERVABILITY_CONTROLS: &[ControlSeed] = &[
         // Control Tower's own published control name and description, which is what the
         // catalog publishes for the control it publishes under an `AWS-GR_…` designator —
         // not the implementing AWS Config managed rule's wording: the name states the
-        // posture the control enforces and the description the outcome of enforcing it, as
-        // the other controls Control Tower publishes under a "Disallow …" name are worded.
+        // posture the control enforces and the description restates it as the prohibition
+        // itself, glossing the governed resource, as the other controls Control Tower
+        // publishes under a "Disallow …" name are worded.
         name: "Disallow EBS volumes that are unattached to an EC2 instance",
-        description: "Reduce unnecessary cost by disallowing Amazon EBS volumes that are \
-                      unattached to an EC2 instance.",
+        description: "Do not allow an Amazon EBS volume, a durable, block-level storage \
+                      device that you can attach to a single EC2 instance, to persist \
+                      independently from the running life of an EC2 instance.",
         behavior: DETECTIVE,
         severity: HIGH,
         implementation_type: CONFIG_RULE,
@@ -296,17 +298,17 @@ pub(super) const PUBLISHED_OBSERVABILITY_CATALOG_RECORDS: &[PublishedCatalogReco
     PublishedCatalogRecord {
         slug: "security-hub-enabled",
         identifier: "1klk5z4sby5l0cfx65dmq2dsk",
-        release_time: None,
+        release_time: Some(1_590_364_800),
     },
     PublishedCatalogRecord {
         slug: "guardduty-non-archived-findings",
         identifier: "dapfipucxch2ujdmluzeiunbb",
-        release_time: None,
+        release_time: Some(1_575_936_000),
     },
     PublishedCatalogRecord {
         slug: "ec2-volume-inuse-check",
         identifier: "8c3i4catfgmyy1e19476v06rr",
-        release_time: None,
+        release_time: Some(1_564_444_800),
     },
     PublishedCatalogRecord {
         slug: "opensearch-logs-to-cloudwatch",

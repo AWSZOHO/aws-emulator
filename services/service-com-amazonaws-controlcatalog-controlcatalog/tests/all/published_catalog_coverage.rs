@@ -1252,7 +1252,7 @@ const PUBLISHED_IMPLEMENTATION_INVENTORY: &[PublishedImplementation] = &[
     },
     PublishedImplementation {
         rule: "IAM_NO_INLINE_POLICY_CHECK",
-        governed_resources: &["AWS::IAM::User", "AWS::IAM::Role", "AWS::IAM::Group"],
+        governed_resources: &["AWS::IAM::Group", "AWS::IAM::Role", "AWS::IAM::User"],
         parameter_requirement_summary: "NONE",
         severity: "LOW",
         scope: "GLOBAL",
