@@ -380,15 +380,15 @@ fn requested_configuration(
 ///   covered domain name as the request wrote it, its wildcard label included. The mail
 ///   SUFFIX ACM writes to for that name is the certificate's own record to report,
 ///   on `CertificateDetail$DomainValidationOptions[*].ValidationDomain`;
-/// * the DNS arm is reported EMPTY. `DnsValidationChallenge$ResourceRecord` is "the CNAME
-///   record that ACM creates for DNS validation"
-///   (`smithy_query(query="shape",shape="DnsValidationChallenge")`) — a record ACM creates
-///   for the name rather than a parameter of the configuration the certificate was
-///   requested with, so it is published on the certificate's own detail, on
-///   `CertificateDetail$DomainValidationOptions[*].ResourceRecord`
-///   ([`crate::state::DomainValidationRecord::dns_challenge_record`] is the one record both
-///   reads would draw it from), and the summary states the challenge a DNS-validated name
-///   stands under without restating it.
+/// * the DNS arm carries the CNAME ACM created for the name.
+///   `DnsValidationChallenge$ResourceRecord` is "the CNAME record that ACM creates for DNS
+///   validation" (`smithy_query(query="shape",shape="DnsValidationChallenge")`) — the
+///   evidence the method asks the caller to publish, and so the whole of the challenge a
+///   DNS-validated name stands under. It is minted with the validation and never revised,
+///   so this read and the certificate's own detail
+///   (`CertificateDetail$DomainValidationOptions[*].ResourceRecord`) report ONE record, drawn
+///   from the same field
+///   ([`crate::state::DomainValidationRecord::dns_challenge_record`]).
 fn validation_challenge(
     record: &crate::state::DomainValidationRecord,
 ) -> Option<ValidationChallenge> {
@@ -399,11 +399,11 @@ fn validation_challenge(
                 validation_domain: Some(record.domain_name.clone()),
             }),
         ),
-        // The DNS challenge this domain stands under, named and nothing more: the CNAME
-        // ACM created for the name is the certificate detail's to report.
+        // The DNS challenge this domain stands under: the CNAME ACM created for the name,
+        // which is the evidence the method asks for and so the challenge itself.
         crate::state::VALIDATION_METHOD_DNS => Some(ValidationChallenge::DnsValidationChallenge(
             DnsValidationChallenge {
-                resource_record: None,
+                resource_record: record.dns_challenge_record().cloned(),
             },
         )),
         // `HTTP`: the union models no member for it, so there is no challenge to

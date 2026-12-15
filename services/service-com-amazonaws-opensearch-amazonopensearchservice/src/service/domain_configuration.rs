@@ -113,8 +113,8 @@ pub const PAUSE_STATE_DISABLED: &str = "Disabled";
 pub const ROLLBACK_ON_DISABLE_NO_ROLLBACK: &str = "NO_ROLLBACK";
 
 /// `EncryptionMode`'s `DISK` (one of `crate::ops::types::ENCRYPTION_MODE_VALUES`): the
-/// mode a domain's data at rest is encrypted in unless the caller asked for the other
-/// one — "`DISK` is the default and uses volume-level encryption"
+/// mode a domain whose data at rest IS encrypted is encrypted in unless the caller asked
+/// for the other one — "`DISK` is the default and uses volume-level encryption"
 /// (`smithy_query(query="shape",shape="EncryptionAtRestOptions")`).
 pub const ENCRYPTION_MODE_DISK: &str = "DISK";
 
@@ -306,16 +306,20 @@ pub fn apply_server_defaults(domain: &mut Domain) {
         DEFAULT_TLS_SECURITY_POLICY.to_string(),
     );
 
-    // Neither kind of encryption is on unless the create asked for it. A domain's data at
-    // rest is encrypted in one of the two MODES whether or not the create named one —
-    // "`DISK` is the default and uses volume-level encryption" — so the domain holds that
-    // mode and every read of it reports which mode applies rather than nothing at all.
+    // Neither kind of encryption is on unless the create asked for it. The MODE is a
+    // property of encryption that is actually in force — "`NATIVE` … requires encryption at
+    // rest to be enabled" — so a domain whose data at rest is encrypted carries the mode it
+    // is encrypted in, `DISK` where the request named none ("`DISK` is the default and uses
+    // volume-level encryption"), and a domain with encryption at rest switched off carries
+    // no mode at all, there being no encryption whose mode to report.
     let at_rest = container(&mut domain.encryption_at_rest_options);
     default_to(&mut at_rest.enabled, false);
-    default_to(
-        &mut at_rest.encryption_mode,
-        ENCRYPTION_MODE_DISK.to_string(),
-    );
+    if at_rest.enabled == Some(true) {
+        default_to(
+            &mut at_rest.encryption_mode,
+            ENCRYPTION_MODE_DISK.to_string(),
+        );
+    }
     default_to(
         &mut container(&mut domain.node_to_node_encryption_options).enabled,
         false,

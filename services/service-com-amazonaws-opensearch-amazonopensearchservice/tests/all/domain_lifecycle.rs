@@ -882,10 +882,13 @@ pub(crate) fn completed(option: &str, sent: &Value) -> Value {
             "AutoSoftwareUpdateEnabled": false,
             "UseLatestServiceSoftwareForBlueGreen": true,
         }),
-        // "`DISK` is the default and uses volume-level encryption": a domain's data at rest
-        // is encrypted in one of the two modes whether or not the request named one, so the
-        // stored container carries the mode even when the request did not.
-        "EncryptionAtRestOptions" => json!({ "EncryptionMode": "DISK" }),
+        // "`DISK` is the default and uses volume-level encryption", and the MODE is a
+        // property of encryption that is in force: the stored container carries the mode
+        // where the request switched encryption at rest ON and named none, and no mode at
+        // all where it is off.
+        "EncryptionAtRestOptions" if sent["Enabled"] == json!(true) => {
+            json!({ "EncryptionMode": "DISK" })
+        }
         // `gp3` is the one volume type whose performance is provisioned per volume, so
         // it is the one whose baseline IOPS and throughput the service fills in.
         "EBSOptions" if sent["VolumeType"] == json!("gp3") => {
@@ -1231,7 +1234,7 @@ async fn a_created_domain_is_persisted_and_read_back_member_for_member() {
     for (option, options) in [
         ("VPCOptions", json!({})),
         ("CognitoOptions", json!({ "Enabled": false })),
-        ("EncryptionAtRestOptions", json!({ "Enabled": false, "EncryptionMode": "DISK" })),
+        ("EncryptionAtRestOptions", json!({ "Enabled": false })),
     ] {
         assert_eq!(
             config[option]["Options"], options,

@@ -492,7 +492,10 @@ async fn a_subscription_naming_a_resource_that_is_not_there_is_refused() {
                 "ShardId": ABSENT_SHARD,
                 "StartingPosition": { "Type": "TRIM_HORIZON" },
             }),
-            format!("Shard {ABSENT_SHARD} in stream {stream} under account {account} does not exist"),
+            format!(
+                "Could not find shard {ABSENT_SHARD} in stream {stream} under account \
+                 {account}."
+            ),
         ),
         (
             "a shard of another stream",
@@ -502,7 +505,7 @@ async fn a_subscription_naming_a_resource_that_is_not_there_is_refused() {
                 "StartingPosition": { "Type": "TRIM_HORIZON" },
             }),
             format!(
-                "Shard {other_shard} in stream {stream} under account {account} does not exist"
+                "Could not find shard {other_shard} in stream {stream} under account {account}."
             ),
         ),
     ];
@@ -1228,10 +1231,10 @@ async fn a_shard_of_another_stream_is_refused_and_changes_nothing() {
             "case {case:?}: expected ResourceNotFoundException, got {code} with {message:?}"
         );
         // Written out here rather than borrowed from the crate, so the wording itself is what
-        // this case pins: the condition worded at the SHARD, naming the stream the
-        // ConsumerARN resolves to and never the stream whose map carries the shard.
+        // this case pins: the SEARCH of the shard map of the stream the ConsumerARN resolves
+        // to, naming that stream and never the stream whose map carries the shard.
         let sentence = format!(
-            "Shard {shard} in stream {own} under account {account} does not exist"
+            "Could not find shard {shard} in stream {own} under account {account}."
         );
         assert_eq!(
             message, sentence,

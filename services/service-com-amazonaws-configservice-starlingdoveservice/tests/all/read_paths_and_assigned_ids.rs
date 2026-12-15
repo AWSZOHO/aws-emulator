@@ -343,13 +343,16 @@ fn groups(
 }
 
 #[tokio::test]
-async fn a_conformance_pack_summary_reports_a_row_of_zeroes_for_an_account_that_holds_no_pack() {
+async fn a_conformance_pack_summary_reports_only_a_source_that_holds_a_pack() {
     // Rows differ along what the aggregated account holds and along the request's own
     // Filters: the counts are over the conformance packs of the sources the aggregator takes
-    // in and the filters admit, so a source holding no pack is a row of nothing of each,
-    // while a source the filters exclude is no row at all.
+    // in and the filters admit, so a source holding no pack has nothing to summarise and is
+    // no row at all, exactly as a source the filters exclude is none.
     struct Case {
         case: &'static str,
+        /// Whether the account holds one conformance pack — the resource the summary is
+        /// over.
+        holds_a_pack: bool,
         /// Whether the account holds one Config rule — a resource the summary does not
         /// count, so it moves neither count.
         holds_a_rule: bool,
@@ -362,33 +365,52 @@ async fn a_conformance_pack_summary_reports_a_row_of_zeroes_for_an_account_that_
     let account_id = emulator_server::emulator_account_id();
     let cases = [
         Case {
-            case: "nothing in the account",
+            case: "a conformance pack and nothing else",
+            holds_a_pack: true,
             holds_a_rule: false,
             filters: None,
             reported: true,
         },
         Case {
-            case: "a Config rule but no conformance pack",
+            case: "a Config rule beside the conformance pack",
+            holds_a_pack: true,
             holds_a_rule: true,
             filters: None,
             reported: true,
         },
         Case {
             case: "a filter naming this account",
+            holds_a_pack: true,
             holds_a_rule: false,
             filters: Some(json!({ "AccountId": account_id })),
             reported: true,
         },
         Case {
             case: "a filter naming another account",
+            holds_a_pack: true,
             holds_a_rule: false,
             filters: Some(json!({ "AccountId": "111122223333" })),
             reported: false,
         },
         Case {
             case: "a filter naming another Region",
+            holds_a_pack: true,
             holds_a_rule: false,
             filters: Some(json!({ "AwsRegion": "eu-west-3" })),
+            reported: false,
+        },
+        Case {
+            case: "a Config rule but no conformance pack",
+            holds_a_pack: false,
+            holds_a_rule: true,
+            filters: None,
+            reported: false,
+        },
+        Case {
+            case: "nothing in the account",
+            holds_a_pack: false,
+            holds_a_rule: false,
+            filters: None,
             reported: false,
         },
     ];
@@ -401,6 +423,21 @@ async fn a_conformance_pack_summary_reports_a_row_of_zeroes_for_an_account_that_
 
     for case in cases {
         let emulator = Emulator::new();
+        if case.holds_a_pack {
+            // The pack is STORED by the call that puts it, whatever the deployment the
+            // clock still owes it, so the summary is over it from here on.
+            emulator
+                .ok(
+                    "PutConformancePack",
+                    &json!({
+                        "ConformancePackName": "read-paths-pack",
+                        "TemplateBody": crate::conformance_pack_compliance::template(
+                            &["read-paths-pack-rule"],
+                        ),
+                    }),
+                )
+                .await;
+        }
         if case.holds_a_rule {
             emulator
                 .ok(

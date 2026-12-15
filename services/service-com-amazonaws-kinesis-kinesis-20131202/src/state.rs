@@ -4239,21 +4239,22 @@ pub fn put_records_data_path(position: usize) -> String {
     ])
 }
 
-/// How the pull reader handing out an iterator into a shard (`GetShardIterator`) states that
-/// the stream it RESOLVED carries no shard under the `ShardId` the request named: "Could not
-/// find shard `<shardId>` in stream `<streamName>` under account `<account>`."
+/// How a reader that SEARCHES a resolved stream's shard map states that the stream carries no
+/// shard under the `ShardId` the request named: "Could not find shard `<shardId>` in stream
+/// `<streamName>` under account `<account>`."
 ///
 /// The fixed text is `Could not find shard ` / ` in stream ` / ` under account ` / `.`, and its
 /// variable parts are taken from the request and from the emulator's own state: the shard id
 /// asked for, the NAME of the stream the request resolved (whichever identifier addressed it),
 /// and the account the caller speaks for.
 ///
-/// That operation's OWN recorded sentence for that search, and the only one of this service's
-/// shard-not-found conditions worded this way: [`shard_not_found_message`] words every other
-/// one — a shard of a stream this account and region hold nothing for at all, a shard the push
-/// reader establishing a subscription (`SubscribeToShard`) does not find in its consumer's
-/// stream, a shard a resharding operation cannot work on, and a shard that goes away under a
-/// reader already reading it.
+/// The RECORDED sentence for that search, on the pull reader that hands out an iterator into a
+/// shard (`GetShardIterator`) and on the push reader that establishes a subscription to one
+/// (`SubscribeToShard`) alike: both resolve the stream first and then look its shard up, so
+/// both state the same thing about the same search. [`shard_not_found_message`] words the
+/// conditions that are NOT that search — a shard a resharding operation cannot work on, and a
+/// shard that goes away under a reader already reading it, where the stream or the consumer
+/// may be what went away with it.
 pub fn could_not_find_shard_message(shard_id: &str, stream_name: &str) -> String {
     format!(
         "Could not find shard {shard_id} in stream {stream_name} under account {}.",
@@ -4271,10 +4272,10 @@ pub fn could_not_find_shard_message(shard_id: &str, stream_name: &str) -> String
 /// carries no such entry — a shard id of no shape this service mints, one of another
 /// stream's map, or one a reshard closed and removed. Nothing about the shard can be stated
 /// beyond the identifiers the request carried either way. The push reader
-/// (`SubscribeToShard`) states it for the shard it does not find in its consumer's stream as
-/// well as for one that goes away under a subscription already reading it; only
-/// `GetShardIterator`'s own search has a sentence of its own
-/// ([`could_not_find_shard_message`]).
+/// (`SubscribeToShard`) states it in band for a shard that goes away under a subscription
+/// already reading it, where its stream or its consumer may be what went away with it; the
+/// SEARCH of a resolved stream's shard map — which both readers make before they start — has
+/// its own sentence ([`could_not_find_shard_message`]).
 ///
 /// Built FROM the request and the emulator's own account: the shard id at fault, and the
 /// stream NAME, which an identifier that is a `StreamARN` carries in its resource segment

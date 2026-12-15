@@ -200,11 +200,9 @@ pub(crate) fn assert_summary_matches_record(
 
     let challenge = &requested["ValidationChallenge"];
     match method {
-        // `DnsValidationChallenge` says the domain is proved by publishing a CNAME. The
-        // record itself is one ACM CREATES for the name rather than a parameter of the
-        // configuration the certificate was requested with, so the summary names the arm
-        // and `DescribeCertificate` publishes the record, on
-        // `DomainValidationOptions[*].ResourceRecord`.
+        // `DnsValidationChallenge` says the domain is proved by publishing a CNAME, and
+        // carries that record: the one ACM created for the name, which is the very record
+        // `DescribeCertificate` publishes on `DomainValidationOptions[*].ResourceRecord`.
         "DNS" => {
             let arm = &challenge["DnsValidationChallenge"];
             assert!(
@@ -213,10 +211,10 @@ pub(crate) fn assert_summary_matches_record(
                  arm, got {summary}"
             );
             assert_resource_record(case, &described["ResourceRecord"], &summary["DomainName"]);
-            assert!(
-                arm["ResourceRecord"].is_null(),
-                "case {case}: the created record is the certificate detail's to report, not \
-                 the summary's, got {summary}"
+            assert_eq!(
+                arm["ResourceRecord"], described["ResourceRecord"],
+                "case {case}: the challenge carries the record the certificate detail \
+                 publishes for the same name, got {summary}"
             );
         }
         // `EmailValidationChallenge` carries the addresses ACM used and the domain this
@@ -348,19 +346,19 @@ async fn summaries_project_every_stored_domain_validation() {
                 .get(domain)
                 .unwrap_or_else(|| panic!("case {case}: {domain} is not a described domain"));
             assert_summary_matches_record(&format!("{case}/{domain}"), summary, record, method);
-            // A DNS-validated name's summary NAMES the DNS challenge; the CNAME ACM
-            // created for that name is the certificate detail's to report.
+            // A DNS-validated name's summary carries the CNAME ACM created for that name,
+            // which is the record the certificate detail reports for it too.
             if *method == "DNS" {
                 let arm = &summary["RequestedValidationConfiguration"]["ValidationChallenge"]
                     ["DnsValidationChallenge"];
                 assert!(
-                    arm.is_object() && arm["ResourceRecord"].is_null(),
-                    "case {case}/{domain}: the arm names the challenge and carries no record, \
-                     got {summary}"
-                );
-                assert!(
                     !record["ResourceRecord"].is_null(),
                     "case {case}/{domain}: the detail must report the record, got {record}"
+                );
+                assert_eq!(
+                    arm["ResourceRecord"], record["ResourceRecord"],
+                    "case {case}/{domain}: the arm carries the record the detail reports, \
+                     got {summary}"
                 );
             }
             assert_eq!(

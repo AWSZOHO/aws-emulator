@@ -132,9 +132,12 @@
 //!
 //! * `ResourceNotFoundException` (HTTP 400) — the `ConsumerARN` names a stream this account
 //!   and region do not hold, a consumer that stream does not carry, or the `ShardId` names no
-//!   shard of it. A `ShardId` the consumer's stream does not hold is worded at the SHARD
-//!   ([`crate::state::shard_not_found_message`]), the same sentence the in-band member of the
-//!   event stream carries for a shard that goes away under a live subscription.
+//!   shard of it. A `ShardId` the consumer's stream does not hold is the SEARCH of a resolved
+//!   stream's shard map coming up empty, worded as this service words that search
+//!   ([`crate::state::could_not_find_shard_message`]); the in-band member of the event stream
+//!   words the shard that goes away under a live subscription at the shard
+//!   ([`crate::state::shard_not_found_message`]), because the stream or the consumer may be
+//!   what went away with it.
 //! * `ResourceInUseException` (HTTP 400) — the stream is not `ACTIVE`, or the consumer is not
 //!   `ACTIVE` yet ("a consumer can't read data while in the CREATING or DELETING states"). A
 //!   subscription contended by another one of the same consumer to the same shard is NOT
@@ -476,11 +479,11 @@ impl<Eng: Send + Sync + 'static> SubscribeToShard<Eng> {
             .ok_or_else(|| {
                 // The stream IS resolved, so what came up empty is the search of ITS shard
                 // map: a shard of another stream, and a shard id nothing laid down, are the
-                // same thing to this stream — a shard this map does not carry. This operation
-                // words that condition at the SHARD, with the one sentence it also states
-                // in band when the shard goes away under a live subscription
-                // ([`crate::state::shard_not_found_message`]).
-                not_found(crate::state::shard_not_found_message(
+                // same thing to this stream — a shard this map does not carry. The sentence
+                // is the one this service words for the SEARCH of a resolved stream's shard
+                // map, the same one the pull reader's own search states
+                // ([`crate::state::could_not_find_shard_message`]).
+                not_found(crate::state::could_not_find_shard_message(
                     &input.shard_id,
                     &stream.name,
                 ))

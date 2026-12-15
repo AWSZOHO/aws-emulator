@@ -13,27 +13,26 @@
 //! label or reports anything about the network behind it, so a request it cannot serve
 //! from a network of this account is refused with a fixed sentence that names neither the
 //! member nor the id — never as a validation failure or as a statement that the resource
-//! was not found. Every one of those refusals is the PERMISSION class, `ForbiddenError`
-//! (403): a request the caller authenticated is refused over what the credentials may
-//! reach, not over whether they are valid. How far the label resolves decides WHERE the
-//! refusal is taken and WHICH fixed sentence it states, not its class:
+//! was not found. How far the label resolves decides WHERE the refusal is taken, WHICH
+//! fixed sentence it states and WHICH class it travels in:
 //!
 //! * an id that is not a `NetworkId` at all (`@length` 8, `@pattern ^[0-9]{8}$`) is
 //!   denied before the model's own constraints are reached, which is why the boundary
 //!   check is taken in front of this operation
-//!   (`crate::service::network_ownership`) rather than here, with the denial sentence;
+//!   (`crate::service::network_ownership`) rather than here, with the denial sentence and
+//!   the permission class `ForbiddenError` (403);
 //! * an id this account owned and deleted — the label still resolves to a network of
 //!   this account, and the resource behind it is gone — is refused here with the store's
-//!   "gone" sentence;
+//!   "gone" sentence in that same permission class;
 //! * an id this store cannot PLACE as a network of this account at all resolves to no
-//!   network of these credentials, and is refused here with the denial sentence — which
-//!   discloses nothing about whether such a network exists.
+//!   network THESE CREDENTIALS reach, and is refused here with the denial sentence as
+//!   `UnauthorizedError` (401) — the class this API answers a request that carries no
+//!   credentials reaching what it asks for, which discloses nothing about whether such a
+//!   network exists.
 //!
-//! That one class is RECORDED behaviour: the model declares the status each shape carries
-//! (`ForbiddenError` 403, `UnauthorizedError` 401) but not which refusal a given case
-//! takes, and the wire answers an authenticated request naming a `networkId` it cannot
-//! serve the caller in the permission class — so `UnauthorizedError` (401) is left for a
-//! request whose credentials are the problem, which is not something this read decides.
+//! Which class each outcome travels in is RECORDED behaviour: the model declares the
+//! status each shape carries (`ForbiddenError` 403, `UnauthorizedError` 401) but not which
+//! refusal a given case takes.
 //! Each outcome states the fixed sentence the state module holds for it.
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
@@ -227,13 +226,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             crate::state::NetworkAccess::Unplaceable => {
                 // An id this store cannot place as a network of this account resolves to
-                // no network these credentials reach at all: the request IS authenticated
-                // and what it asks for is outside what those credentials may reach, so it
-                // is answered in the PERMISSION class — the same class as a label this API
-                // refuses outright and as an id that does place to a network of this
-                // account whose resource is gone. The sentence names neither the member
+                // no network these credentials reach at all: the request carries no
+                // credentials that reach such a network, which is what this API answers
+                // `UnauthorizedError` (401) for. The sentence names neither the member
                 // nor the id, so the denial says nothing about whether a network holds it.
-                return Err(GetNetworkErrorModeled::ForbiddenError(ForbiddenError {
+                return Err(GetNetworkErrorModeled::UnauthorizedError(UnauthorizedError {
                     message: Some(crate::state::ACCESS_DENIED_MESSAGE.to_string()),
                 })
                 .into())

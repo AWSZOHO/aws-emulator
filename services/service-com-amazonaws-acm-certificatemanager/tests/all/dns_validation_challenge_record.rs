@@ -73,10 +73,9 @@ async fn paged_summaries(
     }
 }
 
-/// Assert the summary for `domain` names the DNS challenge arm and agrees with `record`,
+/// Assert the summary for `domain` names the DNS challenge arm and carries `record`,
 /// the CNAME the certificate's own detail reports for the same name: the arm carries that
-/// very record once ACM has created it, and no record at all before then — never a second
-/// record of its own.
+/// very record — never a second record of its own and never none.
 fn assert_dns_challenge_carries(case: &str, list: &[Value], domain: &str, record: &Value) {
     let summary = list
         .iter()
@@ -92,13 +91,11 @@ fn assert_dns_challenge_carries(case: &str, list: &[Value], domain: &str, record
         arm.is_object(),
         "case {case}: a DNS-validated name names the DNS challenge arm, got {configuration}"
     );
-    if !arm["ResourceRecord"].is_null() {
-        assert_eq!(
-            &arm["ResourceRecord"], record,
-            "case {case}: the created record the challenge carries is the one the detail \
-             reports for the name, got {configuration}"
-        );
-    }
+    assert_eq!(
+        &arm["ResourceRecord"], record,
+        "case {case}: the created record the challenge carries is the one the detail \
+         reports for the name, got {configuration}"
+    );
     assert_eq!(
         record["Type"].as_str(),
         Some("CNAME"),

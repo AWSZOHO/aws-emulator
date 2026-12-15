@@ -102,12 +102,9 @@ fn server_defaults() -> Vec<(&'static str, Value)> {
             }),
         ),
         // `EncryptionAtRestOptions$EncryptionMode` is "the type of encryption at rest
-        // applied to the domain's data", and "`DISK` is the default and uses volume-level
-        // encryption": a domain that asked for neither mode holds that one.
-        (
-            "EncryptionAtRestOptions",
-            json!({ "Enabled": false, "EncryptionMode": "DISK" }),
-        ),
+        // applied to the domain's data": a domain whose data at rest is NOT encrypted has no
+        // encryption whose mode to report, so the container names the toggle alone.
+        ("EncryptionAtRestOptions", json!({ "Enabled": false })),
         ("IPAddressType", json!("ipv4")),
         ("IdentityCenterOptions", json!({})),
         ("NodeToNodeEncryptionOptions", json!({ "Enabled": false })),

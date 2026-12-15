@@ -213,14 +213,14 @@ async fn the_dns_challenge_names_the_method_and_the_detail_carries_the_cname() {
             let configuration = configuration(&router, &row, &arn, name).await;
             let challenge = &configuration["ValidationChallenge"]["DnsValidationChallenge"];
 
-            // The arm NAMES the challenge; the CNAME ACM creates for the name is the
-            // certificate's own detail to report.
+            // The arm carries the CNAME ACM creates for the name, which is the very record
+            // the certificate's own detail reports for it.
             let entry = described(&row, &detail, name);
             let record = &entry["ResourceRecord"];
-            assert!(
-                challenge.is_object() && challenge["ResourceRecord"].is_null(),
-                "case {row}: a DNS-validated name's challenge names the method and carries \
-                 no record, got {configuration}"
+            assert_eq!(
+                &challenge["ResourceRecord"], record,
+                "case {row}: a DNS-validated name's challenge carries the record the detail \
+                 reports, got {configuration}"
             );
             assert_eq!(
                 record["Type"].as_str(),

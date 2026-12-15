@@ -4,14 +4,14 @@
 //! against one running emulator.
 //!
 //! The rule under test: a well-formed `networkId` this API cannot PLACE as a network of
-//! the caller's account is refused over the network those credentials may reach rather
-//! than over the credentials themselves, so it is refused in the PERMISSION class — the
-//! modelled `ForbiddenError` (`@httpError(403)`, from
+//! the caller's account resolves to no network THESE CREDENTIALS reach, so it is refused in
+//! the AUTHENTICATION class — the
+//! modelled `UnauthorizedError` (`@httpError(401)`, from
 //! `smithy_query(query="operation",operation="GetNetwork")`) with this API's fixed denial
 //! sentence. An id that DOES place as a network of this account whose resource is gone is
-//! the permission class too, with the service's own "gone" sentence, so the two refusals
-//! stay apart in their message while sharing one status; the modelled `UnauthorizedError`
-//! (`@httpError(401)`) is the answer to neither.
+//! the PERMISSION class instead, the modelled `ForbiddenError` (`@httpError(403)`) with the
+//! service's own "gone" sentence, so the two refusals differ in their class as well as in
+//! their message: how far the label resolves is what decides it.
 //!
 //! What this suite adds beside the table in
 //! `get_network_refusal_class_by_resolution.rs` and the generated property in
@@ -40,13 +40,11 @@ use service_com_amazonaws_wickr_wickradminapi::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The status the model declares for `UnauthorizedError` (`@httpError(401)`) — the
-/// authentication class, which refuses a request's credentials and so is the answer to no
-/// read below.
+/// authentication class, which a read of an id this store cannot place travels in.
 const UNAUTHORIZED_STATUS: u16 = 401;
 
 /// The status the model declares for `ForbiddenError` (`@httpError(403)`) — the permission
-/// class, which a read of an id this store cannot place and a read of a network of this
-/// account that is gone both travel in.
+/// class, which a read of a network of this account that is gone travels in.
 const FORBIDDEN_STATUS: u16 = 403;
 
 /// One answer as a client sees it: the status, the `x-amzn-errortype` header restJson1
@@ -174,12 +172,6 @@ fn assert_refused(
         "case {case:?}: expected the class this outcome decides ({status}), got {} with {}",
         answer.status, answer.body
     );
-    assert_ne!(
-        answer.status, UNAUTHORIZED_STATUS,
-        "case {case:?}: an authenticated read must not be refused in the authentication class, \
-         got {} with {}",
-        answer.status, answer.body
-    );
     assert_eq!(
         answer.wire_code(),
         shape,
@@ -283,8 +275,8 @@ async fn an_id_the_store_cannot_place_is_refused_in_the_permission_class_whateve
             assert_refused(
                 &case,
                 &answer,
-                FORBIDDEN_STATUS,
-                "ForbiddenError",
+                UNAUTHORIZED_STATUS,
+                "UnauthorizedError",
                 ACCESS_DENIED_MESSAGE,
                 id,
             );
@@ -304,8 +296,8 @@ async fn an_id_the_store_cannot_place_is_refused_in_the_permission_class_whateve
                 assert_refused(
                     &case,
                     &answer,
-                    FORBIDDEN_STATUS,
-                    "ForbiddenError",
+                    UNAUTHORIZED_STATUS,
+                    "UnauthorizedError",
                     ACCESS_DENIED_MESSAGE,
                     &neighbour,
                 );

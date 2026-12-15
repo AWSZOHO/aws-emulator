@@ -683,10 +683,11 @@ const MARKETPLACE_MODEL_SOURCE: &str = "arn:aws:sagemaker:us-west-2:aws:hub-cont
 /// `^arn:aws(-[^:]+)?:iam::([0-9]{12})?:role/.+$`).
 const MARKETPLACE_EXECUTION_ROLE: &str = "arn:aws:iam::000000000000:role/bedrock-marketplace-endpoint";
 
-/// A base model the account's catalog offers WITH Provisioned Throughput
+/// A model id the account's catalog offers WITH Provisioned Throughput
 /// (`bedrock::state::FOUNDATION_MODELS`, whose `inferenceTypesSupported` carries
-/// `PROVISIONED`).
-const PROVISIONABLE_MODEL: &str = "amazon.nova-pro-v1:0";
+/// `PROVISIONED`): reserved capacity is published under a model's
+/// version-and-context-qualified id, which is the id such a purchase names.
+const PROVISIONABLE_MODEL: &str = "meta.llama3-1-70b-instruct-v1:0:128k";
 
 /// A commitment term `CommitmentDuration` admits
 /// (`smithy_query(query="shape",shape="CommitmentDuration")`: `[OneMonth, SixMonths]`). A

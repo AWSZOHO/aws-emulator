@@ -6,9 +6,10 @@
 //! THE RULE: `AssetFile$metadata` is an open `Document`, so the document a file is served with is
 //! the one the CALLER wrote for it, completed with the member this service maintains for a file —
 //! the media type of the file, under `mimeType` — and never with a member the caller wrote
-//! replaced. What the service maintains is the generic type of the FORM the content was stored in
+//! replaced. What the service maintains is the media type the SUFFIX of the file's own PATH names,
+//! and the generic type of the FORM the content was stored in where that suffix names none
 //! (text is the markdown this plane's assets are authored in, opaque bytes are a binary
-//! stream); the file's own PATH names nothing about it. A caller that
+//! stream). A caller that
 //! declares a media type of its own — on the create, or on a later update of the file's metadata —
 //! declares what the file is, and that is what every read of it reports.
 //!
@@ -169,17 +170,17 @@ struct Row {
 }
 
 #[tokio::test]
-async fn a_files_served_media_type_is_the_stored_form_unless_the_caller_declares_one() {
+async fn a_files_served_media_type_is_maintained_unless_the_caller_declares_one() {
     let rows: Vec<Row> = vec![
         Row {
             case: "a text file at a data-format path, re-declared by an update",
             path: "data.json",
-            // Text that IS a JSON document, stored under a name that names JSON: the FORM
-            // decides the type — neither the syntax the content parses as nor the name —
-            // until the caller declares one.
+            // Text that IS a JSON document, stored under a name that names JSON: the NAME
+            // decides the type — not the syntax the content parses as — until the caller
+            // declares one.
             content: json!({"text": "{\"stage\": \"published\"}"}),
             described: None,
-            created_media_type: MEDIA_TYPE_MARKDOWN,
+            created_media_type: DECLARED_JSON,
             updated_content: None,
             updated_metadata: Some(json!({"mimeType": DECLARED_PLAIN_TEXT})),
             updated_media_type: DECLARED_PLAIN_TEXT,
@@ -199,12 +200,12 @@ async fn a_files_served_media_type_is_the_stored_form_unless_the_caller_declares
             path: "binary.md",
             content: json!({"bytes": "AAECAw=="}),
             described: None,
-            // The name says nothing, so the file is reported as the form its content
-            // arrived in.
-            created_media_type: MEDIA_TYPE_OCTET_STREAM,
+            // The name names markdown, so that is what the file is reported as however its
+            // content arrived.
+            created_media_type: MEDIA_TYPE_MARKDOWN,
             updated_content: Some(json!({"bytes": "BAUGBw=="})),
             updated_metadata: None,
-            updated_media_type: MEDIA_TYPE_OCTET_STREAM,
+            updated_media_type: MEDIA_TYPE_MARKDOWN,
         },
         Row {
             case: "a text file at a path with no extension, turned into bytes by the update",

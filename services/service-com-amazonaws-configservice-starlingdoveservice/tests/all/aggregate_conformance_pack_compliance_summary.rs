@@ -584,7 +584,7 @@ async fn reports_only_the_sources_the_aggregator_and_the_filters_admit() {
 }
 
 #[tokio::test]
-async fn reports_a_row_of_zeroes_for_an_aggregated_account_with_no_conformance_packs() {
+async fn reports_no_row_for_an_aggregated_account_with_no_conformance_packs() {
     let emulator = Emulator::in_region(HOME_REGION);
     put_whole_account_aggregator(&emulator).await;
 
@@ -594,15 +594,14 @@ async fn reports_a_row_of_zeroes_for_an_aggregated_account_with_no_conformance_p
             &summary_request(),
         )
         .await;
-    // "The count of compliant and noncompliant conformance packs" across an aggregated
-    // source holding none is nothing of each: both counts have a value for that, so the
-    // summary is a row of zeroes rather than the empty result page — which is what a source
-    // the aggregator does not take in earns.
-    let group = only_group("no packs to summarise", &body, None);
-    assert_eq!(
-        (group.compliant, group.non_compliant),
-        (0, 0),
-        "no packs to summarise: expected a row of zeroes, got {group:?}"
+    // "The count of compliant and noncompliant conformance packs" is a summary OF
+    // conformance packs, so an aggregated source holding none has nothing to summarise and
+    // contributes no group at all — the same empty result page a source the aggregator does
+    // not take in earns.
+    let groups = reported("no packs to summarise", &body);
+    assert!(
+        groups.is_empty(),
+        "no packs to summarise: expected no group, got {groups:?}"
     );
     assert_eq!(
         body["GroupByKey"].as_str(),

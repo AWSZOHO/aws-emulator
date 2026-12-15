@@ -5,13 +5,13 @@
 //!
 //! THE RULE: a request naming a shard that is no shard of the stream it addresses is refused
 //! with the modelled `ResourceNotFoundException` (HTTP 400) and the sentence this service
-//! words that condition with: `Shard <shardId> in stream <streamName> under account
-//! <accountId> does not exist`, with NO trailing period, for every operation addressed by a
-//! shard id — the push reader (`SubscribeToShard`), the reshards (`SplitShard`,
-//! `MergeShards`) and a stream this account and region hold nothing for — and `Could not find
-//! shard <shardId> in stream <streamName> under account <accountId>.` only for
-//! `GetShardIterator`'s own search of a resolved stream's shard map, which is that
-//! operation's own recorded sentence. Either
+//! words that condition with. A reader that SEARCHES a resolved stream's shard map — the pull
+//! reader (`GetShardIterator`) and the push reader (`SubscribeToShard`) — states `Could not
+//! find shard <shardId> in stream <streamName> under account <accountId>.`, the recorded
+//! sentence for that search; every other operation addressed by a shard id (the reshards
+//! `SplitShard` and `MergeShards`, and a stream this account and region hold nothing for)
+//! states `Shard <shardId> in stream <streamName> under account <accountId> does not exist`,
+//! with NO trailing period. Either
 //! sentence is fixed text whose variable parts come from the request and from the emulator's
 //! own state — the shard id the request named, the name of the stream the request resolved,
 //! and the account the caller speaks for. The request asked for a SHARD, so that is what the
@@ -175,8 +175,8 @@ fn assert_refused_with(case: &str, answer: &(u16, Value), expected: &str) {
     );
 }
 
-/// Assert `operation` refused `shard` of `stream` with the modelled not-found and the one
-/// sentence the rule requires for the class.
+/// Assert `operation` refused `shard` of `stream` with the modelled not-found and the
+/// sentence this service words at the SHARD.
 fn assert_refused(case: &str, answer: &(u16, Value), stream: &str, shard: &str) {
     let expected = format!(
         "Shard {shard} in stream {stream} under account {} does not exist",
@@ -190,8 +190,8 @@ fn assert_refused(case: &str, answer: &(u16, Value), stream: &str, shard: &str) 
     );
 }
 
-/// Assert `GetShardIterator` refused `shard` with its own sentence: the search of the resolved
-/// stream's shard map that came up empty.
+/// Assert a reader that SEARCHES a resolved stream's shard map refused `shard` with the
+/// sentence that search is worded with.
 fn assert_shard_search_failed(case: &str, answer: &(u16, Value), stream: &str, shard: &str) {
     let expected = format!(
         "Could not find shard {shard} in stream {stream} under account {}.",
@@ -203,8 +203,8 @@ fn assert_shard_search_failed(case: &str, answer: &(u16, Value), stream: &str, s
         could_not_find_shard_message(shard, stream),
         "case {case}: the crate's own sentence is the one the wire carries"
     );
-    // The two sentences of this class are DISTINCT: this operation's own search sentence is
-    // not the one every other operation addressed at a shard states.
+    // The two sentences of this class are DISTINCT: the search sentence is not the one the
+    // operations that are not searching a resolved map state about a shard.
     assert_ne!(
         error_message(&answer.1),
         shard_not_found_message(shard, stream),
@@ -296,7 +296,7 @@ async fn every_operation_addressed_by_a_shard_id_states_one_sentence() {
         ("the first shard id of a wider map", shard_id(7)),
     ];
     for (case, shard) in &shards {
-        for operation in ["SplitShard", "MergeShards", "SubscribeToShard"] {
+        for operation in ["SplitShard", "MergeShards"] {
             let answer = emulator
                 .call(operation, &request(operation, stream, &consumer_arn, shard))
                 .await;
@@ -308,21 +308,20 @@ async fn every_operation_addressed_by_a_shard_id_states_one_sentence() {
             );
         }
 
-        // `GetShardIterator` alone words the search of the resolved stream's shard map that
-        // came up empty with a sentence of its own, which is the one its recorded contract
-        // carries.
-        let answer = emulator
-            .call(
-                "GetShardIterator",
-                &request("GetShardIterator", stream, &consumer_arn, shard),
-            )
-            .await;
-        assert_shard_search_failed(
-            &format!("{case} through GetShardIterator"),
-            &answer,
-            stream,
-            shard,
-        );
+        // The two READERS word the search of the resolved stream's shard map that came up
+        // empty with the sentence that search carries, which is the one their recorded
+        // contracts carry.
+        for operation in ["GetShardIterator", "SubscribeToShard"] {
+            let answer = emulator
+                .call(operation, &request(operation, stream, &consumer_arn, shard))
+                .await;
+            assert_shard_search_failed(
+                &format!("{case} through {operation}"),
+                &answer,
+                stream,
+                shard,
+            );
+        }
     }
 
     // And the shard the stream DOES hold is still served through the same operation, so the
@@ -370,9 +369,9 @@ fn starting_positions() -> Vec<(&'static str, Value)> {
 }
 
 /// RULE at the PUSH reader: `SubscribeToShard` refuses a `ShardId` the stream its
-/// `ConsumerARN` resolves to does not hold with the sentence worded at the shard — `Shard
-/// <shardId> in stream <streamName> under account <accountId> does not exist`, ending in no
-/// period — and never with the sentence `GetShardIterator` states for its own search.
+/// `ConsumerARN` resolves to does not hold with the sentence the SEARCH of a resolved stream's
+/// shard map is worded with — `Could not find shard <shardId> in stream <streamName> under
+/// account <accountId>.` — and never with the sentence worded at the shard.
 ///
 /// The rows span what the rule generalises over: which FORM the absent shard id takes (the
 /// shape this service mints, both ends of the published length range, only the punctuation the
@@ -380,7 +379,7 @@ fn starting_positions() -> Vec<(&'static str, Value)> {
 /// shape) and which POSITION the request asks to read from, since the shard is resolved before
 /// the position inside it is.
 #[tokio::test]
-async fn the_push_reader_states_that_an_absent_shard_does_not_exist() {
+async fn the_push_reader_states_that_an_absent_shard_could_not_be_found() {
     let emulator = Emulator::new();
     // The consumer's own stream, and a WIDER one whose map therefore carries shard ids the
     // consumer's stream does not.
@@ -409,18 +408,18 @@ async fn the_push_reader_states_that_an_absent_shard_does_not_exist() {
                     }),
                 )
                 .await;
-            assert_refused(&case, &answer, stream, shard);
+            assert_shard_search_failed(&case, &answer, stream, shard);
 
             let message = error_message(&answer.1);
             assert!(
-                !message.ends_with('.'),
-                "case {case}: the sentence ends in no period, got {message:?}"
+                message.ends_with('.'),
+                "case {case}: the search sentence ends in a period, got {message:?}"
             );
             assert_ne!(
                 message,
-                could_not_find_shard_message(shard, stream),
-                "case {case}: expected the sentence worded at the shard, got the search \
-                 sentence {message:?}"
+                shard_not_found_message(shard, stream),
+                "case {case}: expected the search sentence, got the one worded at the shard \
+                 {message:?}"
             );
         }
     }

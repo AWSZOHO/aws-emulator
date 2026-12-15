@@ -337,16 +337,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The groups this store contributes: its own source, named by the group key,
-        // while the aggregator takes that source in and the filters admit it. A source
-        // holding NO conformance pack is still a row: "the count of compliant and
-        // noncompliant conformance packs" over that source is nothing of each, and both
-        // counts are plain integers with a value for that — a source the aggregator does
-        // not take in, or the filters exclude, is what this operation's documented empty
-        // result page is. Collected as a list so the page walk below is the one every group
+        // while the aggregator takes that source in, the filters admit it, and it HOLDS at
+        // least one conformance pack. "The count of compliant and noncompliant conformance
+        // packs" is a summary OF conformance packs, so a source holding none has nothing to
+        // summarise and is no row at all — which, together with a source the aggregator does
+        // not take in and one the filters exclude, is this operation's documented empty
+        // result page. Collected as a list so the page walk below is the one every group
         // takes, however many a group key resolves to — this store's one account in one
         // Region is why at most one group reaches it.
-        let contributes =
-            !excluded_by_filters && aggregator.aggregates_source(account_id, &region);
+        let contributes = !excluded_by_filters
+            && aggregator.aggregates_source(account_id, &region)
+            && !store.conformance_packs.is_empty();
         let mut groups: Vec<&str> = Vec::new();
         if contributes {
             groups.push(group_name);
