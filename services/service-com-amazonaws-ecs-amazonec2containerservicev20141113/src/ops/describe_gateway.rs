@@ -173,11 +173,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let now = ::std::time::SystemTime::now();
-        let mut guard = state.lock();
-        // Only the transitions the clock already made due, which were owed at this instant
-        // whether or not anybody called.
-        guard.advance_clock(now);
+        {
+            let mut guard = state.lock();
+            // Only the transitions the clock already made due, which were owed at this instant
+            // whether or not anybody called.
+            guard.advance_clock(now);
+        }
+        // And the INFRASTRUCTURE those transitions make due, which `currentAlbCount` reports:
+        // the load balancer a gateway a service has begun using has allocated, and the release
+        // of one nothing uses any more ([`crate::state::settle_gateway_infrastructure`]). Made
+        // with NO guard of this store held, since it writes the services that own those
+        // resources.
+        crate::state::settle_gateway_infrastructure(&*self.engine, ctx, now).await;
 
+        let guard = state.lock();
         // A reference this account resolves no gateway of its own for — one it never held,
         // and one whose lifecycle it has ended — is refused with the ONE sentence this surface
         // publishes for a gateway it will not act on, which says no more to a caller that may

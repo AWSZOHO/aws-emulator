@@ -4601,6 +4601,14 @@ pub struct ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// gateway connector and its cluster is associated with a gateway — so this map is kept in
     /// step with those two by [`gateway_routes`], and is bounded by them.
     pub gateway_routes: GatewayRoutes,
+    /// The load balancers the gateways this account has DELETED had allocated, waiting to be
+    /// released from the services that hold them ([`gateways`]).
+    ///
+    /// A delete takes the gateway's own record away, so this is what is left to release the
+    /// infrastructure by: the entries are taken off by the pass that writes those services
+    /// ([`settle_gateway_infrastructure`]), so it holds only what one delete left behind and is
+    /// bounded by the gateways themselves.
+    pub gateway_albs_awaiting_release: Vec<GatewayManagedAlb>,
     /// `(principalArn, settingName)` -> the account setting value stored for that ONE
     /// principal by `PutAccountSetting`. An entry here shadows the account-wide default
     /// for that principal alone (`ListAccountSettings$effectiveSettings`: "the account

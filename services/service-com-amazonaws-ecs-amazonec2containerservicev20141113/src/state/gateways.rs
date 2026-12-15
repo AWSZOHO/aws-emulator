@@ -21,7 +21,7 @@
 //!
 //! A created gateway manages nothing yet: "The load balancers and other infrastructure that a
 //! gateway manages aren't created until a service in an associated cluster begins using the
-//! gateway", which is what [`GatewayRecord::allocated_albs`] counts.
+//! gateway", which is what [`GatewayRecord::managed_albs`] holds ([`infrastructure`]).
 
 use ::std::time::{Duration, SystemTime};
 
@@ -42,6 +42,11 @@ use super::{
 /// and the clock move them through.
 mod cluster_associations;
 pub use cluster_associations::*;
+
+/// The INFRASTRUCTURE a gateway MANAGES: the load balancers it has allocated for the services
+/// that use it, held where the services that own those resources hold them.
+mod infrastructure;
+pub use infrastructure::*;
 
 /// The resource-type segment a gateway's ARN carries.
 pub const GATEWAY_RESOURCE_TYPE: &str = "gateway";
@@ -69,23 +74,48 @@ pub const MAX_GATEWAY_PAGE_SIZE: i32 = 100;
 /// answer it as the `ClientException` it is, which is why the sentence lives beside the rest of
 /// this surface's refusals rather than with theirs.
 pub fn gateway_page_size_violation(max_results: i32) -> Option<String> {
-    (!(MIN_GATEWAY_PAGE_SIZE..=MAX_GATEWAY_PAGE_SIZE).contains(&max_results)).then(|| {
-        format!(
-            "{GATEWAY_PAGE_SIZE_MEMBER} must be between {MIN_GATEWAY_PAGE_SIZE} and \
-             {MAX_GATEWAY_PAGE_SIZE}"
-        )
+    gateway_page_size_violation_within(max_results, MAX_GATEWAY_PAGE_SIZE)
+}
+
+/// The largest page `DescribeGatewayResources` serves, and the page it serves a request that
+/// asks for no size — `DescribeGatewayResourcesRequest$maxResults`: "The maximum number of
+/// results that the operation returns in a single page. The maximum value is 20 and the default
+/// is 10."
+///
+/// That read has a ceiling of its own, below the one the gateway LISTINGS carry, because the
+/// member's own documentation states one: the resources of a gateway come in groups of the
+/// gateway's load balancers, and a response carries at most [`MAX_GATEWAY_PAGE_SIZE`]-sized
+/// pages of nothing else.
+pub const MAX_GATEWAY_RESOURCE_PAGE_SIZE: i32 = 20;
+
+/// The page that read serves a request that asks for no size at all, from the same sentence:
+/// "the default is 10".
+pub const DEFAULT_GATEWAY_RESOURCE_PAGE_SIZE: usize = 10;
+
+/// The refusal a `maxResults` of this surface outside `1..=ceiling` earns, or `None` for one
+/// inside it: the ONE sentence this surface states a page size it will not serve with, naming
+/// the member as the model spells it and the range that read serves.
+///
+/// Taken by both the gateway LISTINGS, whose own `maxResults` documents the bound
+/// [`MAX_GATEWAY_PAGE_SIZE`], and by `DescribeGatewayResources`, whose documents
+/// [`MAX_GATEWAY_RESOURCE_PAGE_SIZE`] — so one surface cannot word that one condition two ways.
+pub fn gateway_page_size_violation_within(max_results: i32, ceiling: i32) -> Option<String> {
+    (!(MIN_GATEWAY_PAGE_SIZE..=ceiling).contains(&max_results)).then(|| {
+        format!("{GATEWAY_PAGE_SIZE_MEMBER} must be between {MIN_GATEWAY_PAGE_SIZE} and {ceiling}")
     })
 }
 
-/// `ClientException$message` for a `nextToken` a gateway listing cannot resume from: a value
-/// that listing never minted ([`super::page_tokens`]).
+/// `message` for a `nextToken` a gateway read cannot resume from: a value that read never minted
+/// ([`super::page_tokens`]).
 ///
 /// RECORDED wording of this surface, naming the member and carrying nothing of the value, with
 /// no trailing period — against the sentence the long-standing listings of this API answer that
-/// condition with ([`super::INVALID_NEXT_TOKEN_MESSAGE`]). The gateway listings answer it as
-/// the `ClientException` it is, the class this surface answers a request it will not serve at
-/// all, which is why the sentence lives beside the rest of this surface's refusals rather than
-/// with theirs.
+/// condition with ([`super::INVALID_NEXT_TOKEN_MESSAGE`]). WHICH class carries it is the
+/// operation's own, as each is recorded answering it: the gateway LISTINGS answer it as the
+/// `ClientException` they state a request they will not serve at all with, and
+/// `DescribeGatewayResources` as the `InvalidParameterException` of a member carrying a value it
+/// cannot act on. The sentence lives here, beside the rest of this surface's refusals, so the
+/// two cannot word one condition differently.
 pub const GATEWAY_INVALID_NEXT_TOKEN_MESSAGE: &str = "Invalid nextToken";
 
 /// The member every gateway listing filters by status through.
@@ -656,11 +686,12 @@ pub struct GatewayRecord {
     /// the update completes" — so the status the gateway reports is owed to the CLOCK, not to
     /// the next caller ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::advance_gateways`]).
     pub update_due_at: Option<SystemTime>,
-    /// How many Application Load Balancers this gateway has allocated — `currentAlbCount`.
-    /// ZERO until a service of an associated cluster uses the gateway: "The load balancers and
+    /// The Application Load Balancers this gateway has ALLOCATED — how many of them
+    /// `currentAlbCount` reports, and which resources `DescribeGatewayResources` reports.
+    /// EMPTY until a service of an associated cluster uses the gateway: "The load balancers and
     /// other infrastructure that a gateway manages aren't created until a service in an
-    /// associated cluster begins using the gateway."
-    pub allocated_albs: i32,
+    /// associated cluster begins using the gateway" ([`infrastructure`]).
+    pub managed_albs: Vec<GatewayManagedAlb>,
     /// The CLUSTERS this gateway is associated with, keyed by each cluster's ARN — what
     /// `AssociateGatewayWithCluster` writes and `DisassociateGatewayFromCluster` starts the
     /// removal of ([`cluster_associations`]).
@@ -687,7 +718,8 @@ impl GatewayRecord {
     /// `UPDATE_FAILED`"), and nothing has left this one in one.
     pub fn view(&self) -> Gateway {
         let mut configuration = self.configuration.clone();
-        configuration.current_alb_count = Some(self.allocated_albs);
+        configuration.current_alb_count =
+            Some(i32::try_from(self.managed_albs.len()).unwrap_or(i32::MAX));
         Gateway {
             gateway_arn: Some(self.arn.clone()),
             name: Some(self.name.clone()),
@@ -895,6 +927,12 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             }
             Entry::Vacant(_) => return Err(GatewayDeleteRefusal::Unresolvable),
         };
+        let mut removed = removed;
+        // The load balancers this gateway had allocated are released with it: the gateway is
+        // gone, so nothing is left to report them ([`infrastructure`]). The resources themselves
+        // are given back by the pass that writes the services holding them, with this store's
+        // lock dropped.
+        self.release_gateway_albs_of(&mut removed);
         self.record_gateway_deleted(name, now);
         Ok(removed)
     }

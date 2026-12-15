@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeGatewayResources
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeGatewayResources`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeGatewayResources::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: the infrastructure the gateway the request names has allocated — the load
+//! balancers it manages, each with the gateway routes that use it — read out of this service's
+//! state and cut into pages.
 //!
 //! ## Shape of an operation
 //!
@@ -115,9 +109,11 @@ pub enum DescribeGatewayResourcesErrorModeled {
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
-/// (`crate::ops::describe_gateway_resources::DescribeGatewayResourcesError`). Wrapping the modeled enum is what
-/// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type DescribeGatewayResourcesError = crate::scaffolded::Scaffolded<DescribeGatewayResourcesErrorModeled>;
+/// (`crate::ops::describe_gateway_resources::DescribeGatewayResourcesError`). It carries the
+/// modeled enum, the scaffold wrapper around it, and this surface's own refusal of a `gateway`
+/// reference it will not act on ([`crate::state::GatewayWireRefusal`]), whose status the model
+/// does not state.
+pub type DescribeGatewayResourcesError = crate::state::GatewayRefusable<DescribeGatewayResourcesErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -125,7 +121,7 @@ pub type DescribeGatewayResourcesError = crate::scaffolded::Scaffolded<DescribeG
 /// this operation is implemented.
 impl From<DescribeGatewayResourcesErrorModeled> for DescribeGatewayResourcesError {
     fn from(modeled: DescribeGatewayResourcesErrorModeled) -> Self {
-        crate::scaffolded::Scaffolded::Modeled(modeled)
+        crate::state::GatewayRefusable::Channel(crate::scaffolded::Scaffolded::Modeled(modeled))
     }
 }
 
@@ -165,18 +161,148 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeGatewayResources` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeGatewayResourcesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeGatewayResources"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DescribeGatewayResourcesErrorModeled::ServerException(ServerException {
+                message: Some("the ECS store is unavailable".to_string()),
+            })
+        })?;
+
+        // "The name or Amazon Resource Name (ARN) of the gateway": an ARN is a WHOLE identifier,
+        // Region and account included, so both segments are checked before the gateway it names
+        // is resolved ([`crate::state::request_arn_violation`]). A value that is in NEITHER form
+        // the member documents is refused ahead of this handler, with the one sentence this
+        // surface states an invalid identifier in (`crate::service::refusal_wording`).
+        if let Some(message) =
+            crate::state::request_arn_violation(ctx, Some(input.gateway.as_str()))
+        {
+            return Err(
+                DescribeGatewayResourcesErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(message.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // "The maximum number of results that the operation returns in a single page. The
+        // maximum value is 20 and the default is 10": one result is the smallest page this read
+        // serves and 20 the largest, so a value outside that range names no page it serves — the
+        // client action the gateway surface answers with the whole range
+        // ([`crate::state::gateway_page_size_violation_within`]).
+        if let Some(message) = input.max_results.and_then(|max_results| {
+            crate::state::gateway_page_size_violation_within(
+                max_results,
+                crate::state::MAX_GATEWAY_RESOURCE_PAGE_SIZE,
+            )
+        }) {
+            return Err(
+                DescribeGatewayResourcesErrorModeled::ClientException(ClientException {
+                    message: Some(message),
+                })
+                .into(),
+            );
+        }
+
+        let now = ::std::time::SystemTime::now();
+        {
+            let mut guard = state.lock();
+            // Only the transitions the clock already made due, which were owed at this instant
+            // whether or not anybody called — here, the gateway routes whose creation has
+            // finished and the ones whose service or cluster association is gone.
+            guard.advance_clock(now);
+        }
+        // And the INFRASTRUCTURE those routes make due: the load balancer a gateway a service has
+        // begun using has allocated, and the release of one nothing uses any more
+        // ([`crate::state::settle_gateway_infrastructure`]). Made with OUR guard dropped, since
+        // it writes the Amazon EC2 and Elastic Load Balancing stores that OWN those resources —
+        // which is what makes the ARNs below resolve in the services a client describes them
+        // with.
+        crate::state::settle_gateway_infrastructure(&*self.engine, ctx, now).await;
+
+        let guard = state.lock();
+        // A reference this account resolves no gateway of its own for — one it never held, and
+        // one whose lifecycle it has ended — is refused with the ONE sentence this surface
+        // publishes for a gateway it will not act on, exactly as the gateway's own read refuses
+        // it (`crate::ops::describe_gateway`).
+        let gateway = guard
+            .gateway(&input.gateway)
+            .ok_or_else(crate::state::GatewayWireRefusal::reference_denied)?;
+
+        // "The Amazon Resource Names (ARNs) of the gateway routes that use this load balancer
+        // for ingress": the services behind a host-based SHARED load balancer all use it, so the
+        // routes of this gateway are the routes of each load balancer it manages. Ordered by
+        // ARN, which totally orders them, so two reads of one gateway report them alike.
+        let mut route_arns: Vec<String> = guard
+            .gateway_routes
+            .iter()
+            .filter(|((holder, _, _), _)| holder == &gateway.name)
+            .map(|(_, route)| route.arn.clone())
+            .collect();
+        route_arns.sort();
+
+        // The infrastructure the gateway has allocated, grouped by gateway TYPE: this service's
+        // one gateway type is the host-based shared Application Load Balancer
+        // (`GatewayInfrastructureResources`, whose one member it is), so every load balancer the
+        // gateway manages is reported under it, in ARN order for the same reason the routes are.
+        let mut groups: Vec<(String, ElbGatewayResources)> = gateway
+            .managed_albs
+            .iter()
+            .map(|alb| (alb.load_balancer_arn.clone(), alb.view(route_arns.clone())))
+            .collect();
+        groups.sort_by(|left, right| left.0.cmp(&right.0));
+
+        let page_size = input
+            .max_results
+            .and_then(|max_results| usize::try_from(max_results).ok())
+            .unwrap_or(crate::state::DEFAULT_GATEWAY_RESOURCE_PAGE_SIZE);
+        // The token is OPAQUE: it carries the position the next page resumes from, authenticated
+        // under this store's own secret and bound to this read's scope — the gateway it is of —
+        // ([`crate::state::page_tokens`]), so it discloses no resource of the account and a value
+        // this read never minted names no page at all.
+        let page_scope = crate::state::listing_scope(Self::NAME, &[gateway.name.as_str()]);
+        let token_key = guard.page_token_key();
+        let start = match input.next_token.as_deref() {
+            Some(token) => {
+                let Some(cursor) = crate::state::decode_page_token(&token_key, &page_scope, token)
+                else {
+                    // A value this read never minted names no page at all. RECORDED behaviour of
+                    // THIS read: the sentence is the one this surface states such a token with
+                    // ([`crate::state::GATEWAY_INVALID_NEXT_TOKEN_MESSAGE`]), answered as the
+                    // invalid PARAMETER it is — the member carried a value this operation cannot
+                    // act on — where the gateway listings answer that same condition as the
+                    // client action they state it as (`crate::ops::list_gateway_routes`).
+                    return Err(
+                        DescribeGatewayResourcesErrorModeled::InvalidParameterException(
+                            InvalidParameterException {
+                                message: Some(
+                                    crate::state::GATEWAY_INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+                                ),
+                            },
+                        )
+                        .into(),
+                    );
+                };
+                groups.partition_point(|(position, _)| *position < cursor)
+            }
+            None => 0,
+        };
+        let end = start.saturating_add(page_size).min(groups.len());
+        let page: Vec<ElbGatewayResources> = groups[start.min(groups.len())..end]
+            .iter()
+            .map(|(_, resources)| resources.clone())
+            .collect();
+        // "This value is null when there are no more results to return."
+        let next_token = groups.get(end).map(|(position, _)| {
+            crate::state::encode_page_token(&token_key, &page_scope, position)
+        });
+
+        Ok(DescribeGatewayResourcesOutput {
+            gateway_resources: Some(GatewayResources {
+                gateway_arn: Some(gateway.arn.clone()),
+                resources: Some(GatewayInfrastructureResources::hostSharedAlb(page)),
+            }),
+            next_token,
+        })
     }
 }

@@ -525,7 +525,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .await;
 
-        let mut candidate = LoadBalancerRecord {
+        let candidate = LoadBalancerRecord {
+            // The identity is the MINT's ([`crate::state::mint_load_balancer`]): the id, the ARN
+            // that carries it, the name this load balancer publishes, the address this emulator
+            // serves it at and the node interfaces it holds in the account's EC2 inventory are
+            // all derived there, by the one mint every load balancer of this account goes
+            // through.
             arn: String::new(),
             id: String::new(),
             name: input.name.clone(),
@@ -539,7 +544,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // unreported when there is no EC2 to ask, rather than invented.
             vpc_id,
             state_code: "provisioning".to_string(),
-            active_at: now + crate::state::SETTLE_AFTER,
+            active_at: crate::state::load_balancer_active_at(now),
             lb_type,
             availability_zones: crate::state::availability_zone_records(
                 subnets,
@@ -568,8 +573,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .and_then(|pools| pools.ipv4_ipam_pool_id.clone()),
             // No capacity-reservation write has touched a load balancer being created.
             capacity_reservation_modified_at: None,
-            // Filled in with the interfaces this load balancer is given below, once it has
-            // the id its description names it by.
             network_interface_ids: Vec::new(),
             attributes: std::collections::HashMap::new(),
             tags: tag_map(input.tags.as_deref())?,
@@ -648,71 +651,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let id = guard.mint_id();
-        let type_code = crate::state::load_balancer_type_code(&candidate.lb_type);
-        candidate.arn = emulator_server::emulator_arn(
-            crate::state::SERVICE_NAMESPACE,
-            &region,
-            &format!("loadbalancer/{type_code}/{}/{id}", candidate.name),
-        );
-        // The value this load balancer PUBLISHES as its `DNSName`: the `host:port` of the socket
-        // this create opened for it ([`crate::state::LoadBalancerEndpoint::authority`]), which is
-        // the workspace's one reading of the address a service publishes for a plane it serves on
-        // a core listener of its own. That member is the ONE address a client is handed, and what
-        // a client does with it is OPEN A CONNECTION — so its host has to be one THIS EMULATOR is
-        // reached at, which is the only interface a listener of this process answers on. A load
-        // balancer this emulator could open no socket for publishes the NAME Elastic Load
-        // Balancing's own form gives a load balancer of this FAMILY and SCHEME instead
-        // ([`crate::state::load_balancer_dns_name`]): there is no address of this process to hand
-        // out, and a value of the modelled shape at least says WHICH load balancer it belongs to.
-        // That NAME is kept beside the address either way, and it is what every resolver of this
-        // emulator answers with this load balancer's nodes
-        // ([`crate::state::published_names`]) and what its listeners serve a request addressed to
-        // ([`crate::service::data_plane`]) — what it is not is the value a client DIALS.
-        let published = crate::state::load_balancer_dns_name(
-            &candidate.name,
-            candidate.scheme.as_deref(),
+        // The load balancer is MINTED through this service's one mint, which derives the id, the
+        // ARN that carries it, the name it publishes, the address this emulator serves it at and
+        // the node interfaces it holds in the account's EC2 inventory
+        // ([`crate::state::mint_load_balancer`]) — the same values a load balancer another
+        // service creates on the account's behalf is derived, so the two cannot differ.
+        let arn = crate::state::mint_load_balancer(
+            &*self.engine,
+            &mut guard,
+            candidate,
             family,
-            &guard.dns_id(family, &id),
-            &region,
+            endpoint,
             &zone,
         );
-        candidate.published_host = published.clone();
-        candidate.dns_name = match &endpoint {
-            Some(endpoint) => endpoint.authority().to_string(),
-            None => published,
-        };
-        // The address this emulator SERVES it at, which is the address a NAME of this emulator's
-        // own resolves to: the address the core BOUND the socket on, and nothing at all for an
-        // engine that vends no listeners. It is the core's own reading rather than the published
-        // spelling, because a resolver answers an address this machine is reached at and never a
-        // host some caller stated ([`crate::state::LoadBalancerEndpoint::dialable_authority`]).
-        candidate.served_authority = endpoint
-            .as_ref()
-            .map(|endpoint| endpoint.dialable_authority().to_string())
-            .unwrap_or_default();
-        candidate.id = id;
-        // A load balancer is reached at an ADDRESS inside each subnet it is attached to, and
-        // those addresses belong to elastic network interfaces of the account's EC2
-        // inventory: one service-managed interface per subnet, placed where every reader of
-        // that inventory sees it ([`crate::state::service_interfaces`]).
-        candidate.network_interface_ids =
-            crate::state::place_load_balancer_interfaces(&*self.engine, &candidate);
-
-        guard
-            .name_to_lb_arn
-            .insert(candidate.name.clone(), candidate.arn.clone());
-        let arn = candidate.arn.clone();
-        guard.load_balancers.insert(arn.clone(), candidate);
-        // The socket now has a load balancer to serve, and its handle is held for as long
-        // as that load balancer is: dropping it closes the port. The address it answers on was
-        // recorded as one this emulator serves when the socket was opened, so a client of the
-        // emulator's own that dials exactly what the control plane answered reaches this load
-        // balancer.
-        if let Some(endpoint) = endpoint {
-            endpoint.serves(&arn);
-            guard.load_balancer_endpoints.insert(arn.clone(), endpoint);
-        }
         let stored = guard
             .load_balancers
             .get(&arn)

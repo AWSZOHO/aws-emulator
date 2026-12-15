@@ -187,6 +187,21 @@ pub use service_interfaces::{
     reconcile_load_balancer_interfaces, release_load_balancer_interfaces, served_node_address,
 };
 
+/// The load balancers ANOTHER emulated service puts in this account on the account's behalf,
+/// and the one seam it creates and releases them through.
+pub mod service_managed_load_balancers;
+
+pub use service_managed_load_balancers::{
+    provision_service_managed_load_balancer, release_service_managed_load_balancer,
+    ServiceManagedLoadBalancer, ServiceManagedLoadBalancerSpec,
+    SERVICE_MANAGED_LOAD_BALANCER_TYPE,
+};
+
+/// The values this service derives for every load balancer it holds, whoever asked for it.
+pub mod load_balancer_minting;
+
+pub use load_balancer_minting::{load_balancer_active_at, mint_load_balancer};
+
 /// What this store has already released, which is what makes a delete of it idempotent.
 pub mod cascaded_releases;
 

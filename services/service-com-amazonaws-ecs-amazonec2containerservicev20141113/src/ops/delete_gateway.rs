@@ -195,17 +195,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let now = ::std::time::SystemTime::now();
-        let mut guard = state.lock();
-        // Only the transitions the clock already made due, which were owed at this instant
-        // whether or not anybody called.
-        guard.advance_clock(now);
-
         // The delete is SYNCHRONOUS, so the gateway is gone when this answers: the store
         // reports what it removed, or the condition that stopped it removing anything — and
         // every one of those conditions is decided from the store BEFORE anything is removed.
-        let deleted = guard
-            .delete_gateway(&input.gateway, now)
-            .map_err(|refusal| -> Self::Error {
+        // Decided under ONE hold of this store's lock, which is RELEASED before the release of
+        // the gateway's infrastructure below, since that write takes other stores' locks.
+        let deleted = {
+            let mut guard = state.lock();
+            // Only the transitions the clock already made due, which were owed at this instant
+            // whether or not anybody called.
+            guard.advance_clock(now);
+            guard
+                .delete_gateway(&input.gateway, now)
+                .map_err(|refusal| -> Self::Error {
                 match refusal {
                     // The gateway is there and the one setting that blocks its delete is still
                     // on: the client action this service states as such
@@ -253,15 +255,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         crate::state::GatewayWireRefusal::reference_denied().into()
                     }
                 }
-            })?;
+            })?
+        };
 
         // The gateway the store removed, reported in the status a carried-out delete leaves it
         // in — the record's own identity, so the answer cannot name a gateway other than the
         // one that went.
-        Ok(DeleteGatewayOutput {
+        let answer = DeleteGatewayOutput {
             gateway_arn: Some(deleted.arn),
             name: Some(deleted.name),
             status: Some(crate::state::GATEWAY_DELETED.to_string()),
-        })
+        };
+        // The INFRASTRUCTURE that gateway had allocated goes with it: the load balancers it
+        // managed are released from the services that hold them, with OUR guard dropped since
+        // that write takes those stores' locks
+        // ([`crate::state::settle_gateway_infrastructure`]).
+        crate::state::settle_gateway_infrastructure(&*self.engine, ctx, now).await;
+        Ok(answer)
     }
 }
