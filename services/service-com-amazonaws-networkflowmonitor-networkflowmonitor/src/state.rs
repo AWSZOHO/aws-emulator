@@ -1684,12 +1684,33 @@ pub fn missing_monitor(
     resource_type: &str,
     monitor_name: &str,
 ) -> ResourceNotFoundException {
+    monitor_absent(&resource_arn(region, resource_type, monitor_name))
+}
+
+/// The SAME condition for an operation that addresses the monitor by ARN rather than by
+/// name: the ARN the answer names the monitor by is the ARN the REQUEST addressed it by.
+///
+/// Such an operation resolves the monitor by that very ARN
+/// ([`ComAmazonawsNetworkflowmonitorNetworkflowmonitorState::monitor_by_arn`]), so the
+/// condition it reports is that no monitor of this store carries THAT ARN, and an ARN of
+/// the form this service mints is byte for byte the [`resource_arn`] the name-addressed
+/// sites report ([`missing_monitor`]). Minting one from an identifier that resolves to
+/// nothing would instead state the absence of a monitor the request never named — and,
+/// for an identifier carrying the name of a monitor this store DOES hold, would name an
+/// ARN that resolves.
+///
+/// One sentence and one closing serve both ([`monitor_absent`]), so the condition reads
+/// one way whichever operation reported it and however the request named the monitor.
+pub fn monitor_arn_not_found(monitor_arn: &str) -> ResourceNotFoundException {
+    monitor_absent(monitor_arn)
+}
+
+/// The one sentence and the one closing a missing monitor is reported with, over the
+/// ARN that names it.
+fn monitor_absent(monitor_arn: &str) -> ResourceNotFoundException {
     ResourceNotFoundException {
         message: Some(surfaced_refusal_message(
-            format!(
-                "Monitor [{}] doesn't exist",
-                resource_arn(region, resource_type, monitor_name)
-            ),
+            format!("Monitor [{monitor_arn}] doesn't exist"),
             NOT_FOUND_STATUS,
         )),
     }

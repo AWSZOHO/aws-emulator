@@ -22,9 +22,10 @@
 //!
 //! The rows span what the rule generalises over: the condition, the modelled class and status
 //! it is refused under, EVERY operation that reports that condition (both monitor kinds'
-//! readers, deletes and updates, both creates that take a scope reference, and all three
-//! scope-resource operations), the HTTP method, the Region the request is signed for (which
-//! the sentence's own ARN is built from) and the form of the identifier that cannot be one.
+//! readers, deletes and updates, the one reader that addresses a monitor by ARN, both creates
+//! that take a scope reference, and all three scope-resource operations), the HTTP method, the
+//! Region the request is signed for (which the sentence's own ARN is built from) and the form
+//! of the identifier that cannot be one.
 
 use std::collections::BTreeSet;
 
@@ -169,6 +170,20 @@ async fn every_surfaced_refusal_closes_with_the_call_that_decided_it() {
             sentence: monitor_absent(REGION, MONITOR_RESOURCE, absent),
             answer: emulator
                 .update_monitor(absent, json!({ "clientToken": client_token(52) }))
+                .await,
+        },
+        SurfacedRow {
+            case: "GetMonitorScopeSuggestions on an ARN naming that same monitor".to_string(),
+            status: 404,
+            class: "ResourceNotFoundException",
+            sentence: monitor_absent(REGION, MONITOR_RESOURCE, absent),
+            answer: emulator
+                .monitor_scope_suggestions(&format!(
+                    "?monitorArn={}",
+                    crate::scope_monitor_lifecycle::query_encoded(&format!(
+                        "arn:aws:{SIGNING_NAME}:{REGION}:{ACCOUNT_ID}:{MONITOR_RESOURCE}/{absent}"
+                    ))
+                ))
                 .await,
         },
         SurfacedRow {

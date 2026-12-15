@@ -1524,7 +1524,7 @@ fn vpc_targets(count: usize) -> Value {
 
 /// A query-string value with every character an ARN carries percent-encoded, as an
 /// SDK puts a `monitorArn` on the wire.
-fn query_encoded(value: &str) -> String {
+pub(crate) fn query_encoded(value: &str) -> String {
     value
         .chars()
         .map(|c| match c {
@@ -3065,16 +3065,25 @@ async fn monitor_scope_suggestions_report_the_coverage_of_the_monitors_scope() {
         200,
         "the monitor must delete"
     );
+    // (case, the `monitorArn` the request carries) — the answer names the monitor by
+    // the ARN the request addressed it by, which for the ARN this service mints is the
+    // very text the name-addressed readers report.
+    let minted = |monitor_name: &str| {
+        format!("arn:aws:{SIGNING_NAME}:{REGION}:{ACCOUNT_ID}:monitor/{monitor_name}")
+    };
     for (case, arn) in [
-        ("a monitor name nothing was minted for", format!(
-            "arn:aws:{SIGNING_NAME}:{REGION}:{ACCOUNT_ID}:monitor/never-created"
-        )),
+        ("a monitor name nothing was minted for", minted("never-created")),
+        (
+            "a monitor ARN of another partition",
+            format!("arn:aws-cn:{SIGNING_NAME}:cn-north-1:123456789012:monitor/never-created"),
+        ),
         ("a performance monitor's ARN", performance.text("monitorArn")),
         ("the scope's ARN", scope_arn.clone()),
         ("the ARN of the deleted monitor", monitor_arn.clone()),
-        ("another service's ARN", format!(
-            "arn:aws:ec2:{REGION}:{ACCOUNT_ID}:vpc/vpc-123"
-        )),
+        (
+            "another service's ARN",
+            format!("arn:aws:ec2:{REGION}:{ACCOUNT_ID}:vpc/vpc-123"),
+        ),
     ] {
         let refused = emulator
             .monitor_scope_suggestions(&format!("?monitorArn={}", query_encoded(&arn)))
@@ -3090,10 +3099,13 @@ async fn monitor_scope_suggestions_report_the_coverage_of_the_monitors_scope() {
             "case {case:?}: expected ResourceNotFoundException, got {:?}",
             refused.class()
         );
+        // The absence is worded the one way this service words a missing monitor, and
+        // closed the way a condition resolved behind the front door is closed — which
+        // `monitor_arn_absence_wording` asserts whole.
         assert_eq!(
             refused.sentence(),
             format!("Monitor [{arn}] doesn't exist"),
-            "case {case:?}: the refusal names the ARN the request carried, got {:?}",
+            "case {case:?}: the refusal names the monitor by {arn:?}, got {:?}",
             refused.sentence()
         );
     }

@@ -176,13 +176,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `monitorArn` is only constrained to be SOME ARN by the model, so whether
         // it names a monitor of this service is this handler's to enforce. This
-        // operation DOES model `ResourceNotFoundException`, so an ARN the store
-        // cannot resolve is reported as the absence it is, naming the ARN the
-        // request carried — which is how the caller addressed it.
+        // operation DOES model `ResourceNotFoundException`, so an ARN the store cannot
+        // resolve is reported as the absence it is — through the ONE renderer of that
+        // condition (`state::monitor_arn_not_found`), so a client reads here the answer
+        // every operation that resolves a monitor gives: this service's one sentence
+        // for a missing monitor, closed by the envelope of the call that decided it.
+        // The monitor is resolved BY the ARN the request carried, so that is the ARN
+        // the answer names it by — which, for an ARN of the form this service mints,
+        // is the very ARN the name-addressed sites report.
         let Some(monitor) = state.monitor_by_arn(&input.monitor_arn) else {
             return Err(
                 GetMonitorScopeSuggestionsErrorModeled::ResourceNotFoundException(
-                    crate::state::not_found(crate::state::MONITOR_RESOURCE, &input.monitor_arn),
+                    crate::state::monitor_arn_not_found(&input.monitor_arn),
                 )
                 .into(),
             );
