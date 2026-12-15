@@ -37,3 +37,58 @@ Actual: verdict mismatch with the single detail "Error: Check timed out after 60
 2. lambda CreateEventSourceMapping(EventSourceArn=<queue arn>, FunctionName=<fn>, BatchSize=1, Enabled=True) and wait for State "Enabled".
 3. SendMessage a calibration body and poll s3://<bucket>/reports/ for a report naming it: no report arrives, and the check is killed at the 60 s bound here.
 4. The rest of the contract — UpdateEventSourceMapping(Enabled=False) reporting "Disabled", no invocation for a message sent while disabled, ApproximateNumberOfMessages >= 1, and delivery of that message after UpdateEventSourceMapping(Enabled=True) — is therefore never graded.
+
+## Resolution
+
+Cause 1 of 1 is DECLINED as a per-run wall-clock value. The data plane it names is served —
+shown by REPLAY this time, not only by suites — and the one dimension of the rule no suite
+reached, the LENGTH of the pause, is pinned.
+
+Declined, because the whole of this report's evidence is one duration: "Error: Check timed out
+after 60.0s", with no assertion graded. No status, error code, message or member of the
+create/calibrate/pause/resume sequence differs, and nothing of it is refused — the report says
+so itself and labels its non-delivery account a hypothesis.
+
+Where the budget goes was measured by replaying the check against this tree with temporary
+probes, each removed again:
+
+* A probe refusing `UpdateEventSourceMapping` IS reached and reported by the replay, so the
+  check gets through the bucket, role, queue and function creates, through
+  `CreateEventSourceMapping` settling into `Enabled`, and through the CALIBRATION DELIVERY it
+  measures everything else against — the leg this report hypothesises never happens — well
+  inside the 60 s bound.
+* A probe refusing the SECOND `SendMessage` (the message sent while the mapping is paused) is
+  NOT reached, and neither is a probe on `UpdateEventSourceMapping(Enabled=true)`. The budget
+  therefore ends between the accepted `Enabled=false` and the message the check sends while
+  disabled — inside the check's own wait for its pollers to go idle, which is the `time.sleep(5)`
+  at `run#18` this issue's replay key names.
+* With every span this emulator chooses on that path set to ZERO (the function's
+  `Pending` -> `Active`, every event-source-mapping transition) and the poll cadence cut to a
+  tenth, that second `SendMessage` is still not reached: no span this emulator chooses bounds
+  that window. The legs the check still has to run after it — an absence window sized from the
+  measured latency, the queue read, the re-enable and its delivery — are its own sleeps again.
+  Its sibling under the pipes heading is the same shape with those windows stated: a fixed 45 s
+  drain plus `max(60 s, 3x the measured latency)`.
+
+No handler changed: the pass that receives, invokes and deletes (`src/state/sqs_poller.rs`), the
+poller armed by the calls that create, change and report a mapping
+(`src/state/poller_supervision.rs`) and the `Disabling`/`Enabling` settles behind
+`UpdateEventSourceMapping` (`src/state/event_source_mapping.rs`,
+`src/ops/update_event_source_mapping.rs`) were audited against this sequence, and the probes
+above are the evidence that each is served.
+
+Pinned here rather than left implicit:
+`services/service-com-amazonaws-lambda-awsgirapiservice/tests/all/paused_mapping_withholds_across_a_long_pause.rs`
+drives the create/calibrate/pause/resume cycle with the passes made at instants spread ACROSS the
+pause — the dimension the check's own drain window turns on, and the one every suite beside it
+leaves at the instant the pause began. Nothing is handed to the function at any of those
+instants, the whole backlog stays visible on the source with the queue hiding none of it (so no
+late pass spends a delivery against the queue's own `RedrivePolicy`), and the mapping enabled
+again is handed exactly that backlog, once each. Its rows differ in how long the pause lasts
+against the queue's `VisibilityTimeout` (inside one hold, past six, an hour of them), where in
+the pause each message arrives and how many records one batch may hold.
+
+RESIDUAL, recorded rather than left implicit: a replay of
+`lambda__s3__sqs.sqs-esm-disabled-mapping-no-invocation-negative` still ends in "Check timed out
+after 60.0s" at the check's own `time.sleep(5)`. No call of the sequence is refused or answered
+wrongly.
