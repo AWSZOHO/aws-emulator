@@ -97,6 +97,13 @@
 //! outside it would otherwise reach a handler and be stored or served
 //! ([`declared_patterns`]). The refusal is stated in the same two envelopes and the same
 //! order as every other refusal of a request's arguments above.
+//!
+//! The opposite case is served there too: a member whose modelled `@length` Amazon EMR does
+//! NOT enforce, whose value the framework's walk would otherwise refuse before any handler
+//! ran. Such a value is taken out of the body the walk reads and carried beside the run, so
+//! the handler that stores or scopes by it sees exactly what the caller sent
+//! ([`unenforced_lengths`]) — the same seam a reserved pagination member is dropped through
+//! ([`reserved_pagination`]).
 
 use smithy_server_runtime::{
     http, BoxFuture, ErasedOperation, OperationContext, Refusal, Refused, Service, Violation,
@@ -113,6 +120,7 @@ pub mod enum_value_sets;
 pub mod request_layer;
 pub mod reserved_pagination;
 pub mod stated_request_id;
+pub mod unenforced_lengths;
 
 /// The wire error code of `com.amazonaws.emr#InvalidRequestException`, this
 /// service's modelled client-input error: "This exception occurs when there is
@@ -458,6 +466,19 @@ impl<Eng: Send + Sync + 'static> OperationScopedRefusal<Eng> {
                 reserved_pagination::without_a_reserved_page_size(protocol, req)
             };
             let req = without_reserved_page_size.as_ref().unwrap_or(req);
+            // A member whose modelled bound Amazon EMR does not enforce is served as the
+            // caller sent it: the value is taken out of the body the walk reads — which
+            // would otherwise refuse the request for the bound — and carried beside the run
+            // instead, where the handler that stores or scopes by it reads it back
+            // ([`unenforced_lengths`]). Every value a bound ADMITS travels on untouched.
+            let served_as_sent = {
+                let protocol = svc.definition().protocol();
+                unenforced_lengths::without_values_past_an_unenforced_length(protocol, req)
+            };
+            let (req, carried) = match &served_as_sent {
+                Some((served, carried)) => (served, carried.clone()),
+                None => (req, Vec::new()),
+            };
             // `override_operation` returns this type only for a request the routing table
             // can serve, so the lookup below resolves; a request that cannot be routed
             // keeps the framework's routing-error answer either way.
@@ -515,11 +536,14 @@ impl<Eng: Send + Sync + 'static> OperationScopedRefusal<Eng> {
             let (response, refused) = SERVED_OPERATION
                 .scope(
                     served,
-                    FRAMEWORK_REFUSAL.scope(RefCell::new(FrameworkRefusal::default()), async {
-                        let response = op.run(svc, req, ctx).await;
-                        let refused = FRAMEWORK_REFUSAL.with(|slot| slot.take());
-                        (response, refused)
-                    }),
+                    FRAMEWORK_REFUSAL.scope(
+                        RefCell::new(FrameworkRefusal::default()),
+                        unenforced_lengths::serving(carried, async {
+                            let response = op.run(svc, req, ctx).await;
+                            let refused = FRAMEWORK_REFUSAL.with(|slot| slot.take());
+                            (response, refused)
+                        }),
+                    ),
                 )
                 .await;
             if !refused.refused {

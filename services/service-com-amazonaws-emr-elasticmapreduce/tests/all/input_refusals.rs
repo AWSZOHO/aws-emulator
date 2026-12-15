@@ -187,11 +187,15 @@ fn cases() -> Vec<Case> {
                 "MaxResults": MAX_RESULTS_RANGE.1 + 1,
             }),
         ),
-        // A @length, one past the published maximum.
-        refused_generic(
+        // A @length Amazon EMR does NOT enforce: the `ClusterId` that scopes a tag
+        // operation is not the resource being tagged, so a value past the bound reaches the
+        // handler, which answers about the RESOURCE the call names
+        // (`service::unenforced_lengths`). Both published lengths and one past the bound are
+        // rows, so the member's bound is asserted where it is not applied.
+        admitted_then_refused(
             "a ClusterId one character past its maximum length",
             "AddTags",
-            "clusterId",
+            "is not valid.",
             json!({
                 "ResourceId": "j-ABCDEFGHIJKLM",
                 "Tags": [{ "Key": "env", "Value": "test" }],

@@ -162,8 +162,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Which resource the `ClusterId`/`ResourceId` pair names is the same question
         // for every tag operation, so it is answered in one place and this handler only
         // takes the named keys off the set it hands back.
+        //
+        // The scoping `ClusterId` is taken as the caller SENT it, for the reason
+        // [`crate::ops::add_tags`] gives: the modelled bound on that member is one Amazon
+        // EMR does not enforce, so a value past it is carried past the framework's walk
+        // ([`crate::service::unenforced_lengths`]) and scopes the call as a shorter one
+        // would.
+        let scoping_cluster_id = input.cluster_id.clone().or_else(|| {
+            crate::service::unenforced_lengths::value_as_sent(
+                crate::service::unenforced_lengths::SCOPING_CLUSTER_ID,
+            )
+        });
         let mut target = store
-            .tag_target_mut(input.cluster_id.as_deref(), &input.resource_id, now)
+            .tag_target_mut(scoping_cluster_id.as_deref(), &input.resource_id, now)
             .map_err(unresolved)?;
         let mut held = target.held();
         // "A list of tag keys to remove from the resource" (`RemoveTags$TagKeys` doc):

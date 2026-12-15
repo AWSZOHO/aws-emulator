@@ -148,6 +148,16 @@ pub use launch_validation::*;
 mod studio_identities;
 pub use studio_identities::*;
 
+/// How the members that configure an EMR Studio's LOGIN have to hold together; split out
+/// and re-exported the same way.
+mod studio_authentication;
+pub use studio_authentication::*;
+
+/// Which instance FLEET a cluster that is already running may be given; split out and
+/// re-exported the same way.
+mod added_instance_fleets;
+pub use added_instance_fleets::*;
+
 /// What a Studio SESSION MAPPING request has to satisfy and how each refusal of one is
 /// worded; split out and re-exported the same way.
 mod studio_session_mappings;
@@ -462,6 +472,10 @@ mod node_configuration;
 /// re-exported the same way.
 mod added_instance_groups;
 mod persistent_app_ui;
+
+/// WHICH resource a tag operation is about, out of the two members that name one; split out
+/// of this root as its own concern, and reached as a method of the state struct.
+mod tag_targets;
 pub use persistent_app_ui::*;
 pub use added_instance_groups::*;
 pub use step_failure_actions::*;
@@ -934,8 +948,9 @@ pub fn malformed_cluster_id_message(cluster_id: &str) -> String {
 /// service — one template in one place, so two listings cannot come to word the same
 /// refusal differently. The ENVELOPE it travels in is the refusing listing's own: the
 /// cluster, account and catalog listings answer the service's resource refusal
-/// ([`malformed_marker`]), and the notebook-execution listing the request-validation one it
-/// judges its page token through.
+/// ([`malformed_marker`]), and the Studio and notebook-execution listings — the two the
+/// Studio backend fronts that page on a marker — the request-validation one they judge
+/// their page token through.
 pub fn malformed_marker_message(marker: &str) -> String {
     format!("Marker {}", not_valid_message(marker))
 }
@@ -2531,66 +2546,6 @@ impl ComAmazonawsEmrElasticmapreduceState {
         let record = self.clusters.get_mut(id)?;
         record.advance_to(now);
         Some(record)
-    }
-
-    /// The tag set of the resource a tag operation's `ResourceId` names, scoped by the
-    /// `ClusterId` the request carries, or why no resource of this account answers to it.
-    ///
-    /// Resolving the resource is the SAME for every tag operation — the pair of members
-    /// says which resource the call is about, not what it does to it — so `AddTags` and
-    /// `RemoveTags` reach their target through here:
-    ///
-    /// * a request carrying a `ClusterId` is about "the cluster that scopes the tag
-    ///   operation" (`AddTags$ClusterId` / `RemoveTags$ClusterId` doc), so the
-    ///   `ResourceId` is resolved against that cluster alone — the cluster itself, or a
-    ///   session of it. `ClusterId` is `len 0..256`, so the empty string reaches a
-    ///   handler, and it scopes nothing.
-    /// * otherwise the id alone says which resource it names — "a cluster identifier or
-    ///   an Amazon EMR Studio ID" — so it is resolved against the resources this service
-    ///   holds a tag set for.
-    pub fn tag_target_mut(
-        &mut self,
-        cluster_id: Option<&str>,
-        resource_id: &str,
-        now: SystemTime,
-    ) -> Result<TagSetMut<'_>, TagTargetRefusal> {
-        if let Some(cluster_id) = cluster_id.filter(|id| !id.is_empty()) {
-            let Some(cluster) = self.clusters.get_mut(cluster_id) else {
-                return Err(TagTargetRefusal::MalformedClusterId(
-                    cluster_id.to_string(),
-                ));
-            };
-            // Materialises the transitions the clock already made due, which were owed
-            // at this instant whether or not anybody asked about a tag.
-            cluster.advance_to(now);
-            if cluster.id == resource_id {
-                return Ok(TagSetMut::List(&mut cluster.tags));
-            }
-            return match cluster.session_mut(resource_id) {
-                Some(session) => Ok(TagSetMut::Optional(&mut session.session.tags)),
-                None => Err(TagTargetRefusal::MalformedSessionId(
-                    resource_id.to_string(),
-                )),
-            };
-        }
-
-        if let Some(cluster) = self.clusters.get_mut(resource_id) {
-            cluster.advance_to(now);
-            return Ok(TagSetMut::List(&mut cluster.tags));
-        }
-        if let Some(studio) = self.studios.get_mut(resource_id) {
-            return Ok(TagSetMut::Optional(&mut studio.tags));
-        }
-
-        // Nothing resolved: the refusal is the one the surface that owns an id of this
-        // form answers, so a caller reads here the same sentence a read of the resource
-        // it asked about answers.
-        if resource_id.starts_with(STUDIO_ID_PREFIX) {
-            return Err(TagTargetRefusal::Absent(unknown_studio_message()));
-        }
-        Err(TagTargetRefusal::MalformedClusterId(
-            resource_id.to_string(),
-        ))
     }
 
     /// Apply the clock to every cluster. Called by the listings, which filter on state.

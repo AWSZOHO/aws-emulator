@@ -455,9 +455,11 @@ async fn add_tags_leaves_every_other_resource_alone() {
 
 /// THE RULE for `ClusterId`, "the ID of the cluster that scopes the tag operation": a
 /// request carrying one tags that cluster or something that lives on it, so the cluster
-/// itself is tagged, a `ClusterId` naming no cluster is refused, and a `ResourceId`
-/// naming neither the cluster nor a session of it is refused. An empty `ClusterId`
-/// scopes nothing, so the `ResourceId` is resolved on its own.
+/// itself is tagged, and a `ResourceId` naming neither the cluster nor a session of it is
+/// refused. An empty `ClusterId` scopes nothing, so the `ResourceId` is resolved on its
+/// own — and so does any other value of it once the `ResourceId` names a resource this
+/// account holds: the scoping member is not the resource being tagged, so it is not
+/// resolved on that path.
 #[tokio::test]
 async fn cluster_id_scopes_the_tag_operation() {
     let emr = Emr::new();
@@ -501,25 +503,35 @@ async fn cluster_id_scopes_the_tag_operation() {
     )
     .await;
 
-    // A `ClusterId` this account holds no cluster for: the cluster-id sentence.
-    for unknown in ["j-ZZZZZZZZZZZZZ", "j-", "not-a-cluster-id"] {
-        let case = format!("ClusterId {unknown:?}");
-        let (status, payload) = emr
-            .call(
-                "AddTags",
-                json!({
-                    "ClusterId": unknown,
-                    "ResourceId": &cluster,
-                    "Tags": tag_list(&[pair("rejected", Some("yes"))]),
-                }),
-            )
-            .await;
-        assert_refused(&case, status, &payload, "InvalidRequestException");
-        assert_eq!(
-            message(&case, &payload),
-            format!("Cluster id '{unknown}' is not valid."),
-            "case {case:?}: unexpected message in {payload}"
-        );
+    // A `ClusterId` this account holds no cluster for, beside a `ResourceId` that names
+    // the cluster: the resource is the cluster, so the scoping member is never resolved and
+    // the tag is applied. Rows span the id forms a caller sends, including values the
+    // modelled bound on the member would refuse.
+    let mut expected = vec![pair("stack", Some("Prod")), pair("team", Some("data"))];
+    for (index, unknown) in [
+        "j-ZZZZZZZZZZZZZ".to_string(),
+        "j-".to_string(),
+        "not-a-cluster-id".to_string(),
+        format!("{cluster}{}", "Z".repeat(256 - cluster.chars().count())),
+        format!("{cluster}{}", "Z".repeat(257 - cluster.chars().count())),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let case = format!("ClusterId {} characters long", unknown.chars().count());
+        let key = format!("scope-{index}");
+        emr.ok(
+            "AddTags",
+            json!({
+                "ClusterId": unknown,
+                "ResourceId": &cluster,
+                "Tags": tag_list(&[pair(&key, Some("yes"))]),
+            }),
+        )
+        .await;
+        expected.push(pair(&key, Some("yes")));
+        expected.sort();
+        assert_tags(&emr, &case, CLUSTER, &cluster, &expected).await;
     }
 
     // A `ResourceId` that is neither the scoping cluster nor a session of it: the
@@ -544,15 +556,9 @@ async fn cluster_id_scopes_the_tag_operation() {
         );
     }
 
-    // Every refusal above left the cluster's tags exactly as the two accepted calls did.
-    assert_tags(
-        &emr,
-        "the scoped cluster after the refusals",
-        CLUSTER,
-        &cluster,
-        &[pair("stack", Some("Prod")), pair("team", Some("data"))],
-    )
-    .await;
+    // Every refusal above left the cluster's tags exactly as the accepted calls did.
+    assert_tags(&emr, "the scoped cluster after the refusals", CLUSTER, &cluster, &expected)
+        .await;
 }
 
 // ---------------------------------------------------------------------------

@@ -4,8 +4,10 @@
 //! Adds the configured instance fleet to the cluster in the shared engine under the
 //! fleet id EMR mints for it, and answers with that id, the cluster id and the
 //! cluster's ARN. A cluster id no cluster carries, a cluster whose instances are
-//! instance GROUPS rather than fleets, and target capacities needing more instances than
-//! Amazon EMR provisions for one fleet
+//! instance GROUPS rather than fleets, a fleet hosting any node type but the one a fleet
+//! added at job flow runtime hosts
+//! ([`crate::state::added_instance_fleet_type_refusal`]), and target capacities needing
+//! more instances than Amazon EMR provisions for one fleet
 //! ([`crate::state::instance_fleet_instance_ceiling_violation`]), and a list of more
 //! instance types than the fleet's allocation strategy admits
 //! ([`crate::state::instance_fleet_instance_type_count_refusal`]) are each refused with
@@ -234,6 +236,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         "Cluster '{}' is in state {cluster_state} and is not running.",
                         input.cluster_id
                     )),
+                },
+            )
+            .into());
+        }
+
+        // And it is a TASK fleet that is added to one: a cluster's primary and core fleets
+        // are provisioned WITH the cluster, so a fleet added at job flow runtime hosts the
+        // task node type and no other
+        // ([`crate::state::added_instance_fleet_type_refusal`]). Taken before any fleet is
+        // minted, so a refused addition leaves the cluster's fleet set exactly as it was.
+        if let Some(message) =
+            crate::state::added_instance_fleet_type_refusal(&input.instance_fleet.instance_fleet_type)
+        {
+            return Err(AddInstanceFleetErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    error_code: None,
+                    message: Some(message),
                 },
             )
             .into());

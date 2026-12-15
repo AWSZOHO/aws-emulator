@@ -248,6 +248,94 @@ pub async fn unassumable_service_role(
     .then(|| unassumable_service_role_message(service_role))
 }
 
+/// The bucket-level reads a Studio's `ServiceRole` has to be able to perform on the bucket
+/// its `DefaultS3Location` names.
+///
+/// "The Amazon S3 location to back up Amazon EMR Studio Workspaces and notebook files"
+/// (`CreateStudio$DefaultS3Location` doc) is backed up BY the Studio, which does it under
+/// the role it assumes, so the role has to be able to read how that bucket is encrypted
+/// before anything is written to it. SOURCE for the action names: the Service Authorization
+/// Reference for Amazon S3, where `GetEncryptionConfiguration` is the action for
+/// `GetBucketEncryption` and `ListBucket` the action for listing a bucket's objects — the
+/// two bucket-level reads the Amazon EMR Management Guide's Studio service-role policy
+/// grants on that location.
+pub const STUDIO_S3_LOCATION_ACTIONS: &[&str] =
+    &["s3:ListBucket", "s3:GetEncryptionConfiguration"];
+
+/// The bucket an Amazon S3 URI names: the first path segment after the scheme, so a
+/// location naming a key under the bucket resolves to the bucket the key sits in.
+///
+/// `None` when the value is no Amazon S3 URI at all ([`super::is_s3_location`] is the one
+/// reading of that form), which is refused as the member it came in on before anything is
+/// resolved.
+pub fn s3_location_bucket(location: &str) -> Option<&str> {
+    let rest = location.strip_prefix("s3://")?;
+    let bucket = rest.split('/').next().unwrap_or_default();
+    (!bucket.is_empty()).then_some(bucket)
+}
+
+/// The ARN of the BUCKET `bucket`, which is the resource those reads are decided against:
+/// an Amazon S3 bucket ARN names no Region and no account.
+pub fn s3_bucket_arn(bucket: &str) -> String {
+    format!("arn:aws:s3:::{bucket}")
+}
+
+/// What a `ServiceRole` that cannot reach the Studio's `DefaultS3Location` is refused with.
+///
+/// Recorded behavior for the text: the backend names the member whose role it evaluated and
+/// the member whose location it evaluated it against, both quoted as it writes them, states
+/// that the KMS keys of that location are covered too, and then what an operator has to
+/// review — inside the service detail every refusal it raises carries
+/// ([`super::editors_refusal_message`]). The sentence is FIXED for the class: neither the
+/// role nor the location is echoed, so every instance of it reads alike, and its one per-run
+/// part is the request id of the response carrying it.
+pub fn studio_s3_location_unreadable_message() -> String {
+    super::editors_refusal_message(
+        "'ServiceRole' does not have permission to access the 'S3 Location' or associated \
+         KMS key(s). Review the policies for the service role and the resource policies for \
+         the S3 location and KMS key(s) to ensure that permission is granted.",
+    )
+}
+
+/// The refusal the `DefaultS3Location` of a Studio earns when the permissions IAM reports
+/// for the `ServiceRole` withhold one of [`STUDIO_S3_LOCATION_ACTIONS`] on the bucket it
+/// names, or `None` when they allow all of them — and also when nothing was learned, for
+/// the reason this module's docs give.
+///
+/// The question is asked of the role's own identity-based policies, which is where a
+/// Studio's access to its backup location is granted, and it is asked ONLY of a role IAM
+/// reports permissions for ([`::service_common::iam_role::role_states_permissions`]): a role
+/// carrying no identity policy at all is the routine state of one provisioned out of band,
+/// so its silence is no answer about what the Studio may do, while a role that STATES
+/// permissions is the authority on it. Each action is decided by the tree's one reading of
+/// what a role may do ([`::service_common::iam_role::role_withholds_action`]).
+pub async fn studio_s3_location_unreadable(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    service_role: &str,
+    default_s3_location: &str,
+) -> Option<String> {
+    let bucket = s3_location_bucket(default_s3_location)?;
+    if !::service_common::iam_role::role_states_permissions(ctx, region, service_role).await {
+        return None;
+    }
+    let resource = s3_bucket_arn(bucket);
+    for action in STUDIO_S3_LOCATION_ACTIONS {
+        if ::service_common::iam_role::role_withholds_action(
+            ctx,
+            region,
+            service_role,
+            action,
+            &resource,
+        )
+        .await
+        {
+            return Some(studio_s3_location_unreadable_message());
+        }
+    }
+    None
+}
+
 /// The refusal a resource a Studio named earns when Amazon EC2 refused the read of it, or
 /// `None` when that error is not EC2 ANSWERING that the account holds no such resource —
 /// every code under `prefix` says that — but this emulator failing to ask it at all, which

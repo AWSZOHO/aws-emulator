@@ -169,8 +169,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The TARGET is resolved BEFORE the submitted list is judged, which is the order
         // Amazon EMR answers a request that gets both wrong in: a tag call naming no
         // resource of this account is refused for the resource whatever its list carries.
+        //
+        // The scoping `ClusterId` is taken as the caller SENT it: the modelled bound on that
+        // member is one Amazon EMR does not enforce, so a value past it is carried past the
+        // framework's walk ([`crate::service::unenforced_lengths`]) and scopes the call
+        // exactly as a shorter one would.
+        let scoping_cluster_id = input.cluster_id.clone().or_else(|| {
+            crate::service::unenforced_lengths::value_as_sent(
+                crate::service::unenforced_lengths::SCOPING_CLUSTER_ID,
+            )
+        });
         let mut target = store
-            .tag_target_mut(input.cluster_id.as_deref(), &input.resource_id, now)
+            .tag_target_mut(scoping_cluster_id.as_deref(), &input.resource_id, now)
             .map_err(unresolved)?;
 
         // The model requires `Tags` and bounds its length nowhere, so a list that is

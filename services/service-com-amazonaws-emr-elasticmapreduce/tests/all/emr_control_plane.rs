@@ -446,8 +446,10 @@ async fn add_instance_fleet_mints_a_fleet_id_for_a_fleet_cluster() {
         .unwrap_or_default()
         .to_string();
 
-    // The rows differ in fleet type, in which capacities are asked for, and in how
-    // many instance types the fleet may draw from.
+    // The rows differ in which capacities are asked for and in how many instance types the
+    // fleet may draw from. Every row names the one node type a fleet added at job flow
+    // runtime hosts; the other node types are refused, which
+    // `tests/all/instance_fleets.rs` asserts.
     let mut minted = Vec::new();
     for (label, fleet) in [
         (
@@ -459,10 +461,10 @@ async fn add_instance_fleet_mints_a_fleet_id_for_a_fleet_cluster() {
             }),
         ),
         (
-            "spot core fleet, three instance types, named",
+            "spot task fleet, three instance types, named",
             json!({
-                "Name": "core-spot",
-                "InstanceFleetType": "CORE",
+                "Name": "task-spot",
+                "InstanceFleetType": "TASK",
                 "TargetSpotCapacity": 6,
                 "InstanceTypeConfigs": [
                     { "InstanceType": "m5.xlarge", "WeightedCapacity": 2 },
@@ -1596,13 +1598,15 @@ async fn the_studio_listings_report_what_the_studio_operations_persisted() {
     );
 
     // A marker that names no listed Studio is refused rather than read as a resume point.
+    // The Studio listing judges its marker as REQUEST INPUT, so the refusal is the
+    // request-validation envelope's.
     for marker in ["es-NOPE", "", &removed] {
         let (status, payload) = emr.call("ListStudios", json!({ "Marker": marker })).await;
         assert_refused(
             &format!("ListStudios with marker {marker:?}"),
             status,
             &payload,
-            "InvalidRequestException",
+            "ValidationException",
         );
     }
 

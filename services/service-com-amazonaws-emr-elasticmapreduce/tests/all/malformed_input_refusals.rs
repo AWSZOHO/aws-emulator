@@ -447,9 +447,10 @@ async fn an_omitted_cluster_id_is_refused_by_its_operations_surface() {
 /// marker forms a client sends: one shaped like the ids that listing pages on, one that
 /// is no id at all, and the empty string.
 ///
-/// The notebook-execution listing is not a row: it is recorded judging its page token as
-/// request INPUT, so it states the same sentence through the request-validation envelope
-/// (`tests/all/notebook_execution_marker.rs`).
+/// Two listings are not rows, because each is recorded judging its page token as request
+/// INPUT and so states the same sentence through the request-validation envelope: the
+/// notebook-execution listing (`tests/all/notebook_execution_marker.rs`) and the Studio
+/// listing (`tests/all/studio_idp_login_members.rs`).
 #[tokio::test]
 async fn every_listing_refuses_a_marker_it_did_not_mint_with_the_marker_code() {
     let emr = Emr::new();
@@ -482,7 +483,6 @@ async fn every_listing_refuses_a_marker_it_did_not_mint_with_the_marker_code() {
         ("ListSteps", json!({ "ClusterId": &cluster })),
         ("ListInstanceGroups", json!({ "ClusterId": &cluster })),
         ("ListInstanceFleets", json!({ "ClusterId": &fleet_cluster })),
-        ("ListStudios", json!({})),
         ("ListSecurityConfigurations", json!({})),
         ("ListStudioSessionMappings", json!({})),
         (

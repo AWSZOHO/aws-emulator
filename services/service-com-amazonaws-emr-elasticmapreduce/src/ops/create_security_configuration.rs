@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateSecurityConfiguration
+//! Stores the submitted security-configuration document under the name the request names,
+//! after judging the document itself: a section it carries has to hold together, a provider
+//! or encryption mode it names has to be one Amazon EMR defines, and a bounded field it
+//! sets — the instance metadata service's response hop limit — has to be inside the band
+//! that field publishes. Every such refusal is `InvalidRequestException` (HTTP 400) under
+//! the `INVALID_SECURITY_CONFIGURATION` discriminator, taken before anything is stored.
 //!
 //! ## Shape of an operation
 //!
@@ -313,6 +319,16 @@ fn validate_security_configuration(document: &str) -> Result<(), String> {
         .as_object()
         .ok_or_else(|| "SecurityConfiguration must be a JSON object.".to_string())?;
 
+    // The instance metadata service section, which a document may carry with or without any
+    // encryption at all: its hop limit is a bounded number, so a document naming one outside
+    // the published band is refused before anything is stored.
+    if let Some(metadata) = root.get(INSTANCE_METADATA_SERVICE_CONFIGURATION) {
+        validate_instance_metadata_service(as_object(
+            metadata,
+            INSTANCE_METADATA_SERVICE_CONFIGURATION,
+        )?)?;
+    }
+
     let Some(encryption) = root.get("EncryptionConfiguration") else {
         // A document may configure authentication, authorization or the instance
         // metadata service and no encryption at all; there is nothing here to check.
@@ -366,6 +382,61 @@ fn validate_security_configuration(document: &str) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+/// The document section that configures the instance metadata service (IMDS) of a cluster's
+/// nodes, and the hop-limit field inside it.
+///
+/// SOURCE: the Amazon EMR Management Guide's security-configuration JSON reference, where
+/// `InstanceMetadataServiceConfiguration` carries `MinimumInstanceMetadataServiceVersion`
+/// and `HttpPutResponseHopLimit`.
+const INSTANCE_METADATA_SERVICE_CONFIGURATION: &str = "InstanceMetadataServiceConfiguration";
+const HTTP_PUT_RESPONSE_HOP_LIMIT: &str = "HttpPutResponseHopLimit";
+
+/// The largest IMDS response hop limit a security configuration may carry.
+///
+/// SOURCE: the hop limit is the one Amazon EC2 puts on an instance's metadata responses —
+/// "possible values: integers from 1 to 64" (`InstanceMetadataOptionsRequest$
+/// HttpPutResponseHopLimit`, Amazon EC2 API Reference) — so a security configuration that
+/// sets it is held to that maximum, which is the value Amazon EMR's refusal of a larger one
+/// publishes.
+const MAX_HTTP_PUT_RESPONSE_HOP_LIMIT: i64 = 64;
+
+/// `InstanceMetadataServiceConfiguration`: the hop limit it sets is within the band the
+/// metadata service publishes for it.
+///
+/// A field this section leaves out sets nothing, so it is nothing to refuse; a value no
+/// integer can be read from is a client error, the same way a flag that is not a boolean is.
+fn validate_instance_metadata_service(
+    metadata: &::serde_json::Map<String, ::serde_json::Value>,
+) -> Result<(), String> {
+    let Some(value) = metadata.get(HTTP_PUT_RESPONSE_HOP_LIMIT) else {
+        return Ok(());
+    };
+    let hop_limit = value
+        .as_i64()
+        .ok_or_else(|| format!("{HTTP_PUT_RESPONSE_HOP_LIMIT} must be a number."))?;
+    if hop_limit > MAX_HTTP_PUT_RESPONSE_HOP_LIMIT {
+        return Err(maximum_allowed_message(
+            hop_limit,
+            MAX_HTTP_PUT_RESPONSE_HOP_LIMIT,
+        ));
+    }
+    Ok(())
+}
+
+/// Why `actual` is not a value the document field it was submitted on may hold: it is past
+/// the maximum that field publishes.
+///
+/// Recorded behavior for the text, and the sibling of [`one_of_message`]: the document is
+/// judged against a schema, and a NUMBER past the band a field admits is stated by that
+/// judgement — the rejected value in parentheses, then the maximum the field allows. The
+/// field is no part of the clause, so every bounded field EMR defines is refused by this one
+/// template, and the prefix the caller adds
+/// ([`crate::state::invalid_security_configuration_message`]) groups it with every other
+/// document-level rejection.
+fn maximum_allowed_message(actual: i64, maximum: i64) -> String {
+    format!("instance value ({actual}) is not allowed; maximum allowed value is: {maximum}.")
 }
 
 /// `TLSCertificateConfiguration`: the certificate-provider type is one EMR defines, and

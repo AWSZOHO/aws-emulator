@@ -19,6 +19,12 @@
 //! ([`crate::state::USER_ROLE_REQUIRED_FOR_SSO_MESSAGE`]), while every OTHER member the
 //! model leaves optional is optional here too.
 //!
+//! The two members that configure a federated IAM login are a PAIR, so an IAM-AuthMode
+//! create naming one of them without the other is refused as well
+//! ([`crate::state::idp_login_members_pair`]), and the Studio's `ServiceRole` has to be able
+//! to read the `DefaultS3Location` it backs its Workspaces up to
+//! ([`crate::state::studio_s3_location_unreadable`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -252,6 +258,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // The RelayState parameter name is served as the caller SENT it: the modelled bound
+        // on that member is one Amazon EMR does not enforce, so a value past it is carried
+        // past the framework's walk and read back here
+        // ([`crate::service::unenforced_lengths`]) rather than refusing the create.
+        let idp_relay_state_parameter_name = input.idp_relay_state_parameter_name.or_else(|| {
+            crate::service::unenforced_lengths::value_as_sent(
+                crate::service::unenforced_lengths::IDP_RELAY_STATE_PARAMETER_NAME,
+            )
+        });
+
+        // The identity provider's authentication endpoint and the name it uses for its
+        // RelayState parameter configure ONE federated login, so an IAM-authenticated Studio
+        // carries both or neither ([`crate::state::idp_login_members_pair`]). The model
+        // leaves both optional — it cannot express a requirement conditional on another
+        // member — so the pairing is checked here, before anything the request names is
+        // resolved and before any Studio is minted.
+        if input.auth_mode == auth_mode::IAM
+            && !crate::state::idp_login_members_pair(
+                input.idp_auth_url.as_deref(),
+                idp_relay_state_parameter_name.as_deref(),
+            )
+        {
+            return Err(refuse(crate::state::unpaired_idp_login_members_message()));
+        }
+
         // "A list of subnet IDs to associate with the Amazon EMR Studio. A Studio can
         // have a maximum of 5 subnets." (`CreateStudio$SubnetIds` doc.)
         if input.subnet_ids.is_empty() || input.subnet_ids.len() > MAX_STUDIO_SUBNETS {
@@ -317,6 +348,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if let Some(message) =
             crate::state::unassumable_service_role(ctx, &region, &input.service_role).await
+        {
+            return Err(refuse(message));
+        }
+
+        // The Studio BACKS UP its Workspaces and notebook files to the `DefaultS3Location`
+        // under that same role, so Amazon EMR preflights the role's access to the bucket
+        // before it creates anything: a role whose permissions withhold the bucket-level
+        // reads a Studio needs is refused and no Studio is written
+        // ([`crate::state::studio_s3_location_unreadable`] states which reads and on what
+        // grounds).
+        if let Some(message) = crate::state::studio_s3_location_unreadable(
+            ctx,
+            &region,
+            &input.service_role,
+            &input.default_s3_location,
+        )
+        .await
         {
             return Err(refuse(message));
         }
@@ -388,7 +436,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             creation_time: Some(crate::state::timestamp(now)),
             default_s3_location: Some(input.default_s3_location),
             idp_auth_url: input.idp_auth_url,
-            idp_relay_state_parameter_name: input.idp_relay_state_parameter_name,
+            idp_relay_state_parameter_name,
             // An empty `Tags` list is the same as none: report the member only when
             // the studio actually carries tags.
             tags: input.tags.filter(|tags| !tags.is_empty()),

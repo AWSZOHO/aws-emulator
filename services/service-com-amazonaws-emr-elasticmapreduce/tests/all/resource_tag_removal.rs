@@ -26,7 +26,7 @@ use service_com_amazonaws_emr_elasticmapreduce::state::{
 use crate::job_flow_lifecycle::{assert_refused, kept_alive_request, Emr};
 use crate::refusal_messages::message;
 use crate::resource_tags::{
-    add_tags_ok, assert_tags, create_studio, error_code, pair, Pair, CLUSTER,
+    add_tags_ok, assert_tags, create_studio, error_code, pair, read_tags, Pair, CLUSTER,
     INVALID_REQUEST_EXCEPTION, STUDIO,
 };
 
@@ -305,9 +305,11 @@ async fn remove_tags_leaves_every_other_resource_alone() {
 
 /// THE RULE for `ClusterId`, "the ID of the cluster that scopes the tag operation": a
 /// request carrying one is about that cluster or something that lives on it, so the
-/// cluster itself is untagged through its own id, a `ClusterId` naming no cluster is
-/// refused, and a `ResourceId` naming neither the cluster nor a session of it is refused.
-/// An empty `ClusterId` scopes nothing, so the `ResourceId` is resolved on its own.
+/// cluster itself is untagged through its own id, and a `ResourceId` naming neither the
+/// cluster nor a session of it is refused. An empty `ClusterId` scopes nothing, so the
+/// `ResourceId` is resolved on its own — and so does any other value of it once the
+/// `ResourceId` names a resource this account holds: the scoping member is not the
+/// resource being tagged, so it is not resolved on that path.
 #[tokio::test]
 async fn cluster_id_scopes_the_tag_removal() {
     let emr = Emr::new();
@@ -316,6 +318,8 @@ async fn cluster_id_scopes_the_tag_removal() {
         pair("stack", Some("Prod")),
         pair("team", Some("data")),
         pair("owner", Some("ops")),
+        pair("scope-at-max", Some("256")),
+        pair("scope-over-max", Some("257")),
     ];
     add_tags_ok(&emr, "the scoped cluster", &cluster, &held).await;
 
@@ -334,7 +338,12 @@ async fn cluster_id_scopes_the_tag_removal() {
         "the scoping cluster as the resource",
         CLUSTER,
         &cluster,
-        &[pair("owner", Some("ops")), pair("team", Some("data"))],
+        &[
+            pair("owner", Some("ops")),
+            pair("scope-at-max", Some("256")),
+            pair("scope-over-max", Some("257")),
+            pair("team", Some("data")),
+        ],
     )
     .await;
 
@@ -353,30 +362,56 @@ async fn cluster_id_scopes_the_tag_removal() {
         "an empty ClusterId",
         CLUSTER,
         &cluster,
-        &[pair("team", Some("data"))],
+        &[
+            pair("scope-at-max", Some("256")),
+            pair("scope-over-max", Some("257")),
+            pair("team", Some("data")),
+        ],
     )
     .await;
 
-    // A `ClusterId` this account holds no cluster for: the cluster-id sentence.
-    for unknown in ["j-ZZZZZZZZZZZZZ", "j-", "not-a-cluster-id"] {
-        let case = format!("ClusterId {unknown:?}");
-        let (status, payload) = emr
-            .call(
-                "RemoveTags",
-                json!({
-                    "ClusterId": unknown,
-                    "ResourceId": &cluster,
-                    "TagKeys": keys(&["team"]),
-                }),
-            )
-            .await;
-        assert_refused(&case, status, &payload, INVALID_REQUEST_EXCEPTION);
-        assert_eq!(
-            message(&case, &payload),
-            format!("Cluster id '{unknown}' is not valid."),
-            "case {case:?}: unexpected message in {payload}"
+    // A `ClusterId` this account holds no cluster for, beside a `ResourceId` that names the
+    // cluster: the resource is the cluster, so the scoping member is never resolved and the
+    // keys are taken off it. The rows span the id forms a caller sends, including values the
+    // modelled bound on the member would refuse.
+    for (unknown, key) in [
+        ("j-ZZZZZZZZZZZZZ".to_string(), "team"),
+        (
+            format!("{cluster}{}", "Z".repeat(256 - cluster.chars().count())),
+            "scope-at-max",
+        ),
+        (
+            format!("{cluster}{}", "Z".repeat(257 - cluster.chars().count())),
+            "scope-over-max",
+        ),
+    ] {
+        let case = format!("ClusterId {} characters long", unknown.chars().count());
+        emr.ok(
+            "RemoveTags",
+            json!({
+                "ClusterId": unknown,
+                "ResourceId": &cluster,
+                "TagKeys": keys(&[key]),
+            }),
+        )
+        .await;
+        let reported = read_tags(&emr, CLUSTER, &cluster).await;
+        assert!(
+            !reported.to_string().contains(key),
+            "case {case:?}: the key {key:?} must be gone, got {reported}"
         );
     }
+    assert_tags(&emr, "every scoping id applied", CLUSTER, &cluster, &[]).await;
+
+    // Nothing is left to remove, so the cases below are refusals on a resource that is
+    // still held: the cluster is re-tagged for them.
+    add_tags_ok(
+        &emr,
+        "the scoped cluster, re-tagged",
+        &cluster,
+        &[pair("team", Some("data"))],
+    )
+    .await;
 
     // A `ResourceId` that is neither the scoping cluster nor a session of it: the
     // session sentence, naming the id that did not resolve.

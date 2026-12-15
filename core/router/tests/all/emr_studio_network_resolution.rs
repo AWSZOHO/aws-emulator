@@ -624,3 +624,170 @@ fn a_studio_is_created_only_for_a_network_and_role_the_account_holds() {
         .join()
         .expect("every Studio's network and role must be resolved where they live");
 }
+
+/// The role whose identity policy decides whether its Studio may reach the `DefaultS3Location`.
+const BACKUP_ROLE: &str = "EMR_Studio_BackupRole";
+
+/// The bucket the Studio of that role backs its Workspaces up to, and the location naming it.
+const BACKUP_BUCKET: &str = "emr-studio-backup-location";
+
+/// The two bucket-level reads the Studio service role needs on that location, and the one of
+/// them the first arm withholds.
+///
+/// SOURCE: the Service Authorization Reference for Amazon S3 — `ListBucket` is the action for
+/// listing a bucket's objects and `GetEncryptionConfiguration` the action for
+/// `GetBucketEncryption`, the pair the Amazon EMR Management Guide's Studio service-role
+/// policy grants on the Studio's Amazon S3 location.
+const LIST_BUCKET: &str = "s3:ListBucket";
+const GET_ENCRYPTION_CONFIGURATION: &str = "s3:GetEncryptionConfiguration";
+
+/// An identity policy granting `actions` on the backup bucket, written compactly.
+fn bucket_policy(actions: &[&str]) -> String {
+    let granted: Vec<String> = actions.iter().map(|action| format!("\"{action}\"")).collect();
+    format!(
+        "{{\"Version\":\"2012-10-17\",\"Statement\":[{{\"Effect\":\"Allow\",\"Action\":[{}],\
+         \"Resource\":[\"arn:aws:s3:::{BACKUP_BUCKET}\"]}}]}}",
+        granted.join(",")
+    )
+}
+
+/// THE RULE: an EMR Studio BACKS UP its Workspaces to its `DefaultS3Location` under the
+/// `ServiceRole` it assumes, so `CreateStudio` preflights that role's access to the bucket
+/// before it creates anything: a role whose identity policy withholds one of the bucket-level
+/// reads a Studio needs is refused with the backend's own sentence for it and no Studio is
+/// written, while the byte-identical request is accepted once the policy grants them.
+///
+/// The arms differ in the one thing the rule turns on — what the role's policy grants — and
+/// the request is otherwise unchanged, so what the second arm shows is the preflight reading
+/// the policy rather than the request.
+#[test]
+fn a_studio_is_created_only_for_a_service_role_that_may_read_its_s3_location() {
+    std::thread::Builder::new()
+        .name("emr-studio-s3-access".to_string())
+        .stack_size(BOOT_STACK_SIZE)
+        .spawn(|| {
+            let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
+            let mut router = build_router(engine);
+            router.set_request_authentication(false);
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .expect("a current-thread runtime");
+            let network = seed(&router, &runtime);
+
+            // A role Amazon EMR may assume, whose policy grants the bucket listing alone.
+            iam_ok(
+                &router,
+                &runtime,
+                "CreateRole",
+                &[
+                    ("RoleName", BACKUP_ROLE),
+                    (
+                        "AssumeRolePolicyDocument",
+                        &trust_policy("elasticmapreduce.amazonaws.com"),
+                    ),
+                ],
+            );
+            iam_ok(
+                &router,
+                &runtime,
+                "PutRolePolicy",
+                &[
+                    ("RoleName", BACKUP_ROLE),
+                    ("PolicyName", "studio-backup-location"),
+                    ("PolicyDocument", &bucket_policy(&[LIST_BUCKET])),
+                ],
+            );
+
+            let name = "studio-backup-location";
+            let body = studio_body(
+                &network,
+                name,
+                &serde_json::json!({
+                    "ServiceRole": role_arn(BACKUP_ROLE),
+                    "DefaultS3Location": format!("s3://{BACKUP_BUCKET}/workspaces/"),
+                }),
+            );
+
+            // First arm: the encryption-configuration read is withheld, so the create is
+            // refused and no Studio is left behind.
+            let case = "a service role that cannot read the location's encryption configuration";
+            let (status, payload) = emr(&router, &runtime, "CreateStudio", &body);
+            assert_eq!(
+                (status, error_code(&payload).as_str()),
+                (400, "InvalidRequestException"),
+                "case {case:?}: expected 400 InvalidRequestException, got {status} {payload}"
+            );
+            let said = error_message(&payload);
+            let sentence = "'ServiceRole' does not have permission to access the 'S3 Location' \
+                            or associated KMS key(s). Review the policies for the service role \
+                            and the resource policies for the S3 location and KMS key(s) to \
+                            ensure that permission is granted.";
+            assert_eq!(
+                said,
+                wrapped(sentence, &wrapped_request_id(case, &said)),
+                "case {case:?}: expected {:?}, got {payload}",
+                wrapped(sentence, "<this response's request id>")
+            );
+            assert!(
+                payload.get("StudioId").is_none(),
+                "case {case:?}: a refused create hands back no StudioId, got {payload}"
+            );
+            assert!(
+                !listed_studios(&router, &runtime).contains(&name.to_string()),
+                "case {case:?}: a refused create leaves no Studio"
+            );
+
+            // Second arm: the same role, granted the read it was missing, and the SAME
+            // request.
+            iam_ok(
+                &router,
+                &runtime,
+                "PutRolePolicy",
+                &[
+                    ("RoleName", BACKUP_ROLE),
+                    ("PolicyName", "studio-backup-location"),
+                    (
+                        "PolicyDocument",
+                        &bucket_policy(&[LIST_BUCKET, GET_ENCRYPTION_CONFIGURATION]),
+                    ),
+                ],
+            );
+            let case = "the same role, granted every read the location needs";
+            let (status, payload) = emr(&router, &runtime, "CreateStudio", &body);
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the create must be accepted, got {status} {payload}"
+            );
+            let studio_id = payload["StudioId"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: expected a StudioId, got {payload}"))
+                .to_string();
+            let (status, described) = emr(
+                &router,
+                &runtime,
+                "DescribeStudio",
+                &serde_json::json!({ "StudioId": studio_id }),
+            );
+            assert_eq!(status, 200, "DescribeStudio must answer 200, got {described}");
+            assert_eq!(
+                (
+                    described["Studio"]["Name"].as_str(),
+                    described["Studio"]["ServiceRole"].as_str(),
+                    described["Studio"]["DefaultS3Location"].as_str(),
+                ),
+                (
+                    Some(name),
+                    Some(role_arn(BACKUP_ROLE).as_str()),
+                    Some(format!("s3://{BACKUP_BUCKET}/workspaces/").as_str()),
+                ),
+                "case {case:?}: the Studio must read back what the create named, got {described}"
+            );
+            assert!(
+                listed_studios(&router, &runtime).contains(&name.to_string()),
+                "case {case:?}: the Studio must be listed"
+            );
+        })
+        .expect("spawn the EMR Studio S3-access thread")
+        .join()
+        .expect("a Studio is created only for a role that may read its S3 location");
+}

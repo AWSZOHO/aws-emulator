@@ -13,6 +13,11 @@
 //! [`crate::state::MAX_STUDIOS`] Studios, and the page it answers is at most
 //! [`crate::state::LIST_PAGE_SIZE`] entries whatever the request asks for.
 //!
+//! A `Marker` this listing never issued is judged as REQUEST INPUT — nothing is looked up
+//! for it — so it is refused through the request-validation envelope (HTTP 400,
+//! `ValidationException`) carrying this service's marker sentence
+//! ([`crate::state::malformed_marker_message`]) and no `ErrorCode`.
+//!
 //! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
@@ -175,10 +180,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 {
                     Some(at) => at,
                     None => {
-                        return Err(ListStudiosErrorModeled::InvalidRequestException(
-                            crate::state::malformed_marker(marker),
-                        )
-                        .into())
+                        // A `Marker` this listing did not mint is judged on the request's
+                        // own input — nothing is looked up for it, whether no call ever
+                        // minted it or another operation did — so it is refused through the
+                        // request-validation envelope (HTTP 400, `ValidationException`),
+                        // carrying the one marker sentence this service words that class
+                        // with and no `ErrorCode`: that envelope has no such member, and
+                        // Amazon EMR publishes no discriminator for this refusal.
+                        return Err(crate::scaffolded::Scaffolded::validation(
+                            crate::state::malformed_marker_message(marker),
+                        ))
                     }
                 }
             }
