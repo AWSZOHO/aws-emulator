@@ -121,6 +121,10 @@ service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
 # SQS is mounted with it, because that subscriber is a queue and the delivered
 # notification is read from it.
 service-com-amazonaws-sqs-amazonsqs = { workspace = true }
+# `proptest`: the generator behind the drawn prefixes and Regions of the reserved-CNAME
+# invariant suite, which holds the name a prefix reserves over generated requests rather
+# than over named rows. Failure persistence is off, so it writes nothing to disk.
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 # CloudWatch Logs is mounted beside Elastic Beanstalk on one engine in the deployed-
 # application suite, because an environment whose configuration turns instance log
 # streaming on publishes its log groups and delivers the application's own output into
