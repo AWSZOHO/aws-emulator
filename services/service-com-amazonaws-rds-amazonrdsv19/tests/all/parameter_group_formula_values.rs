@@ -13,6 +13,12 @@
 //! parameter the engine does not let a caller modify still takes no value at all, and a
 //! parameter whose published type is not numeric is still held to its own published domain.
 //!
+//! Handing a parameter back the very formula its family publishes for it is the one case that
+//! pins nothing: the number the engine runs with is still the one the service computes from
+//! that published expression, so the value in force came from the published record and the
+//! parameter keeps that record's source (the sibling suite
+//! `parameter_value_source_of_a_setting` pins that rule whole).
+//!
 //! The rule is one rule at BOTH levels, so it is pinned on `ModifyDBParameterGroup` (a DB
 //! parameter group) and on `ModifyDBClusterParameterGroup` (a DB cluster parameter group),
 //! over tables that span what it generalises over: the formula forms the grammar has (a
@@ -192,16 +198,17 @@ async fn a_formula_is_a_value_a_numeric_db_parameter_takes() {
                  given, got {stored:?}"
             );
             // WHOSE value it is: the group carries a setting a caller applied, so the formula
-            // is the caller's own — including when it is the very formula the catalog publishes
-            // as that parameter's default, since `Source` reports where the value in force came
-            // from (the sibling suite `parameter_value_source_of_a_setting` pins that rule
-            // whole).
+            // is the caller's own — unless it is the very formula the catalog publishes as that
+            // parameter's default, which leaves the published value in force and so keeps the
+            // published source (the sibling suite `parameter_value_source_of_a_setting` pins
+            // that rule whole).
+            let published_default = formula == spec.default_value;
             let own = user_value(&router, &case, &group, name).await;
             assert_eq!(
                 own.as_deref(),
-                Some(formula),
-                "case {case:?}: the caller-scoped read carries the formula the caller applied, \
-                 got {own:?}"
+                (!published_default).then_some(formula),
+                "case {case:?}: the caller-scoped read carries every formula of the caller's own \
+                 and not the family's published one, got {own:?}"
             );
         }
     }

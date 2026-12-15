@@ -7,8 +7,11 @@
 //! in force came from: a parameter a caller applied to the group is reported under the caller's
 //! source, at the value applied, whether or not that value is the one the parameter's published
 //! record carries — the value came from the caller either way, and only a reset takes the setting
-//! away and returns the parameter to its published row. A parameter the group holds no setting for
-//! reports under the source its published value comes from.
+//! away and returns the parameter to its published row. The ONE value that came from the published
+//! record rather than from the caller is that record's own FORMULA handed back: an expression over
+//! the instance class's hardware is evaluated by the SERVICE, so a group carrying the very formula
+//! its family publishes leaves the published value in force. A parameter the group holds no setting
+//! for reports under the source its published value comes from.
 //!
 //! What this suite pins, and the sibling suites do not: the CONTENT of the caller's half as a
 //! whole after a group has been modified (the read a client makes to ask "what has this group had
@@ -25,7 +28,7 @@
 //! value read from the catalogue the report itself serves rather than written out here.
 
 use service_com_amazonaws_rds_amazonrdsv19::state::{
-    published_db_parameter, published_spec_for_family, ClusterParameterSpec,
+    parameter_formula, published_db_parameter, published_spec_for_family, ClusterParameterSpec,
     PARAMETER_SOURCE_ENGINE_DEFAULT, PARAMETER_SOURCE_SYSTEM, PARAMETER_SOURCE_USER,
 };
 use smithy_server_runtime::MultiServiceRouter;
@@ -178,7 +181,15 @@ async fn a_setting_is_the_callers_value_whether_or_not_it_repeats_the_published_
         let source = published_source(name);
         let group = create_group(&router, &case, &format!("emu-no-override-{index}"), family).await;
 
-        // Writing the value the family already publishes.
+        // Writing the value the family already publishes. Whose the value in force then is: the
+        // caller's for a published value the caller can state, and the published record's where
+        // that value is the record's own FORMULA, which the service evaluates itself.
+        let the_callers = !parameter_formula::is_formula(published_value);
+        let source_in_force = if the_callers {
+            PARAMETER_SOURCE_USER
+        } else {
+            source
+        };
         expect_ok(
             &case,
             modify_in(&router, REGION, &group, &[(name, published_value, None)]).await,
@@ -188,19 +199,23 @@ async fn a_setting_is_the_callers_value_whether_or_not_it_repeats_the_published_
             own.iter()
                 .map(|row| (row.name.clone(), row.value.clone(), row.source.clone()))
                 .collect::<Vec<(String, Option<String>, Option<String>)>>(),
-            vec![(
-                name.to_string(),
-                Some(published_value.to_string()),
-                Some(PARAMETER_SOURCE_USER.to_string())
-            )],
-            "case {case:?}: the caller's half is exactly the setting the caller applied, at the \
-             value applied"
+            if the_callers {
+                vec![(
+                    name.to_string(),
+                    Some(published_value.to_string()),
+                    Some(PARAMETER_SOURCE_USER.to_string()),
+                )]
+            } else {
+                Vec::new()
+            },
+            "case {case:?}: the caller's half is exactly the values the caller applied, at the \
+             values applied"
         );
         let whole = half(&router, &case, &group, None).await;
         let carried = row_for(&whole, name);
         assert_eq!(
             carried.map(|row| (row.value.as_deref(), row.source.as_deref())),
-            Some((Some(published_value), Some(PARAMETER_SOURCE_USER))),
+            Some((Some(published_value), Some(source_in_force))),
             "case {case:?}: the whole report carries the value in force under the source it \
              comes from, got {carried:?}"
         );
@@ -215,10 +230,11 @@ async fn a_setting_is_the_callers_value_whether_or_not_it_repeats_the_published_
                 .collect::<Vec<&Reported>>()
         );
         let published_half = half(&router, &case, &group, Some(source)).await;
-        assert!(
-            row_for(&published_half, name).is_none(),
+        assert_eq!(
+            row_for(&published_half, name).is_some(),
+            !the_callers,
             "case {case:?}: the sources partition the group's parameters, so {source:?} carries \
-             the parameter no more, got {:?}",
+             the parameter exactly while the published value is the one in force, got {:?}",
             names(&published_half)
         );
 
@@ -273,7 +289,12 @@ async fn the_sources_partition_a_filled_groups_report() {
             writable(family).into_iter().take(DERIVED_SETTINGS).enumerate()
         {
             let published = published_spec_for_family(family, spec);
-            let repeat = position % 2 == 0 && !published.default_value.is_empty();
+            // A parameter the catalogue publishes no value for cannot repeat one, and neither
+            // can one whose published value is a FORMULA: handing that expression back leaves
+            // the published value in force rather than stating a value of the caller's own.
+            let repeat = position % 2 == 0
+                && !published.default_value.is_empty()
+                && !parameter_formula::is_formula(published.default_value);
             if published.default_value.is_empty() {
                 unvalued += 1;
             }

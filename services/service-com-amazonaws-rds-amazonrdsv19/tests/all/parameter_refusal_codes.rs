@@ -36,7 +36,9 @@
 //! The harness (router, call, XML element readers) is the one `db_instances` owns; only
 //! the tables here are local.
 
-use service_com_amazonaws_rds_amazonrdsv19::state::{invalid_marker_message, MAX_RECORDS_RANGE};
+use service_com_amazonaws_rds_amazonrdsv19::state::{
+    invalid_marker_message, INVALID_DB_ENGINE_MESSAGE, MAX_RECORDS_RANGE,
+};
 
 use crate::db_instances::{
     call, emulator, expect_error, expect_ok, text, wait_for_settle, REGION,
@@ -179,7 +181,9 @@ fn value_rows() -> Vec<ValueRow> {
     });
 
     // A published value list, not an identifier: the same rule over a different kind of
-    // constraint, and the list is case-sensitive.
+    // constraint, and the list is case-sensitive. An `EngineName` outside that list names no
+    // database engine the service serves at all, which the service refuses in its ONE fixed
+    // engine sentence — naming neither the member nor the value it rejected.
     for (case, engine) in [
         ("an engine no option group can name", "not-an-engine"),
         ("an engine of a hosted family in the wrong case", "MySQL"),
@@ -193,7 +197,7 @@ fn value_rows() -> Vec<ValueRow> {
                 ("MajorEngineVersion", "8.0".to_string()),
                 ("OptionGroupDescription", "a group".to_string()),
             ],
-            says: "EngineName".to_string(),
+            says: INVALID_DB_ENGINE_MESSAGE.to_string(),
         });
     }
 

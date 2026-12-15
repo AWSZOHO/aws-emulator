@@ -330,24 +330,50 @@ pub struct ParameterSetting {
 }
 
 /// Whether the value in force for the parameter `name` is the CALLER's: whether the group
-/// carries a setting a caller applied for it.
+/// carries, for it, a value of its OWN rather than the one `published` — the record the
+/// family publishes for that parameter, where it publishes one.
 ///
-/// `Parameter$Source` is "the source of the parameter value", which is WHERE the value came
-/// from and not whether it differs from anything: a parameter a caller applied to the group got
-/// its value from that caller, so the group reports it under the caller's source, at the value
-/// submitted, however that value compares with the one the family publishes. The group holds
-/// what a caller applied to it, and only a reset takes an entry away
-/// (`crate::ops::reset_db_parameter_group`) — which is why resetting is the operation that
-/// restores a parameter to its published source, and why writing the published value is not.
-/// A parameter the group carries no setting for falls back to its published record and reports
-/// under the source that record's value comes from.
+/// `Parameter$Source` is "the source of the parameter value", which is WHERE the value in
+/// force came from: a parameter a caller applied a value to got its value from that caller,
+/// so the group reports it under the caller's source, at the value submitted, however that
+/// value COMPARES with the one the family publishes — writing a published value back is not a
+/// reset, and only a reset takes an entry away
+/// (`crate::ops::reset_db_parameter_group`). A parameter the group carries no setting for
+/// falls back to its published record and reports under the source that record's value comes
+/// from.
+///
+/// A parameter FORMULA is the exception, and about the value rather than about the
+/// comparison: a hardware-dependent default is published as an EXPRESSION over the instance
+/// class — `{DBInstanceClassMemory*3/4}` — which the SERVICE evaluates for the class the
+/// engine runs on ([`crate::state::parameter_formula`]). A group handed back the very formula
+/// its family publishes for such a parameter has pinned nothing of its own: the number the
+/// engine runs with is still the one the service computes from that published expression, so
+/// the value in force came from the published record and the parameter keeps that record's
+/// source, value and apply method. Any OTHER value — a number, another expression, a value
+/// that merely equals a published non-formula default — is the caller's.
 ///
 /// One rule for both levels of group, read by
 /// [`DbClusterParameterGroupRecord::parameter_is_the_callers`] and
 /// [`DbParameterGroupRecord::parameter_is_the_callers`], so the cluster-level and
 /// instance-level reports cannot disagree about which half a setting falls in.
-fn group_carries_setting(parameters: &BTreeMap<String, ParameterSetting>, name: &str) -> bool {
-    parameters.contains_key(name)
+fn group_carries_the_callers_value(
+    parameters: &BTreeMap<String, ParameterSetting>,
+    published: Option<&ClusterParameterSpec>,
+    name: &str,
+) -> bool {
+    let Some(setting) = parameters.get(name) else {
+        return false;
+    };
+    published.is_none_or(|spec| !is_the_published_formula(spec, &setting.value))
+}
+
+/// Whether `value` IS the formula `spec` publishes as that parameter's own default: the same
+/// expression, read as a formula of the published grammar
+/// ([`crate::state::parameter_formula::is_formula`]) rather than as any text that happens to
+/// match the catalog column. See [`group_carries_the_callers_value`] for why that makes the
+/// published record, and not a caller, the source of the value in force.
+fn is_the_published_formula(spec: &ClusterParameterSpec, value: &str) -> bool {
+    spec.default_value == value && crate::state::parameter_formula::is_formula(value)
 }
 
 /// A persisted cluster parameter group.
@@ -405,9 +431,12 @@ impl DbClusterParameterGroupRecord {
     }
 
     /// Whether the value in force for `name` on this group is the CALLER's: whether the group
-    /// carries a setting a caller applied for it ([`group_carries_setting`]).
+    /// carries a value of its own for it ([`group_carries_the_callers_value`], read against the
+    /// record this family publishes for the parameter at either level).
     pub fn parameter_is_the_callers(&self, name: &str) -> bool {
-        group_carries_setting(&self.parameters, name)
+        let published = published_cluster_parameter_at_any_level(&self.family, name)
+            .map(|spec| published_spec_for_family(&self.family, spec));
+        group_carries_the_callers_value(&self.parameters, published.as_ref(), name)
     }
 
     /// The parameters whose value is the caller's, in name order
@@ -576,9 +605,11 @@ impl DbParameterGroupRecord {
     /// Whether the value in force for `name` on this group is the CALLER's — the
     /// instance-level counterpart of
     /// [`DbClusterParameterGroupRecord::parameter_is_the_callers`], read by the same rule
-    /// ([`group_carries_setting`]).
+    /// ([`group_carries_the_callers_value`]).
     pub fn parameter_is_the_callers(&self, name: &str) -> bool {
-        group_carries_setting(&self.parameters, name)
+        let published = published_db_parameter(&self.family, name)
+            .map(|spec| published_spec_for_family(&self.family, spec));
+        group_carries_the_callers_value(&self.parameters, published.as_ref(), name)
     }
 
     /// The parameters whose value is the caller's, in name order

@@ -5,11 +5,14 @@
 //!
 //! The rule: a parameter group holds what a caller APPLIED to it, and only resetting a parameter
 //! takes that entry away — so `Parameter$Source`, "the source of the parameter value", is the
-//! caller's (`user`) for every parameter the group carries a setting for, under the value the
-//! caller submitted, and the source the family's published value comes from for every other
+//! caller's (`user`) for every parameter the group carries a value of its own for, under the value
+//! the caller submitted, and the source the family's published value comes from for every other
 //! parameter of the group's list. A setting that writes the very value the family also publishes
 //! is a value that came from the caller just the same, so it reports under the caller's source
-//! too: the published source returns only when a reset takes the entry away.
+//! too: the published source returns only when a reset takes the entry away. The ONE value that
+//! is no value of the group's own is the family's published FORMULA handed back: a formula is an
+//! expression the service itself evaluates for the instance class, so a group carrying the very
+//! formula its family publishes has the published value in force and keeps the published source.
 //!
 //! The rows span what the rule generalises over: both levels (a DB parameter group and a DB
 //! cluster parameter group), four engine vocabularies, the published-domain forms a value can
@@ -349,16 +352,27 @@ async fn a_set_value_is_the_callers_whatever_the_published_value_is() {
         );
 
         // 2. The caller writes the value the family already publishes. The group now carries the
-        //    setting, and the value in force came from the caller, so the parameter reports under
-        //    the caller's source and the published half carries it no more.
+        //    setting, and the value in force came from the caller — unless that published value
+        //    is a FORMULA, which the service evaluates itself, so handing it back leaves the
+        //    published value in force and the parameter under the published source.
         for (step, value) in [
             ("the published value", value_published),
             // 3. A value of the caller's own, which is the caller's by the same rule.
             ("a value of the caller's own", own),
-            // 4. And the published value again: still a value the caller applied.
+            // 4. And the published value again: read by the same rule as the first write.
             ("the published value again", value_published),
         ] {
             let case = format!("{case}, writing {step}");
+            // Whose the value in force now is: the caller's for every value of the caller's own,
+            // and the published record's where what the group carries IS the formula that record
+            // publishes.
+            let the_callers =
+                !(value == value_published && parameter_formula::is_formula(value));
+            let source_in_force = if the_callers {
+                PARAMETER_SOURCE_USER
+            } else {
+                published_source
+            };
             write(&router, level, &case, &group, name, value).await;
             let own_half = one_row(
                 &router,
@@ -373,12 +387,12 @@ async fn a_set_value_is_the_callers_whatever_the_published_value_is() {
                 own_half
                     .as_ref()
                     .map(|row| (row.value.clone(), row.source.clone())),
-                Some((
+                the_callers.then(|| (
                     Some(value.to_string()),
                     Some(PARAMETER_SOURCE_USER.to_string())
                 )),
-                "case {case:?}: the caller's half carries every parameter the group holds a \
-                 setting for, got {own_half:?}"
+                "case {case:?}: the caller's half carries every parameter the group holds a value \
+                 of its own for and no other, got {own_half:?}"
             );
             let whole = one_row(&router, level, &case, &group, name, None).await;
             assert_eq!(
@@ -387,17 +401,19 @@ async fn a_set_value_is_the_callers_whatever_the_published_value_is() {
                     .map(|row| (row.value.clone(), row.source.clone())),
                 Some((
                     Some(value.to_string()),
-                    Some(PARAMETER_SOURCE_USER.to_string())
+                    Some(source_in_force.to_string())
                 )),
                 "case {case:?}: the whole report carries the value in force under the source it \
                  comes from, got {whole:?}"
             );
             let published_half =
                 one_row(&router, level, &case, &group, name, Some(published_source)).await;
-            assert!(
-                published_half.is_none(),
+            assert_eq!(
+                published_half.is_some(),
+                !the_callers,
                 "case {case:?}: the sources partition the group's parameters, so \
-                 {published_source:?} carries the parameter no more, got {published_half:?}"
+                 {published_source:?} carries the parameter exactly while the published value is \
+                 the one in force, got {published_half:?}"
             );
         }
     }

@@ -1081,16 +1081,18 @@ pub const OPTION_GROUP_ENGINE_NAMES: [&str; 14] = [
 ];
 
 /// Refuse an `EngineName` outside the value list its member publishes
-/// ([`OPTION_GROUP_ENGINE_NAMES`]). Returns the message to refuse the request with,
-/// naming the member and the constraint it broke.
+/// ([`OPTION_GROUP_ENGINE_NAMES`]).
+///
+/// The refusal is [`INVALID_DB_ENGINE_MESSAGE`], the ONE fixed sentence Amazon RDS answers a
+/// value that names no database engine it serves with, whichever member carried it: an
+/// `EngineName` an option-group operation cannot resolve names no engine either, so it is
+/// refused in that same sentence rather than in one that names the member, echoes the
+/// rejected value and publishes the value list.
 pub fn check_option_group_engine_name(engine_name: &str) -> Result<(), String> {
     if OPTION_GROUP_ENGINE_NAMES.contains(&engine_name) {
         return Ok(());
     }
-    Err(format!(
-        "invalid value '{engine_name}' for EngineName: valid values are {}",
-        OPTION_GROUP_ENGINE_NAMES.join(", ")
-    ))
+    Err(INVALID_DB_ENGINE_MESSAGE.to_string())
 }
 
 /// The engines a DB instance can run: the union of the engine value lists this model's own
