@@ -298,7 +298,7 @@ impl Emulator {
         .await
     }
 
-    async fn remove_member(&self, bearer: &str, channel: &str, member: &str) -> Reply {
+    pub(crate) async fn remove_member(&self, bearer: &str, channel: &str, member: &str) -> Reply {
         self.call(
             bearer,
             "DELETE",
@@ -400,7 +400,7 @@ impl Emulator {
         .await
     }
 
-    async fn send(&self, bearer: &str, channel: &str, content: &str, token: &str) -> Reply {
+    pub(crate) async fn send(&self, bearer: &str, channel: &str, content: &str, token: &str) -> Reply {
         self.call(
             bearer,
             "POST",
@@ -415,7 +415,7 @@ impl Emulator {
         .await
     }
 
-    async fn get_message(&self, bearer: &str, channel: &str, message_id: &str) -> Reply {
+    pub(crate) async fn get_message(&self, bearer: &str, channel: &str, message_id: &str) -> Reply {
         self.call(
             bearer,
             "GET",
@@ -444,7 +444,7 @@ impl Emulator {
             .await
     }
 
-    async fn update_message(
+    pub(crate) async fn update_message(
         &self,
         bearer: &str,
         channel: &str,
@@ -464,7 +464,7 @@ impl Emulator {
         .await
     }
 
-    async fn redact(&self, bearer: &str, channel: &str, message_id: &str) -> Reply {
+    pub(crate) async fn redact(&self, bearer: &str, channel: &str, message_id: &str) -> Reply {
         self.call(
             bearer,
             "POST",

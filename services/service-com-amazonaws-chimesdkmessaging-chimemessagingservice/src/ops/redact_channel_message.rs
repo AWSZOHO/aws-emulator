@@ -7,7 +7,9 @@
 //! the message with `Redacted` true and neither its `Content` nor its `Metadata`.
 //!
 //! Redacting is the sender's own message or a moderator's action, one of the capabilities
-//! the model lists for a channel moderator.
+//! the model lists for a channel moderator — so, like every write to a channel's messages,
+//! the caller has to still belong to the channel: not banned from it, and a member or a
+//! moderator of it.
 //!
 //! ## Shape of an operation
 //!
@@ -201,6 +203,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(sub_channel_refused(refusal, Self::NAME));
         }
         let channel_arn = channel.arn.clone();
+        // Redacting a message is a write to the CHANNEL's messages, so the caller has to
+        // still belong to the channel at all: an identity BANNED from it is out of it
+        // whatever it left behind there, and one that neither belongs to the channel nor
+        // moderates it holds no capability on its messages
+        // ([`crate::state::ChannelRecord::message_write_refusal`], which a send and an edit
+        // pass too). The channel-level verdict is reached before the message is looked up,
+        // the way a read of one reaches it.
+        if let Some(refusal) = channel.message_write_refusal(&input.chime_bearer) {
+            return Err(forbidden(refusal));
+        }
         let caller_moderates = channel.is_moderator(&input.chime_bearer);
         let message = channel
             .messages

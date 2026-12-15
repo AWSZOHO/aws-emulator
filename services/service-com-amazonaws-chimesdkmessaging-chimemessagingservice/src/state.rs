@@ -1879,6 +1879,29 @@ impl ChannelRecord {
         (!self.is_member(caller)).then_some(INSUFFICIENT_ACCESS_MESSAGE)
     }
 
+    /// The `Message` a WRITE to this channel's MESSAGES by `caller` is refused with, or
+    /// `None` when the caller may write them.
+    ///
+    /// One function, so every write a channel's messages take — appending one, editing one,
+    /// redacting one — weighs the same two facts about the caller and words each refusal the
+    /// same way: a member BANNED from the channel is out of it altogether, whatever the
+    /// channel's privacy and whatever it left behind in the channel, and an identity that
+    /// neither belongs to the channel nor moderates it holds no capability on its messages at
+    /// all. The model states the rule on `CreateChannelMembership`, which lists sending a
+    /// message and editing one's own among a channel MEMBER's capabilities, and a moderator of
+    /// the channel acts on it the way a member does. Both refusals are the modelled
+    /// `ForbiddenException` (HTTP 403, `Code` `Forbidden`), worded the way this service words
+    /// each of them ([`Self::read_refusal`] words the same two reasons for the reporting side);
+    /// what the caller's role on the MESSAGE allows — whether it sent that message, whether it
+    /// moderates the channel — is weighed after this gate, by the operation.
+    pub fn message_write_refusal(&self, caller: &str) -> Option<&'static str> {
+        if self.is_banned(caller) {
+            return Some(BANNED_MESSAGE);
+        }
+        (!self.is_member(caller) && !self.is_moderator(caller))
+            .then_some(INSUFFICIENT_ACCESS_MESSAGE)
+    }
+
     /// The `Message` an add of a member to this channel by `caller` is refused with, or
     /// `None` when the caller's role carries the action.
     ///

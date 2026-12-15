@@ -5,8 +5,9 @@
 //! Replaces the content of a stored message and records WHEN it was edited, so
 //! `GetChannelMessage` and `ListChannelMessages` report the new content with a
 //! `LastEditedTimestamp`. Editing one's own message is a channel member's capability, the
-//! one the model lists on `CreateChannelMembership`, so only the message's sender may
-//! update it.
+//! one the model lists on `CreateChannelMembership`, so the caller has to still BELONG to
+//! the channel — not banned from it, and a member or a moderator of it, the gate every
+//! write to a channel's messages passes — and be the message's sender.
 //!
 //! ## Shape of an operation
 //!
@@ -225,6 +226,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // elastic one has.
         if let Err(refusal) = channel.sub_channel_admission(input.sub_channel_id.as_deref()) {
             return Err(sub_channel_refused(refusal, Self::NAME));
+        }
+        // Editing a message is a write to the CHANNEL's messages, so the caller has to
+        // still belong to the channel at all: an identity BANNED from it is out of it
+        // whatever it left behind there, and one that neither belongs to the channel nor
+        // moderates it holds no capability on its messages
+        // ([`crate::state::ChannelRecord::message_write_refusal`], which a send passes
+        // too). The channel-level verdict is reached before the message is looked up, the
+        // way a read of one reaches it.
+        if let Some(refusal) = channel.message_write_refusal(&input.chime_bearer) {
+            return Err(forbidden(refusal));
         }
         let channel_arn = channel.arn.clone();
         let message = channel

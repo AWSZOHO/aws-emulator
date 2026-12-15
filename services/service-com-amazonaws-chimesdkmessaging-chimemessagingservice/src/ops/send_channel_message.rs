@@ -356,14 +356,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Sending is a MEMBER's action on both a public and a private channel — the rule
         // the model states on `CreateChannelMembership` — and a moderator of the channel
-        // acts on it the same way.
-        if channel.is_banned(&input.chime_bearer) {
-            // A banned member is out of the channel, so it cannot send to it either, and
-            // the refusal names the ban.
-            return Err(forbidden(crate::state::BANNED_MESSAGE));
-        }
-        if !channel.is_member(&input.chime_bearer) && !channel.is_moderator(&input.chime_bearer) {
-            return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
+        // acts on it the same way. That gate is the one every write to this channel's
+        // messages passes ([`crate::state::ChannelRecord::message_write_refusal`]), so a
+        // banned identity is named the ban here exactly as an edit or a redaction names it.
+        if let Some(refusal) = channel.message_write_refusal(&input.chime_bearer) {
+            return Err(forbidden(refusal));
         }
 
         // A replayed @idempotencyToken answers with the message the first send appended,
