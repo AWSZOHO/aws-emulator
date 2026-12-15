@@ -163,6 +163,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A read: it only projects what is already stored.
         let store = state.lock();
 
+        // `blueprintArn` names ONE blueprint to list, so it is a reference to a
+        // resource and not merely a predicate: an ARN this store can tell names no
+        // blueprint of this account references a resource that is not there — the
+        // modeled 404 with the service's fixed sentence for an unresolved blueprint,
+        // never a page that answers as if the filter had simply matched nothing. The
+        // decision is `crate::state`'s, the same question every other
+        // blueprint-resolving path of this service asks, so a service-owned (public)
+        // catalog ARN is not refused: this store holds no catalog of those, so its
+        // silence is no evidence about them. The stage selector of this operation is a
+        // filter OVER the listing rather than part of the reference, so it narrows the
+        // page and never turns a blueprint this store holds into a missing one.
+        if let Some(blueprint_arn) = input.blueprint_arn.as_deref() {
+            if store.names_unknown_blueprint(blueprint_arn, None) {
+                return Err(ListBlueprintsErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::BLUEPRINT_ARN_NOT_FOUND_MESSAGE.to_string()),
+                    },
+                )
+                .into());
+            }
+        }
+
         // `projectFilter` narrows the listing to the blueprints a Data Automation
         // project references: a filter that names a project this store does not hold
         // (or holds at another stage, since the filter's `projectStage` selects WHICH
@@ -225,6 +247,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .blueprints_in_order()
                 .into_iter()
                 .filter(|record| {
+                    // Resolved above, so this only SELECTS the blueprint the reference
+                    // names out of the account's blueprints.
                     input
                         .blueprint_arn
                         .as_deref()

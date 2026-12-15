@@ -211,6 +211,14 @@ fn not_found_cases() -> Vec<NotFoundCase> {
             expected: BLUEPRINT_ARN_NOT_FOUND,
         },
         NotFoundCase {
+            case: "ListBlueprints resolving its own blueprintArn",
+            method: "POST",
+            uri: "/blueprints/".to_string(),
+            body: json!({ "blueprintArn": blueprints[0] }),
+            named: blueprints[0].clone(),
+            expected: BLUEPRINT_ARN_NOT_FOUND,
+        },
+        NotFoundCase {
             case: "ListDataAutomationProjects resolving a blueprintFilter",
             method: "POST",
             uri: "/data-automation-projects/".to_string(),
