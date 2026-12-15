@@ -785,8 +785,29 @@ impl DeliveryStream {
         true
     }
 
+    /// Record one ACCEPTED mutation of this stream's configuration: the version counter
+    /// a caller reads back as `VersionId` advances by one and the stream's last update is
+    /// stamped at `now`.
+    ///
+    /// `VersionId` is the optimistic-concurrency token a conditional update states as
+    /// `CurrentDeliveryStreamVersionId` — "Each time the destination is updated for a
+    /// Firehose stream, the version ID is changed, and the current version ID is required
+    /// when updating the destination" — so every call that leaves the stream's stored
+    /// configuration different from the one the caller read has to move it, and a call
+    /// that changes nothing (a refusal, a read, a tag write) must not.
+    pub fn record_configuration_change(&mut self, now: SystemTime) {
+        self.version_id += 1;
+        self.last_update_timestamp = now;
+    }
+
     /// Start an asynchronous SSE change: `configuration` is what a caller sees now (its
     /// status transient) and `settled` is the status the clock owes it.
+    ///
+    /// The stream's server-side encryption is part of the configuration this call changes,
+    /// so accepting one is a configuration mutation like any other and advances the
+    /// version counter ([`Self::record_configuration_change`]). The clock settling the
+    /// transient status afterwards is the SAME accepted change coming to rest, not a
+    /// second one, so it moves the counter no further.
     pub fn begin_encryption_change(
         &mut self,
         configuration: DeliveryStreamEncryptionConfiguration,
@@ -795,7 +816,7 @@ impl DeliveryStream {
     ) {
         self.encryption = Some(configuration);
         self.pending_encryption = Some((settled.to_string(), now + TRANSITION_DELAY));
-        self.last_update_timestamp = now;
+        self.record_configuration_change(now);
     }
 
     /// Apply every change the clock has already made due to this stream, and report

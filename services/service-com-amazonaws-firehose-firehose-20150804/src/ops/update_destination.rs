@@ -441,8 +441,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         destination.config.normalise_processors();
         // "After the update is applied successfully, the version ID is updated, and can be
         // retrieved using DescribeDeliveryStream."
-        stream.version_id += 1;
-        stream.last_update_timestamp = now;
+        stream.record_configuration_change(now);
 
         Ok(UpdateDestinationOutput {})
     }
