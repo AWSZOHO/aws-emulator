@@ -10,8 +10,9 @@
 //! activation interval, while it is enabled — the service opens one `WindowExecution` for it,
 //! dispatches every task registered with the window, records one task execution per task and
 //! one invocation per target that task was dispatched against, and drives all three levels to
-//! a terminal `MaintenanceWindowExecutionStatus`. A window the clock has not reached an
-//! occurrence of opens no run.
+//! a terminal `MaintenanceWindowExecutionStatus`. A window that will run at no occurrence at
+//! all — one with nothing registered to run, one whose activation is still ahead, one whose
+//! inactivation has passed, a disabled one — opens no run.
 //!
 //! Every case goes through the front door a client uses — the shared harness in
 //! `all/parameter_store.rs` ([`call`], [`error_code`], [`router_with_engine`]) dispatches
@@ -671,33 +672,38 @@ fn one_hour_ago_local() -> String {
     now.format("%Y-%m-%dT%H:%M:%S").to_string()
 }
 
-/// RULE: the same rule in the negative — a window the clock has reached no occurrence of
-/// opens no run, so its execution history stays empty with HTTP 200 rather than being
-/// refused. The rows differ along WHY no occurrence has been reached: the schedule's next
-/// instant is still ahead, the window is disabled, it has no task to run, its activation is
-/// still ahead, or its inactivation already passed.
+/// RULE: the same rule in the negative — a window that will run at NO occurrence at all opens
+/// no run, so its execution history stays empty with HTTP 200 rather than being refused. The
+/// rows differ along WHY the window will not run: it has no task to run, its activation is
+/// still ahead (a bound on the window itself, which the first run a window is owed is never
+/// brought forward over), or its inactivation already passed; the suite closes on a disabled
+/// window.
+///
+/// A schedule whose next instant is merely still AHEAD is not one of those reasons: the first
+/// run of such a window is owed from the instant the window became runnable, which is what
+/// `all/maintenance_window_first_run.rs` pins.
 #[tokio::test]
-async fn a_window_the_clock_has_reached_no_occurrence_of_opens_no_run() {
+async fn a_window_that_will_run_at_no_occurrence_opens_no_run() {
     let (router, engine) = router_with_engine();
     let far_future = "2099-01-01T00:00:00Z";
     let long_past = "2000-01-01T00:00:00Z";
 
     // (case, the schedule, the members the create adds, whether a task is registered, how
     // long the window has been scheduled for)
-    let rows: [(&str, &str, Value, bool, Duration); 6] = [
-        (
-            "a schedule whose next occurrence is still ahead",
-            "rate(30 days)",
-            json!({}),
-            true,
-            Duration::from_secs(60),
-        ),
+    let rows: [(&str, &str, Value, bool, Duration); 4] = [
         (
             "a window with no task to run",
             "rate(30 minutes)",
             json!({}),
             false,
             Duration::from_secs(2 * 3_600),
+        ),
+        (
+            "a window with no task to run, on a schedule whose next instant is still ahead",
+            "rate(30 days)",
+            json!({}),
+            false,
+            Duration::from_secs(60),
         ),
         (
             "a window whose activation is still ahead",
@@ -710,21 +716,6 @@ async fn a_window_the_clock_has_reached_no_occurrence_of_opens_no_run() {
             "a window whose inactivation already passed",
             "rate(30 minutes)",
             json!({ "EndDate": long_past }),
-            true,
-            Duration::from_secs(2 * 3_600),
-        ),
-        (
-            "a schedule in this service's own cron dialect whose next occurrence is still \
-             ahead",
-            "cron(0 0 L 1 ? 2099)",
-            json!({}),
-            true,
-            Duration::from_secs(3 * 86_400),
-        ),
-        (
-            "a one-time schedule whose instant is still ahead",
-            "at(2099-01-01T00:00:00)",
-            json!({}),
             true,
             Duration::from_secs(2 * 3_600),
         ),

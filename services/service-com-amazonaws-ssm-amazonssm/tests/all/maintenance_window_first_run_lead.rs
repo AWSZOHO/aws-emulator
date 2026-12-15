@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHEN a maintenance window opens the FIRST run its schedule owes it.
+//! WHEN a maintenance window opens the FIRST run its schedule owes it, and the harness the
+//! companion suite `all/maintenance_window_first_run.rs` shares with this one.
 //!
 //! RULE: a window opens one run per occurrence its `Schedule` names, and the first of those
 //! runs — the one a client that has just created the window and registered a task with it is
-//! waiting on — is owed from one lead before that occurrence
-//! (`crate::state::maintenance_window_runs::FIRST_RUN_LEAD`), so a window whose first
-//! occurrence stands inside that lead has run by the time the client reads it, while a window
-//! whose first occurrence stands further ahead has not run at all. The lead belongs to the
-//! FIRST run alone: a window that has already run opens its next run at the occurrence itself,
-//! however close that occurrence stands. Either way ONE occurrence opens exactly ONE run,
-//! however often the window is read.
+//! waiting on — is owed from the instant the window became RUNNABLE
+//! (`crate::state::maintenance_window_runs::runnable_at`: the instant it first had both a
+//! schedule naming an occurrence and a task to run), whatever instant that occurrence stands at.
+//! That bring-forward belongs to the FIRST run alone: a window that has already run opens its
+//! next run at the occurrence itself, however close that occurrence stands. Either way ONE
+//! occurrence opens exactly ONE run, however often the window is read, so an occurrence a run
+//! was opened for is not one the window will run at again — which is what the window reports as
+//! its upcoming executions. A window with nothing registered to run opens no run at all.
 //!
 //! Every case goes through the front door a client uses — the shared harness in
 //! `all/parameter_store.rs` ([`call`], [`router_with_engine`]) dispatches `POST /` with
@@ -22,39 +24,40 @@
 //! Nothing here sleeps for a transition: a read that waits looks AGAIN until the condition holds
 //! or [`DEADLINE`] passes, and nothing asserts on elapsed time.
 //!
-//! The rows are tables: they differ along the FORM of the schedule (a one-time `at(...)`
-//! instant, a rate in minutes and in hours and in days, a cron naming every fifth minute), how
-//! far ahead of the clock the first occurrence stands, and whether the window has already run.
+//! The rows are tables: they differ along the FORM of the schedule, how far ahead of the clock
+//! the first occurrence stands, and whether the window has already run.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use service_com_amazonaws_ssm_amazonssm::state::maintenance_window_runs::FIRST_RUN_LEAD;
 use service_com_amazonaws_ssm_amazonssm::state::ComAmazonawsSsmAmazonssmState;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::parameter_store::{call, router_with_engine, REGION};
 
-/// How long a read that waits for a run to settle keeps looking. Generous: the condition is what
-/// this suite waits for, never a span of time.
-const DEADLINE: Duration = Duration::from_secs(60);
+/// How long a read that waits for a run keeps looking. Generous: the condition is what these
+/// suites wait for, never a span of time.
+pub(crate) const DEADLINE: Duration = Duration::from_secs(90);
+
+/// How long such a read waits before looking again.
+pub(crate) const POLL_PAUSE: Duration = Duration::from_millis(25);
 
 /// The `MaintenanceWindowExecutionStatus` values a run that has not settled holds — the ones a
 /// run the clock has only just opened is in, and what a read waiting for an outcome looks past
 /// (`crate::ops::types::MAINTENANCE_WINDOW_EXECUTION_STATUS_VALUES` holds the whole set).
-const NON_TERMINAL: [&str; 2] = ["PENDING", "IN_PROGRESS"];
+pub(crate) const NON_TERMINAL: [&str; 2] = ["PENDING", "IN_PROGRESS"];
 
 /// How many times a row that expects NO run, or exactly one, looks again: a run opened by the
 /// READING rather than by the clock shows up as a second look answering differently.
-const LOOKS: usize = 4;
+pub(crate) const LOOKS: usize = 4;
 
 /// Create a maintenance window on `schedule`, register one task with it when `with_task`, and
 /// move its `CreatedDate` back by `aged` so the series its schedule names is anchored before the
 /// clock.
 ///
 /// Answers the `WindowId`.
-async fn window_on(
+pub(crate) async fn window_on(
     router: &MultiServiceRouter,
     engine: &Arc<engine::InMemoryEngine>,
     case: &str,
@@ -86,7 +89,7 @@ async fn window_on(
 
     // A run exists to run the window's tasks, so a row that wants one registers a task: a
     // `RUN_COMMAND` task naming no target at all, so there is nothing to run a command ON and
-    // the dispatch owes no call into another service — this suite is about WHEN a run opens,
+    // the dispatch owes no call into another service — these suites are about WHEN a run opens,
     // not about what a dispatch performs. A window registered with no task opens no run at all,
     // which is how a row asks for a window the clock has left alone.
     if with_task {
@@ -121,7 +124,7 @@ async fn window_on(
 }
 
 /// The runs `window_id` has opened, as `DescribeMaintenanceWindowExecutions` reports them.
-async fn runs(router: &MultiServiceRouter, case: &str, window_id: &str) -> Vec<Value> {
+pub(crate) async fn runs(router: &MultiServiceRouter, case: &str, window_id: &str) -> Vec<Value> {
     let (status, listed) = call(
         router,
         "DescribeMaintenanceWindowExecutions",
@@ -140,10 +143,13 @@ async fn runs(router: &MultiServiceRouter, case: &str, window_id: &str) -> Vec<V
 
 /// Look at `window_id`'s runs again until it holds one at all, or until [`DEADLINE`] passes.
 ///
-/// What a row waits for is the RUN, never a span of time: a window the lead has reached opens it
-/// on the first read, and one that never opens it fails the row at the deadline rather than
-/// hanging it.
-async fn opened_runs(router: &MultiServiceRouter, case: &str, window_id: &str) -> Vec<Value> {
+/// What a row waits for is the RUN, never a span of time: a runnable window opens it on the
+/// first read, and one that never opens it fails the row at the deadline rather than hanging it.
+pub(crate) async fn opened_runs(
+    router: &MultiServiceRouter,
+    case: &str,
+    window_id: &str,
+) -> Vec<Value> {
     let deadline = Instant::now() + DEADLINE;
     loop {
         let listed = runs(router, case, window_id).await;
@@ -155,190 +161,16 @@ async fn opened_runs(router: &MultiServiceRouter, case: &str, window_id: &str) -
             "case {case:?}: expected the window to have opened the run its schedule owes it, \
              got {listed:?}"
         );
-        ::tokio::task::yield_now().await;
+        ::tokio::time::sleep(POLL_PAUSE).await;
     }
 }
 
-/// Look at `window_id`'s runs again until one of them reports a terminal status, or until
-/// [`DEADLINE`] passes, and answer every run the window holds then.
-async fn settled_runs(router: &MultiServiceRouter, case: &str, window_id: &str) -> Vec<Value> {
-    let deadline = Instant::now() + DEADLINE;
-    loop {
-        let listed = runs(router, case, window_id).await;
-        if listed.iter().any(|run| {
-            run["Status"]
-                .as_str()
-                .is_some_and(|status| !NON_TERMINAL.contains(&status))
-        }) {
-            return listed;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: expected the window's run to settle with nothing but the clock \
-             running, got {listed:?}"
-        );
-        ::tokio::task::yield_now().await;
-    }
-}
-
-/// A one-time `at(...)` body naming the instant `ahead` from now, in the local-date-and-time
-/// form that expression states its instant in (`at(yyyy-mm-ddThh:mm:ss)`, read in the window's
-/// own zone, which is UTC when it states none).
-fn at_in(ahead: Duration) -> String {
-    let at = ::chrono::Utc::now()
-        + ::chrono::Duration::from_std(ahead).expect("the lead is a chrono duration");
-    format!("at({})", at.format("%Y-%m-%dT%H:%M:%S"))
-}
-
-/// RULE: a window whose FIRST occurrence stands inside the lead has run by the time its client
-/// reads it, and that occurrence opens exactly one run however often the window is read.
-#[tokio::test]
-async fn a_window_due_inside_the_lead_has_run_by_the_first_read() {
-    // (case, the schedule, how far the window's creation is moved back)
-    let rows: [(&str, String, Duration); 4] = [
-        (
-            "a one-time instant a minute ahead",
-            at_in(Duration::from_secs(60)),
-            Duration::ZERO,
-        ),
-        (
-            "a one-time instant just inside the lead",
-            at_in(FIRST_RUN_LEAD - Duration::from_secs(30)),
-            Duration::ZERO,
-        ),
-        (
-            // The series is anchored at the creation, so a window created half a period ago
-            // has its first occurrence half a period ahead.
-            "a rate in minutes whose first occurrence is still ahead",
-            "rate(4 minutes)".to_string(),
-            Duration::from_secs(120),
-        ),
-        (
-            // Occurrences at every fifth minute of the hour, so the next one stands at most
-            // five minutes ahead of the clock however the row is timed.
-            "a cron naming every fifth minute, whose next occurrence is still ahead",
-            "cron(0/5 * * * ? *)".to_string(),
-            Duration::ZERO,
-        ),
-    ];
-
-    for (ordinal, (case, schedule, aged)) in rows.into_iter().enumerate() {
-        let (router, engine) = router_with_engine();
-        let window_id = window_on(
-            &router,
-            &engine,
-            case,
-            &format!("lead-window-{ordinal}"),
-            &schedule,
-            aged,
-            true,
-        )
-        .await;
-
-        let listed = opened_runs(&router, case, &window_id).await;
-        assert_eq!(
-            listed.len(),
-            1,
-            "case {case:?}: one occurrence opens one run, got {listed:?}"
-        );
-        let status = listed[0]["Status"].as_str().unwrap_or_default();
-        assert!(
-            NON_TERMINAL.contains(&status),
-            "case {case:?}: a run the lead has just opened has not run yet, so it reports a \
-             non-terminal status, got {listed:?}"
-        );
-
-        // And the run stays the one run of that occurrence: reading again neither opens another
-        // nor replaces it.
-        let first = listed[0]["WindowExecutionId"].as_str().unwrap_or_default();
-        for look in 0..LOOKS {
-            let again = runs(&router, case, &window_id).await;
-            let ids: Vec<&str> = again
-                .iter()
-                .filter_map(|run| run["WindowExecutionId"].as_str())
-                .collect();
-            assert_eq!(
-                ids,
-                vec![first],
-                "case {case:?}: look {look} must report the same single run, got {again:?}"
-            );
-        }
-
-        // The run the lead opened is a real run of the window: the clock carries it to a
-        // terminal status from the instant it opened at, like any other.
-        let settled = settled_runs(&router, case, &window_id).await;
-        assert_eq!(
-            settled.len(),
-            1,
-            "case {case:?}: the settled window still holds its one run, got {settled:?}"
-        );
-        let reached = settled[0]["Status"].as_str().unwrap_or_default();
-        assert!(
-            !NON_TERMINAL.contains(&reached),
-            "case {case:?}: expected the run to have settled, got {settled:?}"
-        );
-    }
-}
-
-/// RULE: the same rule's far side — a window whose first occurrence stands FURTHER ahead than
-/// the lead has not run, and reading it does not make it run.
-#[tokio::test]
-async fn a_window_due_beyond_the_lead_has_not_run() {
-    // (case, the schedule, how far the window's creation is moved back)
-    let rows: [(&str, String, Duration); 4] = [
-        (
-            "a one-time instant just beyond the lead",
-            at_in(FIRST_RUN_LEAD + Duration::from_secs(120)),
-            Duration::ZERO,
-        ),
-        (
-            "a one-time instant an hour ahead",
-            at_in(Duration::from_secs(3_600)),
-            Duration::ZERO,
-        ),
-        (
-            "a rate in days, anchored at a creation nothing moved",
-            "rate(30 days)".to_string(),
-            Duration::ZERO,
-        ),
-        (
-            // The series is anchored at the creation, so a window created now has its first
-            // occurrence a whole period ahead.
-            "a rate in hours, anchored at a creation nothing moved",
-            "rate(1 hour)".to_string(),
-            Duration::ZERO,
-        ),
-    ];
-
-    for (ordinal, (case, schedule, aged)) in rows.into_iter().enumerate() {
-        let (router, engine) = router_with_engine();
-        let window_id = window_on(
-            &router,
-            &engine,
-            case,
-            &format!("beyond-lead-window-{ordinal}"),
-            &schedule,
-            aged,
-            true,
-        )
-        .await;
-
-        for look in 0..LOOKS {
-            let listed = runs(&router, case, &window_id).await;
-            assert!(
-                listed.is_empty(),
-                "case {case:?}: look {look} expected no run at all, got {listed:?}"
-            );
-        }
-    }
-}
-
-/// RULE: the lead belongs to the FIRST run alone — a window that has already run opens its next
-/// run at the occurrence itself, even when that occurrence stands inside the lead.
+/// RULE: the bring-forward belongs to the FIRST run alone — a window that has already run opens
+/// its next run at the occurrence itself, however close that occurrence stands.
 #[tokio::test]
 async fn a_window_that_has_run_waits_for_its_next_occurrence() {
     // (case, the schedule, how far the window's creation is moved back) — each row's first
-    // occurrence has already passed, and its NEXT one stands inside the lead.
+    // occurrence has already passed, and its NEXT one is still ahead of the clock.
     let rows: [(&str, &str, Duration); 2] = [
         (
             "a rate of two minutes, one period past its first occurrence",
@@ -373,8 +205,8 @@ async fn a_window_that_has_run_waits_for_its_next_occurrence() {
              {listed:?}"
         );
 
-        // The next occurrence stands inside the lead, and the window has run: no second run is
-        // opened for it until the clock reaches it, however often the window is read.
+        // The next occurrence is still ahead, and the window has run: no second run is opened
+        // for it until the clock reaches it, however often the window is read.
         for look in 0..LOOKS {
             let again = runs(&router, case, &window_id).await;
             assert_eq!(
@@ -450,8 +282,7 @@ async fn upcoming(router: &MultiServiceRouter, case: &str, window_id: &str) -> V
 ///
 /// Both rows are on the same schedule and read at the same clock, so the one thing they differ
 /// along is whether a run has been opened: the window carrying a task opens the run its first
-/// occurrence owes (that occurrence standing inside the lead), and the window carrying none has
-/// nothing to open a run for.
+/// occurrence owes, and the window carrying none has nothing to open a run for.
 #[tokio::test]
 async fn the_reported_series_skips_an_occurrence_a_run_was_opened_for() {
     // (case, whether the window carries a task)

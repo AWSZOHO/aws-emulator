@@ -1265,8 +1265,8 @@ impl MaintenanceWindowRecord {
         // series starts at the later of the bound asked for and that activation, so a window
         // whose activation is still ahead first runs at the first instant after it.
         let mut opens_after = after;
-        if let Some(stated) = self.stated_start_date() {
-            match window_instant(stated, zone) {
+        if self.stated_start_date().is_some() {
+            match self.activation_instant() {
                 Some(active_from) => opens_after = opens_after.max(active_from),
                 None => return opens_at,
             }
@@ -1386,6 +1386,29 @@ impl MaintenanceWindowRecord {
             .as_deref()
             .map(str::trim)
             .filter(|stated| !stated.is_empty())
+    }
+
+    /// The instant this window's stated ACTIVATION names, read in the window's own zone, or
+    /// `None` when it states none and when the instant it states is one this reader cannot
+    /// place. The ONE reading of that bound: the series above and
+    /// [`Self::activation_has_begun`] both take it from here.
+    fn activation_instant(&self) -> Option<SystemTime> {
+        self.stated_start_date()
+            .and_then(|stated| window_instant(stated, self.zone()))
+    }
+
+    /// Whether this window's stated ACTIVATION has been reached at `now` — true for a window
+    /// stating none, and for one whose activation this reader cannot place.
+    ///
+    /// "The date and time, in ISO-8601 Extended format, for when you want the maintenance window
+    /// to become active. `StartDate` allows you to delay activation of the maintenance window
+    /// until the specified future date" (`CreateMaintenanceWindowRequest$StartDate`): a window
+    /// whose activation is still ahead is not active yet, whatever its schedule names — which is
+    /// what tells an instant the window is merely scheduled for from one it may already run at.
+    #[must_use]
+    pub fn activation_has_begun(&self, now: SystemTime) -> bool {
+        self.activation_instant()
+            .is_none_or(|active_from| active_from <= now)
     }
 
     /// The modelled `MaintenanceWindowIdentity` for this record: "information about the

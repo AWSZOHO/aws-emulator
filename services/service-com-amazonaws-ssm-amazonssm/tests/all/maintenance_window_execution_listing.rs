@@ -199,33 +199,14 @@ async fn a_window_holding_no_run_is_listed_empty() {
         );
     }
 
-    // Holding a window whose schedule has reached no occurrence records no run of it: a window
-    // is a schedule, and the executions this listing reports are the runs that schedule has
+    // Holding a window with nothing registered to run records no run of it: a run exists to run
+    // the window's tasks, and the executions this listing reports are the runs its schedule has
     // opened.
     let window = create_window(&router, "execution-listing-window").await;
-    let (status, registered) = call(
-        &router,
-        "RegisterTaskWithMaintenanceWindow",
-        &json!({
-            "WindowId": window,
-            "TaskArn": "AWS-RunShellScript",
-            "TaskType": "RUN_COMMAND",
-            "Priority": 1,
-            "MaxConcurrency": "1",
-            "MaxErrors": "1",
-            "Targets": [{ "Key": "InstanceIds", "Values": ["i-0123456789abcdef0"] }],
-        }),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "the task must be registered, got {status} {registered}"
-    );
     let (status, response) = listing(&router, REGION, &json!({ "WindowId": window })).await;
     assert_eq!(
         status, 200,
-        "a window whose schedule has reached no occurrence records no run, got {status} \
-         {response}"
+        "a window with nothing to run records no run, got {status} {response}"
     );
     assert!(
         listed_ids(&response).is_empty(),
