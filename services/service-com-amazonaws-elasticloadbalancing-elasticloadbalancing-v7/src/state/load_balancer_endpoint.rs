@@ -1,59 +1,62 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The ADDRESS a Classic load balancer PUBLISHES as its `DNSName`, and where a client that
-//! holds that address reaches it.
+//! The NAME a Classic load balancer PUBLISHES as its `DNSName`, and the socket a client that
+//! holds that name reaches it at.
 //!
 //! `CreateAccessPointOutput$DNSName` is "the DNS name of the load balancer", and
-//! `DescribeLoadBalancers` reports the same value: it is the ONE address a Classic client is
-//! given, and what a client does with it is OPEN A CONNECTION to it and send the load
-//! balancer its traffic. So the only thing the value may carry is an address the client that
-//! was handed it can reach.
+//! `DescribeLoadBalancers` reports the same value under `DNSName` and, where the load balancer
+//! has an alias target, `CanonicalHostedZoneName`. `Scheme` documents what that value is: an
+//! internet-facing load balancer "has a public DNS name that resolves to a public IP address"
+//! and an `internal` one "a DNS name that resolves to private IP addresses".
 //!
-//! RULE: that address is a SOCKET OF THIS LOAD BALANCER'S OWN, opened through the core when
-//! the load balancer is created and published as the `host:port` a client dials
-//! ([`open_load_balancer_endpoint`]) — the same reading the ELBv2 half of this endpoint
-//! publishes a load balancer's address under
-//! (`service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::ops::create_load_balancer`).
-//! Two addresses a load balancer could be published at are NOT reachable, and neither is
-//! published:
+//! RULE: the value is a DNS HOST NAME minted for THIS load balancer — one DNS label per part,
+//! no scheme, no path and no port, since a host name carries none — and it names the load
+//! balancer it belongs to: the fixed `internal-` prefix for the `internal` scheme and nothing
+//! for an internet-facing one, the load balancer's own name, a generated id, the region it was
+//! created in and a zone this emulator may announce a name of its own in
+//! ([`published_dns_name`]). The id is derived from the ACCOUNT the load balancer belongs to
+//! as well — a name is unique per account per region — so no two load balancers of this
+//! emulator publish one value, and the scheme and the load balancer are both recoverable from
+//! it.
 //!
-//! * a NAME of this emulator's own, in Elastic Load Balancing's zone or in the zone a
-//!   resolver answers with the interface the core binds ([`published_dns_name`]): the first
-//!   resolves nowhere near this process or, worse, at genuine AWS infrastructure, and nothing
-//!   on the machine this emulator runs on resolves the second either, so a client handed one
-//!   reaches nothing at all;
-//! * ONE host of this emulator's own — the address its API is served at — which would be the
-//!   published address of EVERY load balancer at once, leaving nothing in a request addressed
-//!   there to say which load balancer a client was handed it for.
+//! The name is never a host in a zone AWS serves: such a name resolves nowhere near this
+//! process or, worse, at genuine AWS infrastructure, so the zone is the one read off the
+//! address this emulator was reached at ([`announced_zone`]).
 //!
-//! A port therefore travels in the value, because the address has to be dialable as it stands:
-//! this emulator's sockets are opened on ports the core assigns, so an address of one of them
-//! without its port names nothing.
+//! WHERE A CLIENT REACHES IT. The modelled member carries the name and nothing of this
+//! emulator's routing, so the dialable address is kept BESIDE it rather than in it: every load
+//! balancer is given a socket of its OWN, opened through the core (`engine.listeners()`, which
+//! owns the bind interface, the port range and the connection caps), and every request that
+//! socket accepts is handed to this load balancer's own data plane
+//! ([`crate::service::listener_socket`], then [`crate::service::data_plane`]). That plane also
+//! claims a request whose host IS the published name on whatever endpoint of this emulator it
+//! arrived, so a client that reads the name off the control plane and addresses it reaches the
+//! load balancer the name belongs to.
 //!
-//! The socket is opened through the core (`engine.listeners()`), which owns the bind
-//! interface, the port range and the connection caps, and every request it accepts is handed
-//! to this load balancer's own data plane ([`crate::service::listener_socket`], then
-//! [`crate::service::data_plane`]). That plane also claims a request whose host IS the
-//! published address on whatever endpoint of this emulator it arrived, so an in-process client
-//! reaches the load balancer through the address it read off the control plane too.
+//! WHICH STORE ANSWERS. Neither reading resolves a load balancer from its region and name
+//! GLOBALLY: the region and the name select a record WITHIN one store, and that store is this
+//! service's own on the engine the control plane wrote to
+//! ([`crate::state::service_state`], which is engine-scoped). The socket carries the handle
+//! into the emulator it was opened by (`ctx.callback()`, an
+//! [`::smithy_server_runtime::EmbeddedEmulator`]) and hands the request back to THAT emulator's
+//! front door under the reserved data-plane path, so a request it accepts is answered out of
+//! the store its own create wrote — never out of another emulator's, whatever names that one
+//! holds.
 //!
-//! A load balancer of an emulator whose engine vends no listener at all has no socket to
-//! publish, and then the name this service would have minted is published instead
-//! ([`published_dns_name`]) — a value of the modelled shape, naming the load balancer and
-//! nothing of AWS's own zone, for an emulator that can hand out no dialable address of any
-//! kind.
+//! A load balancer of an emulator whose engine vends no listener at all has no socket of its
+//! own, and is published under the same name: the value is the load balancer's, not the
+//! socket's.
 //!
 //! The record lives for exactly as long as the load balancer: it is held on the store under
 //! the load balancer's region and name, and dropping it closes the port it kept open.
 
 use ::smithy_server_runtime::OperationContext;
 
-/// One load balancer's published address: the address it hands a client, the socket that
-/// address answers at, and the handle that keeps that port open.
+/// One load balancer's published address: the name it hands a client, the socket that load
+/// balancer answers at, and the handle that keeps that port open.
 pub struct LoadBalancerEndpoint {
-    /// The address a client dials, which is what the load balancer publishes as its
-    /// `DNSName`: the `host:port` of its own socket, or the minted name for an emulator whose
-    /// engine vends no listener.
+    /// The DNS host name the load balancer publishes as its `DNSName`
+    /// ([`published_dns_name`]).
     published_name: String,
     /// The `host:port` of the socket this load balancer was given — the address a client
     /// opens a connection to — and `None` for a load balancer of an emulator whose engine
@@ -76,7 +79,7 @@ impl ::std::fmt::Debug for LoadBalancerEndpoint {
 }
 
 impl LoadBalancerEndpoint {
-    /// The address a client reaches this load balancer at — its `DNSName`.
+    /// The name a client reaches this load balancer by — its `DNSName`.
     pub fn published_name(&self) -> &str {
         &self.published_name
     }
@@ -97,21 +100,21 @@ pub const ELB_DNS_LABEL: &str = "elb";
 /// published name that says whether a load balancer's address resolves to private addresses.
 pub const INTERNAL_NAME_PREFIX: &str = "internal-";
 
-/// The name load balancer `load_balancer_name` of `region` would be published under where
-/// this emulator can hand out no dialable address at all:
+/// The name load balancer `load_balancer_name` of `region` is published under:
 /// `[internal-]<name>-<id>.<region>.elb.<zone>`.
-///
-/// What a load balancer publishes is the address of its own socket
-/// ([`open_load_balancer_endpoint`]); this is the value for an emulator whose engine vends no
-/// listener, where there is no socket to name and a value of the modelled shape says at least
-/// WHICH load balancer it belongs to.
 ///
 /// The fixed text is [`INTERNAL_NAME_PREFIX`] — carried only by the `internal` scheme, whose
 /// name resolves to private addresses — [`ELB_DNS_LABEL`] and the separating dots; the
 /// variable parts are the load balancer's own name, the id generated for it
-/// ([`super::dns_suffix`], stable for one record so every read reports the same name), the
-/// region it was created in, and `zone`, the zone this emulator may announce a name of its own
-/// in ([`announced_zone`]).
+/// ([`super::dns_suffix`], derived from the ACCOUNT the load balancer belongs to as well as
+/// the region and the name, and stable for one record so every read reports the same name),
+/// the region it was created in, and `zone`, the zone this emulator may announce a name of its
+/// own in ([`announced_zone`]).
+///
+/// The account is the one this emulator serves
+/// (`::emulator_server::emulator_account_id()`, the single source of truth for it): a load
+/// balancer name is unique per account per region, so the id a name carries is scoped to the
+/// account that holds the record rather than to its name alone.
 ///
 /// The name is written as ONE DNS label per part
 /// ([`::service_common::data_plane_addressing::dns_label`] for the caller's own name), so a
@@ -125,7 +128,11 @@ pub fn published_dns_name(
     zone: &str,
 ) -> String {
     let label = ::service_common::data_plane_addressing::dns_label(load_balancer_name);
-    let id = super::dns_suffix(region, load_balancer_name);
+    let id = super::dns_suffix(
+        ::emulator_server::emulator_account_id(),
+        region,
+        load_balancer_name,
+    );
     let prefix = match scheme == super::SCHEME_INTERNAL {
         true => INTERNAL_NAME_PREFIX,
         false => "",
@@ -181,8 +188,8 @@ fn endpoint_authority(ctx: &OperationContext<'_>) -> Option<String> {
 }
 
 /// The published address of the load balancer `load_balancer_name` one create is minting in
-/// `region`: the socket it is given, and the `host:port` of that socket, which is what it
-/// publishes as its `DNSName`.
+/// `region`: the name it publishes as its `DNSName` ([`published_dns_name`]) and the socket of
+/// its own a client reaches it at.
 pub async fn open_load_balancer_endpoint<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &OperationContext<'_>,
@@ -191,16 +198,20 @@ pub async fn open_load_balancer_endpoint<Eng: Send + Sync + 'static>(
     scheme: &str,
 ) -> LoadBalancerEndpoint {
     // A socket of this load balancer's OWN, whatever address this emulator's API is served
-    // at: the published value has to be dialable by the client that was handed it, and this
-    // is the one address of this process that names THIS load balancer (see the module docs).
+    // at: it is what a client OPENS A CONNECTION to, and it is kept beside the published name
+    // rather than inside it, because the modelled member carries a host name and a host name
+    // carries no port (see the module docs).
     let listener = open_listener(engine, region, load_balancer_name, ctx.callback().clone()).await;
     let dialled_authority = listener
         .as_ref()
         .map(::service_common::data_plane_addressing::listener_authority);
     LoadBalancerEndpoint {
-        published_name: dialled_authority.clone().unwrap_or_else(|| {
-            published_dns_name(region, load_balancer_name, scheme, &announced_zone(ctx))
-        }),
+        published_name: published_dns_name(
+            region,
+            load_balancer_name,
+            scheme,
+            &announced_zone(ctx),
+        ),
         dialled_authority,
         _listener: listener,
     }
@@ -211,7 +222,10 @@ pub async fn open_load_balancer_endpoint<Eng: Send + Sync + 'static>(
 ///
 /// `callback` is the handle into the emulator this request is running within
 /// (`ctx.callback()`), which is how a request the socket accepts reaches the data plane: the
-/// socket is not a second emulator, it is a second ADDRESS of this one.
+/// socket is not a second emulator, it is a second ADDRESS of this one. It is also what makes
+/// the region and name this handler carries a key within ONE store rather than a global one —
+/// the request is handed back to THIS emulator, so it is answered out of the store its own
+/// create wrote (see the module docs).
 async fn open_listener<Eng: Send + Sync + 'static>(
     engine: &Eng,
     region: &str,

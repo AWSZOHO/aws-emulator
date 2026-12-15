@@ -3,12 +3,13 @@
 //! The SOCKET a Classic load balancer is dialled at, and the hand-off of every request it
 //! accepts to the data plane ([`super::data_plane`]).
 //!
-//! `CreateAccessPointOutput$DNSName` is "the DNS name of the load balancer" — the one address
-//! a CLIENT opens a connection to and sends the load balancer its traffic on — and what is
-//! published is the `host:port` of this socket ([`crate::state::LoadBalancerEndpoint`]), which
-//! is the one address of this process that both names THIS load balancer and can be dialled as
-//! it stands. It is opened through the core (`engine.listeners().tcp_plaintext(..)`, which owns
-//! the socket, the bind interface, the port range and the connection caps).
+//! `CreateAccessPointOutput$DNSName` is "the DNS name of the load balancer" — the name a CLIENT
+//! resolves and then opens a connection to ([`crate::state::LoadBalancerEndpoint`]) — and this
+//! is the socket that load balancer answers at: the one address of this process that names THIS
+//! load balancer and can be dialled as it stands, kept beside the published name because a host
+//! name carries no port. It is opened through the core
+//! (`engine.listeners().tcp_plaintext(..)`, which owns the socket, the bind interface, the port
+//! range and the connection caps).
 //!
 //! ONE address serves both schemes a Classic load balancer's listeners carry: the first
 //! byte of a connection says whether the client opened with a TLS record or with a request

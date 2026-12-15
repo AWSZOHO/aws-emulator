@@ -529,8 +529,8 @@ pub(crate) fn emulator_with_ec2_served_at(
 /// The `host:port` a client dials one load balancer at, read off this service's own store.
 ///
 /// Every load balancer is given a socket of its own, and this is the address that socket
-/// answers at — which is also the address the load balancer PUBLISHES as its `DNSName`, so a
-/// suite reads it here to pin that the published value is that very socket's.
+/// answers at — the dialable address kept BESIDE the name the load balancer publishes as its
+/// `DNSName`, so a suite dials here and carries the published name as the request's `Host`.
 pub(crate) fn dialled_authority(
     engine: &Arc<engine::InMemoryEngine>,
     region: &str,
@@ -548,20 +548,39 @@ pub(crate) fn dialled_authority(
         })
 }
 
-/// RULE: a load balancer publishes, as its `DNSName`, the address of the SOCKET it was given
-/// — the `host:port` a client OPENS A CONNECTION TO as it stands: a host of this emulator's
-/// own (the interface the core binds its listeners on), the port the core assigned that
-/// socket, and nothing else — no scheme, no path, and never a host in a zone AWS serves,
-/// which resolves nowhere near this process.
+/// RULE: a load balancer publishes, as its `DNSName`, a DNS HOST NAME minted for THAT load
+/// balancer — the fixed `internal-` prefix for the `internal` scheme and nothing for an
+/// internet-facing one, then the load balancer's own name, a generated id, the region it was
+/// created in and the `elb` label ahead of a zone this emulator may announce in — written as a
+/// bare host: no scheme, no path, no port, and never a host in a zone AWS serves, which
+/// resolves nowhere near this process.
 ///
-/// Asserted here, once, because every suite that reads a published address reads the same
-/// value: `DNSName` on the create, on every `DescribeLoadBalancers`, and
-/// `CanonicalHostedZoneName` beside it. That the address is this load balancer's OWN socket is
-/// [`dialled_authority`]'s question, and the suite that dials it answers it.
-pub(crate) fn assert_published_dns_name(case: &str, dns: &str) {
+/// Asserted here, once, because every suite that reads a published name reads the same value:
+/// `DNSName` on the create, on every `DescribeLoadBalancers`, and `CanonicalHostedZoneName`
+/// beside it. The `host:port` a client DIALS is kept beside that name rather than inside it,
+/// which is [`dialled_authority`]'s question.
+///
+/// `region` is the region the record was attributed to and `scheme` the one the create named
+/// (`None` for a create that named none, which is `internet-facing`).
+pub(crate) fn assert_published_dns_name(
+    case: &str,
+    region: &str,
+    load_balancer_name: &str,
+    scheme: Option<&str>,
+    dns: &str,
+) {
     assert!(
         !dns.contains("://") && !dns.contains('/'),
-        "case {case:?}: the published DNSName is an address, not a URL, got {dns:?}"
+        "case {case:?}: the published DNSName is a host name, not a URL, got {dns:?}"
+    );
+    assert!(
+        !dns.contains(':'),
+        "case {case:?}: a DNS name carries no port, got {dns:?}"
+    );
+    assert_eq!(
+        dns,
+        dns.to_ascii_lowercase(),
+        "case {case:?}: the published DNSName is written in one case, got {dns:?}"
     );
     for suffix in service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES {
         assert!(
@@ -570,17 +589,34 @@ pub(crate) fn assert_published_dns_name(case: &str, dns: &str) {
              {dns:?}"
         );
     }
-    let host = service_common::data_plane_addressing::host_only(dns);
+    // The label the load balancer's own name contributes, and the prefix its scheme does.
+    let label = service_common::data_plane_addressing::dns_label(load_balancer_name);
+    let prefix = match scheme {
+        Some("internal") => "internal-",
+        _ => "",
+    };
+    let expected_start = format!("{prefix}{label}-");
     assert!(
-        service_common::data_plane_addressing::names_the_loopback_interface(host),
-        "case {case:?}: the published DNSName must name an interface this emulator binds its \
-         listeners on, got the host {host:?} in {dns:?}"
+        dns.starts_with(&expected_start),
+        "case {case:?}: the published DNSName must begin {expected_start:?}, got {dns:?}"
     );
-    let port = service_common::data_plane_addressing::addressed_port(Some(dns));
+    // Then the generated id, as one label of its own, and the region and `elb` labels.
+    let after_name = dns
+        .strip_prefix(&expected_start)
+        .unwrap_or_default()
+        .to_string();
+    let (id, zone) = after_name
+        .split_once('.')
+        .unwrap_or_else(|| panic!("case {case:?}: no id label in {dns:?}"));
     assert!(
-        port.is_some_and(|port| (1..=65_535).contains(&port)),
-        "case {case:?}: the published DNSName carries the port its socket answers on, so a \
-         client can dial it as it stands, got {port:?} in {dns:?}"
+        !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_alphanumeric()),
+        "case {case:?}: the id label of the published DNSName is one generated label, got \
+         {id:?} in {dns:?}"
+    );
+    assert!(
+        zone.starts_with(&format!("{region}.elb.")),
+        "case {case:?}: the published DNSName of a load balancer in {region} sits under \
+         {region}.elb., got {dns:?}"
     );
 }
 

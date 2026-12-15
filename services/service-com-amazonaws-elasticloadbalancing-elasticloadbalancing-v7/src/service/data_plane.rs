@@ -3,14 +3,15 @@
 //! The Classic load balancer DATA plane: how a request a client addresses to the name a
 //! load balancer published is recognised, and which registered instance it is sent to.
 //!
-//! A load balancer publishes the address a client sends traffic to —
+//! A load balancer publishes the name a client sends traffic to —
 //! `CreateAccessPointOutput$DNSName`, "the DNS name of the load balancer", reported again on
-//! every `LoadBalancerDescription` — and that address is a SOCKET OF THAT LOAD BALANCER'S OWN
-//! ([`crate::state::LoadBalancerEndpoint`]), which hands every request it accepts to this
-//! module ([`super::listener_socket`]). A request addressed to that same address on an
-//! endpoint of this emulator is served here too, because the address names no service and the
-//! front door could resolve none from it — it would be answered `404 UnknownService` for the
-//! one address this service told the caller to use. This module is what answers either way:
+//! every `LoadBalancerDescription` — and that name belongs to THAT load balancer
+//! ([`crate::state::LoadBalancerEndpoint`]). A client reaches it two ways, and this module is
+//! what answers either: the socket opened for that load balancer, which hands every request it
+//! accepts to this module ([`super::listener_socket`]), and a request carrying the published
+//! name as its host on an endpoint of this emulator, which is served here too, because the name
+//! names no service and the front door could resolve none from it — it would be answered
+//! `404 UnknownService` for the one name this service told the caller to use. Both go through
 //! the claim ([`claims_parts`], read by `Service::can_handle`) and the serving
 //! ([`DataPlane`], handed back by `Service::override_operation`, which the router reaches
 //! before authentication — which is what lets a load balancer's own traffic, carrying no
@@ -22,7 +23,7 @@
 //! this service holds, so one request still has one claimant:
 //!
 //! * HOST-STYLE, the addressing the published `DNSName` is for: the request's host IS the
-//!   address a load balancer of this store published;
+//!   name a load balancer of this store published;
 //! * PREFIXED PATH-STYLE: the plane is named by the reserved namespace segment
 //!   ([`EMULATOR_PATH_NAMESPACE`]) and [`DATA_PLANE_SEGMENT`], then the REGION and the name
 //!   of the load balancer, then the request path —

@@ -41,3 +41,19 @@ Consequence: the check aborts at setup, so the DescribeLoadBalancers MaxRecords=
 2. Minimally: create a VPC and one subnet, then call elb.CreateLoadBalancer(LoadBalancerName="<any-name>", Listeners=[{Protocol: TCP, LoadBalancerPort: 80, InstanceProtocol: TCP, InstancePort: 80}], Subnets=[<subnet>], Scheme="internal").
 3. Read the DNSName from the response: it is "<host>:<port>" (e.g. '127.0.0.1:45617') instead of a bare hostname starting with "internal-<LoadBalancerName>".
 4. Create a second load balancer with a different name and compare the two DNSName values — they are indistinguishable, confirming the value is not derived from the load balancer at all.
+
+## Resolution
+
+`CreateLoadBalancer` now publishes, as `DNSName`, the DNS HOST NAME minted for that load
+balancer — `[internal-]<LoadBalancerName>-<id>.<region>.elb.<zone>`, written one DNS label per
+part, with the `internal-` prefix carried when and only when `Scheme` is `internal` — and
+`DescribeLoadBalancers` reports the same value under `DNSName` and `CanonicalHostedZoneName`
+(`src/state/load_balancer_endpoint.rs`). The zone is the one read off the address this emulator
+was reached at, never a zone AWS serves.
+
+The `host:port` of the socket the create still opens for each load balancer is kept BESIDE the
+name rather than inside it (`LoadBalancerEndpoint::dialled_authority`), because a host name
+carries no port: the data plane goes on serving that socket, and it also claims a request
+carrying the published name as its `Host` on an endpoint of this emulator, so the name names
+the load balancer it belongs to and answers for it.
+

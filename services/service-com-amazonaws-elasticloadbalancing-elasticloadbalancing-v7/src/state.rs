@@ -770,9 +770,9 @@ impl Default for AttributeConfig {
 #[derive(Debug, Clone)]
 pub struct LoadBalancer {
     pub name: String,
-    /// The address this load balancer PUBLISHES, composed once at create and kept for the
-    /// record's lifetime: the `host:port` a client opens a connection to and sends the load
-    /// balancer its traffic on ([`LoadBalancerEndpoint`]).
+    /// The name this load balancer PUBLISHES, composed once at create and kept for the
+    /// record's lifetime: the DNS host name of the load balancer, which every reader reports
+    /// ([`LoadBalancerEndpoint`]).
     pub dns_name: String,
     pub canonical_hosted_zone_name_id: String,
     pub scheme: String,
@@ -824,8 +824,8 @@ impl LoadBalancer {
     /// what `CanonicalHostedZoneName` reports — or `None` for a load balancer that has no
     /// such alias target.
     ///
-    /// It is "the DNS name of the load balancer", the same address `DNSName` publishes, so
-    /// an alias pointed at it reaches the load balancer exactly as a client that dials the
+    /// It is "the DNS name of the load balancer", the same name `DNSName` publishes, so
+    /// an alias pointed at it reaches the load balancer exactly as a client that resolves the
     /// published name does. Only a load balancer whose scheme gives it a public alias target
     /// — an internet-facing one — reports the member at all: for an `internal` load balancer
     /// Elastic Load Balancing reports no `CanonicalHostedZoneName`, and the member is left
@@ -1035,13 +1035,13 @@ pub struct ComAmazonawsElasticloadbalancingElasticloadbalancingV7State {
     /// Region -> (`LoadBalancerName` -> record). `BTreeMap`s throughout, so
     /// `DescribeLoadBalancers` paginates one stable order.
     pub regions: BTreeMap<String, BTreeMap<String, LoadBalancer>>,
-    /// The published address of each load balancer, keyed by the region and the name of the
-    /// load balancer it belongs to ([`LoadBalancerEndpoint`]).
+    /// The published name and own socket of each load balancer, keyed by the region and the
+    /// name of the load balancer it belongs to ([`LoadBalancerEndpoint`]).
     ///
     /// Held here rather than on [`LoadBalancer`] because it holds a LIVE socket: the
     /// record is cloned by every read, and a socket is not a value that may be copied —
     /// dropping a handle closes the port. The load balancer's own record keeps the published
-    /// ADDRESS, as its `dns_name`, which is what every reader reports.
+    /// NAME, as its `dns_name`, which is what every reader reports.
     pub endpoints: BTreeMap<(String, String), LoadBalancerEndpoint>,
 }
 
@@ -1078,10 +1078,10 @@ impl ComAmazonawsElasticloadbalancingElasticloadbalancingV7State {
         Some(self.regions.entry(region.to_string()).or_default())
     }
 
-    /// Remember one load balancer's published address, answering the address the load
+    /// Remember one load balancer's published name and own socket, answering the name the load
     /// balancer then publishes as its `DNSName`.
     ///
-    /// A load balancer that already holds an address keeps it: the record already held is
+    /// A load balancer that already holds a record keeps it: the record already held is
     /// the one every published name comes from, and the one handed here is dropped — with
     /// any port it kept open.
     pub fn remember_endpoint(
@@ -1097,9 +1097,9 @@ impl ComAmazonawsElasticloadbalancingElasticloadbalancingV7State {
             .to_string()
     }
 
-    /// Forget one load balancer's published address: dropping the record closes the port it
-    /// kept open, severing every connection in flight on it, which is what a deleted load
-    /// balancer's address does.
+    /// Forget one load balancer's published name and socket: dropping the record closes the
+    /// port it kept open, severing every connection in flight on it, which is what a deleted
+    /// load balancer's address does.
     pub fn forget_endpoint(&mut self, region: &str, load_balancer_name: &str) {
         self.endpoints
             .remove(&(region.to_string(), load_balancer_name.to_string()));
@@ -1359,15 +1359,22 @@ fn region_digest(region: &str, label: &str) -> u128 {
     u128::from_be_bytes(head)
 }
 
-/// A stable 10-digit id for a load balancer's DNS name, derived from the region and
-/// name so the same record in the same region always resolves to the same host.
+/// A stable 10-digit id for a load balancer's DNS name, derived from the ACCOUNT the load
+/// balancer belongs to, the region and the name, so the same record always resolves to the
+/// same host and no two records share an id.
+///
+/// The account is part of the identity because a load balancer name is unique "within your
+/// set of load balancers for the region" (`AccessPointName`'s own documentation) — the same
+/// name in the same region names a DIFFERENT load balancer for a different account — so the
+/// name a record publishes is scoped to the account that holds it rather than to the name
+/// alone.
 ///
 /// The id the published name carries ([`published_dns_name`]), which is why it is stable:
-/// every read of one record reports the one name, and two load balancers of a region never
-/// share it.
-fn dns_suffix(region: &str, name: &str) -> u64 {
+/// every read of one record reports the one name, and two load balancers never share it.
+fn dns_suffix(account_id: &str, region: &str, name: &str) -> u64 {
     // A 10-digit value, the shape Elastic Load Balancing's own DNS names carry.
-    let value = (region_digest(region, name) % 9_000_000_000) as u64;
+    let held_by = format!("{account_id}/{name}");
+    let value = (region_digest(region, &held_by) % 9_000_000_000) as u64;
     1_000_000_000 + value
 }
 

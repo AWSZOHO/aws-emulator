@@ -500,7 +500,7 @@ async fn the_published_address_is_one_the_emulator_answers_on() {
     for (case, region, name, scheme, protocol) in cases {
         let zone = format!("{region}a");
         let dns = create_load_balancer(&router, region, name, *scheme, protocol, &[&zone]).await;
-        assert_published_dns_name(case, &dns);
+        assert_published_dns_name(case, region, name, *scheme, &dns);
 
         let described = call(
             &router,
@@ -575,49 +575,64 @@ async fn the_published_address_is_one_the_emulator_answers_on() {
     }
 }
 
-/// RULE 1, the ADDRESSING half: the address a load balancer publishes is the `host:port` of
-/// the socket it was given — WHATEVER address this emulator's own API is served at — and that
-/// address is the one the load balancer answers on, read back unchanged by a describe.
+/// RULE 1, the ADDRESSING half: the name a load balancer publishes is a host name of its own —
+/// WHATEVER address this emulator's own API is served at — the load balancer answers to that
+/// name, and a describe reads it back unchanged.
 ///
-/// `DNSName` is the one address a Classic client is given, and what a client does with it is
-/// open a connection to it and send its traffic, so it has to be dialable as it stands. The
-/// address this emulator's API happens to be served at is no part of it: a name derived from
-/// that address resolves to nothing on the machine this emulator runs on, and the address
-/// itself is one host for every load balancer this emulator holds. A host in a zone AWS serves
-/// is never published either: it resolves nowhere near this process or, worse, at genuine AWS
-/// infrastructure.
+/// `DNSName` is "the DNS name of the load balancer", so the value is a bare host naming that
+/// load balancer, and the socket a client opens a connection to is kept beside it. A host in a
+/// zone AWS serves is never published: it resolves nowhere near this process or, worse, at
+/// genuine AWS infrastructure — so the zone of the published name is the one read off the
+/// address this emulator was reached at.
 ///
 /// The rows span what the rule generalises over: the address this emulator's API is SERVED at
 /// — an IPv4 loopback address, an IPv6 one, a name of its own, a host in a zone AWS serves,
 /// and no endpoint at all (the position a host that embeds the emulator in its own process is
 /// in).
 #[tokio::test]
-async fn the_published_address_is_this_load_balancers_own_socket_however_the_api_is_served() {
+async fn the_published_name_names_this_load_balancer_however_the_api_is_served() {
     const NAME: &str = "socketed-elb";
-    let cases: &[(&str, Option<&str>)] = &[
-        ("served on an IPv4 loopback address", Some("https://127.0.0.1:9297")),
-        ("served on an IPv6 loopback address", Some("https://[::1]:8443")),
-        ("served on a name of its own", Some("https://emulator.example:9297")),
+    // (what the row exercises, the endpoint the API is served at, the zone the published name
+    // then sits in): the zone a name of this emulator's own may sit in is read off that
+    // address — an address names no zone, and neither does a host AWS serves its own endpoints
+    // at, so both leave the zone a resolver answers with the interface the core binds.
+    let cases: &[(&str, Option<&str>, &str)] = &[
+        (
+            "served on an IPv4 loopback address",
+            Some("https://127.0.0.1:9297"),
+            "localhost",
+        ),
+        (
+            "served on an IPv6 loopback address",
+            Some("https://[::1]:8443"),
+            "localhost",
+        ),
+        (
+            "served on a name of its own",
+            Some("https://emulator.example:9297"),
+            "emulator.example",
+        ),
         (
             "served on a host in a zone AWS serves",
             Some("https://elasticloadbalancing.us-east-1.amazonaws.com"),
+            "localhost",
         ),
-        ("served on no endpoint at all", None),
+        ("served on no endpoint at all", None, "localhost"),
     ];
-    for (case, endpoint) in cases {
+    for (case, endpoint, zone) in cases {
         let (router, engine) = match endpoint {
             Some(endpoint) => emulator_with_ec2_served_at(endpoint),
             None => emulator_with_ec2(),
         };
         let dns =
             create_load_balancer(&router, REGION, NAME, None, "HTTP", &[NODE_ZONE]).await;
-        assert_published_dns_name(case, &dns);
-        // The address published is THIS load balancer's own socket, which is what makes it an
-        // address naming one load balancer rather than this emulator.
-        assert_eq!(
-            dns,
-            dialled_authority(&engine, REGION, NAME),
-            "case {case:?}: the published address must be this load balancer's own socket"
+        assert_published_dns_name(case, REGION, NAME, None, &dns);
+        // The name published sits in the zone this emulator may announce a name of its own in,
+        // read off the address its API was reached at — never in a zone AWS serves.
+        assert!(
+            dns.ends_with(&format!(".{zone}")),
+            "case {case:?}: the published name must sit in the zone {zone:?} this emulator may \
+             announce in, got {dns:?}"
         );
         // And it is served: a request carrying it as its host is answered out of that load
         // balancer's own state — nothing is registered yet, so what it answers is its own "no
@@ -625,17 +640,17 @@ async fn the_published_address_is_this_load_balancers_own_socket_however_the_api
         let answered = send(&router, &dns, "/", None).await;
         assert_eq!(
             answered.status, NO_INSTANCE,
-            "case {case:?}: the published address {dns:?} must be served by the load \
+            "case {case:?}: the published name {dns:?} must be served by the load \
              balancer, got {}",
             answered.status
         );
-        // A real connection to it is served by the same load balancer, which is what a client
-        // that holds nothing but `DNSName` opens.
-        let dialled = dial(&dns, &dns, "/", None).await;
+        // A real connection to the socket kept beside that name, carrying the name as its
+        // `Host`, is served by the same load balancer.
+        let dialled = dial(&dialled_authority(&engine, REGION, NAME), &dns, "/", None).await;
         assert_eq!(
             dialled.status, NO_INSTANCE,
-            "case {case:?}: a connection dialled to {dns:?} must be served by the load \
-             balancer, got {}",
+            "case {case:?}: a connection dialled to the socket kept beside {dns:?} must be \
+             served by the load balancer, got {}",
             dialled.status
         );
         // And a client that did not keep the create's answer reads the same address back.
@@ -1404,7 +1419,7 @@ async fn a_published_address_stays_the_address_its_load_balancer_answers_on() {
             row.zones,
         )
         .await;
-        assert_published_dns_name(case, &dns);
+        assert_published_dns_name(case, REGION, row.name, row.scheme, &dns);
         // A client ADDRESSES the published address at the endpoint this emulator is reached
         // on, carrying no AWS credential: nothing is registered yet, so what answers there is
         // this load balancer's own "no instance to send this to" — an address nothing served

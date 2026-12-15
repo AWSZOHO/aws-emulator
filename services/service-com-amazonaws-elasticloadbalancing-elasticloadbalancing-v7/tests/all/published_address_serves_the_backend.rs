@@ -4,14 +4,14 @@
 //! back, end to end, on an emulator that is served on an endpoint of its own.
 //!
 //! The rule asserted here: **the value published as `CreateAccessPointOutput$DNSName` — the
-//! one address a Classic client is given, reported again on every `LoadBalancerDescription` —
-//! is an address OF THIS EMULATOR that the client handed it reaches this load balancer's own
-//! data plane at, and a request sent to it is relayed to a registered instance the load
+//! one name a Classic client is given, reported again on every `LoadBalancerDescription` — is
+//! a name of THIS LOAD BALANCER that the client handed it reaches this load balancer's own
+//! data plane by, and a request sent to it is relayed to a registered instance the load
 //! balancer's own health checks report `InService`, so the client is handed that BACKEND's own
 //! status and bytes.** Both ways a client on this machine can send that request are exercised
-//! for every row, because both are things a client handed one address does: DIALLING the
-//! published address over TCP, and addressing it as the request's `Host` on the endpoint it is
-//! already reaching this emulator on.
+//! for every row, because both are things a client handed one name does: carrying it as the
+//! request's `Host` on the endpoint it is already reaching this emulator on, and dialling the
+//! socket kept beside that name over TCP with the same `Host`.
 //!
 //! Where the backend's answer comes from is EC2's: an instance of this account runs the server
 //! its own user data installed and started
@@ -41,9 +41,9 @@ use service_common::static_web_servers::APACHE_DEFAULT_DOCUMENT;
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::wire::{
-    assert_published_dns_name, call, dial_http, ec2_call, emulator_with_ec2_served_at, find,
-    kid_text, launch_backend, members, param, parse, serving_user_data, settle_ec2_transition,
-    Element, SERVED_BODY,
+    assert_published_dns_name, call, dial_http, dialled_authority, ec2_call,
+    emulator_with_ec2_served_at, find, kid_text, launch_backend, members, param, parse,
+    serving_user_data, settle_ec2_transition, Element, SERVED_BODY,
 };
 
 /// The region every call below is signed for, and the zone every load balancer and backend of
@@ -200,11 +200,12 @@ async fn addressed(router: &MultiServiceRouter, dns: &str, path: &str) -> Answer
     }
 }
 
-/// DIAL the published address over TCP and speak one HTTP/1.1 request on it, carrying no AWS
+/// DIAL the socket kept beside the published name over TCP and speak one HTTP/1.1 request on
+/// it, carrying that name as the request's `Host` and no AWS
 /// credential — what a client that holds nothing but `DNSName` does. The connection itself is
 /// the harness's one dial ([`super::wire::dial_http`]).
-async fn dialled(dns: &str, path: &str) -> Answered {
-    let answered = dial_http(dns, dns, path, None).await;
+async fn dialled(authority: &str, dns: &str, path: &str) -> Answered {
+    let answered = dial_http(authority, dns, path, None).await;
     Answered {
         status: answered.status,
         body: answered.body,
@@ -413,7 +414,7 @@ async fn the_published_address_serves_the_zone_of_a_vpc_load_balancer_that_has_a
     /// The ping path this row's backend holds a document at, which its health check asks for
     /// and its client asks for.
     const CHECK_PATH: &str = "/ping";
-    let (router, _engine) = emulator_with_ec2_served_at(ENDPOINT);
+    let (router, engine) = emulator_with_ec2_served_at(ENDPOINT);
 
     // The estate: a VPC with one subnet per zone, as a public estate is built.
     let vpc = ec2_id(
@@ -465,7 +466,7 @@ async fn the_published_address_serves_the_zone_of_a_vpc_load_balancer_that_has_a
     let doc = parse(&created.body);
     let dns = kid_text(created.result(&doc), "DNSName")
         .unwrap_or_else(|| panic!("case {CASE:?}: no DNSName in {}", created.body));
-    assert_published_dns_name(CASE, &dns);
+    assert_published_dns_name(CASE, REGION, NAME, Some("internet-facing"), &dns);
 
     // Nothing is registered yet: the load balancer has no instance it may send a request to,
     // whichever zone it is in.
@@ -506,7 +507,10 @@ async fn the_published_address_serves_the_zone_of_a_vpc_load_balancer_that_has_a
             "addressed on this emulator's endpoint",
             addressed(&router, &dns, CHECK_PATH).await,
         ),
-        ("dialled over TCP", dialled(&dns, CHECK_PATH).await),
+        (
+            "dialled over TCP",
+            dialled(&dialled_authority(&engine, REGION, NAME), &dns, CHECK_PATH).await,
+        ),
     ] {
         assert_eq!(
             answered.status, 200,
@@ -525,7 +529,7 @@ async fn the_published_address_serves_the_zone_of_a_vpc_load_balancer_that_has_a
 /// `InService` backend's OWN status and bytes.
 #[tokio::test]
 async fn the_published_address_relays_the_registered_backends_own_answer() {
-    let (router, _engine) = emulator_with_ec2_served_at(ENDPOINT);
+    let (router, engine) = emulator_with_ec2_served_at(ENDPOINT);
     let cases = cases();
 
     // Every backend is launched first, so the one state change EC2 owes them all is waited
@@ -550,7 +554,7 @@ async fn the_published_address_relays_the_registered_backends_own_answer() {
     let mut published: Vec<String> = Vec::new();
     for (case, instance_id) in cases.iter().zip(&backends) {
         let dns = create_load_balancer(&router, case).await;
-        assert_published_dns_name(case.case, &dns);
+        assert_published_dns_name(case.case, REGION, case.name, case.scheme, &dns);
         configure_and_register(&router, case.case, case.name, case.check_path, instance_id).await;
         published.push(dns);
     }
@@ -572,7 +576,15 @@ async fn the_published_address_relays_the_registered_backends_own_answer() {
         for document in case.documents {
             for (reach, answered) in [
                 ("addressed on this emulator's endpoint", addressed(&router, dns, document.path).await),
-                ("dialled over TCP", dialled(dns, document.path).await),
+                (
+                    "dialled over TCP",
+                    dialled(
+                        &dialled_authority(&engine, REGION, case.name),
+                        dns,
+                        document.path,
+                    )
+                    .await,
+                ),
             ] {
                 assert_eq!(
                     answered.status, document.status,
