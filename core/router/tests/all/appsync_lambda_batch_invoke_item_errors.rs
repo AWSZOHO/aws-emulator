@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! An AppSync GraphQL API whose batched Lambda resolver answers ONE element per sibling, where
-//! one of those elements reports an error of its own item — end to end over the real
-//! `MultiServiceRouter`, with AppSync, Lambda, IAM and CloudFormation mounted on one engine.
+//! An AppSync GraphQL API whose batched Lambda resolver answers a LIST its siblings are read
+//! from — one element each, or a list whose length misses the batch altogether — end to end over
+//! the real `MultiServiceRouter`, with AppSync, Lambda, IAM and CloudFormation mounted on one
+//! engine.
 //!
 //! RULE — each element of a batched (`BatchInvoke`) Lambda answer is the ANSWER of the one
 //! sibling it belongs to: an element reporting an error of its own item (`errorMessage`, with
@@ -13,14 +14,22 @@
 //! or, where the step carries no definition, from the `data` the per-item envelope carries. The
 //! answer is HTTP 200 either way.
 //!
-//! Three services have to agree for the rule to hold — Lambda runs the function, IAM holds the
-//! data source's service role, and AppSync publishes the endpoint, merges the resolutions and
-//! applies the answer — so this is the suite that can pin it.
+//! RULE — that reading is only possible where the answer MATCHES THE BATCH IN SIZE AND ORDER, so
+//! an answer whose length is anything other than the number of resolutions the invocation merged
+//! resolves NO sibling of it: every merged field is null, and each is reported as one error of
+//! its own path whose class is the one a Lambda invocation that could not be made carries and
+//! whose sentence states the size the answer had to be and the size it was — the two sizes being
+//! the only part of it that is not fixed text.
 //!
-//! The rows span what the rule generalises over: the FORM the batched definition is written in
+//! Three services have to agree for the rules to hold — Lambda runs the function, IAM holds the
+//! data source's service role, and AppSync publishes the endpoint, merges the resolutions and
+//! applies the answer — so this is the suite that can pin them.
+//!
+//! The rows span what the rules generalise over: the FORM the batched definition is written in
 //! (APPSYNC_JS code, VTL mapping templates, and no definition at all — the Direct Lambda
-//! resolver), how many siblings one invocation merges, and WHICH of them failed (the first, one
-//! in the middle, the last, none of them, and every one of them).
+//! resolver), how many siblings one invocation merges, WHICH of them failed (the first, one in
+//! the middle, the last, none of them, and every one of them), and — for the length rule — how
+//! the answer's length misses the batch's (one fewer, one more, and nothing at all).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -74,6 +83,16 @@ const ITEM_ERROR_TYPE: &str = "ItemNotFound";
 /// The marker in an id that asks the handler to fail that item.
 const FAILING_MARKER: &str = "fail";
 
+/// The markers in an id that ask the handler to answer the WHOLE batch with a list of the wrong
+/// length: one element short of the batch, one past it, and no element at all.
+const SHORT_MARKER: &str = "short";
+const EXTRA_MARKER: &str = "extra";
+const EMPTY_MARKER: &str = "nothing";
+
+/// The class AppSync reports an invocation of a Lambda data source it could not make under, which
+/// is the class an answer that resolved no sibling of its batch is reported with.
+const INVOCATION_ERROR_TYPE: &str = "Lambda:IllegalArgument";
+
 /// The schema every API of this suite is created with: a list field taking the ids its parents
 /// are made of, and one batched child field per definition form.
 const SCHEMA: &str = "type Detail {\n  forId: String\n  batchLen: Int\n}\n\
@@ -93,6 +112,11 @@ const SCHEMA: &str = "type Detail {\n  forId: String\n  batchLen: Int\n}\n\
 /// field's whole context document — the `id` of the parent the field is being resolved for. The
 /// `batchLen` each item's data carries is the LENGTH of the event list, so it is what proves how
 /// many resolutions one invocation merged.
+///
+/// Where one of the batch's own events carries a LENGTH marker, the handler answers that whole
+/// invocation with a list of the wrong length instead — one element short of the batch, one past
+/// it, or no element at all — which is how an answer that cannot be read one element per sibling
+/// is produced.
 const BATCH_HANDLER: &str = r#"
 def _for_id(item):
     item = item or {}
@@ -116,9 +140,20 @@ def _answered(item, size):
     }
 
 
+def _shaped(event, answers):
+    markers = " ".join(str(_for_id(item)) for item in event)
+    if "short" in markers:
+        return answers[:-1]
+    if "extra" in markers:
+        return answers + answers[-1:]
+    if "nothing" in markers:
+        return []
+    return answers
+
+
 def handler(event, context):
     if isinstance(event, list):
-        return [_answered(item, len(event)) for item in event]
+        return _shaped(event, [_answered(item, len(event)) for item in event])
     return [_answered(event, 1)]
 "#;
 
@@ -675,6 +710,106 @@ async fn a_batch_item_error_isolates_the_sibling_whose_element_reported_it() {
                 reported, expected_errors,
                 "case {case:?}: expected one error per failing item, on its own sibling's path, \
                  got {reported:?} in {answered}"
+            );
+        }
+    }
+}
+
+/// The rows a batched answer of the WRONG LENGTH is pinned over: what a failing assertion calls
+/// the row, the ids its parents are made of (one of them carrying the marker that shapes the
+/// answer), and the length the handler answers that batch with. They differ along how the
+/// answer's length misses the batch's — one fewer, one more, and nothing at all — and along the
+/// batch's own size.
+const LENGTH_ROWS: &[(&str, &[&str], usize)] = &[
+    (
+        "three siblings answered with one element fewer",
+        &["p-one", "p-two", "short-three"],
+        2,
+    ),
+    (
+        "two siblings answered with one element more",
+        &["extra-one", "p-two"],
+        3,
+    ),
+    (
+        "four siblings answered with no element at all",
+        &["nothing-one", "p-two", "p-three", "p-four"],
+        0,
+    ),
+];
+
+/// The sentence AppSync states a batched answer whose length misses the batch with, of which only
+/// the two sizes are not fixed text: `expected` is the number of resolutions the invocation
+/// merged and `answered` is the length of the list the function returned. Source for the wording:
+/// AppSync's Lambda-resolver batching guide
+/// (<https://docs.aws.amazon.com/appsync/latest/devguide/tutorial-lambda-resolvers.html>).
+fn size_and_order_message(expected: usize, answered: usize) -> String {
+    format!(
+        "Response from Lambda for Batch invocation must match in size and order the given input \
+         batch. Expected list of size {expected} but got a list of size {answered} instead."
+    )
+}
+
+/// RULE: a batched Lambda answer has to match the batch IN SIZE AND ORDER, so an answer of any
+/// other length resolves no sibling of the invocation: every merged field is null and each is
+/// reported as one error of its own path, under the class a Lambda invocation that could not be
+/// made carries, stating the size the answer had to be and the size it was.
+#[tokio::test]
+async fn a_batched_answer_of_the_wrong_length_fails_every_sibling_with_both_sizes() {
+    let router = build_router();
+    let function = create_function(&router, "batch-length-handler", BATCH_HANDLER).await;
+    let role = create_role(&router, "appsync-batch-length").await;
+    let api = create_api(&router, "batch-length", &function, &role).await;
+
+    for (form, field) in FORMS {
+        for (row, ids, answered_length) in LENGTH_ROWS {
+            let case = format!("{form}: {row}");
+            let case = case.as_str();
+            assert!(
+                ids.iter().any(|id| id.contains(SHORT_MARKER)
+                    || id.contains(EXTRA_MARKER)
+                    || id.contains(EMPTY_MARKER)),
+                "case {case:?}: the row must carry a marker that shapes the answer, got {ids:?}"
+            );
+            let query = format!(
+                "query Batched($ids: [ID!]!) {{ posts(ids: $ids) \
+                 {{ id {field} {{ forId batchLen }} }} }}"
+            );
+            let (status, answered) =
+                post_published(case, &api, &json!({"query": query, "variables": {"ids": ids}}))
+                    .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected HTTP 200, got {status} {answered}"
+            );
+            // No sibling of the invocation resolved: the parents themselves are still reported,
+            // and the batched field of every one of them is null.
+            let expected: Vec<Value> = ids
+                .iter()
+                .map(|id| json!({"id": id, field: null}))
+                .collect();
+            assert_eq!(
+                answered["data"],
+                json!({"posts": expected}),
+                "case {case:?}: expected every batched sibling to resolve to null, got {answered}"
+            );
+            // One error per merged sibling, on that sibling's own path, each stating the size the
+            // answer had to be (the batch) and the size it was.
+            let message = size_and_order_message(ids.len(), *answered_length);
+            let expected_errors: Vec<(String, String, Value)> = (0..ids.len())
+                .map(|at| {
+                    (
+                        INVOCATION_ERROR_TYPE.to_string(),
+                        message.clone(),
+                        json!(["posts", at, field]),
+                    )
+                })
+                .collect();
+            let reported = reported_errors(&answered);
+            assert_eq!(
+                reported, expected_errors,
+                "case {case:?}: expected one error per merged sibling naming both sizes, got \
+                 {reported:?} in {answered}"
             );
         }
     }
