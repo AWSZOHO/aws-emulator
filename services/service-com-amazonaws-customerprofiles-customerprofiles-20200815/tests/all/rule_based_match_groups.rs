@@ -641,7 +641,7 @@ async fn a_group_appears_only_once_the_domain_configures_the_matching() {
     );
     assert_eq!(
         error_message(&body),
-        "Rule based matching is not enabled for domain laterdom",
+        "ListRuleBasedMatches failed due to Rule Based Matching not enabled",
         "with no matching configured: expected the service's wording, got {:?}",
         error_message(&body)
     );

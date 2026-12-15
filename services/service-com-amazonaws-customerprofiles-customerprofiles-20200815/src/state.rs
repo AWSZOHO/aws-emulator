@@ -3150,17 +3150,33 @@ pub fn domain_not_found(domain_name: &str) -> String {
 /// it: a member whose admissible values are the API's own identifiers rather than a modelled
 /// enum, for instance.
 pub fn invalid_input(operation: &str) -> String {
-    format!("{operation} failed due to invalid input")
+    failed_due_to(operation, "invalid input")
+}
+
+/// The OPERATION-NAMED form this service words a call it will not serve in: the operation
+/// shape's own name, then why that call could not be served, and no resource name at all.
+///
+/// The ONE place that sentence is spelled, so every refusal of this service that carries it
+/// — a value no modelled constraint can refuse ([`invalid_input`]), a domain whose
+/// configuration does not put the process behind the call in place
+/// ([`rule_based_matching_not_enabled`]) — reads alike, and a reason added beside them
+/// cannot word the form differently.
+pub fn failed_due_to(operation: &str, reason: &str) -> String {
+    format!("{operation} failed due to {reason}")
 }
 
 /// The `ResourceNotFoundException` message the PROFILE-COLLECTION operations word an
-/// absent domain with: the operations that create or search the profiles of a domain
-/// (`POST /domains/{DomainName}/profiles` and `POST /domains/{DomainName}/profiles/search`)
-/// report that absence in their own fixed sentence, which names the input MEMBER rather
-/// than the resource kind and says which account the domain was looked for in. Its
-/// variable parts are the `DomainName` the request's URI label carried and this
-/// emulator's own account id — never a literal. Shared by those operations, so the same
-/// absent name reads the same whichever of them was called.
+/// absent domain with: the operations that address the profile collection of a domain
+/// rather than one profile of it — `CreateProfile`
+/// (`POST /domains/{DomainName}/profiles`), `SearchProfiles`
+/// (`POST /domains/{DomainName}/profiles/search`) and `ListRuleBasedMatches`
+/// (`GET /domains/{DomainName}/profiles/ruleBasedMatches`), each reached under that
+/// collection and naming no individual profile — report that absence in their own fixed
+/// sentence, which names the input MEMBER rather than the resource kind and says which
+/// account the domain was looked for in. Its variable parts are the `DomainName` the
+/// request's URI label carried and this emulator's own account id — never a literal.
+/// Shared by those operations, so the same absent name reads the same whichever of them
+/// was called.
 pub fn profile_collection_domain_not_found(domain_name: &str) -> String {
     domain_name_not_found_in_account(domain_name)
 }

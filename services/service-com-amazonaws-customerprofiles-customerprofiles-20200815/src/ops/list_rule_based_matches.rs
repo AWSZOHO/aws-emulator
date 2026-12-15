@@ -163,7 +163,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             != Some(true)
         {
             return Err(bad_request(crate::state::rule_based_matching_not_enabled(
-                &input.domain_name,
+                Self::NAME,
             )));
         }
 
@@ -191,9 +191,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 /// The request named a domain this Region holds no domain of.
+///
+/// This listing is reached under the domain's PROFILE COLLECTION and names no individual
+/// profile, so it belongs to that surface and words the absence in that surface's sentence
+/// ([`crate::state::profile_collection_domain_not_found`]) rather than in the one the
+/// operations addressing the DOMAIN resource use.
 fn not_found(domain_name: &str) -> ListRuleBasedMatchesError {
     ListRuleBasedMatchesErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: Some(crate::state::domain_not_found(domain_name)),
+        message: Some(crate::state::profile_collection_domain_not_found(
+            domain_name,
+        )),
     })
     .into()
 }

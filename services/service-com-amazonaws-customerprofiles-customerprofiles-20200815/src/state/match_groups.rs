@@ -535,16 +535,21 @@ const MEMBER_PROFILE_ID: &str = "ProfileId";
 const MEMBER_MATCH_ID: &str = "MatchId";
 
 /// The `BadRequestException` message for a domain whose rule-based matching is not enabled,
-/// as the service words that refusal: the fixed text and the `DomainName` the request's URI
-/// label carried.
+/// as the service words that refusal: this service's operation-named form
+/// ([`super::failed_due_to`]) over the one fixed reason, whose only variable part is the
+/// OPERATION's own name — the resource is named nowhere in it.
 ///
 /// A domain that has not enabled rule-based matching has no rule-based matches to list —
 /// "the flag that enables the rule-based matching process of duplicate profiles"
 /// (`RuleBasedMatchingRequest$Enabled`) is what puts the process behind them in place — so
 /// the listing of them is refused rather than answered as an empty page.
-pub fn rule_based_matching_not_enabled(domain_name: &str) -> String {
-    format!("Rule based matching is not enabled for domain {domain_name}")
+pub fn rule_based_matching_not_enabled(operation: &str) -> String {
+    super::failed_due_to(operation, RULE_BASED_MATCHING_DISABLED)
 }
+
+/// The reason half of the refusal above, as the service spells that configuration flag in
+/// its own prose.
+const RULE_BASED_MATCHING_DISABLED: &str = "Rule Based Matching not enabled";
 
 /// One value as the matching compares it: a telephone number without the punctuation a
 /// number is grouped with, every other value exactly as the profile carries it.
