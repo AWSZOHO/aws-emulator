@@ -3625,9 +3625,11 @@ const INTERFACE_TYPE_EFA_ONLY: &str = "efa-only";
 
 /// The network cards of one instance type, as `NetworkInfo$NetworkCards` reports them.
 ///
-/// The cards of one instance are identical, so each gets an equal share of the host's
-/// bandwidth and of the interfaces the type can attach, and the figures a card reports are
-/// the ones the type itself reports divided by the number of cards. `interface_types` names
+/// The cards of one instance are identical, so each gets an equal share of the interfaces the
+/// type can attach — an interface is attached to ONE card, so the cards' counts add up to the
+/// instance's published total and a count the division leaves over goes to the earlier card —
+/// and the bandwidth figures a card reports are the ones the type itself reports, a card being
+/// the instance's network adapter rather than a share of it. `interface_types` names
 /// what may be attached to a card: an ordinary network interface, plus BOTH forms of the
 /// Elastic Fabric Adapter on a type that is offered one — the adapter that carries an
 /// interface's traffic beside the EFA transport, and the one that carries that transport
@@ -3672,7 +3674,15 @@ pub(super) fn network_cards(
     let count = i64::from(cards.max(1));
     let per_card_baseline = (baseline / count).max(1);
     let per_card_peak = (peak / count).max(per_card_baseline);
-    let interfaces_per_card = (maximum_network_interfaces / cards.max(1)).max(1);
+    let interfaces_per_card = |index: i32| {
+        let cards = cards.max(1);
+        // The interfaces of the instance spread over its cards: they are attached to one card or
+        // another, so the counts of the cards add up to the instance's published total and an
+        // interface the division leaves over goes to the earlier card.
+        let each = maximum_network_interfaces / cards;
+        let remainder = maximum_network_interfaces % cards;
+        (each + i32::from(index < remainder)).max(1)
+    };
     let derived_baseline_gbps = per_card_baseline as f64 / CENTI_GBPS as f64;
     let derived_peak_gbps = per_card_peak as f64 / CENTI_GBPS as f64;
     // The bandwidth of ONE card: the figure the catalog publishes for the type, which is what
@@ -3706,11 +3716,17 @@ pub(super) fn network_cards(
             _ => network_performance(per_card_baseline, per_card_peak),
         },
     };
-    let mut interface_types = vec![INTERFACE_TYPE_INTERFACE.to_string()];
-    if efa_interfaces > 0 {
-        interface_types.push(INTERFACE_TYPE_EFA.to_string());
-        interface_types.push(INTERFACE_TYPE_EFA_ONLY.to_string());
-    }
+    // What may be attached to ONE card: an ordinary network interface, plus BOTH forms of the
+    // Elastic Fabric Adapter on a type that is offered one — the adapter that carries an
+    // interface's traffic beside the EFA transport, and the one that carries that transport alone.
+    let interface_types = || {
+        let mut types = vec![INTERFACE_TYPE_INTERFACE.to_string()];
+        if efa_interfaces > 0 {
+            types.push(INTERFACE_TYPE_EFA.to_string());
+            types.push(INTERFACE_TYPE_EFA_ONLY.to_string());
+        }
+        types
+    };
     // "The default number of the ENA queues for each interface"
     // (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`), which AWS reports for every instance
     // type: the figure the catalog publishes for the type's adapter; for a type that predates
@@ -3740,14 +3756,14 @@ pub(super) fn network_cards(
         .map(|index| NetworkCardInfo {
             network_card_index: Some(index),
             network_performance: Some(per_card_performance.clone()),
-            maximum_network_interfaces: Some(interfaces_per_card),
+            maximum_network_interfaces: Some(interfaces_per_card(index)),
             additional_flexible_network_interfaces: additional_interfaces,
             baseline_bandwidth_in_gbps: Some(per_card_baseline_gbps),
             peak_bandwidth_in_gbps: Some(per_card_peak_gbps),
             default_ena_queue_count_per_interface: default_queues,
             maximum_ena_queue_count: published_queue_count,
             maximum_ena_queue_count_per_interface: published_queue_count_per_interface,
-            interface_types: Some(interface_types.clone()),
+            interface_types: Some(interface_types()),
         })
         .collect()
 }

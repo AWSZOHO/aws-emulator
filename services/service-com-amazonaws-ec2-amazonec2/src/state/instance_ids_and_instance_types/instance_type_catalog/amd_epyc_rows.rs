@@ -762,9 +762,9 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
     // transport needs — and on the bare metal size; the Elastic Fabric Adapter only on the
     // largest virtualized size and that bare metal one, which hold the whole host's network
     // share. The published core counts of a size up to the `4xlarge` are every one up to its
-    // own, the `8xlarge` publishes the even ones from four, and each size from the `12xlarge`
-    // up takes its cores ALL at once — so the one count it publishes is its default — while the
-    // size that holds the whole host takes any count.
+    // own and the `8xlarge` publishes the even ones from four, while each size from the
+    // `12xlarge` up publishes a list of its own ([`MILAN_24_CORE_VALID_CORES`] and the lists
+    // after it) and the bare metal size takes any count.
     // That bare metal size boots the legacy BIOS alone — UEFI reaches every x86 size built on
     // the Nitro System except a bare metal one, which has no hypervisor to present it — is
     // offered CloudWatch action based recovery, which the hypervisor-backed rule would deny it,
@@ -773,21 +773,25 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
     PublishedInstanceTypeFacts::of("m6a.large")
         .ebs(650, 3_600, 10_000, 40_000)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(0.781, MILAN_COMPUTE_BURST_GBPS)
         .processor("AMD", MILAN_SUSTAINED_GHZ)
         .ena_srd(false),
     PublishedInstanceTypeFacts::of("m6a.xlarge")
         .ebs(1_250, 6_000, 10_000, 40_000)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(1.562, MILAN_COMPUTE_BURST_GBPS)
         .processor("AMD", MILAN_SUSTAINED_GHZ)
         .ena_srd(false),
     PublishedInstanceTypeFacts::of("m6a.2xlarge")
         .ebs(2_500, 12_000, 10_000, 40_000)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(3.125, MILAN_COMPUTE_BURST_GBPS)
         .processor("AMD", MILAN_SUSTAINED_GHZ)
         .ena_srd(false),
     PublishedInstanceTypeFacts::of("m6a.4xlarge")
         .ebs(5_000, 20_000, 10_000, 40_000)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(6.25, MILAN_COMPUTE_BURST_GBPS)
         .processor("AMD", MILAN_SUSTAINED_GHZ)
         .ena_srd(false),
     PublishedInstanceTypeFacts::of("m6a.8xlarge")
@@ -798,27 +802,27 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .processor("AMD", MILAN_SUSTAINED_GHZ)
         .ena_srd(false),
     PublishedInstanceTypeFacts::of("m6a.12xlarge")
-        .cores_all_at_once()
+        .valid_cores(MILAN_24_CORE_VALID_CORES)
         .ebs(15_000, 60_000, 15_000, 60_000)
         .network("18.75 Gigabit")
         .processor("AMD", MILAN_SUSTAINED_GHZ),
     PublishedInstanceTypeFacts::of("m6a.16xlarge")
-        .cores_all_at_once()
+        .valid_cores(MILAN_32_CORE_VALID_CORES)
         .ebs(20_000, 80_000, 20_000, 80_000)
         .network("25 Gigabit")
         .processor("AMD", MILAN_SUSTAINED_GHZ),
     PublishedInstanceTypeFacts::of("m6a.24xlarge")
-        .cores_all_at_once()
+        .valid_cores(MILAN_48_CORE_VALID_CORES)
         .ebs(30_000, 120_000, 30_000, 120_000)
         .network("37.5 Gigabit")
         .processor("AMD", MILAN_SUSTAINED_GHZ),
     PublishedInstanceTypeFacts::of("m6a.32xlarge")
-        .cores_all_at_once()
+        .valid_cores(MILAN_64_CORE_VALID_CORES)
         .ebs(40_000, 160_000, 40_000, 160_000)
         .network("50 Gigabit")
         .processor("AMD", MILAN_SUSTAINED_GHZ),
     PublishedInstanceTypeFacts::of("m6a.48xlarge")
-        .cores_all_at_once()
+        .valid_cores(MILAN_96_CORE_VALID_CORES)
         .ebs(40_000, 240_000, 40_000, 240_000)
         .network("50 Gigabit")
         .efa(1)
@@ -911,7 +915,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .network("18.75 Gigabit")
         .processor("AMD", MILAN_SUSTAINED_GHZ),
     PublishedInstanceTypeFacts::of("c6a.16xlarge")
-        .valid_cores(&[4, 6, 8, 10, 12, 14, 16, 32])
+        .valid_cores(MILAN_32_CORE_VALID_CORES)
         .ebs(20_000, 80_000, 20_000, 80_000)
         .network("25 Gigabit")
         .processor("AMD", MILAN_SUSTAINED_GHZ),
@@ -921,7 +925,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .network("37.5 Gigabit")
         .processor("AMD", MILAN_SUSTAINED_GHZ),
     PublishedInstanceTypeFacts::of("c6a.32xlarge")
-        .valid_cores(&[8, 12, 16, 20, 24, 28, 32, 64])
+        .valid_cores(MILAN_64_CORE_VALID_CORES)
         .ebs(40_000, 160_000, 40_000, 160_000)
         .network("50 Gigabit")
         .processor("AMD", MILAN_SUSTAINED_GHZ),
@@ -947,6 +951,30 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
 /// dedicated share can REACH: the one ceiling the `Up to` of every such size's published
 /// column names, whatever share of the host that size sustains under it.
 const MILAN_COMPUTE_BURST_GBPS: f64 = 12.5;
+
+/// The core counts a 24-core size of the 3rd generation AMD EPYC host publishes
+/// (`VCpuInfo$ValidCores`), as the "CPU cores and threads per CPU core per instance type" table
+/// carries them: every count up to the cores of ONE of its processor's compute complexes, and
+/// then the multiples of a complex up to its own.
+///
+/// The four lists that follow are the same column at the widths above this one, and none of them
+/// is the one a single step describes — a 32-core size enumerates PAIRS up to half its cores and
+/// then jumps to all of them, and the pair and the jump both grow with the width — so each width
+/// carries the list AWS publishes for it, in the order AWS writes it.
+const MILAN_24_CORE_VALID_CORES: &[i32] = &[1, 2, 3, 4, 5, 6, 7, 8, 16, 24];
+
+/// The same column for a 32-core size of that host.
+const MILAN_32_CORE_VALID_CORES: &[i32] = &[4, 6, 8, 10, 12, 14, 16, 32];
+
+/// The same column for a 48-core size.
+const MILAN_48_CORE_VALID_CORES: &[i32] = &[4, 6, 8, 10, 12, 14, 16, 32, 48];
+
+/// The same column for a 64-core size, the first width whose cores sit on BOTH of the host's
+/// processors.
+const MILAN_64_CORE_VALID_CORES: &[i32] = &[8, 12, 16, 20, 24, 28, 32, 64];
+
+/// And for the 96-core size that holds every core of both.
+const MILAN_96_CORE_VALID_CORES: &[i32] = &[8, 12, 16, 20, 24, 28, 32, 64, 96];
 
 /// The ENA queues each interface of an instance on the 1st generation AMD EPYC host is given
 /// by default (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the queue count of the

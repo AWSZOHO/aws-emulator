@@ -223,13 +223,16 @@ async fn a_type_serves_the_interface_and_address_limits_published_for_it() {
     }
 }
 
-/// What a type's published `VCpuInfo$ValidCores` list is: every count up to its cores, or its
-/// default count alone on a size that takes its cores all at once.
+/// What a type's published `VCpuInfo$ValidCores` list is: every count up to its cores, its
+/// default count alone on a size that takes its cores all at once, or the even counts from four
+/// on a size whose cores are enabled a pair at a time.
 enum PublishedCores {
     /// Every count from one up to the type's cores.
     EveryCountUpTo(i32),
     /// The type's own default count, and nothing else.
     DefaultAlone(i32),
+    /// Every EVEN count from four up to the type's cores.
+    PairsUpTo(i32),
 }
 
 impl PublishedCores {
@@ -238,6 +241,9 @@ impl PublishedCores {
         match self {
             Self::EveryCountUpTo(cores) => (1..=*cores).map(|count| count.to_string()).collect(),
             Self::DefaultAlone(cores) => vec![cores.to_string()],
+            Self::PairsUpTo(cores) => (2..=*cores / 2)
+                .map(|pairs| (pairs * 2).to_string())
+                .collect(),
         }
     }
 }
@@ -294,9 +300,14 @@ async fn a_type_serves_the_core_counts_published_for_it() {
             PublishedCores::EveryCountUpTo(192),
         ),
         (
-            "a Graviton size of the newest generation that takes its cores all at once",
+            "a Graviton size of the newest generation whose cores are enabled a pair at a time",
             "c9gd.16xlarge",
-            PublishedCores::DefaultAlone(64),
+            PublishedCores::PairsUpTo(64),
+        ),
+        (
+            "the size of that ladder that holds the whole host, on the same terms",
+            "c9gd.48xlarge",
+            PublishedCores::PairsUpTo(192),
         ),
         (
             "a size of that same ladder that takes any count",

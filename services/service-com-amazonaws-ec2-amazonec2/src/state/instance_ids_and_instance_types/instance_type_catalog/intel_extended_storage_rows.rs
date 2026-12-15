@@ -24,11 +24,19 @@
 //!   the smaller bare metal size holds.
 //! * its network bandwidth, which is 25 Gigabit per `6xlarge` of width: a size narrower than
 //!   that bursts to those 25 Gigabit from a share below them, so its published column is an
-//!   `Up to`, and from it the share is the size's own — 25, 50 and 75 Gigabit, then the 100 of
-//!   one network card on the size that holds half the host, and twice that on the size that
-//!   holds the WHOLE host, which carries two cards. The `12xlarge` takes 50 private IPv4
+//!   `Up to` and the share under it is the size's own, truncated to the three decimals the
+//!   published Gbps columns carry — and from that width the share is the size's own figure: 25,
+//!   50 and 75 Gigabit, then the 100 of one network card on the size that holds half the host,
+//!   and twice that on the size that holds the WHOLE host, which carries two cards of that 100
+//!   apiece and reports its own whole 200 Gigabit on each of them, a card being the instance's
+//!   network adapter rather than a share of it. The published column of ONE card names the
+//!   ceiling that card's hardware reaches
+//!   rather than the share its instance is given, which from the `12xlarge` up is an `Up to`
+//!   where the instance's own column names the figure. The `12xlarge` takes 50 private IPv4
 //!   addresses on each of its interfaces rather than the count its step of the size ladder
-//!   publishes.
+//!   publishes, and each interface of a size from that width up is given the ENA queues this
+//!   generation's adapter hands one ([`super::SEVENTH_GENERATION_INTEL_ENA_QUEUES`]) rather than
+//!   the per-vCPU count a narrower size publishes.
 //! * the host features each size is offered: On-Demand hibernation up to the memory the
 //!   hibernation prerequisites bound an instance at, so the sizes above it are not offered it;
 //!   no reboot migration at any size, the local data of an instance store being what such a
@@ -37,13 +45,15 @@
 //!   network than its transport needs; the Elastic Fabric Adapter on the two sizes that hold a
 //!   whole host; no interface attachment from a secondary network, so no private address at all
 //!   is available on one; no change to the number of ENA queues on its adapter; and no copying
-//!   of a session's packets under its guest. Its processor runs a hypervisor inside the guest,
-//!   so every virtualized size publishes nested virtualization as a processor feature, which a
-//!   bare metal size — running the caller's software with no hypervisor under it — does not;
+//!   of a session's packets under its guest. Its processor runs a hypervisor inside the guest and
+//!   the same silicon is offered as a bare metal size, so every virtualized size publishes nested
+//!   virtualization AND the compatibility of its guest with that bare metal size as its processor
+//!   features, while the bare metal size — running the caller's software with no hypervisor under
+//!   it — publishes the first alone;
 //!   each bare metal size is offered the legacy BIOS boot mode alone and publishes NO trusted
 //!   platform module, the published list of the instance types offered NitroTPM leaving every
-//!   bare metal instance out of it. The widest virtualized size takes its cores ALL at once, so
-//!   the one count it publishes is its default.
+//!   bare metal instance out of it. Its cores are taken one at a time at every size, the
+//!   published counts of a size being every count up to its own.
 //!
 //! The figures come from the family's own instance-type specification page (vCPUs, memory, the
 //! local devices, the network bandwidth), the "Amazon EBS optimized instance types" table
@@ -88,9 +98,23 @@ const THREE_SHARES_GBPS: f64 = 75.0;
 /// holds HALF the host publishes.
 const HALF_HOST_GBPS: f64 = 100.0;
 
-/// And of the whole host: the size that holds it carries two of those cards, so it publishes
-/// twice the figure ([`super::super::MULTI_NETWORK_CARD_TYPES`] names the sizes that do).
-const WHOLE_HOST_GBPS: f64 = 200.0;
+/// "The network performance" a size that holds the WHOLE host publishes, as the published column
+/// writes it: the 200 Gigabit its two network cards carry together, each of them carrying the
+/// [`HALF_HOST_GBPS`] above ([`super::super::MULTI_NETWORK_CARD_TYPES`] names the sizes that have
+/// two cards).
+const WHOLE_HOST_NETWORK_PERFORMANCE: &str = "200 Gigabit";
+
+/// The published column of ONE network card of the `12xlarge`: a card's column names the ceiling
+/// that card's hardware reaches, which this family publishes as an `Up to` from this width up
+/// while the instance's own column names the share it is given.
+const TWO_SHARES_CARD_PERFORMANCE: &str = "Up to 50 Gigabit";
+
+/// The same column for one card of the `18xlarge`.
+const THREE_SHARES_CARD_PERFORMANCE: &str = "Up to 75 Gigabit";
+
+/// And for one card of [`HALF_HOST_GBPS`] — the two sizes that hold half the host, and each of
+/// the two cards the sizes that hold the whole host carry.
+const HALF_HOST_CARD_PERFORMANCE: &str = "Up to 100 Gigabit";
 
 /// The published hardware facts of the extended-storage Intel family's instance types, one row
 /// per type.
@@ -102,7 +126,10 @@ pub(super) static INTEL_EXTENDED_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanc
         .dedicated_ebs_attachments(32)
         .instance_store(1, EXTENDED_HALF_PART_DEVICE_GB)
         .network(BURST_NETWORK_PERFORMANCE)
-        .processor_features(NESTED_VIRTUALIZATION)
+        // The share of the host this size sustains under that ceiling, truncated to the three
+        // decimals the published Gbps columns carry.
+        .network_bandwidth(2.083, DEDICATED_SHARE_GBPS)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(false)
         .hibernation(true)
         .host_features(false, true)
@@ -115,7 +142,8 @@ pub(super) static INTEL_EXTENDED_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanc
         .dedicated_ebs_attachments(32)
         .instance_store(1, EXTENDED_PART_DEVICE_GB)
         .network(BURST_NETWORK_PERFORMANCE)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .network_bandwidth(4.166, DEDICATED_SHARE_GBPS)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(false)
         .hibernation(true)
         .host_features(false, true)
@@ -128,7 +156,8 @@ pub(super) static INTEL_EXTENDED_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanc
         .dedicated_ebs_attachments(32)
         .instance_store(2, EXTENDED_PART_DEVICE_GB)
         .network(BURST_NETWORK_PERFORMANCE)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .network_bandwidth(8.333, DEDICATED_SHARE_GBPS)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(false)
         .hibernation(true)
         .host_features(false, true)
@@ -141,7 +170,8 @@ pub(super) static INTEL_EXTENDED_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanc
         .dedicated_ebs_attachments(32)
         .instance_store(1, EXTENDED_LOCAL_DEVICE_GB)
         .network(BURST_NETWORK_PERFORMANCE)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .network_bandwidth(12.5, DEDICATED_SHARE_GBPS)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .hibernation(true)
         .host_features(false, true)
         .secondary_network(false)
@@ -153,7 +183,7 @@ pub(super) static INTEL_EXTENDED_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanc
         .dedicated_ebs_attachments(32)
         .instance_store(2, EXTENDED_LOCAL_DEVICE_GB)
         .network_bandwidth(DEDICATED_SHARE_GBPS, DEDICATED_SHARE_GBPS)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .host_features(false, true)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
@@ -164,8 +194,10 @@ pub(super) static INTEL_EXTENDED_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanc
         .dedicated_ebs_attachments(32)
         .instance_store(4, EXTENDED_LOCAL_DEVICE_GB)
         .network_bandwidth(TWO_SHARES_GBPS, TWO_SHARES_GBPS)
+        .network_card(TWO_SHARES_CARD_PERFORMANCE)
+        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .ipv4_per_interface(TWELVE_XLARGE_IPV4_PER_INTERFACE)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .host_features(false, true)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
@@ -176,7 +208,9 @@ pub(super) static INTEL_EXTENDED_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanc
         .dedicated_ebs_attachments(48)
         .instance_store(6, EXTENDED_LOCAL_DEVICE_GB)
         .network_bandwidth(THREE_SHARES_GBPS, THREE_SHARES_GBPS)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .network_card(THREE_SHARES_CARD_PERFORMANCE)
+        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .host_features(false, true)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
@@ -187,20 +221,27 @@ pub(super) static INTEL_EXTENDED_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanc
         .dedicated_ebs_attachments(64)
         .instance_store(8, EXTENDED_LOCAL_DEVICE_GB)
         .network_bandwidth(HALF_HOST_GBPS, HALF_HOST_GBPS)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .network_card(HALF_HOST_CARD_PERFORMANCE)
+        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .host_features(false, true)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
         .flexible_ena_queues(false)
         .traffic_mirroring(false),
     PublishedInstanceTypeFacts::of("i7ie.48xlarge")
-        .cores_all_at_once()
         .ebs(60_000, 240_000, 60_000, 240_000)
         .dedicated_ebs_attachments(128)
         .instance_store(16, EXTENDED_LOCAL_DEVICE_GB)
-        .network_bandwidth(WHOLE_HOST_GBPS, WHOLE_HOST_GBPS)
+        // The instance's own column names the 200 Gigabit its two cards carry together; what ONE
+        // card carries, and what its own column names, is the 100 Gigabit of one card of this
+        // host.
+        .network(WHOLE_HOST_NETWORK_PERFORMANCE)
+        .network_bandwidth(HALF_HOST_GBPS, HALF_HOST_GBPS)
+        .network_card(HALF_HOST_CARD_PERFORMANCE)
+        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .efa(1)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .host_features(false, true)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
@@ -211,6 +252,8 @@ pub(super) static INTEL_EXTENDED_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanc
         .shared_ebs_attachments(39)
         .instance_store(8, EXTENDED_LOCAL_DEVICE_GB)
         .network_bandwidth(HALF_HOST_GBPS, HALF_HOST_GBPS)
+        .network_card(HALF_HOST_CARD_PERFORMANCE)
+        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .ena_srd(true)
         .boot_modes(LEGACY_BIOS_BOOT_MODE)
         .host_features(false, true)
@@ -222,7 +265,10 @@ pub(super) static INTEL_EXTENDED_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanc
         .ebs(60_000, 240_000, 60_000, 240_000)
         .shared_ebs_attachments(79)
         .instance_store(16, EXTENDED_LOCAL_DEVICE_GB)
-        .network_bandwidth(WHOLE_HOST_GBPS, WHOLE_HOST_GBPS)
+        .network(WHOLE_HOST_NETWORK_PERFORMANCE)
+        .network_bandwidth(HALF_HOST_GBPS, HALF_HOST_GBPS)
+        .network_card(HALF_HOST_CARD_PERFORMANCE)
+        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .efa(1)
         .ena_srd(true)
         .boot_modes(LEGACY_BIOS_BOOT_MODE)

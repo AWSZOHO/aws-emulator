@@ -11,6 +11,14 @@
 //! from the `4xlarge` up while its network still bursts two sizes further, and the
 //! `12xlarge`'s IOPS stops below the share its bandwidth would give it.
 //!
+//! What a size whose published column names a CEILING sustains under it is the published baseline
+//! of its own row, which is the figure the compute optimized family on the same host publishes at
+//! that width ([`GRAVITON2_COMPUTE_MEDIUM_BASELINE_GBPS`] and the sizes after it): the two read it
+//! from the one place it is written rather than from the share of the host's 25 Gigabit the size's
+//! vCPUs stand for. Each interface is given the ENA queues that host's adapter carries
+//! ([`GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE`]) whatever the size, the bare metal one
+//! included.
+//!
 //! The figures come from the family's own instance-type specification page (network
 //! performance, the processor's sustained frequency), the "Amazon EBS optimized instance
 //! types" table (the four EBS figures per size), the "IP addresses per network interface per
@@ -42,6 +50,11 @@ pub(super) static SIXTH_GENERATION_GRAVITON_INSTANCE_TYPE_FACTS: &[PublishedInst
     PublishedInstanceTypeFacts::of("m6g.medium")
         .ebs(315, 2_500, 4_750, 20_000)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(
+            GRAVITON2_COMPUTE_MEDIUM_BASELINE_GBPS,
+            GRAVITON2_COMPUTE_BURST_GBPS,
+        )
+        .ena_queues(GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE)
         .interfaces(2)
         .ipv4_per_interface(4)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
@@ -49,43 +62,67 @@ pub(super) static SIXTH_GENERATION_GRAVITON_INSTANCE_TYPE_FACTS: &[PublishedInst
     PublishedInstanceTypeFacts::of("m6g.large")
         .ebs(630, 3_600, 4_750, 20_000)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(
+            GRAVITON2_COMPUTE_LARGE_BASELINE_GBPS,
+            GRAVITON2_COMPUTE_BURST_GBPS,
+        )
+        .ena_queues(GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .ena_srd(false)
         .nitro_enclaves(true),
     PublishedInstanceTypeFacts::of("m6g.xlarge")
         .ebs(1_188, 6_000, 4_750, 20_000)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(
+            GRAVITON2_COMPUTE_XLARGE_BASELINE_GBPS,
+            GRAVITON2_COMPUTE_BURST_GBPS,
+        )
+        .ena_queues(GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .ena_srd(false),
     PublishedInstanceTypeFacts::of("m6g.2xlarge")
         .ebs(2_375, 12_000, 4_750, 20_000)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(
+            GRAVITON2_COMPUTE_2XLARGE_BASELINE_GBPS,
+            GRAVITON2_COMPUTE_BURST_GBPS,
+        )
+        .ena_queues(GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .ena_srd(false),
     PublishedInstanceTypeFacts::of("m6g.4xlarge")
         .ebs(4_750, 20_000, 4_750, 20_000)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(
+            GRAVITON2_COMPUTE_4XLARGE_BASELINE_GBPS,
+            GRAVITON2_COMPUTE_BURST_GBPS,
+        )
+        .ena_queues(GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .ena_srd(false),
     PublishedInstanceTypeFacts::of("m6g.8xlarge")
         .ebs(9_500, 40_000, 9_500, 40_000)
         .network("12 Gigabit")
+        .ena_queues(GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .ena_srd(false),
     PublishedInstanceTypeFacts::of("m6g.12xlarge")
         .ebs(14_250, 50_000, 14_250, 50_000)
         .network("20 Gigabit")
+        .ena_queues(GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .ena_srd(false),
     PublishedInstanceTypeFacts::of("m6g.16xlarge")
         .ebs(19_000, 80_000, 19_000, 80_000)
         .network("25 Gigabit")
+        .ena_queues(GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .ena_srd(false),
     PublishedInstanceTypeFacts::of("m6g.metal")
         .ebs(19_000, 80_000, 19_000, 80_000)
         .ebs_attachments(31)
         .network("25 Gigabit")
+        .ena_queues(GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .ena_srd(false)
         .auto_recovery(true)

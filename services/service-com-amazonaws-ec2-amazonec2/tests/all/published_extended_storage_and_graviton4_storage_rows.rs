@@ -562,10 +562,14 @@ async fn published_rows_report_the_host_features_of_the_type() {
     }
 
     // The processor features of a type are its own: the x86 family's virtualized sizes run a
-    // hypervisor inside the guest, which its bare metal sizes — with no hypervisor under the
-    // guest at all — do not publish, and neither does the Graviton family.
+    // hypervisor inside the guest AND publish the compatibility of that guest with the bare metal
+    // size of the same host, which its bare metal sizes — with no hypervisor under the guest at
+    // all — do not publish, and neither does the Graviton family.
     for (instance_type, expected) in [
-        ("i7ie.6xlarge", vec!["nested-virtualization"]),
+        (
+            "i7ie.6xlarge",
+            vec!["nested-virtualization", "metal-compatibility"],
+        ),
         ("i7ie.metal-24xl", Vec::new()),
         ("i8g.8xlarge", Vec::new()),
     ] {
@@ -582,26 +586,36 @@ async fn published_rows_report_the_host_features_of_the_type() {
     }
 }
 
-/// Rule: the core counts a type can be configured with are the ones AWS publishes for it — the
-/// size that holds a whole host takes its cores all at once, so the one count it publishes is
-/// its default, where every narrower size publishes each count up to its own.
-#[tokio::test]
-async fn published_rows_report_the_core_counts_of_the_type() {    let (router, _engine) = super::ec2_query::emulator();
+/// The shape of a type's published `VCpuInfo$ValidCores` list: the counts its hardware is
+/// offered, which is a fact of the TYPE rather than of its width.
+enum CoreShape {
+    /// Every count from one up to the type's cores.
+    EveryCount,
+    /// The even counts from four up to the type's cores, for a size whose cores are enabled a
+    /// pair at a time.
+    PairsFromFour,
+}
 
-    for (instance_type, all_at_once) in [
-        ("i7ie.48xlarge", true),
-        ("i8g.48xlarge", true),
-        ("i7ie.6xlarge", false),
-        ("i8g.8xlarge", false),
+/// Rule: the core counts a type can be configured with are the ones AWS publishes for it — every
+/// count up to its own on the sizes whose cores are enabled one by one, and the even counts from
+/// four on the size of the AWS Graviton4 host that holds the whole of it.
+#[tokio::test]
+async fn published_rows_report_the_core_counts_of_the_type() {
+    let (router, _engine) = super::ec2_query::emulator();
+
+    for (instance_type, shape) in [
+        ("i7ie.48xlarge", CoreShape::EveryCount),
+        ("i8g.48xlarge", CoreShape::PairsFromFour),
+        ("i7ie.6xlarge", CoreShape::EveryCount),
+        ("i8g.8xlarge", CoreShape::EveryCount),
     ] {
         let case = instance_type;
         let body = described(case, &router, instance_type).await;
         let v_cpu_info = required(case, &body, "vCpuInfo");
         let default_cores = number(case, &v_cpu_info, "defaultCores") as i64;
-        let expected: Vec<i64> = if all_at_once {
-            vec![default_cores]
-        } else {
-            (1..=default_cores).collect()
+        let expected: Vec<i64> = match shape {
+            CoreShape::EveryCount => (1..=default_cores).collect(),
+            CoreShape::PairsFromFour => (2..=default_cores / 2).map(|pairs| pairs * 2).collect(),
         };
         let valid_cores = required(case, &v_cpu_info, "validCores");
         let reported: Vec<i64> = elements(&valid_cores, "item")

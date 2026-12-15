@@ -307,7 +307,7 @@ async fn a_size_reports_the_features_its_own_row_publishes() {
             ena_srd: "true",
             interfaces: "8",
             addresses: "30",
-            valid_cores: &["24"],
+            valid_cores: &["1", "2", "3", "4", "5", "6", "7", "8", "16", "24"],
         },
         FeatureRow {
             case: "the AMD size that holds the whole host",
@@ -316,7 +316,7 @@ async fn a_size_reports_the_features_its_own_row_publishes() {
             ena_srd: "true",
             interfaces: "15",
             addresses: "50",
-            valid_cores: &["96"],
+            valid_cores: &["8", "12", "16", "20", "24", "28", "32", "64", "96"],
         },
     ];
 

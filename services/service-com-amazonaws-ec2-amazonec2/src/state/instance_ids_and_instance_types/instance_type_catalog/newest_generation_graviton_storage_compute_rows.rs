@@ -52,6 +52,15 @@
 
 use super::*;
 
+/// The step the published core counts of a WIDE size of this hardware go up in
+/// (`VCpuInfo$ValidCores`): its cores are enabled a PAIR at a time rather than one by one, so
+/// the counts published for such a size are the even ones up to its own.
+const GRAVITON_CORE_PAIR_STEP: i32 = 2;
+
+/// And the smallest count such a size publishes: its published list starts at two pairs rather
+/// than at one.
+const GRAVITON_MINIMUM_PAIRED_CORES: i32 = 4;
+
 /// The published hardware facts of the newest generation AWS Graviton compute optimized family
 /// with local NVMe devices, one row per type.
 pub(super) static NEWEST_GENERATION_GRAVITON_STORAGE_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
@@ -198,8 +207,10 @@ pub(super) static NEWEST_GENERATION_GRAVITON_STORAGE_COMPUTE_INSTANCE_TYPE_FACTS
         .ena_queue_limits(256, 64)
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .processor("AWS", NEWEST_GENERATION_GRAVITON_SUSTAINED_GHZ)
-        // The size takes its cores ALL at once, so the one count it publishes is its default.
-        .cores_all_at_once()
+        // The cores of this hardware are enabled in PAIRS from four up, so the published counts
+        // of a size wide enough to hold more than one pair are the even ones from four to its own.
+        .cores_in_steps_of(GRAVITON_CORE_PAIR_STEP)
+        .cores_from(GRAVITON_MINIMUM_PAIRED_CORES)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .traffic_mirroring(false)
@@ -230,7 +241,8 @@ pub(super) static NEWEST_GENERATION_GRAVITON_STORAGE_COMPUTE_INSTANCE_TYPE_FACTS
         .dedicated_ebs_attachments(128)
         // The whole host: its three devices, whole.
         .instance_store(3, 3_800)
-        .cores_all_at_once()
+        .cores_in_steps_of(GRAVITON_CORE_PAIR_STEP)
+        .cores_from(GRAVITON_MINIMUM_PAIRED_CORES)
         .network_bandwidth(
             NEWEST_GENERATION_GRAVITON_HOST_GBPS,
             NEWEST_GENERATION_GRAVITON_HOST_GBPS,

@@ -382,23 +382,14 @@ async fn the_published_interface_counts_are_the_type_s_own() {
 }
 
 /// Rule 4: the core counts a size of this hardware is offered — its default alone where it takes
-/// the cores of its share all at once, every count up to its own where it does not.
+/// the cores of its share all at once, the even counts from four where they are enabled a pair at
+/// a time, and every count up to its own where they are enabled one by one.
 #[tokio::test]
 async fn the_sizes_that_take_their_cores_at_once_publish_one_count() {
     let (router, _engine) = ec2_query::emulator();
-    let at_once: [(&str, &str, &str); 4] = [
+    let at_once: [(&str, &str, &str); 2] = [
         ("a third of the host", "c9g.16xlarge", "64"),
         ("the whole host", "c9g.48xlarge", "192"),
-        (
-            "a third of the host of the family with local devices",
-            "c9gd.16xlarge",
-            "64",
-        ),
-        (
-            "the whole host of that family",
-            "c9gd.48xlarge",
-            "192",
-        ),
     ];
     for (case, instance_type, default_cores) in at_once {
         let body = described_instance_type(case, &router, REGION, instance_type).await;
@@ -408,6 +399,28 @@ async fn the_sizes_that_take_their_cores_at_once_publish_one_count() {
             [default_cores],
             "case {case:?}: expected {instance_type} to publish its default {default_cores} cores \
              alone, got {reported:?}"
+        );
+    }
+
+    // The sizes of the family with local devices publish the even counts from four up to their
+    // own: a published list is a fact of the TYPE, so two sizes of one ladder — and the two
+    // families carved out of one host — need not publish the same shape of list.
+    let paired: [(&str, &str, i64); 2] = [
+        (
+            "a third of the host of the family with local devices",
+            "c9gd.16xlarge",
+            64,
+        ),
+        ("the whole host of that family", "c9gd.48xlarge", 192),
+    ];
+    for (case, instance_type, cores) in paired {
+        let body = described_instance_type(case, &router, REGION, instance_type).await;
+        let reported = reported_instance_type_list(case, &body, &["vCpuInfo", "validCores"]);
+        let expected: Vec<String> = (2..=cores / 2).map(|pairs| (pairs * 2).to_string()).collect();
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected {instance_type} to publish the even core counts from four up \
+             to {cores}, got {reported:?}"
         );
     }
 
