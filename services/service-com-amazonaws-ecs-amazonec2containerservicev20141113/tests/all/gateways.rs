@@ -64,9 +64,12 @@ const LISTENER_PROTOCOL: &str = "HTTPS";
 /// states it.
 const LISTENER_REFUSAL: &str = "The gateway supports only HTTPS at port 443.";
 
-/// The sentence a `maxAlbCount` of none is refused with: a gateway manages its load balancers
-/// under that ceiling, so a ceiling of none is no ceiling it can run under.
-const ALB_CEILING_REFUSAL: &str = "maxAlbCount must be greater than 0";
+/// The sentence a `maxAlbCount` below one is refused with: a gateway manages its load balancers
+/// under that ceiling, so a ceiling of none is no ceiling it can run under — the member, the
+/// floor it has to reach, and the value the request carried.
+fn alb_ceiling_refusal(requested: i64) -> String {
+    format!("maxAlbCount must be at least 1, got {requested}")
+}
 
 /// The sentence a `name` that spells nothing is refused with.
 const NAME_REQUIRED: &str = "GatewayName must be provided.";
@@ -529,14 +532,14 @@ async fn a_gateway_request_the_service_cannot_serve_is_refused_and_stores_nothin
             operation: "CreateGateway",
             request: create_request("edge", json!({ "maxAlbCount": 0 })),
             code: "InvalidParameterException",
-            message: ALB_CEILING_REFUSAL.to_string(),
+            message: alb_ceiling_refusal(0),
         },
         RefusalCase {
             case: "a negative load balancer ceiling",
             operation: "CreateGateway",
             request: create_request("edge", json!({ "maxAlbCount": -4 })),
             code: "InvalidParameterException",
-            message: ALB_CEILING_REFUSAL.to_string(),
+            message: alb_ceiling_refusal(-4),
         },
         RefusalCase {
             case: "a tag key in the namespace reserved for Amazon Web Services",

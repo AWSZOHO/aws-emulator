@@ -255,15 +255,18 @@ pub const MIN_GATEWAY_MAX_ALB_COUNT: i32 = 1;
 /// can run under — including the `None` of a request that names none, which takes the
 /// documented default.
 ///
-/// One sentence for the create and the update alike, naming the member as the model spells it,
-/// as this surface names a member it refuses the value of.
+/// One sentence for the create and the update alike: the member as the model spells it, the
+/// FLOOR stated as the limit the value has to reach ([`MIN_GATEWAY_MAX_ALB_COUNT`]) and then
+/// the value the request carried — RECORDED wording, and the shape this API words a bound it
+/// refuses a number for in, since a caller that logs or parses the refusal needs both the limit
+/// it broke and the number it sent.
 pub fn gateway_max_alb_count_violation(max_alb_count: Option<i32>) -> Option<String> {
     max_alb_count
         .filter(|ceiling| *ceiling < MIN_GATEWAY_MAX_ALB_COUNT)
-        .map(|_| {
+        .map(|ceiling| {
             format!(
-                "{GATEWAY_MAX_ALB_COUNT_MEMBER} must be greater than {}",
-                MIN_GATEWAY_MAX_ALB_COUNT - 1
+                "{GATEWAY_MAX_ALB_COUNT_MEMBER} must be at least \
+                 {MIN_GATEWAY_MAX_ALB_COUNT}, got {ceiling}"
             )
         })
 }
@@ -319,16 +322,19 @@ pub const INFRASTRUCTURE_ROLE_BLANK_MESSAGE: &str = "InfrastructureRoleArn can n
 /// sentence — the whole of it fixed, since the rule names both values it allows.
 pub const GATEWAY_LISTENER_MESSAGE: &str = "The gateway supports only HTTPS at port 443.";
 
-/// `GatewayNotFoundException$message` for a DELETE that addresses a gateway this account held
-/// and has already deleted.
+/// `GatewayNotFoundException$message`: the ONE sentence this surface words that modelled class
+/// with, wherever an operation answers a `gateway` reference as a gateway that is not there.
 ///
 /// The template AWS words for that refusal: the fixed text with the identifier the request
-/// carried after it — as this service's other delete-time not-found refusals are worded
+/// carried after it — as this service's other not-found refusals are worded
 /// ([`super::daemon_not_found_message`]) — because the gateway it names is not there to report
 /// anything else about, and the identifier is the only thing a client can match the refusal
-/// back to when it is deleting several gateways at once. Every OTHER gateway operation
-/// publishes the one conflated refusal instead ([`GATEWAY_REFERENCE_DENIED_MESSAGE`]): it is
-/// the DELETE that tells a gateway this account ended the lifecycle of from one it never held.
+/// back to when it is acting on several gateways at once. WHICH operations answer that class,
+/// rather than the conflated refusal this surface also publishes
+/// ([`GATEWAY_REFERENCE_DENIED_MESSAGE`]), is recorded per operation: the UPDATE and the two
+/// LISTINGS whose model declares the class answer it for any reference they resolve nothing
+/// for, and the DELETE answers it for a gateway this account held and has already deleted,
+/// telling that apart from one it never held.
 pub fn gateway_not_found_message(reference: &str) -> String {
     format!("Gateway not found: {}", reference.trim())
 }
@@ -339,9 +345,11 @@ pub fn gateway_not_found_message(reference: &str) -> String {
 /// ONE sentence covering both a caller that may not act on the gateway and a gateway that is
 /// not there, so a refused call tells a caller nothing about what another account holds and a
 /// caller cannot probe for gateways it cannot see. RECORDED behaviour of this surface — what a
-/// read, an update and a delete of a reference this account resolves nothing for are each
-/// answered with — and the same sentence it refuses an association of a gateway with a cluster
-/// with ([`crate::service::refusal_wording::gateways`]), which is why it is stated once here.
+/// read and a delete of a reference this account resolves nothing for are each answered with —
+/// and the same sentence it refuses an association of a gateway with a cluster with
+/// ([`crate::service::refusal_wording::gateways`]), which is why it is stated once here. The
+/// operations recorded answering the absence ITSELF word it as the gateway not being found
+/// ([`gateway_not_found_message`]).
 pub const GATEWAY_REFERENCE_DENIED_MESSAGE: &str = "You are not authorized to perform this \
                                                    operation on the specified gateway, or it \
                                                    does not exist.";

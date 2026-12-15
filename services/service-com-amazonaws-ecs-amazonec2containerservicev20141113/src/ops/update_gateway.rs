@@ -12,8 +12,9 @@
 //! — so this call answers `UPDATE_IN_PROGRESS` and the terminal `UPDATE_COMPLETE` is owed to the
 //! CLOCK, which is what a client polling `DescribeGateway` for a terminal update status reaches.
 //!
-//! A `gateway` this account resolves no gateway of its own for is refused the one sentence this
-//! surface publishes for a gateway it will not act on ([`crate::state::GatewayWireRefusal`]).
+//! A `gateway` this account resolves no gateway of its own for is refused this operation's
+//! modelled `GatewayNotFoundException`, naming the reference the request carried
+//! ([`crate::state::gateway_not_found_message`]).
 //!
 //! ## Shape of an operation
 //!
@@ -244,11 +245,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         guard.advance_clock(now);
 
         // The gateway as the update left it, reported off the stored record: the answer cannot
-        // name a gateway other than the one that was changed, and a reference this account
-        // resolves nothing for earns the refusal this surface publishes for it.
-        let updated = guard
-            .update_gateway(&input, now)
-            .ok_or_else(crate::state::GatewayWireRefusal::reference_denied)?;
+        // name a gateway other than the one that was changed. A reference this account resolves
+        // no gateway of its own for is answered as the gateway not being there — the class this
+        // operation's own model declares for it (`GatewayNotFoundException`, "The specified
+        // gateway wasn't found. Check that the gateway name or ARN is correct and that the
+        // gateway exists in your account and Region"), worded as this surface words that class
+        // and naming the reference the request carried
+        // ([`crate::state::gateway_not_found_message`]).
+        let updated = guard.update_gateway(&input, now).ok_or_else(|| {
+            UpdateGatewayErrorModeled::GatewayNotFoundException(GatewayNotFoundException {
+                message: Some(crate::state::gateway_not_found_message(&input.gateway)),
+            })
+        })?;
         Ok(UpdateGatewayOutput {
             gateway_arn: Some(updated.arn),
             name: Some(updated.name),

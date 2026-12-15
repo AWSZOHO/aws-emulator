@@ -17,7 +17,8 @@
 //!    what the contrast rows assert.
 //! 3. `maxAlbCount` is "the maximum number of Application Load Balancers that the gateway
 //!    manages", so a ceiling of none is no ceiling a gateway can run under and either call
-//!    naming one is refused with nothing written, while the documented default and anything
+//!    naming one is refused with nothing written — in a sentence carrying the floor the value
+//!    has to reach and the value the request sent — while the documented default and anything
 //!    above it are served: the member states a default and no cap.
 //!
 //! Every case goes through the shared wire harness in [`crate::ecs_wire`], the same front door
@@ -137,9 +138,12 @@ async fn a_gateway_arn_carries_the_id_its_own_gateway_was_minted() {
     );
 }
 
-/// The sentence a `maxAlbCount` of none earns: a gateway manages its load balancers under
-/// that ceiling, so a ceiling of none is no ceiling it can run under.
-const ALB_CEILING_REFUSAL: &str = "maxAlbCount must be greater than 0";
+/// The sentence a `maxAlbCount` below the floor earns: a gateway manages its load balancers
+/// under that ceiling, so a ceiling of none is no ceiling it can run under — the member as the
+/// model spells it, the floor the value has to reach, and the value the request carried.
+fn alb_ceiling_refusal(requested: i64) -> String {
+    format!("maxAlbCount must be at least 1, got {requested}")
+}
 
 #[tokio::test]
 async fn a_load_balancer_ceiling_of_none_is_refused_whichever_call_names_it() {
@@ -147,11 +151,13 @@ async fn a_load_balancer_ceiling_of_none_is_refused_whichever_call_names_it() {
     let router = service();
     let held = create_gateway(&router, GATEWAY, json!({ "maxAlbCount": 4 }), case).await;
 
-    // The rows differ along WHICH call names the ceiling and how far below one it is.
-    for (row, operation, request) in [
+    // The rows differ along WHICH call names the ceiling and how far below the floor it is, so
+    // the value the sentence carries is the row's own rather than one constant.
+    for (row, operation, requested, request) in [
         (
             "a create naming no load balancer",
             "CreateGateway",
+            0,
             json!({
                 "name": "no-ceiling",
                 "infrastructureRoleArn": infrastructure_role(),
@@ -161,6 +167,7 @@ async fn a_load_balancer_ceiling_of_none_is_refused_whichever_call_names_it() {
         (
             "a create naming a negative ceiling",
             "CreateGateway",
+            -4,
             json!({
                 "name": "negative-ceiling",
                 "infrastructureRoleArn": infrastructure_role(),
@@ -168,8 +175,19 @@ async fn a_load_balancer_ceiling_of_none_is_refused_whichever_call_names_it() {
             }),
         ),
         (
+            "a create naming the smallest ceiling an int32 carries",
+            "CreateGateway",
+            i64::from(i32::MIN),
+            json!({
+                "name": "least-ceiling",
+                "infrastructureRoleArn": infrastructure_role(),
+                "configuration": { "hostSharedAlb": { "maxAlbCount": i32::MIN } },
+            }),
+        ),
+        (
             "an update naming no load balancer",
             "UpdateGateway",
+            0,
             json!({
                 "gateway": GATEWAY,
                 "configuration": { "hostSharedAlb": { "maxAlbCount": 0 } },
@@ -178,17 +196,19 @@ async fn a_load_balancer_ceiling_of_none_is_refused_whichever_call_names_it() {
         (
             "an update naming a negative ceiling, by the gateway's ARN",
             "UpdateGateway",
+            -1,
             json!({
                 "gateway": held.clone(),
                 "configuration": { "hostSharedAlb": { "maxAlbCount": -1 } },
             }),
         ),
     ] {
+        let expected = alb_ceiling_refusal(requested);
         let (code, message) = refusal(&router, operation, request, row).await;
         assert_eq!(
             (code.as_str(), message.as_str()),
-            (INVALID_PARAMETER, ALB_CEILING_REFUSAL),
-            "case {row:?}: expected the ceiling refusal, got {code} with {message:?}"
+            (INVALID_PARAMETER, expected.as_str()),
+            "case {row:?}: expected the ceiling refusal {expected:?}, got {code} with {message:?}"
         );
     }
 
@@ -206,7 +226,7 @@ async fn a_load_balancer_ceiling_of_none_is_refused_whichever_call_names_it() {
         json!(4),
         "case {case:?}: expected the refused updates to leave the ceiling alone, got {read}"
     );
-    for name in ["no-ceiling", "negative-ceiling"] {
+    for name in ["no-ceiling", "negative-ceiling", "least-ceiling"] {
         let (code, _) = refusal(
             &router,
             "DescribeGateway",
