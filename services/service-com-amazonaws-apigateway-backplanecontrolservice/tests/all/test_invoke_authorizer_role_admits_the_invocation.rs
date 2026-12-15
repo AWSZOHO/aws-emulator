@@ -591,8 +591,7 @@ async fn an_authorizer_is_invoked_under_the_role_its_record_names() {
                 let denied = effect == "Deny";
                 assert_eq!(
                     log.contains(
-                        "Answered through this API's ACCESS_DENIED gateway response: the client \
-                         would have received HTTP 403"
+                        "Gateway response type: ACCESS_DENIED with status code: 403"
                     ),
                     denied,
                     "case {case:?}: expected the refused leg reported={denied}, got {log:?}"
@@ -639,8 +638,8 @@ async fn an_authorizer_is_invoked_under_the_role_its_record_names() {
                 );
                 assert!(
                     log.contains(
-                        "Answered through this API's AUTHORIZER_CONFIGURATION_ERROR gateway \
-                         response: the client would have received HTTP 500"
+                        "Gateway response type: AUTHORIZER_CONFIGURATION_ERROR with status \
+                         code: 500"
                     ),
                     "case {case:?}: expected the configuration-error response in the log, got \
                      {log:?}"

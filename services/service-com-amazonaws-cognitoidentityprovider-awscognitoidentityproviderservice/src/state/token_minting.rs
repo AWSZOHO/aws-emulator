@@ -189,6 +189,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         now: SystemTime,
         credentials: &::emulator_server::CredentialStore,
         overrides: &lambda_triggers::TokenOverrides,
+        authentication: &Authentication,
     ) -> Option<AuthenticationResultType> {
         let refresh_token = mint_refresh_token(credentials, self.refresh_token_key())?;
         self.mint_tokens(
@@ -206,6 +207,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             // operations rather than a grant's scopes, which is what
             // [`Self::mint_tokens`] gives a generation that names none.
             None,
+            authentication,
         )
     }
 
@@ -227,6 +229,11 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         overrides: &lambda_triggers::TokenOverrides,
     ) -> Option<AuthenticationResultType> {
         let lineage = self.token_lineage(presented_refresh_token);
+        // The tokens continue a SIGN-IN, so they state the authentication that sign-in
+        // performed: the methods the record of the presented refresh token holds
+        // ([`TokenRecord::authentication`]), rather than methods this exchange proved,
+        // which are none.
+        let authentication = self.recorded_authentication(presented_refresh_token);
         let refresh_token = mint_refresh_token(credentials, self.refresh_token_key())?;
         self.mint_tokens(
             user_pool_id,
@@ -238,6 +245,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             overrides,
             None,
             None,
+            &authentication,
         )
     }
 
@@ -261,6 +269,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         overrides: &lambda_triggers::TokenOverrides,
     ) -> Option<AuthenticationResultType> {
         let lineage = self.token_lineage(presented_refresh_token);
+        let authentication = self.recorded_authentication(presented_refresh_token);
         self.mint_tokens(
             user_pool_id,
             client_id,
@@ -271,7 +280,20 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             overrides,
             None,
             None,
+            &authentication,
         )
+    }
+
+    /// The authentication the sign-in of the token `token` performed
+    /// ([`TokenRecord::authentication`]), or one this service states no method of when
+    /// this emulator issued no such token — in which case the tokens minted next state
+    /// no method either, rather than claiming one nothing proved.
+    pub(super) fn recorded_authentication(&self, token: &str) -> Authentication {
+        self.issued_tokens
+            .get(token)
+            .map_or_else(Authentication::unstated, |record| {
+                Authentication::of_recorded(&record.authentication)
+            })
     }
 
     /// The sign-in lineage ([`TokenRecord::origin`]) of the token `token`, or
@@ -364,6 +386,9 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                 // `jti` is its lineage, so no revocation of a sign-in's tokens
                 // reaches it.
                 origin: jti,
+                // Issued to the app client itself, which authenticated no user: there
+                // is no sign-in whose methods this record could state.
+                authentication: Vec::new(),
                 issued_at: now,
                 expires_at,
                 revoked: false,
@@ -415,6 +440,10 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// ([`crate::state::AuthorizationCode`]) — which are what its access token is
     /// authorized for; `None` is a sign-in made through this API, whose access token
     /// authorizes the user self-service operations instead.
+    ///
+    /// `authentication` is what AUTHENTICATED this sign-in, which the identity token
+    /// states as its `acr` and `amr` claims and every record of the triple holds, so a
+    /// refresh of it states the same authentication ([`Authentication`]).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn mint_tokens(
         &mut self,
@@ -427,6 +456,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         overrides: &lambda_triggers::TokenOverrides,
         device_key: Option<&str>,
         granted_scopes: Option<&[String]>,
+        authentication: &Authentication,
     ) -> Option<AuthenticationResultType> {
         // The authentication EVENT this generation's tokens belong to: both tokens of one
         // sign-in carry its id, and so does the record the pool's threat protection logs
@@ -463,6 +493,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             groups,
             role_claims,
             signing_keys,
+            acr_configuration,
             access_ttl,
             id_ttl,
             refresh_ttl,
@@ -490,6 +521,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                 groups: pool.user_group_claim_names(user),
                 role_claims: pool.user_group_role_claims(user),
                 signing_keys: pool.signing_keys.clone(),
+                acr_configuration: pool.acr_configuration.clone(),
                 access_ttl: client.access_token_ttl(),
                 id_ttl: client.id_token_ttl(),
                 refresh_ttl: client.refresh_token_ttl(),
@@ -559,6 +591,14 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         // attribute changed carries the value the store holds now.
         if let Some(members) = id_claims.as_object_mut() {
             members.extend(attribute_claims);
+        }
+        // What AUTHENTICATED this sign-in, which the identity token states beside the
+        // user's own claims: the methods it proved and the pool's name for the
+        // authentication context class they satisfy
+        // ([`Authentication::id_token_claims`], the one place those two claims are
+        // built). A sign-in whose methods this service states none of states neither.
+        if let Some(members) = id_claims.as_object_mut() {
+            members.extend(authentication.id_token_claims(&acr_configuration));
         }
         // An access token a pre-token-generation function suppressed every scope of is
         // authorized for none, and the claim states the scopes a token IS authorized for
@@ -694,6 +734,10 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                         _ => Vec::new(),
                     },
                     origin: origin_jti.clone(),
+                    // Every token of the triple records the authentication of the
+                    // sign-in it belongs to, so a refresh presenting its refresh token
+                    // states that same authentication.
+                    authentication: authentication.methods().to_vec(),
                     issued_at: now,
                     expires_at,
                     revoked: false,

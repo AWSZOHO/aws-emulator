@@ -483,9 +483,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     Some(call.inputs()),
                 )
                 .status;
-                log.line(format!(
-                    "Answered through this API's {response_type} gateway response: the client \
-                     would have received HTTP {status}"
+                // A request whose own IDENTITY the authorizer did not accept authorized
+                // nobody, which is the event an execution log states about the REQUEST,
+                // naming it by its id ([`crate::service::invoke::stage_logs::
+                // unauthorized_request_line`]); what was wrong with the value it presented
+                // is about that value and reaches no log.
+                if simulation.unauthorized_identity {
+                    log.line(
+                        crate::service::invoke::stage_logs::unauthorized_request_line(
+                            log.request_id(),
+                        ),
+                    );
+                }
+                // The gateway response the call would have been answered through, stated
+                // through the one builder every execution log of this service states that
+                // event with: the response type that fired and the status it carries,
+                // including a developer's customization of that type.
+                log.line(crate::service::invoke::stage_logs::gateway_response_line(
+                    response_type,
+                    status,
                 ));
                 if simulation.decided {
                     0

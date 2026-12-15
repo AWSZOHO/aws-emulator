@@ -1434,6 +1434,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
         .map_err(trigger_failed)?;
 
         let guard = &mut *state.lock();
+        // What AUTHENTICATED this sign-in: the factors the challenge the caller answered
+        // proves ([`crate::state::Authentication::after_challenge`]), which the identity
+        // token states as its `acr` and `amr` claims.
+        let authentication = crate::state::Authentication::after_challenge(&input.challenge_name);
         // A sign-in a DEVICE authenticated states that device in its access
         // token, which is the one thing the two issuances differ in.
         let mut authentication_result = match device_key.as_deref() {
@@ -1445,6 +1449,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
                 now,
                 ctx.credential_store(),
                 &overrides,
+                &authentication,
             ),
             None => guard.issue_tokens(
                 &user_pool_id,
@@ -1453,6 +1458,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
                 now,
                 ctx.credential_store(),
                 &overrides,
+                &authentication,
             ),
         }
         .ok_or_else(internal_error)?;

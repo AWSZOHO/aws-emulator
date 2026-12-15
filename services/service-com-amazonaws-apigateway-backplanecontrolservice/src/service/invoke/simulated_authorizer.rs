@@ -92,9 +92,18 @@ pub(crate) struct Simulation {
     /// whose verdict is a function's return value, publishes no claims at all rather than an
     /// empty set of them.
     pub claims: Option<BTreeMap<String, String>>,
-    /// What the simulation did, one sentence per step, in the order it took them: for the
-    /// execution log the caller reports. States the configuration or the authorizer's own
-    /// signal, and never a caller credential.
+    /// Whether what the simulation refused is the request's own IDENTITY: the identity source
+    /// carried nothing, or the value it carried is not one the authorizer accepts. Such a
+    /// request authorized nobody, which is the event an execution log states about the
+    /// REQUEST ([`super::stage_logs::unauthorized_request_line`]) — the caller's log states
+    /// it, naming the request, and nothing of WHY a presented value was not a credential of
+    /// that pool reaches the log: that is about the credential, not about the api.
+    pub unauthorized_identity: bool,
+    /// What the simulation did, one step per line, in the order it took them: for the
+    /// execution log the caller reports, worded as API Gateway's own execution-log events.
+    /// States the configuration or the authorizer's own signal, and never a caller
+    /// credential — nor this emulator's own reading of a value presented as one, which is
+    /// traced instead ([`Simulation::unauthorized_identity`]).
     pub steps: Vec<String>,
 }
 
@@ -120,11 +129,16 @@ pub(crate) async fn simulated<Eng: Send + Sync + 'static>(
     ) {
         Ok(presented) => presented,
         Err(absent) => {
-            report.steps.push(format!(
-                "Authorizer identity source {source} is not carried by the simulated request, \
-                 so the authorizer was not invoked",
-                source = absent.source
-            ));
+            // The request carried no identity at the source the authorizer declares, so it
+            // authorized nobody: the caller's log states that as the event about the
+            // request ([`Simulation::unauthorized_identity`]), and the source the
+            // configuration names is already stated in the line that names the authorizer.
+            ::tracing::debug!(
+                authorizer = %authorizer.name,
+                source = %absent.source,
+                "a simulated request carries no value at the authorizer's identity source"
+            );
+            report.unauthorized_identity = true;
             report.refusal = Some(UNAUTHORIZED);
             return report;
         }
@@ -132,11 +146,10 @@ pub(crate) async fn simulated<Eng: Send + Sync + 'static>(
 
     if authorizer.r#type == crate::ops::create_authorizer::AUTHORIZER_TYPE_COGNITO_USER_POOLS {
         let Some(token) = presented.first else {
-            report.steps.push(format!(
-                "Authorizer {name} declares no identity source this request could be read \
-                 for, so no identity token was presented to it",
-                name = authorizer.name
-            ));
+            // The authorizer declares no source this request could be read for, so no
+            // identity token was presented to it: a request that authorized nobody, stated
+            // as that event and nothing further.
+            report.unauthorized_identity = true;
             report.refusal = Some(UNAUTHORIZED);
             return report;
         };
@@ -161,10 +174,17 @@ pub(crate) async fn simulated<Eng: Send + Sync + 'static>(
                 report
             }
             cognito_user_pools::Decision::Refused(refusal, reason) => {
-                report.steps.push(format!(
-                    "Authorizer {name} did not accept the presented identity token: {reason}",
-                    name = authorizer.name
-                ));
+                // WHY the presented value is not a token this authorizer accepts is about
+                // the credential rather than about the api, so it is traced and not logged:
+                // the log states that the request was unauthorized
+                // ([`Simulation::unauthorized_identity`]).
+                ::tracing::debug!(
+                    authorizer = %authorizer.name,
+                    %reason,
+                    "a simulated request presented an identity token this authorizer does \
+                     not accept"
+                );
+                report.unauthorized_identity = true;
                 report.refusal = Some(cognito_refusal(refusal));
                 report
             }
@@ -176,11 +196,9 @@ pub(crate) async fn simulated<Eng: Send + Sync + 'static>(
     // handed the whole method request, so it is invoked for every simulation.
     let token = authorizer.r#type == crate::ops::create_authorizer::AUTHORIZER_TYPE_TOKEN;
     if token && presented.first.is_none() {
-        report.steps.push(format!(
-            "Authorizer {name} declares no identity source this request could be read for, so \
-             no authorization token was presented to it",
-            name = authorizer.name
-        ));
+        // Nothing was presented at the source the authorizer reads its token from, so the
+        // request authorized nobody and the function is not asked at all.
+        report.unauthorized_identity = true;
         report.refusal = Some(UNAUTHORIZED);
         return report;
     }
@@ -193,10 +211,16 @@ pub(crate) async fn simulated<Eng: Send + Sync + 'static>(
             authorizer,
             presented.first.as_deref().unwrap_or_default(),
         ) {
-            report.steps.push(format!(
-                "Authorizer {name} was not invoked: {reason}",
-                name = authorizer.name
-            ));
+            // The token does not match what the authorizer validates its tokens against, so
+            // nothing was invoked and the request authorized nobody; why the value does not
+            // match is about the value, so it is traced rather than logged.
+            ::tracing::debug!(
+                authorizer = %authorizer.name,
+                %reason,
+                "a simulated request presented a token the authorizer's identity validation \
+                 expression does not admit"
+            );
+            report.unauthorized_identity = true;
             report.refusal = Some(UNAUTHORIZED);
             return report;
         }

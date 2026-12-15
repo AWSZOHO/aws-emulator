@@ -140,6 +140,10 @@ pub(super) struct TokenInputs {
     /// The pool's own token-signing keys: each token of this sign-in is signed
     /// with the key of its own kind and names it by `kid`.
     pub(super) signing_keys: PoolSigningKeys,
+    /// The pool's own names for its four authentication context class reference
+    /// levels, which is what the identity token's `acr` claim reports the level
+    /// this sign-in met under ([`Authentication::id_token_claims`]).
+    pub(super) acr_configuration: HashMap<String, AcrLevelConfigType>,
     pub(super) access_ttl: Duration,
     pub(super) id_ttl: Duration,
     pub(super) refresh_ttl: Duration,
@@ -150,11 +154,15 @@ pub(super) struct TokenInputs {
 ///
 /// The group and role claims are among them: a user's GROUPS decide
 /// `cognito:groups`, `cognito:roles` and `cognito:preferred_role`, so a stored
-/// attribute of one of those names supplies none of them.
-const MINTED_ID_CLAIMS: [&str; 13] = [
+/// attribute of one of those names supplies none of them. So are the two claims
+/// about the AUTHENTICATION itself ([`Authentication::id_token_claims`]): what
+/// authenticated a sign-in is the sign-in's own fact, not a profile value.
+const MINTED_ID_CLAIMS: [&str; 15] = [
     "sub",
     "iss",
     "aud",
+    "acr",
+    "amr",
     "cognito:username",
     "token_use",
     "auth_time",

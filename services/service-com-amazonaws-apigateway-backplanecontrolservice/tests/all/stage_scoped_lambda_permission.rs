@@ -766,7 +766,10 @@ pub(crate) async fn judged_leg(
     );
     let answered_through = traced_line(
         &request_id,
-        &format!("Answered through this API's {CONFIGURATION_ERROR_TYPE} gateway response"),
+        &format!(
+            "Gateway response type: {CONFIGURATION_ERROR_TYPE} with status code: {}",
+            expected.0
+        ),
     );
     let status_line = traced_line(
         &request_id,

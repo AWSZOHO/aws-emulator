@@ -1087,6 +1087,10 @@ async fn password_sign_in(
                     now,
                     ctx.credential_store(),
                     &overrides,
+                    // The user's PASSWORD is what this flow verified, and the sign-in
+                    // completed on it: what the tokens state as the authentication
+                    // they came from.
+                    &crate::state::Authentication::by_password(),
                 )
                 .ok_or_else(internal_error)?;
             // The sign-in is complete, so the device it came from is now part of
@@ -1407,6 +1411,10 @@ async fn custom_sign_in(
                     now,
                     ctx.credential_store(),
                     &overrides,
+                    // What authenticated a CUSTOM challenge sequence is the pool's own
+                    // function, whose steps this service states no authentication
+                    // method reference for ([`crate::state::Authentication`]).
+                    &crate::state::Authentication::unstated(),
                 )
                 .ok_or_else(internal_error)?;
             authentication_result.new_device_metadata = state.track_sign_in_device(

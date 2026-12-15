@@ -532,6 +532,8 @@ async fn issuing_tokens_sweeps_the_records_the_clock_expired() {
             scopes: vec![state::USER_ADMIN_SCOPE.to_string()],
             // The sign-in lineage both planted records belong to.
             origin: "planted-sign-in".to_string(),
+            // The authentication that sign-in proved, which this rule says nothing about.
+            authentication: vec!["pwd".to_string()],
             issued_at: now - Duration::from_secs(7200),
             expires_at,
             revoked: false,

@@ -725,7 +725,7 @@ fn trace(
         if let Some(response_type) = unperformed.response_type {
             lines.push((
                 Level::Error,
-                format!("Answered through this API's {response_type} gateway response"),
+                gateway_response_line(response_type, response.status().as_u16()),
             ));
         }
     }
@@ -805,9 +805,28 @@ pub(crate) const METHOD_RESPONSE_HEADERS_STEP: &str = "Method response headers";
 /// tells the media type and the backend's own correlation values of the answer from.
 pub(crate) const ENDPOINT_RESPONSE_HEADERS_STEP: &str = "Endpoint response headers";
 
+/// The line an execution log states the GATEWAY RESPONSE an answer was made through with:
+/// the `GatewayResponseType` that fired and the status the client was answered with.
+///
+/// One copy, shared by the trace a STAGE writes and by the logs the two `TestInvoke*`
+/// operations report, so a developer reading any of them reads the same event — and the only
+/// variable parts are the api's own response type and that response's own status, each read
+/// off the answer rather than described.
+pub(crate) fn gateway_response_line(response_type: &str, status: u16) -> String {
+    format!("Gateway response type: {response_type} with status code: {status}")
+}
+
+/// The line an execution log states a request whose IDENTITY the api did not accept with,
+/// naming the request it is about: a call that presented no identity the authorization of the
+/// method admits authorized nobody, and what a reader of the log is told is that this request
+/// was unauthorized — never why a value presented as a credential was not one, which is about
+/// the credential and not about the api.
+pub(crate) fn unauthorized_request_line(request_id: &str) -> String {
+    format!("Unauthorized request: {request_id}")
+}
+
 /// The line stating WHERE the integration request is addressed: the endpoint the
 /// integration's `uri` names, stated before the request is made.
-///
 /// One copy, shared by every account of an integration leg this service writes — the log of a
 /// simulated invocation and that of a simulated authorizer execution — so a developer reading
 /// either reads the endpoint off the same line.

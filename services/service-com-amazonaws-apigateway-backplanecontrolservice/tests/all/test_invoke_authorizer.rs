@@ -664,7 +664,9 @@ fn rows() -> Vec<Row> {
             client_status: 401,
             returned: false,
             event: None,
-            log: Some("is not carried by the simulated request"),
+            // A request carrying nothing at the identity source authorized nobody, which is
+            // the event an execution log states about the request itself.
+            log: Some("Unauthorized request:"),
         },
         Row {
             case: "a REQUEST authorizer, which sees the whole request",
@@ -700,7 +702,7 @@ fn rows() -> Vec<Row> {
             client_status: 401,
             returned: false,
             event: None,
-            log: Some("is not carried by the simulated request"),
+            log: Some("Unauthorized request:"),
         },
         Row {
             case: "an authorizer whose function grants API Gateway no invocation",

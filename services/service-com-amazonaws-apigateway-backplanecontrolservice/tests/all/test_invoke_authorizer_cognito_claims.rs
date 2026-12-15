@@ -25,6 +25,12 @@
 //! whose every row asserts the member ABSENT: between the two suites, the member is served for
 //! one authorizer type and for no other.
 //!
+//! The harness below — the two services on one engine, the control-plane call, the pool with a
+//! signed-in user and the simulation itself — is `pub(crate)` so the sibling suite about the
+//! execution log of such a simulation
+//! (`tests/all/test_invoke_authorizer_unauthorized_log_events.rs`) drives the same surface
+//! through it rather than through a second copy.
+//!
 //! Only a cross-service suite can pin this: the api and the authorizer record are API
 //! Gateway's, while the pool that minted every token and publishes the key set it is verified
 //! against is Amazon Cognito's — both on ONE engine, as `core/router/src/lib.rs` mounts them.
@@ -43,7 +49,7 @@ use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderserv
 const REGION: &str = "us-west-2";
 
 /// The header the authorizer declares as its identity source.
-const IDENTITY_HEADER: &str = "Authorization";
+pub(crate) const IDENTITY_HEADER: &str = "Authorization";
 
 /// The permanent password the fixture user signs in with — written for this suite and used
 /// nowhere else. It satisfies a pool's default password policy.
@@ -63,23 +69,23 @@ const UNAUTHORIZED: i64 = 401;
 const DENIED: i64 = 403;
 
 /// One answered request: its status and its body verbatim.
-struct Answered {
-    status: u16,
-    body: Bytes,
+pub(crate) struct Answered {
+    pub(crate) status: u16,
+    pub(crate) body: Bytes,
 }
 
 impl Answered {
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         String::from_utf8_lossy(&self.body).to_string()
     }
 
-    fn json(&self) -> Value {
+    pub(crate) fn json(&self) -> Value {
         serde_json::from_slice(&self.body).unwrap_or(Value::Null)
     }
 }
 
 /// The two services this rule spans, over ONE engine, as `core/router/src/lib.rs` mounts them.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // The suite exercises the services, not SigV4: a call carries a credential scope so the
@@ -129,7 +135,11 @@ async fn dispatch(
 
 /// One awsJson1_1 call to the user pools service, under the `X-Amz-Target` its protocol names
 /// the operation by. It must succeed: every one of them is setup.
-async fn cognito_call(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value {
+pub(crate) async fn cognito_call(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+) -> Value {
     let host = format!("cognito-idp.{REGION}.amazonaws.com");
     let target = format!("AWSCognitoIdentityProviderService.{operation}");
     let builder = http::Request::builder()
@@ -162,7 +172,7 @@ async fn cognito_call(router: &MultiServiceRouter, operation: &str, body: &Value
 }
 
 /// One API Gateway control-plane call.
-async fn apigw(
+pub(crate) async fn apigw(
     router: &MultiServiceRouter,
     method: &str,
     path: &str,
@@ -182,7 +192,7 @@ async fn apigw(
 }
 
 /// One API Gateway control-plane call that has to be accepted with `expected`.
-async fn accepted(
+pub(crate) async fn accepted(
     router: &MultiServiceRouter,
     case: &str,
     method: &str,
@@ -202,7 +212,7 @@ async fn accepted(
 }
 
 /// A required non-empty string member of a response body.
-fn as_str(what: &str, body: &Value, member: &str) -> String {
+pub(crate) fn as_str(what: &str, body: &Value, member: &str) -> String {
     body.get(member)
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
@@ -211,13 +221,13 @@ fn as_str(what: &str, body: &Value, member: &str) -> String {
 }
 
 /// What one pool's sign-in produced: the pool's ARN, and the identity token of the sign-in.
-struct Pool {
-    arn: String,
-    id_token: String,
+pub(crate) struct Pool {
+    pub(crate) arn: String,
+    pub(crate) id_token: String,
 }
 
 /// Mint one pool, one app client and one confirmed user, and sign that user in.
-async fn pool_with_signed_in_user(
+pub(crate) async fn pool_with_signed_in_user(
     router: &MultiServiceRouter,
     pool_name: &str,
     username: &str,
@@ -327,7 +337,7 @@ fn reported_claims(reported: &Value) -> Option<BTreeMap<String, String>> {
 
 /// Simulate the authorizer with the value `presented` at its identity source, or with no
 /// header at all.
-async fn simulate(
+pub(crate) async fn simulate(
     router: &MultiServiceRouter,
     api: &str,
     authorizer: &str,

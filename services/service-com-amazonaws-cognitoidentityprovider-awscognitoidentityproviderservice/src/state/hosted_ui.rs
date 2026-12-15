@@ -336,6 +336,10 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             &overrides,
             None,
             Some(&code.scopes),
+            // The hosted sign-in that authorized this code verified the user's
+            // password at the pool's own pages, which is what these tokens state as
+            // the authentication they came from.
+            &Authentication::by_password(),
         )
     }
 
@@ -367,6 +371,9 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             &overrides,
             None,
             Some(scopes),
+            // The same hosted sign-in authenticated this grant; see the code
+            // exchange beside it.
+            &Authentication::by_password(),
         )
     }
 }

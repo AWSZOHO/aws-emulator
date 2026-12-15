@@ -234,6 +234,10 @@ pub(crate) struct ExecutionLog {
     /// The instant the simulation started, in the form every line states it
     /// ([`EXECUTION_STAMP`]).
     stamp: String,
+    /// The id this invocation is correlated by, which the opening lines name and which an
+    /// event about the REQUEST ITSELF names again
+    /// ([`crate::service::invoke::stage_logs::unauthorized_request_line`]).
+    request_id: String,
     /// The log, first line first.
     lines: Vec<String>,
     /// Whether the log reached its bound ([`MAX_LOG_LINES`]), which it states once and then
@@ -256,11 +260,18 @@ impl ExecutionLog {
     fn of(at: ::aws_smithy_types::DateTime, request_id: &str) -> Self {
         let mut log = Self {
             stamp: stated_instant(at),
+            request_id: request_id.to_string(),
             lines: vec![format!("Execution log for request {request_id}")],
             bounded: false,
         };
         log.line(format!("Starting execution for request: {request_id}"));
         log
+    }
+
+    /// The id this invocation is correlated by, for the events that name the REQUEST rather
+    /// than a step of serving it.
+    pub(crate) fn request_id(&self) -> &str {
+        &self.request_id
     }
 
     /// Append one step of the execution.
@@ -895,17 +906,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // The same sentence the data plane logs for this call, and the same gateway
                 // response it answers through — including a developer's customization of
                 // that response type, which `refusal_rendering` reads off this API.
-                let refusal = match refused {
+                let (refusal, answered_through) = match refused {
                     Refused::Integration(unserved) => {
                         log.line(format!(
                             "Execution failed due to configuration error: {}",
                             unserved.reason
                         ));
-                        log.line(format!(
-                            "Answered through this API's {} gateway response",
-                            unserved.refusal.response_type()
-                        ));
-                        unserved.refusal
+                        let response_type = unserved.refusal.response_type();
+                        (unserved.refusal, Some(response_type))
                     }
                     Refused::Validator(refusal) => {
                         // The VALIDATOR's own finding about the request, in the words the
@@ -913,7 +921,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         // a client reading the log reads WHAT the validator found, which is
                         // what tells it which byte of the request to change.
                         log.line(refusal.validation_finding(call.media_type()));
-                        refusal
+                        (refusal, None)
                     }
                 };
                 // `TestInvokeMethod` simulates the api as it NOW stands rather than a
@@ -921,6 +929,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // own rather than one a deployment captured.
                 let rendered =
                     refusal_rendering(Some(&api.gateway_responses), refusal, Some(call.inputs()));
+                // The gateway response the call was answered through, stated through the one
+                // builder every execution log of this service states that event with
+                // ([`crate::service::invoke::stage_logs::gateway_response_line`]) — so the
+                // status it names is the status this report carries.
+                if let Some(response_type) = answered_through {
+                    log.line(crate::service::invoke::stage_logs::gateway_response_line(
+                        response_type,
+                        rendered.status,
+                    ));
+                }
                 // The gateway response's own mapped headers reach the REPORT as well as
                 // the wire: a developer's customization of the type is what the caller is
                 // answered with, whether the call reached a socket or not.

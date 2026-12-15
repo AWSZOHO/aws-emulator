@@ -145,6 +145,9 @@ mod domain_routing;
 /// The four fixed authentication context class reference levels a user pool
 /// reports, and the name each one carries for a pool that overrides none.
 mod acr_levels;
+/// What AUTHENTICATED one sign-in, as the identity token it mints states it: the
+/// methods it proved and the authentication context class they satisfy.
+mod authentication_context;
 /// The dynamic client registration configuration a user pool holds, and the
 /// value each member a write leaves out takes.
 mod dcr_configuration;
@@ -166,6 +169,7 @@ mod hosted_ui;
 pub use locators::*;
 pub use access_token_signature::*;
 pub use acr_levels::*;
+pub use authentication_context::*;
 pub use dcr_configuration::*;
 pub use device_auth::*;
 pub use device_records::*;
@@ -2678,6 +2682,14 @@ pub struct TokenRecord {
     /// alone and carries no `origin_jti` claim, so its record holds its own
     /// `jti` and shares a lineage with nothing.
     pub origin: String,
+    /// The authentication methods the SIGN-IN this token came from proved, in the
+    /// order it proved them ([`Authentication::methods`]): what the identity token of
+    /// that sign-in states as its `amr` claim. Held on every token of the sign-in, so
+    /// a refresh that presents its refresh token mints tokens stating the
+    /// authentication the sign-in actually performed rather than restating it. Empty
+    /// for a generation whose methods this service states none of, and for a token
+    /// issued to an app client, which authenticated no user at all.
+    pub authentication: Vec<String>,
     pub issued_at: SystemTime,
     pub expires_at: SystemTime,
     pub revoked: bool,
