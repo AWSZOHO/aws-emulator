@@ -9,18 +9,21 @@
 //! The rule under test: the provided files are a FIXED SEQUENCE the service
 //! serves in its own order — the categories in the order the managed login
 //! configuration lays a style out in, each category's `DARK` file immediately
-//! before its `LIGHT` one, and each file carrying the file type its category is
-//! published in — so a read renders that stored order rather than sorting it,
-//! both readers of a style render the same sequence, and every index of `Assets`
-//! addresses the same role on every read.
+//! before its `LIGHT` one, then the icon of each federated provider the pages
+//! draw a sign-in button for, in the same two display modes, and each file
+//! carrying the file type its category is published in — so a read renders that
+//! stored order rather than sorting it, both readers of a style render the same
+//! sequence, and every index of `Assets` addresses the same role on every read.
 //!
 //! Each table row names the case it asserts and every assertion reports the
 //! value it actually saw.
 
 use serde_json::{json, Value};
-use smithy_server_runtime::MultiServiceRouter;
 
-use crate::managed_login_branding::{asset, client, ok, pool, router, CATEGORIES, EXTENSIONS};
+use crate::managed_login_branding::{
+    asset, client, merged_by_client, merged_by_id, ok, pool, router, BUTTON_ICON_CATEGORY,
+    CATEGORIES, EXTENSIONS,
+};
 
 /// The categories the provided catalogue serves, in the order it serves them.
 ///
@@ -54,6 +57,15 @@ const CATALOGUE: [&str; 15] = [
 /// image to serve).
 const CATALOGUE_MODES: [&str; 2] = ["DARK", "LIGHT"];
 
+/// The federated providers whose sign-in button the catalogue provides an icon
+/// for, in the order it serves them: the `IdentityProviderTypeType` values
+/// naming a social provider
+/// (`smithy_query(query="shape",shape="IdentityProviderTypeType")`; its `SAML`
+/// and `OIDC` values name a provider an operator installs under an icon of their
+/// own).
+const CATALOGUE_PROVIDERS: [&str; 4] =
+    ["Facebook", "Google", "LoginWithAmazon", "SignInWithApple"];
+
 /// The file type the catalogue publishes `category` in: a category whose name
 /// states the format its role is fetched in — the favicon a browser asks for as
 /// `favicon.ico` — is published in that format, and every other role is artwork
@@ -67,7 +79,11 @@ fn catalogue_extension(category: &str) -> &'static str {
     }
 }
 
-/// The `(Category, ColorMode, Extension)` sequence the catalogue serves.
+/// The `(Category, ColorMode, Extension)` sequence the catalogue serves: one
+/// file per category and display mode, and then one icon per federated provider
+/// in each of those modes — all of the `IDP_BUTTON_ICON` category, which is the
+/// one category of the icon a federated sign-in button wears, so they are told
+/// apart by "the ID of the asset" rather than by their role.
 fn catalogue_sequence() -> Vec<(String, String, String)> {
     CATALOGUE
         .iter()
@@ -80,6 +96,15 @@ fn catalogue_sequence() -> Vec<(String, String, String)> {
                 )
             })
         })
+        .chain(CATALOGUE_PROVIDERS.iter().flat_map(|_| {
+            CATALOGUE_MODES.iter().map(|mode| {
+                (
+                    BUTTON_ICON_CATEGORY.to_string(),
+                    (*mode).to_string(),
+                    catalogue_extension(BUTTON_ICON_CATEGORY).to_string(),
+                )
+            })
+        }))
         .collect()
 }
 
@@ -98,44 +123,6 @@ fn rendered_sequence(case: &str, rendered: &Value) -> Vec<(String, String, Strin
             )
         })
         .collect()
-}
-
-/// A merged read of the style `branding_id` of `user_pool_id`.
-async fn merged_by_id(
-    router: &MultiServiceRouter,
-    user_pool_id: &str,
-    branding_id: &str,
-) -> Value {
-    ok(
-        router,
-        "DescribeManagedLoginBranding",
-        &json!({
-            "UserPoolId": user_pool_id,
-            "ManagedLoginBrandingId": branding_id,
-            "ReturnMergedResources": true,
-        }),
-    )
-    .await["ManagedLoginBranding"]
-        .clone()
-}
-
-/// A merged read of the style assigned to the app client `client_id`.
-async fn merged_by_client(
-    router: &MultiServiceRouter,
-    user_pool_id: &str,
-    client_id: &str,
-) -> Value {
-    ok(
-        router,
-        "DescribeManagedLoginBrandingByClient",
-        &json!({
-            "UserPoolId": user_pool_id,
-            "ClientId": client_id,
-            "ReturnMergedResources": true,
-        }),
-    )
-    .await["ManagedLoginBranding"]
-        .clone()
 }
 
 /// One row of the table: the files the style supplies of its own, and the
@@ -225,7 +212,10 @@ async fn the_provided_catalogue_is_served_in_its_own_order() {
 
         // The style's own files come first and keep the order they were
         // submitted in; the provided catalogue follows, in its own order, with
-        // the slots the style already filled left out of it.
+        // the entry each of those files stands in for left out of it. A file the
+        // style supplies carries no asset id, so it stands in for the catalogue's
+        // own file of that role — the first entry of that category and display
+        // mode — and not for a provider's identified icon.
         let mut expected: Vec<(String, String, String)> = row
             .own
             .iter()
@@ -237,11 +227,16 @@ async fn the_provided_catalogue_is_served_in_its_own_order() {
                 )
             })
             .collect();
-        expected.extend(catalogue.iter().filter(|(category, mode, _)| {
-            !row.filled
+        let mut provided = catalogue.clone();
+        for (filled, filled_mode) in &row.filled {
+            if let Some(position) = provided
                 .iter()
-                .any(|(filled, filled_mode)| filled == category && filled_mode == mode)
-        }).cloned());
+                .position(|(category, mode, _)| category == filled && mode == filled_mode)
+            {
+                provided.remove(position);
+            }
+        }
+        expected.extend(provided);
 
         let merged = merged_by_id(&router, &user_pool_id, &branding_id).await;
         let served = rendered_sequence(case, &merged);
@@ -311,9 +306,36 @@ async fn every_catalogue_entry_names_its_role_its_mode_and_its_file_type() {
         );
     }
 
+    // Then one icon per federated provider, in those same two display modes and
+    // in that same order.
+    for (position, provider) in CATALOGUE_PROVIDERS.iter().enumerate() {
+        let at = CATALOGUE.len() * 2 + position * 2;
+        let dark = served.get(at).cloned().unwrap_or_default();
+        let light = served.get(at + 1).cloned().unwrap_or_default();
+        let extension = catalogue_extension(BUTTON_ICON_CATEGORY).to_string();
+        assert_eq!(
+            (dark, light),
+            (
+                (
+                    BUTTON_ICON_CATEGORY.to_string(),
+                    "DARK".to_string(),
+                    extension.clone()
+                ),
+                (
+                    BUTTON_ICON_CATEGORY.to_string(),
+                    "LIGHT".to_string(),
+                    extension
+                )
+            ),
+            "provider {provider}: its dark icon comes immediately before its light one, got \
+             {served:?}"
+        );
+    }
+
     // The catalogue is the service's own artwork, so no entry claims a file a
     // caller uploaded, and the list stays inside `AssetListType`'s modelled
-    // maximum of 40 files.
+    // maximum of 40 files. Only the icons that share a category and a display
+    // mode with another entry carry "the ID of the asset" that tells them apart.
     let files = merged["Assets"].as_array().expect("Assets is a list");
     assert!(
         files.len() <= 40,
@@ -322,8 +344,12 @@ async fn every_catalogue_entry_names_its_role_its_mode_and_its_file_type() {
     );
     for file in files {
         assert!(
-            file.get("Bytes").is_none() && file.get("ResourceId").is_none(),
+            file.get("Bytes").is_none(),
             "a provided file carries no uploaded file, got {file}"
+        );
+        assert!(
+            file.get("ResourceId").is_none() || file["Category"] == json!(BUTTON_ICON_CATEGORY),
+            "only a provided identity-provider button icon carries an asset id, got {file}"
         );
     }
 }

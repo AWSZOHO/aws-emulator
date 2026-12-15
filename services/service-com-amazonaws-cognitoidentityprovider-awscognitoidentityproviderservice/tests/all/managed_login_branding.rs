@@ -207,6 +207,53 @@ pub(crate) fn extension_for(category: &str, otherwise: &'static str) -> &'static
     }
 }
 
+/// The category of the icon a federated sign-in button wears: the
+/// `AssetCategoryType` value naming that role, which several files of a style
+/// can share — one per federated provider — so they are told apart by their
+/// asset id.
+pub(crate) const BUTTON_ICON_CATEGORY: &str = "IDP_BUTTON_ICON";
+
+/// The MERGED view of the style `branding_id` of `user_pool_id`, read by its id:
+/// "returns values for branding options that are unchanged from Amazon Cognito
+/// defaults" (`ReturnMergedResources` on the two readers of a style).
+pub(crate) async fn merged_by_id(
+    router: &MultiServiceRouter,
+    user_pool_id: &str,
+    branding_id: &str,
+) -> Value {
+    ok(
+        router,
+        "DescribeManagedLoginBranding",
+        &json!({
+            "UserPoolId": user_pool_id,
+            "ManagedLoginBrandingId": branding_id,
+            "ReturnMergedResources": true,
+        }),
+    )
+    .await["ManagedLoginBranding"]
+        .clone()
+}
+
+/// The MERGED view of the style assigned to the app client `client_id`, read by
+/// that app client.
+pub(crate) async fn merged_by_client(
+    router: &MultiServiceRouter,
+    user_pool_id: &str,
+    client_id: &str,
+) -> Value {
+    ok(
+        router,
+        "DescribeManagedLoginBrandingByClient",
+        &json!({
+            "UserPoolId": user_pool_id,
+            "ClientId": client_id,
+            "ReturnMergedResources": true,
+        }),
+    )
+    .await["ManagedLoginBranding"]
+        .clone()
+}
+
 /// The bytes a rendered asset carries, decoded from its base64 `Bytes` member;
 /// an asset that reports no `Bytes` carries none.
 pub(crate) fn asset_bytes(rendered: &Value) -> Vec<u8> {

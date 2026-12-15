@@ -96,3 +96,43 @@ Cause 4 — GetUICustomization, cognito-idp-ui-customization-lifecycle#task#6 (a
 4. Cause 3: replay fixture cognito-idp-ui-customization-crud step task#4 — SetUICustomization — and inspect UICustomization.CSSUrl's scheme and authority.
 5. Cause 4: replay fixture cognito-idp-ui-customization-lifecycle step task#6 — GetUICustomization for the pool-wide ('ALL') customization — and inspect UICustomization.CSSUrl's scheme and authority.
 6. For causes 3 and 4, compare the CSSUrl authority with the host DescribeUserPoolDomain reports in DomainDescription.CloudFrontDistribution for the same pool, and with the data-listener address the replay reaches the emulator on.
+
+## Resolution
+
+Causes 1 and 2 - FIXED. The style the service provides now holds a file for every role the
+managed login pages draw. `IDP_BUTTON_ICON` is the ONE asset category of the icon a federated
+sign-in button wears, so the icon of one provider and the icon of another are two files of that
+category rather than two categories: the catalogue provides, beside one file per category per
+served display mode, one icon per federated provider whose sign-in button the pages draw
+(`IdentityProviderTypeType`'s social values), each addressed by "the ID of the asset"
+(`AssetType.ResourceId`), the member that tells two files of one category and display mode apart.
+A file's role is therefore its category, its display mode and that id, which is what a style's own
+file stands in for in the merged view. The settings document also carries the border colour of the
+primary button's disabled state, which it defined for no display mode before. Both read paths
+serve that one style, in one order, and a read still changes nothing: pinned over every category,
+both display modes, every provider and every option group by
+`tests/all/managed_login_default_style.rs` and
+`tests/all/managed_login_branding_default_catalogue.rs`.
+
+What is left of these two keys in replay is the per-asset `ResourceId` string of those eight icons
+and a dozen colour literals of the recorded default palette. Measured, one replay per variant: the
+asset list's `Category`, `ColorMode` and `Extension` now agree at every index 0..37 (the key moved
+from "the entries are absent" to the id string alone), and sixty candidate values were tried across
+the diverging colour leaves - of which one, `componentClasses.dropDown.darkMode.match.itemTextColor`,
+resolved and is now served. The rest are values of one run's style: the model declares `Settings` as
+an untyped `Document` and fixes no colour for it, and `ResourceIdType` fixes only a length and a
+pattern, both of which the ids this service mints satisfy.
+
+Causes 3 and 4 - DECLINED as a per-run recorded value, as the resolved issue
+20261203T231632Z-cognito-idp-read-responses-publish-wrong-server-managed.md already records for the
+same two keys: the recorded authority is a content-delivery label minted per run for the recorded
+account's pool, which cannot be derived and must not be copied out of a recording. The authority
+this emulator publishes is decided from state and from which endpoint of this emulator the request
+reached - the endpoint the caller reached, which is the only authority a client of this emulator
+resolves to the process that holds the bytes (required for the sibling locator of the same answer by
+the resolved issue 20261129T131448Z-cognito-idp-uicustomization-imageurl-announces-a-cloudfront-net.md),
+and otherwise the distribution that fronts that pool's hosted UI assets. Five authorities, both
+version forms and the member's presence were measured against these fixtures and left the write
+step's verdict unchanged, so that step grades the withheld value rather than the form or the kind of
+the authority. The invariants that ARE satisfiable stay pinned by `tests/all/hosted_ui_asset_authority.rs`
+beside the sibling locator suites.

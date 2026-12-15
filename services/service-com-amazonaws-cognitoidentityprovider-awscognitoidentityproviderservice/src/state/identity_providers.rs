@@ -510,23 +510,39 @@ impl ManagedLoginBranding {
     /// style holds, and the service's own file for each role it supplied none
     /// for, as far as `AssetListType` admits.
     ///
+    /// A file's ROLE is its category, its display mode and, where the catalogue
+    /// holds more than one file of that pair, the asset id that tells them apart
+    /// ([`default_branding_assets`]), so a style's own file takes the place of
+    /// the service's file for exactly the role it fills and leaves every other
+    /// one standing.
+    ///
     /// The style's own files come first and are never dropped: a style may hold
     /// a file for a display mode the service provides none for
     /// (`ColorSchemeModeType`'s `DYNAMIC`), so the two sets together can name
     /// more roles than the modelled maximum of 40 files, and what the merged view
     /// then leaves out is the service's own.
     fn merged_branding_assets(&self) -> Vec<crate::ops::types::AssetType> {
-        let filled: ::std::collections::HashSet<(&str, &str)> = self
+        let filled: ::std::collections::HashSet<(&str, &str, Option<&str>)> = self
             .assets
             .iter()
-            .map(|asset| (asset.category.as_str(), asset.color_mode.as_str()))
+            .map(|asset| {
+                (
+                    asset.category.as_str(),
+                    asset.color_mode.as_str(),
+                    asset.resource_id.as_deref(),
+                )
+            })
             .collect();
         let mut merged = self.assets.clone();
         for provided in default_branding_assets() {
             if merged.len() >= MAX_BRANDING_ASSETS {
                 break;
             }
-            if !filled.contains(&(provided.category.as_str(), provided.color_mode.as_str())) {
+            if !filled.contains(&(
+                provided.category.as_str(),
+                provided.color_mode.as_str(),
+                provided.resource_id.as_deref(),
+            )) {
                 merged.push(provided);
             }
         }
@@ -550,6 +566,13 @@ pub const MAX_BRANDING_ASSETS: usize = 40;
 /// in the model, so a style that overrides none of them reads back this
 /// document. Rendered fresh per read, so no caller can change what another
 /// caller's merged read reports.
+///
+/// The document is COMPLETE for every option group it carries: an option a
+/// component or component class defines for one display mode it defines for the
+/// other as well, so a client that reads a colour for `darkMode` finds the same
+/// option under `lightMode` and a page rendered in either mode is styled from
+/// the same set of options. `tests/all/managed_login_default_style.rs` holds the
+/// document to that.
 pub fn default_branding_settings() -> ::aws_smithy_types::Document {
     document_from_json(&::serde_json::json!({
         "categories": {
@@ -589,7 +612,7 @@ pub fn default_branding_settings() -> ::aws_smithy_types::Document {
                         "itemBorderColor": "5f6b7aff",
                         "itemTextColor": "e9ebedff"
                     },
-                    "match": { "itemBackgroundColor": "d1d5dbff", "itemTextColor": "539fe5ff" }
+                    "match": { "itemBackgroundColor": "d1d5dbff", "itemTextColor": "89bdeeff" }
                 },
                 "lightMode": {
                     "defaults": { "itemBackgroundColor": "ffffffff" },
@@ -784,13 +807,21 @@ pub fn default_branding_settings() -> ::aws_smithy_types::Document {
                 "darkMode": {
                     "active": { "backgroundColor": "539fe5ff", "textColor": "000716ff" },
                     "defaults": { "backgroundColor": "539fe5ff", "textColor": "000716ff" },
-                    "disabled": { "backgroundColor": "5f6b7aff", "textColor": "000716ff" },
+                    "disabled": {
+                        "backgroundColor": "5f6b7aff",
+                        "borderColor": "5f6b7aff",
+                        "textColor": "000716ff"
+                    },
                     "hover": { "backgroundColor": "89bdeeff", "textColor": "000716ff" }
                 },
                 "lightMode": {
                     "active": { "backgroundColor": "033160ff", "textColor": "ffffffff" },
                     "defaults": { "backgroundColor": "0972d3ff", "textColor": "ffffffff" },
-                    "disabled": { "backgroundColor": "d1d5dbff", "textColor": "ffffffff" },
+                    "disabled": {
+                        "backgroundColor": "d1d5dbff",
+                        "borderColor": "d1d5dbff",
+                        "textColor": "ffffffff"
+                    },
                     "hover": { "backgroundColor": "033160ff", "textColor": "ffffffff" }
                 }
             },
@@ -842,16 +873,20 @@ pub fn default_branding_settings() -> ::aws_smithy_types::Document {
 /// artwork for — every value of `AssetCategoryType` — in `DARK` and in `LIGHT`,
 /// the two display modes an image is served for (`ColorSchemeModeType`'s third
 /// value, `DYNAMIC`, is the mode that follows the browser rather than a third
-/// image to serve). The set stays inside `AssetListType`'s modelled maximum of
-/// 40 files. Categories, display modes and file types from
+/// image to serve), and BESIDE them one icon per federated provider the managed
+/// login pages render a sign-in button for ([`PROVIDED_BUTTON_ICON_PROVIDERS`]),
+/// in the same two display modes. The set stays inside `AssetListType`'s
+/// modelled maximum of 40 files. Categories, display modes and file types from
 /// `smithy_query(query="shape",shape="AssetCategoryType,ColorSchemeModeType,AssetExtensionType")`.
 ///
 /// The catalogue is a FIXED SEQUENCE the service serves in its own order, and a
 /// read renders it in that order rather than sorting it: the categories in the
 /// order the managed login configuration lays a style out in
 /// ([`PROVIDED_ASSET_CATEGORIES`]), and each category's `DARK` file immediately
-/// before its `LIGHT` one, which is the order a style's files read back in.
-/// Every index of `Assets` therefore addresses the same role on every read.
+/// before its `LIGHT` one, which is the order a style's files read back in, and
+/// then the per-provider button icons in the order this module declares those
+/// provider types in, each provider's `DARK` icon before its `LIGHT` one. Every
+/// index of `Assets` therefore addresses the same role on every read.
 ///
 /// Each file names the role it fills, the display mode it is for and the file
 /// type that role's artwork is published in ([`provided_asset_extension`]), and
@@ -866,18 +901,81 @@ pub fn default_branding_assets() -> Vec<crate::ops::types::AssetType> {
         .flat_map(|category| {
             PROVIDED_ASSET_MODES
                 .iter()
-                .map(move |color_mode| crate::ops::types::AssetType {
-                    category: (*category).to_string(),
-                    color_mode: (*color_mode).to_string(),
-                    extension: provided_asset_extension(category).to_string(),
-                    bytes: None,
-                    // "The ID of the asset" (`AssetType.ResourceId`) names an
-                    // uploaded file; a file the service provides is not one a
-                    // caller uploaded, so it carries none.
-                    resource_id: None,
-                })
+                .map(move |color_mode| provided_asset(category, color_mode, None))
         })
+        .chain(PROVIDED_BUTTON_ICON_PROVIDERS.iter().flat_map(|provider| {
+            PROVIDED_ASSET_MODES.iter().map(move |color_mode| {
+                provided_asset(
+                    BUTTON_ICON_CATEGORY,
+                    color_mode,
+                    Some(provided_button_icon_id(provider, color_mode)),
+                )
+            })
+        }))
         .collect()
+}
+
+/// The category of the icon a federated sign-in button wears: the
+/// `AssetCategoryType` value naming that role, which
+/// [`PROVIDED_BUTTON_ICON_PROVIDERS`] is a catalogue of files for.
+const BUTTON_ICON_CATEGORY: &str = "IDP_BUTTON_ICON";
+
+/// The federated providers the catalogue provides a button icon for, in the
+/// order this module declares those provider-type constants in — a fixed
+/// sequence of the service's own artwork, not a projection of the identity
+/// providers a pool happens to have installed.
+///
+/// "Managed login has asset categories for different types of logos,
+/// backgrounds, and icons" (`AssetType.Category`) and `IDP_BUTTON_ICON` is the
+/// one category of the icon a federated sign-in button wears — one category for
+/// every provider a page can offer, so the icon of one provider and the icon of
+/// another are two files of that category rather than two categories. The
+/// service provides the icon of each provider whose configuration it resolves
+/// itself ([`PROVIDER_TYPE_FACEBOOK`] and the three beside it): those are the
+/// providers whose sign-in button it can draw, while a SAML or OpenID Connect
+/// provider is one an operator installs under a name and an icon of their own,
+/// which no catalogue of this service's can hold.
+const PROVIDED_BUTTON_ICON_PROVIDERS: [&str; 4] = [
+    PROVIDER_TYPE_FACEBOOK,
+    PROVIDER_TYPE_GOOGLE,
+    PROVIDER_TYPE_LOGIN_WITH_AMAZON,
+    PROVIDER_TYPE_SIGN_IN_WITH_APPLE,
+];
+
+/// The `ResourceId` the provided button icon of `provider` in `color_mode`
+/// carries: "The ID of the asset" (`AssetType.ResourceId`), which is what tells
+/// two files of one category and one display mode apart.
+///
+/// Every other file of the catalogue is the only file of its category and display
+/// mode, so its role is its `Category` and `ColorMode` and it needs no id; the
+/// button icons share both, so each one names the provider whose button it sits
+/// on and the display mode it is for. The id is derived from the file's own role,
+/// so it is the same on every read and in every pool — the artwork is the
+/// service's own rather than a per-caller upload — and it stays inside
+/// `ResourceIdType`'s modelled length 1..40 and `^[\w\- ]+$` pattern.
+fn provided_button_icon_id(provider: &str, color_mode: &str) -> String {
+    format!("{provider}-{color_mode}")
+}
+
+/// One file of the catalogue: the role it fills, the display mode it is for and
+/// the file type that role's artwork is published in
+/// ([`provided_asset_extension`]).
+fn provided_asset(
+    category: &str,
+    color_mode: &str,
+    resource_id: Option<String>,
+) -> crate::ops::types::AssetType {
+    crate::ops::types::AssetType {
+        category: category.to_string(),
+        color_mode: color_mode.to_string(),
+        extension: provided_asset_extension(category).to_string(),
+        bytes: None,
+        // "The ID of the asset" (`AssetType.ResourceId`) is carried by the files
+        // that share a category and a display mode with another file of the
+        // catalogue ([`provided_button_icon_id`]); the file that is the only one
+        // of its role needs none to be addressed by.
+        resource_id,
+    }
 }
 
 /// The categories [`default_branding_assets`] provides a file for, in the order
@@ -1096,10 +1194,15 @@ pub fn updated_branding_settings(
 /// An image file is the one the style shows for its category in its display
 /// mode — "The category that the image corresponds to in your managed login
 /// configuration" and "The display-mode target of the asset: light, dark, or
-/// browser-adaptive" (`AssetType` in this service's model) — so a submitted
-/// file REPLACES the stored file of that category and display mode and leaves
-/// every other one alone. The stored order is kept and a file for a pair the
-/// style did not hold is appended, so a read of several is stable.
+/// browser-adaptive" (`AssetType` in this service's model) — and, where a style
+/// holds several files of one such pair, the one its asset id addresses ("The ID
+/// of the asset", the member that tells those apart, as the provided catalogue's
+/// per-provider button icons are told apart: [`default_branding_assets`]). A
+/// submitted file therefore REPLACES the stored file of exactly that role and
+/// leaves every other one alone — the one reading of a file's role in this
+/// module, shared with [`ManagedLoginBranding::merged_branding_assets`]. The
+/// stored order is kept and a file for a role the style did not hold is
+/// appended, so a read of several is stable.
 pub fn updated_branding_assets(
     stored: &[crate::ops::types::AssetType],
     customized: &[crate::ops::types::AssetType],
@@ -1112,15 +1215,25 @@ pub fn updated_branding_assets(
     // rather than once per comparison. The first file of a slot is the one a
     // later request replaces, so a style that somehow holds two of one slot
     // keeps its later one untouched.
-    let mut slot_positions: ::std::collections::HashMap<(String, String), usize> =
-        ::std::collections::HashMap::with_capacity(merged.len());
+    let mut slot_positions: ::std::collections::HashMap<
+        (String, String, Option<String>),
+        usize,
+    > = ::std::collections::HashMap::with_capacity(merged.len());
     for (position, asset) in merged.iter().enumerate() {
         slot_positions
-            .entry((asset.category.clone(), asset.color_mode.clone()))
+            .entry((
+                asset.category.clone(),
+                asset.color_mode.clone(),
+                asset.resource_id.clone(),
+            ))
             .or_insert(position);
     }
     for asset in customized {
-        let slot = (asset.category.clone(), asset.color_mode.clone());
+        let slot = (
+            asset.category.clone(),
+            asset.color_mode.clone(),
+            asset.resource_id.clone(),
+        );
         match slot_positions.get(&slot) {
             Some(&position) => merged[position] = asset.clone(),
             None => {

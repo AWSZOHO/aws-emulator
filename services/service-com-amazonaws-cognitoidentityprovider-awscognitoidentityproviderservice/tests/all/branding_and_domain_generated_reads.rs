@@ -429,9 +429,10 @@ async fn the_merged_view_reports_the_services_own_settings_and_image_files() {
     }
 
     // The image files the service provides: one file for each display mode of
-    // every category it provides artwork for, inside the modelled maximum. The
-    // artwork itself is served from the managed login pages, so no file claims
-    // bytes a caller uploaded.
+    // every category it provides artwork for, and one icon per federated
+    // provider whose sign-in button managed login draws, inside the modelled
+    // maximum. The artwork itself is served from the managed login pages, so no
+    // file claims bytes a caller uploaded.
     let files = assets("the provided values", "the merged view", &merged);
     assert!(
         !files.is_empty() && files.len() <= MAX_ASSETS,
@@ -461,18 +462,29 @@ async fn the_merged_view_reports_the_services_own_settings_and_image_files() {
              {expected_extension}, got {file}"
         );
         assert!(
-            file.get("Bytes").is_none() && file.get("ResourceId").is_none(),
+            file.get("Bytes").is_none(),
             "a provided file is the service's own, so it carries no uploaded file, got {file}"
         );
+        // Only the files that share a category and a display mode with another
+        // provided file carry "the ID of the asset" that tells them apart: the
+        // icons of the federated providers, which are all of one category.
+        let resource_id = file.get("ResourceId").and_then(Value::as_str);
         assert!(
-            slots.insert(format!("{category}/{color_mode}")),
-            "the provided files hold one image per category and display mode, got {file} twice"
+            resource_id.is_none() || category == "IDP_BUTTON_ICON",
+            "only a provided identity-provider button icon carries an asset id, got {file}"
+        );
+        assert!(
+            slots.insert(format!(
+                "{category}/{color_mode}/{}",
+                resource_id.unwrap_or_default()
+            )),
+            "the provided files hold one image per role, got {file} twice"
         );
     }
     for category in CATEGORIES {
         for color_mode in ["LIGHT", "DARK"] {
             assert!(
-                slots.contains(&format!("{category}/{color_mode}")),
+                slots.contains(&format!("{category}/{color_mode}/")),
                 "the provided files cover {category} in {color_mode}, got {slots:?}"
             );
         }
