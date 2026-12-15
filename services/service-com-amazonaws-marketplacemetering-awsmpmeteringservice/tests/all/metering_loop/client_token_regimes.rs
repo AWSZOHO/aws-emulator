@@ -965,7 +965,7 @@ async fn an_evicted_record_hands_its_hour_to_the_oldest_record_left_in_it() {
             next_hour += 1;
         }
         let entry = state
-            .dedup_entry(
+            .dedup_entry_in_hour(
                 PRODUCT,
                 "",
                 CustomerIdentity::new(None, Some(&caller_account())),

@@ -76,14 +76,20 @@ pub use usage_window::*;
 /// Cited: `MeterUsage` — "The Timestamp request parameter is rounded down to the
 /// hour and used to enforce this once-per-hour rule for idempotency."
 ///
-/// That sentence states the rule for usage validated by the instant it reports: every
-/// `BatchMeterUsage` record, and a `MeterUsage` request carrying no `ClientToken`. A
-/// `MeterUsage` request that carries one is validated by its token instead, so the hour
-/// it reports is no de-duplication key for it (see that operation's module docs) — but
-/// the hour is still the only form a reported instant is ever COMPARED in, because
-/// "requests that are identical after the Timestamp is rounded down" is what the
-/// operation states identity to be: that is how [`meter_usage_fingerprint`] takes the
-/// instant a token's request reported.
+/// That sentence is `MeterUsage`'s alone, and within that operation it states the rule
+/// for a request carrying no `ClientToken`: such a request may report usage once per
+/// (dimension, hour), so the hour its instant falls in is what the ledger is searched
+/// over for it ([`ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState::dedup_entry_in_hour`]).
+/// A `MeterUsage` request that carries a token is validated by that token instead (see
+/// that operation's module docs) — but the hour is still the form its reported instant
+/// is COMPARED in, because "requests that are identical after the Timestamp is rounded
+/// down" is what the operation states identity to be: that is how
+/// [`meter_usage_fingerprint`] takes the instant a token's request reported.
+///
+/// `BatchMeterUsage` states no rounding of its own, and nothing in this bucket belongs
+/// to it: a usage record is "a quantity of usage for a given product, customer, dimension
+/// and time" (`UsageRecord`), so its records are de-duplicated on the instant they report
+/// (see [`DedupKey`]).
 pub const USAGE_BUCKET_SECS: i64 = 3600;
 
 /// `UsageRecordResultStatus` values, as `USAGE_RECORD_RESULT_STATUS_VALUES` in the
@@ -243,8 +249,8 @@ impl MeteringRecord {
     /// builds no key of its own.
     #[must_use]
     pub fn occupies(&self, key: &DedupKey) -> bool {
-        let (product_code, license_arn, customer, dimension, hour) = key;
-        *hour == hour_bucket(self.timestamp_secs)
+        let (product_code, license_arn, customer, dimension, timestamp_secs) = key;
+        *timestamp_secs == self.timestamp_secs
             && self.dimension == *dimension
             && self.product_code == *product_code
             && self.license_arn.as_deref().unwrap_or_default() == *license_arn
@@ -252,7 +258,7 @@ impl MeteringRecord {
     }
 
     /// Every [`DedupKey`] this record occupies: one per form its buyer is named by, so the
-    /// hour it metered is taken whichever form a later call spells that buyer in.
+    /// instant it metered is taken whichever form a later call spells that buyer in.
     ///
     /// No `#[must_use]`: an `impl Iterator` return already carries one, and this crate's
     /// clippy refuses the second (`clippy::double_must_use`).
@@ -270,12 +276,20 @@ impl MeteringRecord {
 }
 
 /// The de-duplication key: product, the license the usage was metered under (empty for
-/// a record that named none), ONE form the buyer is named by, dimension and the hour the
-/// reported timestamp falls in.
+/// a record that named none), ONE form the buyer is named by, dimension and the INSTANT
+/// the record reported, in epoch seconds.
+///
+/// The instant is the key's last component and is held as reported, not rounded: a usage
+/// record is "a quantity of usage for a given product, customer, dimension and time"
+/// (`UsageRecord`), so two reports a second apart are two records. An operation that
+/// de-duplicates over a COARSER span searches the key range that span covers instead —
+/// which is what `MeterUsage`'s once-per-hour rule is
+/// ([`ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState::dedup_entry_in_hour`]),
+/// and the reason the instant sorts last.
 ///
 /// The customer component is a form, not a chosen preferred spelling: a record is indexed
 /// under every form its buyer is named by and a lookup is taken over the whole pair, so
-/// one buyer's hour is one key however the call spelled that buyer.
+/// one buyer's instant is one key however the call spelled that buyer.
 ///
 /// The license is part of the key because Concurrent Agreements let one buyer hold
 /// several licenses for one product (`BatchMeterUsage` — "enabling buyers to make
@@ -304,8 +318,8 @@ pub struct IdempotencyEntry {
 /// CHOSEN, not cited: the real service's retention is not stated in the model. Every
 /// record is caller-driven growth, so the ledger keeps the most recent this many and
 /// drops the oldest with its de-duplication entry. Eviction is observable only as a
-/// re-mint: reporting an evicted hour again stores a new record under a new
-/// `MeteringRecordId` instead of replaying the old one — and an hour that old is
+/// re-mint: reporting an evicted instant again stores a new record under a new
+/// `MeteringRecordId` instead of replaying the old one — and an instant that old is
 /// outside the backdating window anyway.
 pub const MAX_METERING_RECORDS: usize = 10_000;
 
@@ -475,7 +489,7 @@ impl ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState {
     pub fn record_usage(&mut self, record: MeteringRecord) {
         let entry = record.as_dedup_entry();
         // Under EVERY form the record names its buyer by, so a later call naming the same
-        // buyer by its other form finds this hour already metered.
+        // buyer by its other form finds this usage already metered.
         for key in record.dedup_keys() {
             self.dedup_index.entry(key).or_insert_with(|| entry.clone());
         }
@@ -521,16 +535,20 @@ impl ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState {
             .map(MeteringRecord::as_dedup_entry)
     }
 
-    /// The record already recorded for this product/license/customer/dimension/hour, if
-    /// any — the OLDEST the ledger holds for it, which is the record that hour was first
-    /// metered with ([`Self::record_usage`]). Pass an empty `license_arn` for usage that
-    /// named no agreement.
+    /// The record already stored for this product/license/customer/dimension at the
+    /// INSTANT `timestamp_secs` reports, if any — the one recorded first under that key
+    /// ([`Self::record_usage`]). Pass an empty `license_arn` for usage that named no
+    /// agreement.
+    ///
+    /// This is what a `BatchMeterUsage` record is judged against: a record identifies
+    /// usage "for a given product, customer, dimension and time" (`UsageRecord`), so a
+    /// previously metered record is this record's only when it reported the same instant.
     ///
     /// The buyer is passed as the whole pair of members the call named it by, never one
     /// chosen form: the stored record belongs to that buyer when ANY form the call carries
     /// is a form the record is indexed under, exactly as every other decision about whose
     /// usage this is reads the pair (see [`CustomerIdentity`]).
-    pub fn dedup_entry(
+    pub fn dedup_entry_at_instant(
         &self,
         product_code: &str,
         license_arn: &str,
@@ -548,10 +566,41 @@ impl ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState {
             ))
         })
     }
+
+    /// The earliest record already stored for this product/license/customer/dimension
+    /// anywhere in the HOUR `timestamp_secs` falls in, if any.
+    ///
+    /// This is what `MeterUsage`'s once-per-hour rule is judged against — "The Timestamp
+    /// request parameter is rounded down to the hour and used to enforce this once-per-hour
+    /// rule for idempotency" — and it is a search over the keys that hour covers rather
+    /// than a rounded key, so the ledger keeps every record at the instant it was reported
+    /// (see [`DedupKey`]). The earliest instant in the hour is the record that hour was
+    /// metered with, which is the id a repeat of it replays.
+    ///
+    /// The buyer is read as the whole pair of members, exactly as
+    /// [`Self::dedup_entry_at_instant`] reads it.
+    pub fn dedup_entry_in_hour(
+        &self,
+        product_code: &str,
+        license_arn: &str,
+        customer: CustomerIdentity<'_>,
+        dimension: &str,
+        timestamp_secs: i64,
+    ) -> Option<&DedupEntry> {
+        let (first_secs, last_secs) = hour_bounds(timestamp_secs);
+        customer.forms().find_map(|form| {
+            let from = dedup_key(product_code, license_arn, form, dimension, first_secs);
+            let through = dedup_key(product_code, license_arn, form, dimension, last_secs);
+            self.dedup_index
+                .range(from..=through)
+                .next()
+                .map(|(_, entry)| entry)
+        })
+    }
 }
 
-/// The [`DedupKey`] for a reported usage instant: the timestamp is rounded DOWN to
-/// the hour, as `MeterUsage`'s once-per-hour rule requires.
+/// The [`DedupKey`] for usage reported at `timestamp_secs`: the instant is the key's
+/// own last component, held exactly as the caller reported it.
 pub fn dedup_key(
     product_code: &str,
     license_arn: &str,
@@ -564,7 +613,7 @@ pub fn dedup_key(
         license_arn.to_string(),
         customer.to_string(),
         dimension.to_string(),
-        hour_bucket(timestamp_secs),
+        timestamp_secs,
     )
 }
 
@@ -572,6 +621,22 @@ pub fn dedup_key(
 /// infinity so a pre-1970 timestamp buckets the same way as any other.
 pub fn hour_bucket(timestamp_secs: i64) -> i64 {
     timestamp_secs.div_euclid(USAGE_BUCKET_SECS)
+}
+
+/// The first and last whole second of the hour `timestamp_secs` falls in — the bucket is
+/// `[start, start + USAGE_BUCKET_SECS)`, so the last second is one before its end.
+///
+/// Saturating, so an instant near the ends of the epoch names a range this type can hold rather
+/// than wrapping into another hour: where the hour's own start is not representable the range
+/// begins at the smallest instant there is, which widens it past that hour's end — reachable only
+/// for an instant no reported usage can carry, every one of them being held to a window around now
+/// ([`usage_instant_out_of_bounds`]).
+pub fn hour_bounds(timestamp_secs: i64) -> (i64, i64) {
+    let first_secs = hour_bucket(timestamp_secs).saturating_mul(USAGE_BUCKET_SECS);
+    (
+        first_secs,
+        first_secs.saturating_add(USAGE_BUCKET_SECS - 1),
+    )
 }
 
 /// A stored string as the optional response member it fills — `Some` only when the
@@ -733,6 +798,91 @@ mod tests {
             Quantity::from_whole(4),
             allocations,
         )
+    }
+
+    /// One row of the hour-bounds table: an instant, and the hour it falls in.
+    struct HourRow {
+        case: &'static str,
+        timestamp_secs: i64,
+        first_secs: i64,
+        last_secs: i64,
+    }
+
+    /// The hour a reported instant falls in is the span the once-per-hour rule searches,
+    /// so its bounds are the first and last whole second of that hour.
+    #[test]
+    fn an_hour_is_bounded_by_its_first_and_its_last_whole_second() {
+        let hour_start = MID_HOUR - 600;
+        // The rows differ along where in its hour the instant falls, which side of the
+        // epoch it lies on, and whether the hour reaches the ends of the type.
+        let rows = [
+            HourRow {
+                case: "mid-hour",
+                timestamp_secs: MID_HOUR,
+                first_secs: hour_start,
+                last_secs: hour_start + USAGE_BUCKET_SECS - 1,
+            },
+            HourRow {
+                case: "the first second of the hour",
+                timestamp_secs: hour_start,
+                first_secs: hour_start,
+                last_secs: hour_start + USAGE_BUCKET_SECS - 1,
+            },
+            HourRow {
+                case: "the last second of the hour",
+                timestamp_secs: hour_start + USAGE_BUCKET_SECS - 1,
+                first_secs: hour_start,
+                last_secs: hour_start + USAGE_BUCKET_SECS - 1,
+            },
+            HourRow {
+                case: "one second past the hour",
+                timestamp_secs: hour_start + USAGE_BUCKET_SECS,
+                first_secs: hour_start + USAGE_BUCKET_SECS,
+                last_secs: hour_start + 2 * USAGE_BUCKET_SECS - 1,
+            },
+            HourRow {
+                case: "the epoch itself",
+                timestamp_secs: 0,
+                first_secs: 0,
+                last_secs: USAGE_BUCKET_SECS - 1,
+            },
+            HourRow {
+                case: "one second before the epoch",
+                timestamp_secs: -1,
+                first_secs: -USAGE_BUCKET_SECS,
+                last_secs: -1,
+            },
+            // Saturating: the hour an extreme instant falls in is still a range this type
+            // holds, and it still holds that instant.
+            HourRow {
+                case: "the largest instant",
+                timestamp_secs: i64::MAX,
+                first_secs: i64::MAX - i64::MAX.rem_euclid(USAGE_BUCKET_SECS),
+                last_secs: i64::MAX,
+            },
+            HourRow {
+                case: "the smallest instant",
+                timestamp_secs: i64::MIN,
+                first_secs: i64::MIN,
+                last_secs: i64::MIN + USAGE_BUCKET_SECS - 1,
+            },
+        ];
+        for row in rows {
+            let case = row.case;
+            let actual = hour_bounds(row.timestamp_secs);
+            assert_eq!(
+                actual,
+                (row.first_secs, row.last_secs),
+                "case {case:?}: expected the hour ({}, {}), got {actual:?}",
+                row.first_secs,
+                row.last_secs
+            );
+            assert!(
+                actual.0 <= row.timestamp_secs && row.timestamp_secs <= actual.1,
+                "case {case:?}: the hour {actual:?} must hold the instant {}",
+                row.timestamp_secs
+            );
+        }
     }
 
     #[test]

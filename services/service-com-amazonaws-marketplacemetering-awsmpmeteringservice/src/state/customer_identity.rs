@@ -17,7 +17,7 @@
 //!
 //! The ledger's de-duplication index is one of those stored objects: a metering record is
 //! indexed under EVERY form its buyer is named by, and a lookup is taken over the whole
-//! pair, so the same buyer reported once by each form is one hour's usage, not two.
+//! pair, so the same buyer reported once by each form is one record's usage, not two.
 
 /// The pair of members one usage record identifies its buyer by, each borrowed from the
 /// record and EMPTY where the record carries no such form (`CustomerIdentifier` has a `""`

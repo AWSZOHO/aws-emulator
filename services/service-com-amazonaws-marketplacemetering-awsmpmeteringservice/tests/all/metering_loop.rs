@@ -38,6 +38,11 @@ use service_com_amazonaws_marketplacemetering_awsmpmeteringservice::EmulatedServ
 #[path = "metering_loop/client_token_regimes.rs"]
 mod client_token_regimes;
 
+/// What makes one `BatchMeterUsage` record a repeat of another — the TIME it reports —
+/// kept a CHILD of this suite for the reason above.
+#[path = "metering_loop/record_time_de_duplication.rs"]
+mod record_time_de_duplication;
+
 /// The single use a registration token stands for: `ResolveCustomer` redeems the token it
 /// resolves, so a resubmission of it is refused. A `#[path]` child of this suite for the
 /// same reason as the module above.
@@ -492,7 +497,7 @@ async fn caller_driven_stores_are_bounded() {
     );
     assert!(
         state
-            .dedup_entry(
+            .dedup_entry_in_hour(
                 PRODUCT,
                 "",
                 CustomerIdentity::new(Some(&caller_account()), None),

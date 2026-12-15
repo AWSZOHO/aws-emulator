@@ -19,7 +19,11 @@
 //! Whose usage the ledger already holds is read off the WHOLE pair of members a record
 //! names its buyer by, exactly like the entitlement decision: a stored record is indexed
 //! under every form it carries, so the same buyer reported by its other form for the same
-//! product, dimension and hour is the previously metered record — not a second one.
+//! product, dimension and TIME is the previously metered record — not a second one. The
+//! time is the instant the record reports, as `UsageRecord` defines a record ("a quantity
+//! of usage for a given product, customer, dimension and time") and as the status above
+//! defines a duplicate: two records this operation reports at different instants are two
+//! records, whether or not they fall in one hour.
 //!
 //! A record spells its quantity in `Quantity` or in `QuantityAsDecimal` — never both —
 //! and the ledger compares quantities by VALUE, so a retry that switches the spelling
@@ -497,8 +501,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 continue;
             }
 
+            // What this record repeats, judged on the INSTANT it reports: a usage record
+            // is "a quantity of usage for a given product, customer, dimension and time"
+            // (`UsageRecord`), and the status this decides is defined by that same time —
+            // "A previously metered UsageRecord had the same customer, dimension, and
+            // time, but a different quantity" (`UsageRecordResult$Status`). So a second
+            // record for one buyer and dimension at ANOTHER instant — inside the same hour
+            // or not — repeats nothing and is metered on its own, which is what "usage
+            // records should be submitted in quick succession following a recorded event"
+            // asks of this operation. `MeterUsage`'s once-per-hour rounding is that
+            // operation's own (see `crate::state::USAGE_BUCKET_SECS`).
             let already_metered = state
-                .dedup_entry(
+                .dedup_entry_at_instant(
                     &product_code,
                     license_arn.as_deref().unwrap_or_default(),
                     identity,
