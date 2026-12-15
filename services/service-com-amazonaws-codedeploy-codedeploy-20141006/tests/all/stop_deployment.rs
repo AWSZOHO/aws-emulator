@@ -12,8 +12,8 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use crate::codedeploy_lifecycle::{
-    deployment_id_on_free_group, error_code, s3_revision, seeded_group, terminal_deployment,
-    Emulator,
+    content_digest, deployment_id_on_free_group, error_code, s3_revision, seeded_group,
+    terminal_deployment, Emulator,
 };
 
 /// Create a deployment of `revision` on `application`/`group`, answering its id.
@@ -76,7 +76,10 @@ async fn awaited_terminal(
 async fn stopping_an_in_flight_deployment_makes_it_terminal() {
     // Rows differ along the compute platform the deployment runs on, the form of
     // the revision it deploys (each member the model's `RevisionLocation`
-    // carries) and how the request spells "no rollback": absent, or false.
+    // carries) and how the request spells "no rollback": absent, or false. An
+    // inline revision states the digest of the content it carries, which is the
+    // only digest CodeDeploy takes for it.
+    let inline_digest = content_digest("version: 0.0");
     let cases: &[(&str, &str, Value, Option<bool>)] = &[
         (
             "server-s3",
@@ -87,13 +90,19 @@ async fn stopping_an_in_flight_deployment_makes_it_terminal() {
         (
             "lambda-string",
             "Lambda",
-            json!({"revisionType": "String", "string": {"content": "version: 0.0", "sha256": "aa"}}),
+            json!({
+                "revisionType": "String",
+                "string": {"content": "version: 0.0", "sha256": inline_digest.as_str()},
+            }),
             Some(false),
         ),
         (
             "ecs-appspec",
             "ECS",
-            json!({"revisionType": "AppSpecContent", "appSpecContent": {"content": "version: 0.0", "sha256": "bb"}}),
+            json!({
+                "revisionType": "AppSpecContent",
+                "appSpecContent": {"content": "version: 0.0", "sha256": inline_digest.as_str()},
+            }),
             Some(false),
         ),
         (

@@ -310,31 +310,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         // `applicationName` and `deploymentGroupName` carry modelled length and
         // pattern constraints the boundary has already enforced. `serviceRoleArn` is
-        // @required but carries none, so an empty one — and one that is no role
-        // ARN at all — reaches the handler: the syntax is gated HERE, before
-        // anything is stored, so a group whose role could never let CodeDeploy
-        // act is refused at the call that named it rather than created.
-        match crate::state::check_service_role_arn(&input.service_role_arn) {
-            Ok(()) => {}
-            Err(crate::state::RoleRefusal::Missing) => {
-                return Err(CreateDeploymentGroupErrorModeled::RoleRequiredException(
-                    RoleRequiredException {
-                        message: Some(crate::state::ROLE_MISSING.to_string()),
-                    },
-                )
-                .into());
-            }
-            Err(refusal) => {
-                return Err(CreateDeploymentGroupErrorModeled::InvalidRoleException(
-                    InvalidRoleException {
-                        message: Some(crate::state::invalid_role_message(
-                            refusal,
-                            &input.service_role_arn,
-                        )),
-                    },
-                )
-                .into());
-            }
+        // @required but carries none, so a value that is no role ARN at all —
+        // an empty one included — reaches the handler: the syntax is gated HERE,
+        // before anything is stored, so a group whose role could never let
+        // CodeDeploy act is refused at the call that named it rather than
+        // created. A member the request never sent is the boundary's own
+        // required-member refusal (`RoleRequiredException`, see
+        // `crate::service`), so every value that DID arrive is read as an ARN.
+        if let Err(refusal) = crate::state::check_service_role_arn(&input.service_role_arn) {
+            return Err(CreateDeploymentGroupErrorModeled::InvalidRoleException(
+                InvalidRoleException {
+                    message: Some(crate::state::invalid_role_message(
+                        refusal,
+                        &input.service_role_arn,
+                    )),
+                },
+            )
+            .into());
         }
         // A group acts as the role it names, so the role is resolved against the
         // account's own IAM records before anything is stored: a role whose trust

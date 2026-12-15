@@ -83,10 +83,13 @@ async fn one_role_refusal_reads_the_same_on_both_paths() {
             "InvalidRoleException",
         ),
         (
-            "a create naming no role at all",
+            // `serviceRoleArn` is @required, so a value the request DID send —
+            // empty included — is read as an ARN rather than as a member left
+            // unset.
+            "a create naming an empty role",
             "CreateDeploymentGroup",
             "",
-            "RoleRequiredException",
+            "InvalidRoleException",
         ),
         (
             "a create naming a role CodeDeploy cannot assume",

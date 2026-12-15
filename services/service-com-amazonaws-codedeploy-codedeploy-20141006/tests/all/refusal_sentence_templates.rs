@@ -95,17 +95,17 @@ fn unregistered_revisions() -> Vec<(&'static str, Value, Vec<String>)> {
             "an inline string",
             json!({
                 "revisionType": "String",
-                "string": {"content": "version: 0.0\nos: linux\n", "sha256": "abc123"},
+                "string": {"content": "version: 0.0\nos: linux\n"},
             }),
-            vec!["abc123".to_string(), "os: linux".to_string()],
+            vec!["os: linux".to_string()],
         ),
         (
             "inline AppSpec content",
             json!({
                 "revisionType": "AppSpecContent",
-                "appSpecContent": {"content": "version: 0.0\nresources: []\n", "sha256": "def456"},
+                "appSpecContent": {"content": "version: 0.0\nresources: []\n"},
             }),
-            vec!["def456".to_string(), "resources: []".to_string()],
+            vec!["resources: []".to_string()],
         ),
     ]
 }

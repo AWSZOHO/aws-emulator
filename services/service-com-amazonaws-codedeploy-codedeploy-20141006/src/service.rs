@@ -45,11 +45,20 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+/// The machinery the pre-dispatch layers below share: reading a request the
+/// framework's validating walk would refuse, and answering it with one of this
+/// service's own modelled errors instead.
+pub mod precedence;
+
 /// What a deployment group's create and update answer BEFORE a refusal of the
 /// request body: the service role the group is to run as. The framework's walk
 /// refuses a modelled constraint before any handler runs, so this is the one seam
 /// where that order can be kept.
 pub mod role_precedence;
+
+/// What a request addressed to an application answers before a refusal of another
+/// member's maximum length: the application itself.
+pub mod application_precedence;
 
 /// The answer for a member the request did not give: the modelled error's code,
 /// and the fixed sentence that error carries.
@@ -413,6 +422,9 @@ fn invalid_sentence(member: &str, kind: &ViolationKind) -> Option<String> {
         ViolationKind::Pattern(_) if application_name => {
             Some(crate::state::APPLICATION_NAME_INVALID_CHARACTERS.to_string())
         }
+        ViolationKind::Pattern(_) if deployment_group_name => {
+            Some(crate::state::DEPLOYMENT_GROUP_NAME_INVALID_CHARACTERS.to_string())
+        }
         ViolationKind::MaxLength(max) if application_name => {
             Some(crate::state::application_name_too_long_message(*max))
         }
@@ -490,6 +502,8 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The role-precedence layer, held so [`Service::override_operation`] can hand
     /// the router a borrow of it.
     role_precedence: role_precedence::RolePrecedence<Eng>,
+    /// The application-precedence layer, held for the same reason.
+    application_precedence: application_precedence::ApplicationPrecedence<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -499,7 +513,8 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
-            role_precedence: role_precedence::RolePrecedence::new(engine),
+            role_precedence: role_precedence::RolePrecedence::new(Arc::clone(&engine)),
+            application_precedence: application_precedence::ApplicationPrecedence::new(engine),
         }
     }
 }
@@ -549,6 +564,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         let key = protocol.routing_key(req).ok()?;
         if self.role_precedence.has_a_question(key, protocol, req) {
             return Some(&self.role_precedence as &dyn ErasedOperation);
+        }
+        // The role is judged BEFORE the application only where the role's own VALUE
+        // is at fault, which is what the layer above answers; everything else the
+        // request names ahead of the body — the application it is addressed to —
+        // is answered here. A request neither layer has a question about keeps the
+        // generated routing table as its only source.
+        if self.application_precedence.has_a_question(key, protocol, req) {
+            return Some(&self.application_precedence as &dyn ErasedOperation);
         }
         None
     }

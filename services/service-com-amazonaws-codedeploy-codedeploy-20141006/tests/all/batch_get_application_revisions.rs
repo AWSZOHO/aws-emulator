@@ -103,14 +103,14 @@ fn revision_forms() -> Vec<(&'static str, Value)> {
             "String",
             json!({
                 "revisionType": "String",
-                "string": {"content": "version: 0.0\nos: linux\n", "sha256": "abc123"},
+                "string": {"content": "version: 0.0\nos: linux\n"},
             }),
         ),
         (
             "AppSpecContent",
             json!({
                 "revisionType": "AppSpecContent",
-                "appSpecContent": {"content": "{\"version\":\"0.0\"}", "sha256": "def456"},
+                "appSpecContent": {"content": "{\"version\":\"0.0\"}"},
             }),
         ),
     ]

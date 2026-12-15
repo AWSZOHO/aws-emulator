@@ -284,11 +284,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// `crate::ops::get_application_revision` states it —
 /// [`crate::state::revision_location::is_part_missing`] divides a required part
 /// the request never stated (`RevisionRequiredException`, naming that part) from
-/// a part it stated that identifies nothing (`InvalidRevisionException`).
+/// a part it stated that identifies nothing (`InvalidRevisionException`). This
+/// call READS revisions back, which is the intent the sentence for an inline
+/// revision carrying no document is stated as
+/// ([`crate::state::revision_location::Intent`]).
 fn refused_revision(
     refusal: crate::state::revision_location::Refusal,
 ) -> BatchGetApplicationRevisionsError {
-    let message = Some(crate::state::revision_location::message(refusal));
+    let message = Some(crate::state::revision_location::message(
+        refusal,
+        crate::state::revision_location::Intent::Reading,
+    ));
     if crate::state::revision_location::is_part_missing(refusal) {
         return BatchGetApplicationRevisionsErrorModeled::RevisionRequiredException(
             RevisionRequiredException { message },

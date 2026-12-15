@@ -58,6 +58,9 @@ pub enum Refusal {
     NoLocation,
     /// The revision is an inline one stating neither its content nor its digest.
     EmptyInlineContent,
+    /// The revision is an inline one whose stated digest is not the digest of
+    /// the content it carries, so it contradicts itself.
+    ContentDigestMismatch,
     /// The revision names an S3 object without saying all of which bucket it is
     /// in, which key it is at and which form it is packaged in.
     IncompleteS3Location,
@@ -75,11 +78,30 @@ pub fn is_part_missing(refusal: Refusal) -> bool {
     )
 }
 
-/// The sentence `refusal` is answered with. The only variable part is the name
-/// of the absent member, which is the service's own prose for it and not a value
-/// the caller sent, so a client matches the sentence rather than parsing it.
+/// What the request this revision arrived on DOES with it: the sentence an
+/// inline revision carrying no document is refused with is the operation's own.
+///
+/// CodeDeploy words that refusal as the thing the call was going to do — the
+/// operations that RECORD a revision state that content cannot be empty "when
+/// registering new revision", which is not something a read could state — so the
+/// operations that read one back state the revision's own fault instead. Every
+/// other refusal is about the revision alone and reads the same either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Intent {
+    /// The call RECORDS the revision: `RegisterApplicationRevision`, and the
+    /// deployment that records the revision it deploys.
+    Recording,
+    /// The call READS a revision back: `GetApplicationRevision` and the batch
+    /// reader beside it.
+    Reading,
+}
+
+/// The sentence `refusal` is answered with for a request of `intent`. The only
+/// variable part is the name of the absent member, which is the service's own
+/// prose for it and not a value the caller sent, so a client matches the
+/// sentence rather than parsing it.
 #[must_use]
-pub fn message(refusal: Refusal) -> String {
+pub fn message(refusal: Refusal, intent: Intent) -> String {
     match refusal {
         // The absent part named as the service names it: `revisionType` targets
         // `RevisionLocationType`
@@ -90,12 +112,23 @@ pub fn message(refusal: Refusal) -> String {
         Refusal::NoLocation => "The revision was specified in an invalid format: it names no S3, \
                                 GitHub, string or AppSpec content location"
             .to_string(),
-        Refusal::EmptyInlineContent => {
-            // CodeDeploy's own sentence for an inline revision that carries no
-            // document, in its own spelling ("can not", two words). The same
-            // error class is answered by every operation that reads a revision,
-            // so the sentence is the same whichever of them was called.
-            "Content can not be empty when registering new revision".to_string()
+        // CodeDeploy's own sentences for an inline revision that carries no
+        // document, in its own spelling ("can not", two words; "can't", one
+        // contraction), each stating what the call it was sent to was going to do
+        // with the revision — see [`Intent`].
+        Refusal::EmptyInlineContent => match intent {
+            Intent::Recording => "Content can not be empty when registering new revision",
+            Intent::Reading => "Content and Sha256 value of the string can't both be empty",
+        }
+        .to_string(),
+        // An inline revision carries "the SHA256 hash value of the revision
+        // content" beside that content
+        // (`smithy_query(query="shape",shape="RawString")`), so the two have to
+        // agree. The sentence is CodeDeploy's own for that disagreement, fixed
+        // text naming the raw string the inline document is read as — whichever
+        // inline member carried it — and quoting nothing the caller sent.
+        Refusal::ContentDigestMismatch => {
+            "sha256 value of the String doesn't match the content sha256 value".to_string()
         }
         Refusal::IncompleteS3Location => "Bucket, Key and BundleType must be specified".to_string(),
     }
@@ -180,6 +213,16 @@ pub fn key(revision: &RevisionLocation) -> Result<String, Refusal> {
             if !states(content) && !states(sha256) {
                 return Err(Refusal::EmptyInlineContent);
             }
+            // The revision carries the document AND the digest of it, so the two
+            // are checked against each other BEFORE the revision is resolved
+            // against anything: a revision whose digest is not the digest of its
+            // content describes no revision at all, which is a different fact
+            // from "the account registered no such revision".
+            if let (Some(content), Some(sha256)) = (content, stated(sha256)) {
+                if !super::content_digest(content).eq_ignore_ascii_case(sha256) {
+                    return Err(Refusal::ContentDigestMismatch);
+                }
+            }
         }
     }
     super::revision_key(revision).ok_or(Refusal::NoLocation)
@@ -191,6 +234,13 @@ pub fn key(revision: &RevisionLocation) -> Result<String, Refusal> {
 /// deployment can go and read.
 fn states(member: Option<&str>) -> bool {
     member.is_some_and(|value| !value.is_empty())
+}
+
+/// `digest` when the request STATED one, trimmed: a member that is absent, or
+/// carries only whitespace, declares no digest for the content to be checked
+/// against. The same reading [`super::revision_digest`] fills the member by.
+fn stated(digest: Option<&str>) -> Option<&str> {
+    digest.map(str::trim).filter(|digest| !digest.is_empty())
 }
 
 #[cfg(test)]
@@ -523,38 +573,63 @@ mod tests {
 
     #[test]
     fn the_refusals_carry_their_own_sentence() {
-        let empty = message(Refusal::EmptyInlineContent);
+        // The sentence for an inline revision that states nothing is the one the
+        // CALL's own intent words it as; every other refusal is about the
+        // revision alone and reads the same either way.
+        let recording = message(Refusal::EmptyInlineContent, Intent::Recording);
         assert_eq!(
-            empty, "Content can not be empty when registering new revision",
-            "case the empty inline revision: expected the sentence for an inline revision that \
-             states nothing, got {empty:?}"
+            recording, "Content can not be empty when registering new revision",
+            "case the empty inline revision recorded: expected the sentence for recording one, \
+             got {recording:?}"
         );
-        let no_location = message(Refusal::NoLocation);
-        assert_ne!(
-            no_location, empty,
-            "case the two refusals: each states its own cause, got {no_location:?}"
-        );
-        let incomplete = message(Refusal::IncompleteS3Location);
+        let reading = message(Refusal::EmptyInlineContent, Intent::Reading);
         assert_eq!(
-            incomplete, "Bucket, Key and BundleType must be specified",
-            "case the S3 location addressing no object: expected the sentence naming the three \
-             members, got {incomplete:?}"
+            reading, "Content and Sha256 value of the string can't both be empty",
+            "case the empty inline revision read back: expected the sentence for reading one, \
+             got {reading:?}"
         );
-        // Each absent part is named by the sentence, so a caller learns which
-        // part to state rather than only that the revision was not read.
-        let no_type = message(Refusal::LocationTypeMissing);
+        let mismatched = message(Refusal::ContentDigestMismatch, Intent::Reading);
         assert_eq!(
-            no_type, "Revision location type must be specified",
-            "case the revision stating no type: expected the sentence naming the type, got \
-             {no_type:?}"
+            mismatched, "sha256 value of the String doesn't match the content sha256 value",
+            "case the inline revision whose digest is not its content's: expected the sentence \
+             for that disagreement, got {mismatched:?}"
         );
-        for part in ["S3Location", "GitHubLocation", "String", "AppSpecContent"] {
-            let absent = message(Refusal::LocationMissing(part));
-            assert_eq!(
-                absent,
-                format!("{part} must be specified"),
-                "case the absent {part}: expected the sentence naming it, got {absent:?}"
+        assert_eq!(
+            message(Refusal::ContentDigestMismatch, Intent::Recording),
+            mismatched,
+            "case the digest disagreement: one sentence whichever call read the revision, got \
+             {mismatched:?}"
+        );
+        for intent in [Intent::Recording, Intent::Reading] {
+            let no_location = message(Refusal::NoLocation, intent);
+            assert_ne!(
+                no_location, recording,
+                "case the two refusals under {intent:?}: each states its own cause, got \
+                 {no_location:?}"
             );
+            let incomplete = message(Refusal::IncompleteS3Location, intent);
+            assert_eq!(
+                incomplete, "Bucket, Key and BundleType must be specified",
+                "case the S3 location addressing no object under {intent:?}: expected the \
+                 sentence naming the three members, got {incomplete:?}"
+            );
+            // Each absent part is named by the sentence, so a caller learns which
+            // part to state rather than only that the revision was not read.
+            let no_type = message(Refusal::LocationTypeMissing, intent);
+            assert_eq!(
+                no_type, "Revision location type must be specified",
+                "case the revision stating no type under {intent:?}: expected the sentence \
+                 naming the type, got {no_type:?}"
+            );
+            for part in ["S3Location", "GitHubLocation", "String", "AppSpecContent"] {
+                let absent = message(Refusal::LocationMissing(part), intent);
+                assert_eq!(
+                    absent,
+                    format!("{part} must be specified"),
+                    "case the absent {part} under {intent:?}: expected the sentence naming it, \
+                     got {absent:?}"
+                );
+            }
         }
     }
 }

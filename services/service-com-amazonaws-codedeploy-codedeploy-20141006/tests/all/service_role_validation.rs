@@ -53,7 +53,8 @@ fn create_request(application: &str, group: &str, role: &str, extra: &Value) -> 
 /// Rows differ along what the rule generalises over: the FORM the value takes — a
 /// bare word, a role name without the ARN prefix, an ARN of another service, an ARN
 /// naming another IAM entity type, an ARN missing fields, one whose role name is
-/// empty — and the two ways an absent value arrives (empty and blank). The ARN
+/// empty — and the two values that name nothing at all (empty and blank), which are
+/// values the request DID send and so are read by the same ARN grammar. The ARN
 /// grammar the rows span is the six-field
 /// `arn:<partition>:<service>:<region>:<account>:<resource>` form the IAM User
 /// Guide gives for a role (`arn:aws:iam::<account>:role/<name>`).
@@ -117,19 +118,19 @@ async fn a_service_role_that_is_no_role_arn_is_refused() {
              an invalid format",
         ),
         (
-            // A role the request did not give at all: `serviceRoleArn` is
-            // `@required` on this operation, so it is that member's
-            // `RoleRequiredException` rather than an invalid value.
+            // A value the request DID send: `serviceRoleArn` is `@required` on
+            // this operation, so the presence check is the boundary's and an
+            // empty value is read as an ARN — which it is not.
             "an empty value",
             "",
-            "RoleRequiredException",
-            "Service role ARN is missing",
+            "InvalidRoleException",
+            "ARNs must start with 'arn:': ",
         ),
         (
             "a blank value",
             "   ",
-            "RoleRequiredException",
-            "Service role ARN is missing",
+            "InvalidRoleException",
+            "ARNs must start with 'arn:':    ",
         ),
     ];
 
@@ -381,11 +382,11 @@ async fn the_role_is_judged_before_the_other_members_and_after_the_application()
             "InvalidRoleException",
         ),
         (
-            "an off-enum member beside no role at all",
+            "an off-enum member beside an empty role",
             &application,
             "",
             json!({"ec2TagFilters": off_enum_filters}),
-            "RoleRequiredException",
+            "InvalidRoleException",
         ),
         (
             // The role is one the service accepts, so the member refusal is the

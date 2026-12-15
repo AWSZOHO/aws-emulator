@@ -72,8 +72,15 @@ const IAM_SESSION_ARN_ALREADY_REGISTERED: &str = "The on-premises instance could
 const HOOK_EXECUTION_ID_INVALID: &str = "The lifecycleEventHookExecutionId is invalid";
 
 /// `InvalidRevisionException`'s whole sentence for an INLINE revision that states
-/// neither its content nor its digest.
-const EMPTY_INLINE_REVISION: &str = "Content can not be empty when registering new revision";
+/// neither its content nor its digest, as the calls that RECORD the revision state
+/// it.
+const EMPTY_INLINE_REVISION_RECORDED: &str =
+    "Content can not be empty when registering new revision";
+
+/// The same refusal as the calls that READ a revision back state it: CodeDeploy
+/// words it as what the call was going to do with the revision.
+const EMPTY_INLINE_REVISION_READ: &str =
+    "Content and Sha256 value of the string can't both be empty";
 
 /// The `errorInformation.message` of a deployment whose group resolved no target,
 /// which goes with the `NO_INSTANCES` error code.
@@ -597,9 +604,11 @@ fn inline_revision(member: &str, content: Option<&str>, sha256: Option<&str>) ->
 
 /// RULE: an inline revision stating NEITHER its content nor its digest hands the
 /// service no document, so every operation that reads a revision refuses the
-/// request with HTTP 400 `InvalidRevisionException` carrying that class's one
-/// fixed sentence and records nothing — while a revision that DOES carry one of
-/// the pair is a revision, accepted whatever its content says (a deployment of
+/// request with HTTP 400 `InvalidRevisionException` carrying the fixed sentence
+/// that call states for it — the calls that RECORD a revision word it as the
+/// registering they were going to do, the calls that read one back word it as the
+/// revision's own fault — and records nothing, while a revision that DOES carry one
+/// of the pair is a revision, accepted whatever its content says (a deployment of
 /// content that is not a usable AppSpec is what fails on it afterwards).
 #[tokio::test]
 async fn an_inline_revision_stating_nothing_answers_one_fixed_sentence() {
@@ -668,8 +677,14 @@ async fn an_inline_revision_stating_nothing_answers_one_fixed_sentence() {
                 "InvalidRevisionException",
             )
             .await;
+            let expected = match *operation {
+                "CreateDeployment" | "RegisterApplicationRevision" => {
+                    EMPTY_INLINE_REVISION_RECORDED
+                }
+                _ => EMPTY_INLINE_REVISION_READ,
+            };
             assert_eq!(
-                answered, EMPTY_INLINE_REVISION,
+                answered, expected,
                 "case {case:?}: expected that refusal's own sentence, got {answered:?}"
             );
         }

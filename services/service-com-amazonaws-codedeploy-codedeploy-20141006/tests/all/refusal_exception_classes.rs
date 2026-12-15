@@ -48,6 +48,12 @@ async fn refused(emulator: &Emulator, case: &str, operation: &str, request: Valu
     (error_code(&body), message)
 }
 
+/// The two sentences one refusal is stated with: as the calls that RECORD a
+/// revision word it, and as the calls that READ one back word it. They differ only
+/// where CodeDeploy words the refusal as what the call was going to do with the
+/// revision.
+type Sentences = (&'static str, &'static str);
+
 // ---------------------------------------------------------------------------
 // An absent part of a revision is not a malformed one
 // ---------------------------------------------------------------------------
@@ -69,43 +75,59 @@ async fn an_unstated_part_of_a_revision_is_the_required_refusal_and_a_bad_one_is
     // the member, so they are judged on what it says.
     //
     // (case, the `revision` member of the request or `None` for a request
-    // carrying none, the expected code, the expected sentence)
-    let cases: &[(&str, Option<Value>, &str, &str)] = &[
+    // carrying none, the expected code, the expected sentence — as the calls that
+    // RECORD the revision state it, and as the calls that READ one back state it,
+    // which differ only where CodeDeploy words the refusal as what the call was
+    // going to do with the revision)
+    type RevisionRefusalCase = (&'static str, Option<Value>, &'static str, Sentences);
+    let cases: &[RevisionRefusalCase] = &[
         (
             "no revision at all",
             None,
             "RevisionRequiredException",
-            "RevisionLocation must be specified",
+            (
+                "RevisionLocation must be specified",
+                "RevisionLocation must be specified",
+            ),
         ),
         (
             "a revision stating nothing",
             Some(json!({})),
             "RevisionRequiredException",
-            "Revision location type must be specified",
+            (
+                "Revision location type must be specified",
+                "Revision location type must be specified",
+            ),
         ),
         (
             "an S3 revision carrying no s3Location",
             Some(json!({"revisionType": "S3"})),
             "RevisionRequiredException",
-            "S3Location must be specified",
+            ("S3Location must be specified", "S3Location must be specified"),
         ),
         (
             "a GitHub revision carrying no gitHubLocation",
             Some(json!({"revisionType": "GitHub"})),
             "RevisionRequiredException",
-            "GitHubLocation must be specified",
+            (
+                "GitHubLocation must be specified",
+                "GitHubLocation must be specified",
+            ),
         ),
         (
             "a String revision carrying no string",
             Some(json!({"revisionType": "String"})),
             "RevisionRequiredException",
-            "String must be specified",
+            ("String must be specified", "String must be specified"),
         ),
         (
             "an AppSpecContent revision carrying no appSpecContent",
             Some(json!({"revisionType": "AppSpecContent"})),
             "RevisionRequiredException",
-            "AppSpecContent must be specified",
+            (
+                "AppSpecContent must be specified",
+                "AppSpecContent must be specified",
+            ),
         ),
         (
             "an S3 revision carrying only the location another type names",
@@ -114,19 +136,27 @@ async fn an_unstated_part_of_a_revision_is_the_required_refusal_and_a_bad_one_is
                 "appSpecContent": {"content": "version: 0.0\n"},
             })),
             "RevisionRequiredException",
-            "S3Location must be specified",
+            ("S3Location must be specified", "S3Location must be specified"),
         ),
         (
             "an s3Location that addresses no object",
             Some(json!({"revisionType": "S3", "s3Location": {"bucket": "artifacts"}})),
             "InvalidRevisionException",
-            "Bucket, Key and BundleType must be specified",
+            (
+                "Bucket, Key and BundleType must be specified",
+                "Bucket, Key and BundleType must be specified",
+            ),
         ),
         (
+            // The one row whose sentence depends on the call: CodeDeploy words
+            // this refusal as what the call was going to do with the revision.
             "an appSpecContent stating neither its content nor its digest",
             Some(json!({"revisionType": "AppSpecContent", "appSpecContent": {}})),
             "InvalidRevisionException",
-            "Content can not be empty when registering new revision",
+            (
+                "Content can not be empty when registering new revision",
+                "Content and Sha256 value of the string can't both be empty",
+            ),
         ),
     ];
 
@@ -158,9 +188,15 @@ async fn an_unstated_part_of_a_revision_is_the_required_refusal_and_a_bad_one_is
                 "case {case:?} on {operation}: expected {expected_code}, got {code} with \
                  {message:?}"
             );
+            // The calls that RECORD the revision and the calls that read one back
+            // each state the refusal as what they were going to do with it.
+            let expected = match operation {
+                "CreateDeployment" | "RegisterApplicationRevision" => expected_message.0,
+                _ => expected_message.1,
+            };
             assert_eq!(
-                message, *expected_message,
-                "case {case:?} on {operation}: expected {expected_message:?}, got {message:?}"
+                message, expected,
+                "case {case:?} on {operation}: expected {expected:?}, got {message:?}"
             );
         }
     }

@@ -657,14 +657,16 @@ async fn a_member_the_request_did_not_give_is_answered_with_its_own_sentence() {
             "Deployment Config name is missing",
         ),
         (
+            // The member the request never SENT: a `serviceRoleArn` it did send
+            // is read as an ARN instead, however little it says
+            // (`service_role_validation`).
             "CreateDeploymentGroup",
             json!({
                 "applicationName": "required-members",
                 "deploymentGroupName": "new-group",
-                "serviceRoleArn": "",
             }),
             "RoleRequiredException",
-            "Service role ARN is missing",
+            "ServiceRoleArn is missing",
         ),
         (
             "CreateDeployment",
@@ -824,15 +826,16 @@ async fn a_value_the_service_will_not_accept_keeps_the_clause_naming_it() {
     // Rows span the refusal kinds a present value can fail that no error shape
     // owns a sentence for: the pattern of a member whose error states no sentence
     // of its own, a length maximum, and an enum's value set. A DEPLOYMENT GROUP
-    // name past its maximum is not one of them — that error owns the sentence
-    // stating the limit, asserted in `refusal_sentences_for_required_inputs` —
-    // so the length row below carries a member whose error does not.
+    // name is not one of them — that error owns the sentence for the character set
+    // and the one stating the limit, asserted in
+    // `refusal_sentences_for_required_inputs` and `refusal_classification_order` —
+    // so the rows below carry members whose errors do not.
     let cases: Vec<(&str, Value, &str, &str)> = vec![
         (
-            "GetDeploymentGroup",
-            json!({"applicationName": "invalid-values", "deploymentGroupName": "has spaces"}),
-            "InvalidDeploymentGroupNameException",
-            "deploymentGroupName",
+            "GetDeploymentConfig",
+            json!({"deploymentConfigName": "has spaces"}),
+            "InvalidDeploymentConfigNameException",
+            "deploymentConfigName",
         ),
         (
             "GetDeploymentConfig",

@@ -121,6 +121,16 @@ fn s3_revision(bucket: &str, key: &str) -> Value {
     json!({"revisionType": "S3", "s3Location": {"bucket": bucket, "key": key, "bundleType": "zip"}})
 }
 
+/// The hex SHA-256 of an inline revision's content — the digest CodeDeploy records
+/// beside that content, and the only digest a request may state for it. Computed
+/// here the way a client computes one: over the bytes of the content it sends.
+fn content_digest(content: &str) -> String {
+    use ::sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(content.as_bytes());
+    ::hex::encode(hasher.finalize())
+}
+
 /// Create an application, answering its name.
 async fn application(emulator: &Emulator, name: &str) -> String {
     emulator
@@ -651,7 +661,10 @@ async fn an_application_revision_reads_back_as_it_was_registered() {
     let emulator = Emulator::new();
     let name = application(&emulator, "revisioned").await;
     // Rows differ along `revisionType`: every form the model's
-    // `RevisionLocation` carries a location for.
+    // `RevisionLocation` carries a location for. An inline form states the digest
+    // of the content it carries, which is the only digest CodeDeploy takes for it.
+    let yaml_content = "version: 0.0\nos: linux\n";
+    let json_content = "{\"version\":\"0.0\"}";
     let cases: &[(&str, Value)] = &[
         ("S3", s3_revision("artifacts", "prod/app.zip")),
         (
@@ -681,14 +694,20 @@ async fn an_application_revision_reads_back_as_it_was_registered() {
             "String",
             json!({
                 "revisionType": "String",
-                "string": {"content": "version: 0.0\nos: linux\n", "sha256": "abc123"},
+                "string": {
+                    "content": yaml_content,
+                    "sha256": content_digest(yaml_content),
+                },
             }),
         ),
         (
             "AppSpecContent",
             json!({
                 "revisionType": "AppSpecContent",
-                "appSpecContent": {"content": "{\"version\":\"0.0\"}", "sha256": "def456"},
+                "appSpecContent": {
+                    "content": json_content,
+                    "sha256": content_digest(json_content),
+                },
             }),
         ),
     ];

@@ -333,7 +333,7 @@ async fn a_deployment_can_name_a_predefined_time_based_configuration() {
                     "deploymentConfigName": name,
                     "revision": {
                         "revisionType": "AppSpecContent",
-                        "appSpecContent": {"content": "version: 0.0", "sha256": "ab"},
+                        "appSpecContent": {"content": "version: 0.0"},
                     },
                 }),
             )
@@ -429,7 +429,7 @@ async fn continue_deployment_classifies_the_deployment_before_the_wait_type() {
                 "deploymentConfigName": LAMBDA_ALL_AT_ONCE,
                 "revision": {
                     "revisionType": "AppSpecContent",
-                    "appSpecContent": {"content": "version: 0.0", "sha256": "cd"},
+                    "appSpecContent": {"content": "version: 0.0"},
                 },
             }),
         )

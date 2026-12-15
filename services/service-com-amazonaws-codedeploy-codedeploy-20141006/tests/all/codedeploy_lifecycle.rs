@@ -829,6 +829,16 @@ pub(crate) fn error_code(body: &Value) -> String {
         .to_string()
 }
 
+/// The hex SHA-256 of an inline revision's content — the digest CodeDeploy records
+/// beside that content, and the only digest a request may state for it. Computed
+/// here the way a client computes one: over the bytes of the content it sends.
+pub(crate) fn content_digest(content: &str) -> String {
+    use ::sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(content.as_bytes());
+    ::hex::encode(hasher.finalize())
+}
+
 /// Percent-encode one form value the way an AWS SDK encodes an `awsQuery` body, for
 /// [`Emulator::iam_query`]: the crate that owns percent-encoding, over the set that
 /// escapes everything outside the unreserved characters.
@@ -1274,13 +1284,17 @@ async fn a_refused_member_is_answered_with_codedeploys_code_for_it() {
             "DeploymentConfigNameRequiredException",
         ),
         (
+            // A `serviceRoleArn` the request DID send is read as an ARN, so an
+            // empty one is an invalid value rather than a member left unset; a
+            // request carrying no such member at all is the boundary's own
+            // `RoleRequiredException` (`service_role_validation`).
             "CreateDeploymentGroup",
             json!({
                 "applicationName": "refusals",
                 "deploymentGroupName": "ok-group",
                 "serviceRoleArn": ""
             }),
-            "RoleRequiredException",
+            "InvalidRoleException",
         ),
     ];
 
@@ -1778,7 +1792,9 @@ async fn a_deployment_reads_back_as_it_was_created() {
     let group = seeded_group(&emulator, "deployed", "Server").await;
 
     // Rows differ along the revision's own form: each member the model's
-    // `RevisionLocation` carries.
+    // `RevisionLocation` carries. An inline form states the digest of the content
+    // it carries, which is the only digest CodeDeploy takes for it.
+    let inline_digest = content_digest("version: 0.0");
     let cases: &[(&str, Value)] = &[
         ("s3", s3_revision("my-bucket", "app.zip")),
         (
@@ -1787,11 +1803,17 @@ async fn a_deployment_reads_back_as_it_was_created() {
         ),
         (
             "string",
-            json!({"revisionType": "String", "string": {"content": "version: 0.0", "sha256": "abc"}}),
+            json!({
+                "revisionType": "String",
+                "string": {"content": "version: 0.0", "sha256": inline_digest.as_str()},
+            }),
         ),
         (
             "appspec",
-            json!({"revisionType": "AppSpecContent", "appSpecContent": {"content": "version: 0.0", "sha256": "def"}}),
+            json!({
+                "revisionType": "AppSpecContent",
+                "appSpecContent": {"content": "version: 0.0", "sha256": inline_digest.as_str()},
+            }),
         ),
     ];
 

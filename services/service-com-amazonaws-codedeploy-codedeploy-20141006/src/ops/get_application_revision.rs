@@ -215,9 +215,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// refusal `RevisionRequiredException`, naming the part it left out, while a
 /// part the request did state that identifies nothing is
 /// `InvalidRevisionException`. Every operation taking a revision classifies it
-/// the same way, so one request earns one code whichever it was sent to.
+/// the same way, so one request earns one code whichever it was sent to; the
+/// SENTENCE for an inline revision carrying no document is the one this
+/// operation's own intent states ([`crate::state::revision_location::Intent`]),
+/// since this call reads a revision back rather than recording one.
 fn refused_revision(refusal: crate::state::revision_location::Refusal) -> GetApplicationRevisionError {
-    let message = Some(crate::state::revision_location::message(refusal));
+    let message = Some(crate::state::revision_location::message(
+        refusal,
+        crate::state::revision_location::Intent::Reading,
+    ));
     if crate::state::revision_location::is_part_missing(refusal) {
         return GetApplicationRevisionErrorModeled::RevisionRequiredException(
             RevisionRequiredException { message },

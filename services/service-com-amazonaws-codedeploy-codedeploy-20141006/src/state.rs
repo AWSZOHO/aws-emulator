@@ -768,6 +768,19 @@ pub fn deployment_group_name_too_long_message(max: i64) -> String {
     format!("Deployment Group names have a maximum length of {max}.")
 }
 
+/// `InvalidDeploymentGroupNameException` (HTTP 400): the fixed sentence for a
+/// deployment group name carrying a character outside the set
+/// `DeploymentGroupName`'s modelled pattern admits (`^[A-Za-z0-9+=,.@_-]*$`).
+///
+/// The character set is judged as the name's own fact, exactly as
+/// [`APPLICATION_NAME_INVALID_CHARACTERS`] states it for an application name, so
+/// the refusal is this one sentence rather than an echo of the value and the
+/// pattern it failed, and every member carrying a deployment group name answers
+/// it from here. A name that is only too long failed a different constraint and
+/// states that constraint's own sentence.
+pub const DEPLOYMENT_GROUP_NAME_INVALID_CHARACTERS: &str =
+    "Deployment Group name contains invalid characters.";
+
 /// `InvalidDeployedStateFilterException` (HTTP 400): the value the request asked
 /// to filter on, QUOTED, which is the one thing the caller has to change —
 /// CodeDeploy states the filter and the value rather than echoing the member path
@@ -831,8 +844,11 @@ pub const INSTANCE_ID_MISSING: &str = "Instance ID is missing";
 /// [`APPLICATION_NAME_MISSING`].
 pub const DEPLOYMENT_TARGET_ID_MISSING: &str = "Deployment target ID is missing";
 
-/// `RoleRequiredException` (HTTP 400). See [`APPLICATION_NAME_MISSING`].
-pub const ROLE_MISSING: &str = "Service role ARN is missing";
+/// `RoleRequiredException` (HTTP 400): the sentence for a `serviceRoleArn` the
+/// request never sent, naming the member as CodeDeploy spells it in that
+/// sentence. A member the request DID send is read as an ARN instead
+/// ([`check_service_role_arn`]). See [`APPLICATION_NAME_MISSING`].
+pub const ROLE_MISSING: &str = "ServiceRoleArn is missing";
 
 /// `ResourceArnRequiredException` (HTTP 400). See [`APPLICATION_NAME_MISSING`].
 pub const RESOURCE_ARN_MISSING: &str = "Resource ARN is missing";
@@ -4221,10 +4237,13 @@ const ARN_PREFIX: &str = "arn:";
 /// The operations that SET one — creating a group, and replacing a group's role
 /// — share this verdict, so a role the one accepts is a role the other accepts,
 /// and each maps it to the modelled error IT declares for the case.
+///
+/// There is no "absent" verdict here: a member the request never sent is the
+/// REQUIRED-member refusal the boundary answers for it ([`ROLE_MISSING`]), and
+/// this is the reading of a value the request DID send. Every value that was
+/// sent is read as an ARN, an empty string included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoleRefusal {
-    /// The request carried no role at all: absent, empty, or only whitespace.
-    Missing,
     /// The value is not an ARN: it does not even open with [`ARN_PREFIX`].
     NotAnArn,
     /// The value IS an ARN, but not one naming an IAM role.
@@ -4239,11 +4258,14 @@ pub enum RoleRefusal {
 /// puts no `@pattern` on `Role` (`smithy_query(query="shape",shape="Role")`), so
 /// the form a value must satisfy is the documented ARN form — and for a service
 /// role, an IAM role's ([`is_iam_role_arn`]).
+///
+/// A PRESENT value is judged on its form whatever it says: "you did not give me
+/// this member" is a fact about the request, decided where a member's presence
+/// is, while a value the request carried — including one that is empty or only
+/// whitespace — is a value that has to be an ARN and is answered by the ARN
+/// grammar when it is not.
 pub fn check_service_role_arn(candidate: &str) -> Result<(), RoleRefusal> {
     let candidate = candidate.trim();
-    if candidate.is_empty() {
-        return Err(RoleRefusal::Missing);
-    }
     if !candidate.starts_with(ARN_PREFIX) {
         return Err(RoleRefusal::NotAnArn);
     }
@@ -4260,14 +4282,11 @@ pub fn check_service_role_arn(candidate: &str) -> Result<(), RoleRefusal> {
 /// maximum length.
 ///
 /// A value that is not an ARN at all is refused by the rule every ARN is read
-/// by, which is the sentence AWS states for it; the other two are about the ARN
+/// by, which is the sentence AWS states for it; the other is about the ARN
 /// naming the wrong thing, which is what the error's own documented sentence
 /// ("The service role ARN was specified in an invalid format") describes.
 pub fn invalid_role_message(refusal: RoleRefusal, candidate: &str) -> String {
     match refusal {
-        RoleRefusal::Missing => {
-            "The service role ARN was specified in an invalid format: it is empty".to_string()
-        }
         RoleRefusal::NotAnArn => {
             format!("ARNs must start with '{ARN_PREFIX}': {}", echoed(candidate))
         }
