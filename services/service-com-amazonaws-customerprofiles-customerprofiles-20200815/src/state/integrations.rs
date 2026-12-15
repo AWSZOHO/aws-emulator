@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 use std::time::SystemTime;
 
-use crate::ops::types::IntegrationStats;
+use crate::ops::types::{IntegrationStats, ListIntegrationItem};
 
 /// Emulator resource guard, NOT an AWS quota: the most integrations this emulator stores
 /// for one domain. Set well above any realistic emulator workload, and checked before the
@@ -86,6 +86,31 @@ impl StoredIntegration {
             .as_deref()
             .filter(|name| *name == UNSTRUCTURED_OBJECT_TYPE)
             .map(|_| true)
+    }
+
+    /// This integration as one entry of a LISTING of the integrations of `domain_name`:
+    /// every member `ListIntegrationItem` declares, read off this same stored record, so a
+    /// listing reports an integration exactly as a read of that one integration does.
+    ///
+    /// `WorkflowId` identifies the ingestion WORKFLOW a `CreateIntegrationWorkflow` runs;
+    /// an integration a put attached had none run for it, so there is no workflow to name
+    /// — the same answer the put and the read of it give. `Stats` is not a member of this
+    /// shape: the ingestion backlog belongs to the read of one integration.
+    pub fn list_item(&self, domain_name: &str) -> ListIntegrationItem {
+        ListIntegrationItem {
+            domain_name: domain_name.to_string(),
+            uri: self.uri.clone(),
+            object_type_name: self.object_type_name.clone(),
+            created_at: super::to_date_time(self.created_at),
+            last_updated_at: super::to_date_time(self.last_updated_at),
+            tags: self.tags.clone(),
+            object_type_names: self.object_type_names.clone(),
+            workflow_id: None,
+            is_unstructured: self.is_unstructured(),
+            role_arn: self.role_arn.clone(),
+            event_trigger_names: self.event_trigger_names.clone(),
+            scope: Some(self.scope.clone()),
+        }
     }
 }
 
