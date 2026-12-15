@@ -44,13 +44,59 @@ impl Emulator {
             "AWS4-HMAC-SHA256 Credential=AKIDTESTFIXTURE/20260101/{region}/codestar-notifications/aws4_request, \
              SignedHeaders=host;x-amz-date, Signature=0123456789abcdef"
         );
-        let request = http::Request::builder()
+        self.dispatch(
+            &format!("https://codestar-notifications.{region}.amazonaws.com{path}"),
+            Some(&authorization),
+            body,
+        )
+        .await
+    }
+
+    /// POST one restJson1 request whose SigV4 credential scope names `scope_region` — or,
+    /// for `None`, one carrying no `Authorization` header at all — over a request line that
+    /// names no region.
+    ///
+    /// The region a handler works in comes from the credential scope, so a case that varies
+    /// that scope needs the request line held fixed: a scope region carrying a space or a
+    /// colon is not a value a URI authority could carry in the first place, and such a
+    /// request still routes (by its host) and is still served.
+    pub(crate) async fn post_scoped(
+        &self,
+        scope_region: Option<&str>,
+        path: &str,
+        body: &Value,
+    ) -> (u16, Value) {
+        let authorization = scope_region.map(|region| {
+            format!(
+                "AWS4-HMAC-SHA256 Credential=AKIDTESTFIXTURE/20260101/{region}/codestar-notifications/aws4_request, \
+                 SignedHeaders=host;x-amz-date, Signature=0123456789abcdef"
+            )
+        });
+        self.dispatch(
+            &format!("https://codestar-notifications.amazonaws.com{path}"),
+            authorization.as_deref(),
+            body,
+        )
+        .await
+    }
+
+    /// The ONE place this harness builds a request and reads its answer, so every suite
+    /// drives the same dispatch however it chooses the request line and the credential
+    /// scope.
+    async fn dispatch(
+        &self,
+        uri: &str,
+        authorization: Option<&str>,
+        body: &Value,
+    ) -> (u16, Value) {
+        let mut builder = http::Request::builder()
             .method("POST")
-            .uri(format!(
-                "https://codestar-notifications.{region}.amazonaws.com{path}"
-            ))
-            .header("authorization", authorization)
-            .header("content-type", "application/json")
+            .uri(uri)
+            .header("content-type", "application/json");
+        if let Some(authorization) = authorization {
+            builder = builder.header("authorization", authorization);
+        }
+        let request = builder
             .body(bytes::Bytes::from(
                 serde_json::to_vec(body).expect("the request body serializes"),
             ))

@@ -27,6 +27,10 @@
 //! `notification_rule_lifecycle` already builds: one shared engine behind the same
 //! `MultiServiceRouter` dispatch the emulator serves production requests with; the
 //! `UntagResource` request line is the one `list_tags_for_resource` already builds.
+//!
+//! The last suite asserts the other side of that one rule: because a value outside the ARN
+//! form identifies no rule of this service, a rule is only ever MINTED under an ARN inside
+//! it — whatever region the creating request's credential scope names.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_codestarnotifications_codestarnotifications_20191015 as codestar;
@@ -653,5 +657,152 @@ async fn a_stored_rule_is_written_only_through_the_region_that_holds_it() {
                 "case {case:?}: the served write must have changed the rule, got {written}"
             );
         }
+    }
+}
+
+/// The SigV4 credential scopes a create can arrive under, each beside the region the rule
+/// it mints must land in: `None` is a request carrying no `Authorization` header at all, and
+/// the rows differ in WHERE the character an ARN field cannot carry sits (inside the region,
+/// at either end), WHICH character it is (a space, a tab, the ARN field separator), and
+/// whether the scope names a region at all. A scope whose region an ARN can carry is served
+/// in that region; every other row is served where a request with no scope is.
+const CREDENTIAL_SCOPES: &[(&str, Option<&str>, &str)] = &[
+    ("a well-formed region", Some("us-east-1"), "us-east-1"),
+    (
+        "another partition's region",
+        Some("us-gov-west-1"),
+        "us-gov-west-1",
+    ),
+    ("a region holding a space", Some("us east 1"), "us-east-1"),
+    ("a region opening on a space", Some(" us-east-1"), "us-east-1"),
+    ("a region ending on a space", Some("us-east-1 "), "us-east-1"),
+    ("a region holding a tab", Some("us\teast-1"), "us-east-1"),
+    (
+        "a region holding the ARN field separator",
+        Some("us:east:1"),
+        "us-east-1",
+    ),
+    ("an empty region", Some(""), "us-east-1"),
+    ("no credential scope at all", None, "us-east-1"),
+];
+
+/// The region field of a notification-rule ARN.
+fn arn_region(arn: &str) -> &str {
+    arn.split(':').nth(3).unwrap_or_default()
+}
+
+/// RULE: a notification rule is only ever minted under an ARN of the very form this
+/// service requires of an ARN a caller submits — so whatever region a request's credential
+/// scope names, the rule it creates is reachable by every operation that addresses a rule
+/// by ARN, and deleting it gives its name back to the account.
+///
+/// The rows are every form of credential scope a create can arrive under, including the
+/// ones whose region no ARN field can carry: those are served in the region a scopeless
+/// request is served in rather than minting an identifier the service would then refuse.
+#[tokio::test]
+async fn a_rule_is_minted_under_an_arn_this_service_addresses_whatever_region_is_signed_for() {
+    let emulator = Emulator::new();
+
+    for (index, (case, scope, expected_region)) in CREDENTIAL_SCOPES.iter().enumerate() {
+        // A rule name is taken for the whole account, so each row brings its own.
+        let name = format!("scoped-create-{index}");
+
+        let (status, created) = emulator
+            .post_scoped(*scope, "/createNotificationRule", &create_body(&name))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the create must succeed, got {status} with {created}"
+        );
+        let arn = string(&created, "Arn");
+
+        // The minted ARN is in the form every rule-addressing handler authorizes, and it
+        // carries the region the request is served in.
+        assert!(
+            codestar::state::is_notification_rule_arn(&arn),
+            "case {case:?}: the minted ARN must be one this service authorizes, got {arn:?}"
+        );
+        let expected_region = *expected_region;
+        assert_eq!(
+            arn_region(&arn),
+            expected_region,
+            "case {case:?}: expected the rule to be minted in {expected_region:?}, got {arn:?}"
+        );
+
+        // It reads back through the endpoint that minted it, and the region-keyed listing
+        // names it.
+        let (status, described) = emulator
+            .post_scoped(*scope, "/describeNotificationRule", &json!({ "Arn": arn }))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the rule must describe, got {status} with {described}"
+        );
+        assert_eq!(
+            string(&described, "Name"),
+            name,
+            "case {case:?}: expected the created rule, got {described}"
+        );
+        let (status, listed) = emulator
+            .post_scoped(*scope, "/listNotificationRules", &json!({}))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the listing must be served, got {status} with {listed}"
+        );
+        assert!(
+            listed
+                .get("NotificationRules")
+                .and_then(Value::as_array)
+                .is_some_and(|rules| rules
+                    .iter()
+                    .any(|rule| string(rule, "Arn") == arn)),
+            "case {case:?}: the region that holds the rule must list it, got {listed}"
+        );
+
+        // And it is writable and removable: a write path serves it, and the delete gives
+        // the name back to the account, so the same name is free for a later create.
+        let (status, updated) = emulator
+            .post_scoped(
+                *scope,
+                "/updateNotificationRule",
+                &json!({ "Arn": arn, "Status": "DISABLED" }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the update must be served, got {status} with {updated}"
+        );
+        let (status, deleted) = emulator
+            .post_scoped(*scope, "/deleteNotificationRule", &json!({ "Arn": arn }))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the delete must be served, got {status} with {deleted}"
+        );
+        assert_eq!(
+            string(&deleted, "Arn"),
+            arn,
+            "case {case:?}: the delete answers for the ARN it was given, got {deleted}"
+        );
+
+        let (status, recreated) = emulator
+            .post("/createNotificationRule", &create_body(&name))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the deleted rule's name must be free again, got {status} with \
+             {recreated}"
+        );
+        let (status, cleaned) = emulator
+            .post(
+                "/deleteNotificationRule",
+                &json!({ "Arn": string(&recreated, "Arn") }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the replacement rule is removed again, got {status} with {cleaned}"
+        );
     }
 }

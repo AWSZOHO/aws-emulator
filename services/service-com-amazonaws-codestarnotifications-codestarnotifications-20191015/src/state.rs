@@ -593,13 +593,33 @@ pub fn service_state<Eng: Send + Sync + 'static>(
         .map(::engine::InMemoryEngine::state::<ComAmazonawsCodestarnotificationsCodestarnotifications20191015State>)
 }
 
-/// The region a request was signed for, defaulting to `us-east-1` for a request that
-/// carries no SigV4 credential scope (an unsigned call still has to get an ARN).
+/// The region a request works in when its SigV4 credential scope names none this service
+/// can address a resource in — a request carrying no scope at all, and a request whose
+/// scope carries a value no ARN field can hold. Either way the call still has to get an
+/// ARN, so it gets one in this region.
+pub const DEFAULT_REGION: &str = "us-east-1";
+
+/// Whether `region` can stand as the region field of an ARN, the way every ARN of this
+/// service spells that field (`NotificationRuleArn`'s pattern writes it `[^:\s]+`):
+/// non-empty, and free of both whitespace and the `:` that ends one ARN field and begins
+/// the next.
+///
+/// ONE definition for the two paths that have to agree on it — the region a request's own
+/// ARNs are minted with ([`request_region`]) and the region field of an ARN a caller
+/// submits ([`is_notification_rule_arn`]) — because a resource may only be minted under an
+/// identifier the service will go on to accept for it.
+pub fn is_arn_region(region: &str) -> bool {
+    !region.is_empty() && !region.contains(char::is_whitespace) && !region.contains(':')
+}
+
+/// The region a request was signed for, as far as this service can address resources in
+/// it: a credential scope naming a region [`is_arn_region`] rejects is no more usable as
+/// an ARN's region than no scope at all, so both answer [`DEFAULT_REGION`].
 pub fn request_region(parts: &::http::request::Parts) -> String {
     ::emulator_server::sigv4_credential_scope(&parts.headers)
         .map(|scope| scope.region)
-        .filter(|region| !region.is_empty())
-        .unwrap_or_else(|| "us-east-1".to_string())
+        .filter(|region| is_arn_region(region))
+        .unwrap_or_else(|| DEFAULT_REGION.to_string())
 }
 
 /// The principal a rule records as its `CreatedBy`: an IAM principal ARN built from the
@@ -666,14 +686,13 @@ pub fn is_notification_rule_arn(arn: &str) -> bool {
     else {
         return false;
     };
-    let unbroken = |field: &str| !field.is_empty() && !field.contains(char::is_whitespace);
     if !partition
         .strip_prefix("aws")
         .is_some_and(|rest| !rest.contains(char::is_whitespace))
     {
         return false;
     }
-    if !unbroken(region) {
+    if !is_arn_region(region) {
         return false;
     }
     if account.len() != 12 || !account.bytes().all(|b| b.is_ascii_digit()) {
@@ -2068,6 +2087,87 @@ mod tests {
                     "case {case:?}: {token:?} wrote a subscription the store still holds \
                      and must keep its memory, got {:?}",
                     state.idempotency
+                );
+            }
+        }
+    }
+
+    /// The request parts of a call whose SigV4 credential scope names `region`, or of one
+    /// carrying no `Authorization` header at all.
+    fn parts_scoped_to(region: Option<&str>) -> ::http::request::Parts {
+        let mut builder = ::http::Request::builder()
+            .method("POST")
+            .uri("https://codestar-notifications.amazonaws.com/createNotificationRule");
+        if let Some(region) = region {
+            builder = builder.header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential=AKIDTESTFIXTURE/20260101/{region}/\
+                     codestar-notifications/aws4_request, SignedHeaders=host, \
+                     Signature=0123456789abcdef"
+                ),
+            );
+        }
+        builder
+            .body(())
+            .expect("a well-formed request")
+            .into_parts()
+            .0
+    }
+
+    /// The region a request is served in is always one an ARN can carry, so every ARN this
+    /// service mints for that request satisfies the very form it checks an ARN a caller
+    /// submits against.
+    ///
+    /// The rows differ along what the rule generalises over: where in the scope's region the
+    /// unusable character sits (inside it, at either end), which character it is (space, tab,
+    /// the ARN field separator), and whether the scope carries a region at all — crossed with
+    /// the forms a minted rule id takes. Each row states the region it must be served in: its
+    /// own when an ARN can carry it, and otherwise the one a request with no scope gets.
+    #[test]
+    fn the_region_a_request_is_served_in_is_one_this_services_arns_can_carry() {
+        let scopes = [
+            ("a well-formed region", Some("us-east-1"), "us-east-1"),
+            (
+                "another partition's region",
+                Some("us-gov-west-1"),
+                "us-gov-west-1",
+            ),
+            ("a region holding a space", Some("us east 1"), "us-east-1"),
+            ("a region opening on a space", Some(" us-east-1"), "us-east-1"),
+            ("a region ending on a space", Some("us-east-1 "), "us-east-1"),
+            ("a region holding a tab", Some("us\teast-1"), "us-east-1"),
+            (
+                "a region holding the ARN field separator",
+                Some("us:east:1"),
+                "us-east-1",
+            ),
+            ("an empty region", Some(""), "us-east-1"),
+            ("no credential scope at all", None, "us-east-1"),
+        ];
+
+        for (case, scope, expected) in scopes {
+            let served = request_region(&parts_scoped_to(scope));
+            assert!(
+                is_arn_region(&served),
+                "case {case:?}: the region a request is served in has to be one an ARN can \
+                 carry, got {served:?}"
+            );
+            assert_eq!(
+                served, expected,
+                "case {case:?}: expected the request to be served in {expected:?}, got \
+                 {served:?}"
+            );
+            for id in [
+                "11111111-1111-4111-8111-111111111111",
+                "r1",
+                "abcdef0123456789",
+            ] {
+                let arn = notification_rule_arn(&served, id);
+                assert!(
+                    is_notification_rule_arn(&arn),
+                    "case {case:?}: a rule minted with {id:?} must carry an ARN this \
+                     service authorizes, got {arn:?}"
                 );
             }
         }
