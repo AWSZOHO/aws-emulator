@@ -33,6 +33,14 @@
 //! that presents no SigV4 scope at all presents nothing to compare, and is left to the two
 //! policy decisions above.
 //!
+//! That comparison is THIS layer's and no authenticator's: a SigV4 signature is computed over
+//! the credential scope the request itself declares, so verifying one says whether the secret
+//! half of the credential produced it and nothing about which service the scope names
+//! ([`super::published_credential`] checks a signature against the scope it was made under for
+//! exactly that reason). A credential scoped elsewhere is therefore refused HERE, with this
+//! endpoint's own error document, rather than as credential material an authenticator could not
+//! use.
+//!
 //! # Which permission a request takes
 //!
 //! A data access policy grants named permissions on a `collection/<name>` or an
@@ -250,7 +258,7 @@ fn authorization_headers(authorization: Option<&str>) -> Option<::http::HeaderMa
 /// Both are read by the emulator's own readers of the SigV4 scope, the same ones that route
 /// a request by the service its credential names, so the signing name compared here is the
 /// one the request would have been routed to.
-fn scoped_for(authorization: Option<&str>, query: &str) -> Option<String> {
+pub(super) fn scoped_for(authorization: Option<&str>, query: &str) -> Option<String> {
     if let Some(from_header) = authorization_headers(authorization)
         .as_ref()
         .and_then(::emulator_server::service_from_sigv4)

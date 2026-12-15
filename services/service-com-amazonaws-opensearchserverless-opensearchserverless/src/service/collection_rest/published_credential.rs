@@ -33,6 +33,15 @@
 //!   fail-closed direction — and it is refused with the class the emulator's own front door
 //!   answers that same credential with.
 //!
+//! What a credential counts for here is about its SECRET half alone, and never about which
+//! signing service its scope names. A SigV4 signature is computed over the credential scope the
+//! request itself declares, so the scope a signature is checked against is that same declared
+//! one ([`verified`]); whether the signing service it names is one this endpoint answers for is
+//! a question the endpoint's own authorization layer takes, and words in this plane's error
+//! document ([`super::authorization`]). Checking a signature against a scope the request did not
+//! declare would answer that question as an unusable credential instead, and in the wrong
+//! sentence.
+//!
 //! The credentials it is verified against are the ones the EMULATOR SERVING the request holds:
 //! its published key pair and every credential its operations created — the session an
 //! `sts:AssumeRole` vended among them, which is what a client of a collection whose data access
@@ -179,7 +188,19 @@ fn verified(
     // listener has none of its own.
     let identity = ServiceIdentity::new(SERVICE_SHAPE_ID, signing_name);
     let ctx = OperationContext::new(&parts, &identity, served_through.clone());
-    authenticator.verify(&parts, req.body(), signing_name, ctx.credential_store())
+    // Against the scope the request DECLARES, which is the scope its signature was computed
+    // over (see the module docs): a credential scoped to another signing service is one whose
+    // signature can still be checked, and refusing it is the endpoint's own authorization
+    // decision rather than this one. A request declaring no scope at all declares nothing to
+    // check against, and is checked against the name this address is published under.
+    let declared = super::authorization::scoped_for(
+        req.headers()
+            .get("authorization")
+            .and_then(|value| value.to_str().ok()),
+        req.uri().query().unwrap_or_default(),
+    );
+    let scoped_for = declared.as_deref().unwrap_or(signing_name);
+    authenticator.verify(&parts, req.body(), scoped_for, ctx.credential_store())
 }
 
 /// The request AS IT ARRIVED, in the form the authenticator verifies: its method, its URI and
@@ -260,7 +281,7 @@ mod tests {
                 false,
             ),
             (
-                "a SigV4 credential naming another service's scope",
+                "a SigV4 credential naming another service's scope, for a key never minted",
                 Some(
                     "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/us-east-1/s3/aws4_request, \
                      SignedHeaders=host, Signature=0"
