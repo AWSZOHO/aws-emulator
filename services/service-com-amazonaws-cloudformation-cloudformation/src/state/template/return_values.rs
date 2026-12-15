@@ -53,6 +53,11 @@ pub(super) use crate::state::provisioner::lake_formation_permissions::{
 // cannot name the same attribute differently.
 pub(super) use crate::state::provisioner::redshift_serverless;
 
+// The five AWS Resilience Hub V2 types: their own NAMES, the attributes each publishes and the
+// parts of each child's composite identity live beside the arms that provision them
+// ([`crate::state::provisioner::resiliencehubv2`]), for the same reason.
+pub(in crate::state) use crate::state::provisioner::resiliencehubv2;
+
 // The Amazon AppFlow connector profile: its own NAME and the attributes it publishes live
 // beside the arms that provision it
 // ([`crate::state::provisioner::appflow_connector_profiles`]), for the same reason.
@@ -896,6 +901,25 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // instant it recorded the group at and that id itself — the three values these naming
         // rules compute a stand-in for before the group exists.
         OMICS_RUN_GROUP => OMICS_RUN_GROUP_ATTRIBUTES,
+        // Each AWS Resilience Hub V2 resource publishes what that control plane minted for it:
+        // the ARN for a policy, a service and a system (with the `SystemId` inside it for the
+        // last), and the identifier for each of the two children, whose other half is the
+        // parent its own declaration states.
+        resiliencehubv2::RESILIENCEHUBV2_POLICY => {
+            resiliencehubv2::RESILIENCEHUBV2_POLICY_ATTRIBUTES
+        }
+        resiliencehubv2::RESILIENCEHUBV2_SERVICE => {
+            resiliencehubv2::RESILIENCEHUBV2_SERVICE_ATTRIBUTES
+        }
+        resiliencehubv2::RESILIENCEHUBV2_SERVICE_FUNCTION => {
+            resiliencehubv2::RESILIENCEHUBV2_SERVICE_FUNCTION_ATTRIBUTES
+        }
+        resiliencehubv2::RESILIENCEHUBV2_SYSTEM => {
+            resiliencehubv2::RESILIENCEHUBV2_SYSTEM_ATTRIBUTES
+        }
+        resiliencehubv2::RESILIENCEHUBV2_USER_JOURNEY => {
+            resiliencehubv2::RESILIENCEHUBV2_USER_JOURNEY_ATTRIBUTES
+        }
         // Each AWS Network Security Manager entity publishes the ARN that service minted for
         // it and the id inside that ARN, both of which these naming rules compute a stand-in
         // for before the entity exists.
@@ -2113,6 +2137,19 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // `DeleteRunGroup` each address a group by. A name CloudFormation decides is no such
         // id, so the identity in force is the one that service answered.
         || resource_type == OMICS_RUN_GROUP
+        // The RESILIENCE HUB V2 policy, service and system are three more: none of
+        // `CreatePolicy`, `CreateService` and `CreateSystem` takes an identifier for the
+        // resource — the declaration states its name and its configuration — and each answers
+        // the ARN that control plane minted, whose resource path carries a uuid or a short
+        // opaque id of that service's own. That ARN is what the type's `Ref` returns and what
+        // every later call of that service on the resource takes, and no name CloudFormation
+        // decides is such an ARN, so the identity in force is the one that service answered.
+        // (The two CHILDREN are not here: their identity is the pair
+        // [`composite_identity_properties`] records, whose minted half the deployment takes
+        // from what the create answered.)
+        || resource_type == resiliencehubv2::RESILIENCEHUBV2_POLICY
+        || resource_type == resiliencehubv2::RESILIENCEHUBV2_SERVICE
+        || resource_type == resiliencehubv2::RESILIENCEHUBV2_SYSTEM
         // The four AWS NETWORK SECURITY MANAGER entities are four more: `CreateRule`,
         // `CreateTemplate`, `CreatePolicy` and `CreateScope` each take the entity's NAME and
         // no identifier at all, and each answers the `…Id` that service minted
@@ -2877,6 +2914,19 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
         // ([`crate::state::provisioner::lex_bots::bot_version_identity`]).
         lex_bots::LEX_BOT_VERSION => &["BotId", lex_bots::LEX_BOT_VERSION_ATTRIBUTE],
         lex_bots::LEX_BOT_ALIAS => &["BotAliasId", "BotId"],
+        // The two children of the AWS Resilience Hub V2 family are in that same position: a
+        // service FUNCTION is addressed by the `serviceArn` its declaration states and the
+        // `serviceFunctionId` that service minted, a USER JOURNEY by the system its
+        // `SystemIdentifier` names and the `userJourneyId` it minted — neither child carrying
+        // an ARN of its own. The minted half is no part of any declaration, so
+        // [`composite_identity`] answers `None` for one and the identity is built from what the
+        // create answered instead ([`crate::state::provisioner::resiliencehubv2`]).
+        resiliencehubv2::RESILIENCEHUBV2_SERVICE_FUNCTION => {
+            resiliencehubv2::RESILIENCEHUBV2_SERVICE_FUNCTION_IDENTITY
+        }
+        resiliencehubv2::RESILIENCEHUBV2_USER_JOURNEY => {
+            resiliencehubv2::RESILIENCEHUBV2_USER_JOURNEY_IDENTITY
+        }
         // An `AWS::Bedrock::FlowVersion` is `<FlowArn>|<Version>`, for the same reason: a flow
         // version carries no ARN of its own — `CreateFlowVersion` answers the FLOW's `arn`
         // beside the `version` it numbered — and `GetFlowVersion` and `DeleteFlowVersion` each

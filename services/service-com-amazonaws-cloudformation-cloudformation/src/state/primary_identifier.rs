@@ -240,6 +240,21 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // returns the run group id"), which is the `id` every run-group API takes as its URI
         // label; its own `Name` is only what the group is called, and two groups may share one.
         OMICS_RUN_GROUP => "Id",
+        // The AWS Resilience Hub V2 policy, service and system, each identified by the ARN that
+        // control plane minted for it ("Ref returns the ARN") — the `policyArn`, `serviceArn` or
+        // `systemArn` every later call on the resource takes. Each type's own `Name` is only
+        // what the resource is called, and no update of that service addresses one by it. (The
+        // two CHILDREN are identified by the PAIR `composite_identity_properties` records, which
+        // the step above reads.)
+        crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_POLICY => {
+            crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_POLICY_ARN_ATTRIBUTE
+        }
+        crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_SERVICE => {
+            crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_SERVICE_ARN_ATTRIBUTE
+        }
+        crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_SYSTEM => {
+            crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_SYSTEM_ARN_ATTRIBUTE
+        }
         // The four AWS End User Messaging SMS and Voice types whose identity that service
         // assigns, each identified by the identifier its create minted — the handle every
         // later call of that service on the resource takes. None of them declares a name a

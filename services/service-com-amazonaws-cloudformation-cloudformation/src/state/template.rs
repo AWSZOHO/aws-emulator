@@ -3064,6 +3064,16 @@ pub fn name_is_create_only(resource_type: &str) -> bool {
             // identified by that id rather than by what it is called — so renaming one is a
             // modification of it, not a recreation.
             | OMICS_RUN_GROUP
+            // A RESILIENCE HUB V2 service FUNCTION and USER JOURNEY are two more:
+            // `UpdateServiceFunction` takes the `serviceArn` and the `serviceFunctionId` that
+            // service minted together with a new `name`, and `UpdateUserJourney` the
+            // `systemArn` and the `userJourneyId` with one — each child being identified by
+            // that minted id rather than by what it is called, so renaming one is a
+            // modification of it, not a recreation. (The POLICY, the SERVICE and the SYSTEM
+            // are NOT here: no update of that service takes a new `name` for any of the three,
+            // so a declaration stating another name asks for a different resource.)
+            | crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_SERVICE_FUNCTION
+            | crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_USER_JOURNEY
             // A QUICK SETUP configuration manager is in that same position:
             // `UpdateConfigurationManager` takes the `ManagerArn` that service minted together
             // with a new `Name`, the manager being identified by that ARN rather than by what
@@ -3460,6 +3470,15 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // The AWS HealthOmics run group, publishing the ARN that service builds around the id it
     // mints, the instant it recorded the group at and that id itself.
     OMICS_RUN_GROUP,
+    // The five AWS Resilience Hub V2 resources: a policy, a service and a system each
+    // publishing the ARN that control plane mints for it (a system the `systemId` inside that
+    // ARN beside it), and each CHILD publishing the identifier that service minted for it, the
+    // other half of its `Ref` being the parent its own declaration states.
+    crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_POLICY,
+    crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_SERVICE,
+    crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_SERVICE_FUNCTION,
+    crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_SYSTEM,
+    crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_USER_JOURNEY,
     // The AWS Direct Connect gateway and resiliency group, each publishing the identifier
     // that service mints for it, inside the ARN its `Ref` returns.
     DIRECT_CONNECT_GATEWAY,

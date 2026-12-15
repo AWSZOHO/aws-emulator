@@ -2230,6 +2230,16 @@ pub(super) enum Provisioner {
     /// recorded the group at are the attributes the type publishes beside it
     /// ([`omics_run_groups`]).
     OmicsRunGroup,
+    /// `AWS::ResilienceHubV2::*`: the five AWS Resilience Hub V2 resources a template declares
+    /// — the resilience POLICY, the SERVICE, one FUNCTION of such a service, the SYSTEM and one
+    /// USER JOURNEY of such a system — each created by that control plane's own `Create…`,
+    /// reconfigured by its own `Update…` and removed by its own `Delete…`. A policy, a service
+    /// and a system are each identified by the ARN that service MINTED, read off the create's
+    /// own answer; the two CHILDREN carry no ARN at all and are addressed by the parent the
+    /// call binds beside the identifier that service minted, so each one's physical id is the
+    /// two joined. Each value names which of the five the declaration is, so the one set of
+    /// arms serves them all ([`resiliencehubv2`]).
+    ResilienceHubV2(resiliencehubv2::Resource),
     /// `AWS::NetworkSecurityManager::{Rule,Template,Policy,Scope}`: the rule, the template,
     /// the policy and the scope AWS Network Security Manager's own `CreateRule`,
     /// `CreateTemplate`, `CreatePolicy` and `CreateScope` make, the matching `Update…`
@@ -3419,6 +3429,19 @@ pub(in crate::state) mod sms_voice;
 use sms_voice::{
     create_sms_voice_resource, delete_sms_voice_resource, describe_sms_voice_resource,
     sms_voice_provisioner_for, update_sms_voice_resource_policy,
+};
+
+/// The AWS Resilience Hub V2 family — the resilience policy, the service, one function of such
+/// a service, the system and one user journey of such a system — whose arms are
+/// [`resiliencehubv2`]'s. Visible to the rest of this service's state because that module names
+/// the five types it serves and the attributes each publishes, and the catalogue of declarable
+/// types, the naming rules, the return-value catalogue and the pre-deployment property
+/// validation each key their entries for them by those names.
+pub(crate) mod resiliencehubv2;
+use resiliencehubv2::{
+    create_resiliencehubv2_resource, delete_resiliencehubv2_resource,
+    describe_resiliencehubv2_resource, resiliencehubv2_provisioner_for,
+    retag_resiliencehubv2_resource, update_resiliencehubv2_resource,
 };
 
 /// The Amazon VPC Lattice RESOURCE-ACCESS family — the resource gateway, the resource

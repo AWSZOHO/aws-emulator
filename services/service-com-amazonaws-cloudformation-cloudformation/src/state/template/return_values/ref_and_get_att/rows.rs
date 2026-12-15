@@ -2876,6 +2876,24 @@ pub(crate) fn return_values(
                 attributes,
             )
         }
+        // AWS Resilience Hub's V2 control plane: the policy, the service, one function of such
+        // a service, the system and one user journey of such a system, whose rows live beside
+        // each other ([`resiliencehubv2`]) rather than inline here.
+        crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_POLICY
+        | crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_SERVICE
+        | crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_SERVICE_FUNCTION
+        | crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_SYSTEM
+        | crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_USER_JOURNEY => {
+            resiliencehubv2::resiliencehubv2_return_values(
+                resource_type,
+                properties,
+                region,
+                name,
+                scope,
+                budget,
+                attributes,
+            )
+        }
         // AWS Elemental MediaPackage v2: the channel group, the channel and the origin endpoint
         // the three NAMED `AWS::MediaPackageV2::*` types declare, whose rows live beside each
         // other ([`mediapackagev2_rows`]) rather than inline here.

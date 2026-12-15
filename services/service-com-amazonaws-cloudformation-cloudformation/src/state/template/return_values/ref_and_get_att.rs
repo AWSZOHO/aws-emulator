@@ -75,6 +75,10 @@ mod transfer_identities;
 /// the anomaly detector and the rule groups namespace — carried in a file of their own for the
 /// same reason.
 mod aps_resources;
+/// The five AWS Resilience Hub V2 rows — the policy, the service, one function of such a
+/// service, the system and one user journey of such a system — carried in a file of their own
+/// for the same reason.
+mod resiliencehubv2;
 /// The per-type TABLE itself — the one `match` the rows above are reached from — carried in a
 /// file of its own for the same reason, and re-exported so this module stays the one path every
 /// caller of it uses.

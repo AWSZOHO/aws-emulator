@@ -1143,6 +1143,19 @@ impl Provisioner {
             Self::SmsVoiceResource(resource_kind) => {
                 delete_sms_voice_resource(ctx, region, resource_kind, physical_resource_id).await
             }
+            // Each delete addresses the AWS Resilience Hub resource by the identity the stack
+            // published: the ARN that service minted, or the parent and the minted identifier a
+            // child's pair carries. Boxed, as the arms that reach a service through another of
+            // this emulator's own are.
+            Self::ResilienceHubV2(resource_kind) => {
+                Box::pin(delete_resiliencehubv2_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // Each delete addresses the Mail Manager resource by the identifier that service
             // minted for it, which is this resource's physical id. Boxed, as the arms that
             // reach a service through another of this emulator's own are.

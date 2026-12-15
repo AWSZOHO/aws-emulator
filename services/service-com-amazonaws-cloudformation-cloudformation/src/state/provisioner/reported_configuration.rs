@@ -1119,6 +1119,20 @@ impl Provisioner {
                 ))
                 .await
             }
+            // That control plane's own read of the resource, by the identity the stack
+            // published: the ARN it minted, or the pair a child is addressed by — a service
+            // FUNCTION having no read of its own, so the one the pair names is picked out of
+            // that service's listing of its functions. Boxed, as the arms that reach a service
+            // through another of this emulator's own are.
+            Self::ResilienceHubV2(resource_kind) => {
+                Box::pin(describe_resiliencehubv2_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // Mail Manager's own read of the resource this physical id names — its `Get…` of
             // the one kind the declaration is. Boxed, as the arms that reach a service through
             // another of this emulator's own are.

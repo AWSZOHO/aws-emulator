@@ -1414,6 +1414,22 @@ impl Provisioner {
                 ))
                 .await
             }
+            // A policy, a service and a system each publish `Tags` as the `TagMap` their own
+            // create takes, so each resource a stack creates carries the tags CloudFormation
+            // gives it beside the ones its declaration asks for; a service function and a user
+            // journey are children that take no tags at all. Boxed, as the arms that reach a
+            // service through another of this emulator's own are, so this arm's future does not
+            // widen the one every create is polled through.
+            Self::ResilienceHubV2(resource_kind) => {
+                Box::pin(create_resiliencehubv2_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    propagated,
+                ))
+                .await
+            }
             // Every `AWS::SES::MailManager*` type publishes `Tags` as the `[{Key, Value}]`
             // list its create's own `Tags` member takes, so each resource a stack creates
             // carries the tags CloudFormation gives it beside the ones its declaration asks

@@ -825,6 +825,21 @@ impl Provisioner {
                     .map(Some)
             }
             Self::SmsVoiceResource(_) => Ok(None),
+            // Each type of the AWS Resilience Hub V2 family has an `Update…` of its own, which
+            // reconfigures the resource the stack created by the identity the stack published —
+            // so a changed declaration of any member those calls take is applied to that
+            // resource rather than replacing it. The tags of the three taggable ones travel
+            // separately ([`Self::retag`]). Boxed, as the arms that reach a service through
+            // another of this emulator's own are.
+            Self::ResilienceHubV2(resource_kind) => Box::pin(update_resiliencehubv2_resource(
+                ctx,
+                region,
+                resource_kind,
+                resource,
+                declared,
+            ))
+            .await
+            .map(Some),
             // `UpdateStage` changes the stage a stack created by the ARN that service minted,
             // taking a new name and a new auto-participant-recording configuration, and
             // `UpdateIngestConfiguration` changes the stage an ingest configuration is
@@ -1856,6 +1871,24 @@ impl Provisioner {
             // end up carrying is reconciled.
             Self::OmicsRunGroup => {
                 retag_omics_run_group(ctx, region, resource, declared, propagated).await
+            }
+            // A policy's, a service's and a system's tags are that control plane's own
+            // `TagResource` and `UntagResource`: each create's `tags` map applies to the
+            // resource that call creates, and no update of this family carries a tag at all, so
+            // this is where the set one is to end up carrying is reconciled. A service function
+            // and a user journey carry no tags, which that arm decides from the kind it
+            // carries. Boxed, as the arms that reach a service through another of this
+            // emulator's own are.
+            Self::ResilienceHubV2(resource_kind) => {
+                Box::pin(retag_resiliencehubv2_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    declared,
+                    propagated,
+                ))
+                .await
             }
             // A hypervisor's tags are Backup Gateway's own `TagResource` and `UntagResource`:
             // `ImportHypervisorConfiguration`'s `Tags` list applies to the hypervisor that call

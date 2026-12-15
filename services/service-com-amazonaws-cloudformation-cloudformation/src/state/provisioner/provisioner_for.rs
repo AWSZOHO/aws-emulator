@@ -552,6 +552,12 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
             .or_else(|| {
                 sms_voice_provisioner_for(resource_type).map(Provisioner::SmsVoiceResource)
             })
+            // The five AWS Resilience Hub V2 types are catalogued beside their own arms the
+            // same way ([`resiliencehubv2`]).
+            .or_else(|| {
+                resiliencehubv2_provisioner_for(resource_type)
+                    .map(Provisioner::ResilienceHubV2)
+            })
             .or_else(|| {
                 mail_manager_provisioner_for(resource_type)
                     .map(Provisioner::MailManagerResource)

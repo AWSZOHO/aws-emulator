@@ -1323,6 +1323,16 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     crate::state::provisioner::rekognition_resources::REKOGNITION_DATASET,
     "AWS::Rekognition::Project",
     "AWS::Rekognition::StreamProcessor",
+    // AWS Resilience Hub, V2 surface. The resilience POLICY, the SERVICE, one FUNCTION of such
+    // a service, the SYSTEM and one USER JOURNEY of such a system are each created in the
+    // owning control plane (`super::provisioner::resiliencehubv2`), through that service's own
+    // `CreatePolicy`, `CreateService`, `CreateServiceFunction`, `CreateSystem` and
+    // `CreateUserJourney`, and removed by its matching `Delete…`.
+    crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_POLICY,
+    crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_SERVICE,
+    crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_SERVICE_FUNCTION,
+    crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_SYSTEM,
+    crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_USER_JOURNEY,
     // AWS Resource Groups
     "AWS::ResourceGroups::Group",
     // Amazon Route 53 and Route 53 Resolver

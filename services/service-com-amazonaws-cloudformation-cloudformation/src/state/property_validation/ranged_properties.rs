@@ -272,6 +272,26 @@ pub const DYNAMODB_MIN_WARM_UNITS_PER_SECOND: i64 = 1;
 /// request unit is no ceiling an on-demand table could be given.
 pub const DYNAMODB_MIN_ON_DEMAND_REQUEST_UNITS: i64 = 1;
 
+/// The bounds the `AWS::ResilienceHubV2::Policy` schema admits its `AvailabilitySlo.Target` in.
+///
+/// Source: the bound the owning API's own member carries, which the type's registry schema
+/// carries as that property's `minimum`/`maximum` — `AvailabilitySlo$target` is "the target
+/// availability percentage, expressed as a value between 0 and 100", a `Double` with
+/// `@range(min: 0, max: 100)` (`smithy_query(query="shape", shape="AvailabilitySlo",
+/// model_path="services/service-com-amazonaws-resiliencehubv2-ngrhservicecore/smithy-model/\
+/// com-amazonaws-resiliencehubv2-ngrhservicecore.json")`). A declaration outside it is one
+/// CloudFormation refuses before any resource of the stack is touched.
+pub const RESILIENCEHUBV2_MIN_AVAILABILITY_SLO_TARGET: i64 = 0;
+/// See [`RESILIENCEHUBV2_MIN_AVAILABILITY_SLO_TARGET`].
+pub const RESILIENCEHUBV2_MAX_AVAILABILITY_SLO_TARGET: i64 = 100;
+
+/// The bounds the same schema admits each RECOVERY target of that type in: a recovery time or
+/// recovery point objective is a count of minutes, and the data recovery target the minutes
+/// between backups — each an `Integer` with `@range(min: 0)` in that service's own model
+/// (`smithy_query(query="shape", shape="MultiAzTargets,MultiRegionTargets,\
+/// DataRecoveryTargets")`), which states a floor and no ceiling.
+pub const RESILIENCEHUBV2_MIN_RECOVERY_MINUTES: i64 = 0;
+
 /// The properties this stage knows a schema-stated numeric bound of.
 ///
 /// Source for each row: the bound the resource type's REGISTRY SCHEMA states for the property,
@@ -281,6 +301,47 @@ pub const DYNAMODB_MIN_ON_DEMAND_REQUEST_UNITS: i64 = 1;
 /// member as a plain number, which is why this question cannot be left to the service that
 /// creates the resource.
 pub const RANGED_PROPERTIES: &[RangedProperty] = &[
+    // The `AvailabilitySlo.Target` of an `AWS::ResilienceHubV2::Policy`, a percentage the
+    // schema bounds at both ends ([`RESILIENCEHUBV2_MAX_AVAILABILITY_SLO_TARGET`]), and the
+    // four recovery targets of the same type, each a count of minutes the schema states a floor
+    // for and no ceiling — every one of them nested one level down inside a structured
+    // property.
+    RangedProperty {
+        resource_type: crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_POLICY,
+        property: &["AvailabilitySlo", "Target"],
+        minimum: Some(RESILIENCEHUBV2_MIN_AVAILABILITY_SLO_TARGET),
+        maximum: Some(RESILIENCEHUBV2_MAX_AVAILABILITY_SLO_TARGET),
+    },
+    RangedProperty {
+        resource_type: crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_POLICY,
+        property: &["MultiAz", "RtoInMinutes"],
+        minimum: Some(RESILIENCEHUBV2_MIN_RECOVERY_MINUTES),
+        maximum: None,
+    },
+    RangedProperty {
+        resource_type: crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_POLICY,
+        property: &["MultiAz", "RpoInMinutes"],
+        minimum: Some(RESILIENCEHUBV2_MIN_RECOVERY_MINUTES),
+        maximum: None,
+    },
+    RangedProperty {
+        resource_type: crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_POLICY,
+        property: &["MultiRegion", "RtoInMinutes"],
+        minimum: Some(RESILIENCEHUBV2_MIN_RECOVERY_MINUTES),
+        maximum: None,
+    },
+    RangedProperty {
+        resource_type: crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_POLICY,
+        property: &["MultiRegion", "RpoInMinutes"],
+        minimum: Some(RESILIENCEHUBV2_MIN_RECOVERY_MINUTES),
+        maximum: None,
+    },
+    RangedProperty {
+        resource_type: crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_POLICY,
+        property: &["DataRecovery", "TimeBetweenBackupsInMinutes"],
+        minimum: Some(RESILIENCEHUBV2_MIN_RECOVERY_MINUTES),
+        maximum: None,
+    },
     // The `Priority` of an `AWS::Batch::JobQueue`, "the priority of the job queue … a higher
     // value for priority indicates a higher priority": the schema states the ceiling
     // ([`BATCH_JOB_QUEUE_MAX_PRIORITY`]) and no floor.

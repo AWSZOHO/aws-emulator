@@ -499,6 +499,15 @@ pub fn router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>)
     router.register_service(
         service_com_amazonaws_omics_omics::EmulatedService::new(Arc::clone(&engine)),
     );
+    // AWS Resilience Hub, for the five `AWS::ResilienceHubV2::*` resources a stack really
+    // creates there, so a suite that deploys one reads the policy, the service, its functions,
+    // the system and its user journeys back through that service's own wire, by the identity
+    // the stack publishes.
+    router.register_service(
+        service_com_amazonaws_resiliencehubv2_ngrhservicecore::EmulatedService::new(Arc::clone(
+            &engine,
+        )),
+    );
     // AWS Clean Rooms and Clean Rooms ML, for the `AWS::CleanRooms::Collaboration`,
     // `AWS::CleanRooms::Membership`, `AWS::CleanRoomsML::ConfiguredModelAlgorithm` and
     // `AWS::CleanRoomsML::ConfiguredModelAlgorithmAssociation` a stack really creates there, so
