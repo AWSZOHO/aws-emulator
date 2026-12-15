@@ -42,6 +42,13 @@ const PROCESS_CHECK: &str = "AWS_CONFIG_PROCESS_CHECK";
 /// `StringWithCharLimit64` (`smithy_query(query="shape", shape="StringWithCharLimit64")`).
 const COMPLIANCE_READ_NAME_MAX: usize = 64;
 
+/// How many characters the suffix Config appends to a declared rule name takes up: the
+/// separating hyphen, then the pack's own id — `conformance-pack-` and the nine
+/// characters a pack id is drawn at (`conformance_pack_assigned_id` pins that width).
+/// Written out here rather than read from the service's constants so this suite PINS
+/// how much room a declared name is left.
+const GENERATED_SUFFIX_WIDTH: usize = 1 + "conformance-pack-".len() + 9;
+
 /// A conformance pack template declaring one Config rule named `rule_name`.
 fn rule_template(rule_name: &str) -> String {
     format!(
@@ -101,12 +108,12 @@ async fn a_pack_deployed_rule_name_is_the_declared_name_and_the_packs_own_id() {
         (
             "a declared name at the longest that fits whole",
             "pack",
-            "d".repeat(COMPLIANCE_READ_NAME_MAX - 26),
+            "d".repeat(COMPLIANCE_READ_NAME_MAX - GENERATED_SUFFIX_WIDTH),
         ),
         (
             "one character past what fits whole",
             "pack",
-            "e".repeat(COMPLIANCE_READ_NAME_MAX - 25),
+            "e".repeat(COMPLIANCE_READ_NAME_MAX - GENERATED_SUFFIX_WIDTH + 1),
         ),
         (
             "a declared name at the published ceiling itself",

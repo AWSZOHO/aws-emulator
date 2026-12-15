@@ -3004,15 +3004,18 @@ pub fn mint_conformance_pack_id() -> String {
 
 /// How many opaque characters a `ConformancePackId` carries after its prefix.
 ///
-/// EIGHT, rather than the sixteen this service's other ids carry, because this id is
+/// NINE: the model fixes no pattern on `ConformancePackId`, so its text is RECORDED
+/// BEHAVIOUR — the id Config hands back, and the last segment of the pack's ARN, is
+/// `conformance-pack-` followed by nine base-36 characters, which is the width every
+/// recorded pack id is written at.
+///
+/// Short rather than the sixteen this service's other ids carry, because this id is
 /// also the suffix of the name Config gives every Config rule the pack deploys
 /// ([`conformance_pack_rule_name`]): the id's length is what decides HOW LONG a declared
 /// rule name may be for the pack to deploy it at all
 /// ([`unnameable_conformance_pack_rule`]), since the name is the declared name and this
-/// suffix together and neither gives way. Recorded behaviour: a pack-deployed rule is
-/// named `<declared>-conformance-pack-<short random>`, so the suffix Config appends is
-/// this short.
-const CONFORMANCE_PACK_ID_CHARS: usize = 8;
+/// suffix together and neither gives way.
+const CONFORMANCE_PACK_ID_CHARS: usize = 9;
 
 /// The `configSnapshotId` of a configuration-snapshot delivery scheduled in this
 /// emulator: sixteen opaque base-36 characters, the same shape this service's other
