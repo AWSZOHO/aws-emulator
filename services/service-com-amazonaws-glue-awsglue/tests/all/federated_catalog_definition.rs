@@ -5,20 +5,17 @@
 //!
 //! RULES under test:
 //!
-//! 1. A catalog that points at a federated source is written like any other: the properties a
-//!    `CatalogInput` states — its description, its parameters, its property map, its default
-//!    permissions — are the Data Catalog's own record of that catalog, so `UpdateCatalog`
-//!    states them and a later read reports them. The SOURCE is not a write's to drop, because
-//!    a catalog with no source outside the Data Catalog is one `CreateCatalog` does not make.
+//! 1. A catalog that points at a federated source holds a definition that is the FEDERATION's,
+//!    so the Glue Data Catalog serves no `UpdateCatalog` of it at all: the write is refused as
+//!    invalid input, whatever the input states, and the definition the create stored is exactly
+//!    what a later read reports.
 //! 2. The Lake Formation default permissions a catalog write states for its DATABASES are a
 //!    setting with two admitted values — the empty list, or one grant of `ALL` to
 //!    `IAM_ALLOWED_PRINCIPALS` ("The only permitted values are an empty array or an array that
 //!    contains a single JSON object that grants ALL to IAM_ALLOWED_PRINCIPALS",
 //!    `DataLakeSettings$CreateDatabaseDefaultPermissions`) — so a write stating any other list
-//!    is refused as invalid input and stores nothing. An UPDATE, which states the catalog's
-//!    whole definition, has to state the setting at all: one that states no list leaves it
-//!    holding neither value and earns the same refusal, where a CREATE that states none leaves
-//!    Glue's own default in place.
+//!    is refused as invalid input and stores nothing, while a write stating NO list states
+//!    nothing about the setting and is served, by the create and the update alike.
 //! 3. `Catalog$CatalogIdentifier` is the id the Data Catalog ASSIGNED the catalog — an opaque
 //!    id in this service's one spelling for such a value, which no client sends — and not the
 //!    `CatalogId` a request addresses it by.
@@ -38,7 +35,9 @@ use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::messages;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::catalog_property_updates::{get_catalog, update};
+use crate::catalog_property_updates::{
+    get_catalog, given_linked_catalog_with_tags, resource_link, update,
+};
 use crate::wire::{call, emulator, error_code, error_message, ok, ACCOUNT_ID, REGION};
 
 /// `Catalog$CatalogType` of a catalog that points outside the Glue Data Catalog.
@@ -66,6 +65,19 @@ fn the_default_permission_refusal_is_worded_as_glue_words_it() {
         messages::CREATE_DATABASE_DEFAULT_UNSUPPORTED,
         "Create Database Default must be empty list or IAM_ALLOWED_PRINCIPALS with ALL permission",
         "unexpected default-permission refusal wording"
+    );
+}
+
+/// The refusal an `UpdateCatalog` of a catalog pointing at a federated source earns, written
+/// out here as a literal rather than read from the service's own constant, so this suite pins
+/// the WORDING instead of restating it: the whole sentence is fixed, it carries the service's
+/// own spelling of the federation, and it closes on a full stop.
+#[test]
+fn the_federated_update_refusal_is_worded_as_glue_words_it() {
+    assert_eq!(
+        messages::UPDATE_FEDERATED_CATALOG_NOT_ALLOWED,
+        "Update on FederateCatalog is not allowed.",
+        "unexpected federated-update refusal wording"
     );
 }
 
@@ -107,38 +119,48 @@ async fn given_federated_catalog(router: &MultiServiceRouter, name: &str, connec
     .await;
 }
 
+/// Register one catalog that is a Redshift resource link — the kind of catalog whose own
+/// definition this Data Catalog holds, and so the kind an update of its properties writes —
+/// so a row can drive an update that is NOT refused for the catalog's kind.
+///
+/// The create request itself is the one [`crate::catalog_property_updates`] maintains, so the
+/// suites that drive a catalog update cannot drift apart on what such a catalog looks like.
+async fn given_linked_catalog(router: &MultiServiceRouter, name: &str) {
+    given_linked_catalog_with_tags(router, name, &json!({ "owner": "data-platform" })).await;
+}
+
 // ---------------------------------------------------------------------------
-// The write a federated catalog takes
+// The write a federated catalog does NOT take
 // ---------------------------------------------------------------------------
 
-/// An `UpdateCatalog` on a federated catalog is SERVED: it answers the modelled empty body,
-/// the read reports the definition the input stated, and the catalog is still the federated
-/// catalog it was — the source it points at survives a write that states none, because no
-/// create could have made a catalog without one.
+/// An `UpdateCatalog` addressing a catalog whose databases live in a source OUTSIDE the Glue
+/// Data Catalog is REFUSED as invalid input: such a catalog's definition is the federation's,
+/// so the Data Catalog serves no write of it whatever the input states. The refusal is
+/// pre-write, so the definition the create stored is exactly what a later read reports.
 ///
-/// The rows differ along which members the input states (a description alone, a description
-/// and parameters, a property map, each admitted default-permission value, the federation
-/// restated) and along which managed integration the catalog is reached through.
+/// The rows differ along which members the input states (nothing at all, a description alone,
+/// a description and parameters, a property map, each admitted default-permission value, a
+/// list the setting does NOT admit, the federation restated) and along which managed
+/// integration the catalog is reached through — so the refusal turns on the CATALOG and not on
+/// the request.
 #[tokio::test]
-async fn an_update_of_a_federated_catalog_states_its_definition() {
+async fn an_update_of_a_federated_catalog_is_refused() {
     let router = emulator();
+    let analyst = format!("arn:aws:iam::{ACCOUNT_ID}:role/analyst");
 
     let cases: Vec<(&str, &str, Value)> = vec![
+        ("an input carrying nothing at all", S3_TABLES_CONNECTION, json!({})),
         (
             "a description alone",
             S3_TABLES_CONNECTION,
-            json!({
-                "Description": "updated through UpdateCatalog",
-                "CreateDatabaseDefaultPermissions": [],
-            }),
+            json!({ "Description": "rejected description" }),
         ),
         (
             "a description and parameters",
-            S3_TABLES_CONNECTION,
+            REDSHIFT_CONNECTION,
             json!({
                 "Description": "described and parameterised",
                 "Parameters": { "owner": "lakeformation", "tier": "gold" },
-                "CreateDatabaseDefaultPermissions": [],
             }),
         ),
         (
@@ -147,16 +169,14 @@ async fn an_update_of_a_federated_catalog_states_its_definition() {
             json!({
                 "Description": "with properties",
                 "CatalogProperties": { "CustomProperties": { "lineage": "enabled" } },
-                "CreateDatabaseDefaultPermissions": [],
             }),
         ),
         (
-            "both default-permission lists, the database one empty",
+            "the empty default-permission list the setting admits",
             S3_TABLES_CONNECTION,
             json!({
                 "Description": "governed by Lake Formation alone",
                 "CreateDatabaseDefaultPermissions": [],
-                "CreateTableDefaultPermissions": [],
             }),
         ),
         (
@@ -165,6 +185,17 @@ async fn an_update_of_a_federated_catalog_states_its_definition() {
             json!({
                 "Description": "open to every IAM-allowed principal",
                 "CreateDatabaseDefaultPermissions": [iam_allowed_grant()],
+            }),
+        ),
+        (
+            "a default-permission list the setting does not admit",
+            S3_TABLES_CONNECTION,
+            json!({
+                "Description": "states a list the setting does not admit",
+                "CreateDatabaseDefaultPermissions": [{
+                    "Principal": { "DataLakePrincipalIdentifier": analyst },
+                    "Permissions": ["ALL"],
+                }],
             }),
         ),
         (
@@ -183,62 +214,66 @@ async fn an_update_of_a_federated_catalog_states_its_definition() {
         given_federated_catalog(&router, &name, connection).await;
         let created = get_catalog(&router, &name).await;
 
-        update(&router, &name, input).await;
-        let read = get_catalog(&router, &name).await;
-
+        let (status, body) = call(
+            &router,
+            "UpdateCatalog",
+            &json!({ "CatalogId": &name, "CatalogInput": input }),
+        )
+        .await;
         assert_eq!(
-            read.get("Description"),
-            input.get("Description"),
-            "case {case}: the update must state the description, got {read}"
+            status, 400,
+            "case {case}: expected 400, got {status} with {body}"
         );
-        for member in ["Parameters", "CatalogProperties"] {
-            if let Some(stated) = input.get(member) {
-                assert_eq!(
-                    read.get(member),
-                    Some(stated),
-                    "case {case}: the update must state {member}, got {read}"
-                );
-            }
-        }
-        assert_eq!(
-            read["CreateDatabaseDefaultPermissions"]
-                .as_array()
-                .map(Vec::len),
-            input["CreateDatabaseDefaultPermissions"]
-                .as_array()
-                .map(Vec::len),
-            "case {case}: the update must state the database default permissions, got {read}"
+        assert!(
+            error_code(&body).ends_with("InvalidInputException"),
+            "case {case}: expected InvalidInputException, got {}",
+            error_code(&body)
         );
-
-        // The catalog is still the federated catalog the create registered: the source it
-        // points at is still reported, and its kind still follows that source.
         assert_eq!(
-            read.get("CatalogType").and_then(Value::as_str),
+            error_message(&body),
+            messages::UPDATE_FEDERATED_CATALOG_NOT_ALLOWED,
+            "case {case}: expected the federated-catalog refusal, got {:?}",
+            error_message(&body)
+        );
+        // The refusal is pre-write: the catalog is exactly the one the create registered,
+        // down to the description the input tried to state.
+        assert_eq!(
+            get_catalog(&router, &name).await,
+            created,
+            "case {case}: a refused update must change nothing"
+        );
+        assert_eq!(
+            created.get("CatalogType").and_then(Value::as_str),
             Some(FEDERATED),
-            "case {case}: a written federated catalog stays {FEDERATED}, got {read}"
+            "case {case}: the row must address a federated catalog, got {created}"
         );
         assert_eq!(
-            read["FederatedCatalog"]["ConnectionName"]
+            created["FederatedCatalog"]["ConnectionName"]
                 .as_str()
                 .unwrap_or_default(),
             *connection,
-            "case {case}: the federation's connection must survive the write, got {read}"
+            "case {case}: the federation's connection must survive the refusal, got {created}"
         );
-        // The members no `CatalogInput` carries are not the update's to change.
-        for member in [
-            "Name",
-            "CatalogId",
-            "CatalogIdentifier",
-            "ResourceArn",
-            "CreateTime",
-        ] {
-            assert_eq!(
-                read.get(member),
-                created.get(member),
-                "case {case}: {member} is not this request's to change, got {read}"
-            );
-        }
     }
+
+    // The same update, of a catalog whose definition this Data Catalog DOES hold, is served —
+    // so the refusals above are about the catalog's source and not about the update.
+    given_linked_catalog(&router, "linked-beside-the-federated").await;
+    update(
+        &router,
+        "linked-beside-the-federated",
+        &json!({
+            "Description": "stated through UpdateCatalog",
+            "TargetRedshiftCatalog": resource_link("linked-beside-the-federated"),
+        }),
+    )
+    .await;
+    let read = get_catalog(&router, "linked-beside-the-federated").await;
+    assert_eq!(
+        read.get("Description").and_then(Value::as_str),
+        Some("stated through UpdateCatalog"),
+        "an update of a catalog the Data Catalog holds must be written, got {read}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -257,7 +292,7 @@ async fn an_update_of_a_federated_catalog_states_its_definition() {
 async fn a_database_default_permission_outside_the_setting_is_refused() {
     let router = emulator();
     let analyst = format!("arn:aws:iam::{ACCOUNT_ID}:role/analyst");
-    given_federated_catalog(&router, "governed", S3_TABLES_CONNECTION).await;
+    given_linked_catalog(&router, "governed").await;
     let before = get_catalog(&router, "governed").await;
 
     let cases: Vec<(&str, Value)> = vec![
@@ -370,19 +405,17 @@ async fn a_database_default_permission_outside_the_setting_is_refused() {
     }
 }
 
-/// An UPDATE states the catalog's WHOLE definition, so it has to state the setting at all: an
-/// input that states no default-permission list for the catalog's databases would leave the
-/// setting holding neither of its two values, and earns the same refusal as a list outside
-/// them. The stored definition is untouched.
+/// A `CatalogInput` that states NO default-permission list for the catalog's databases states
+/// nothing about that setting, which is not a value outside it: the update is SERVED and the
+/// members it did state are written, exactly as a create that states no list is served.
 ///
-/// The rows differ along what else the input states — nothing, a description, the federation,
-/// the TABLE default permissions beside the missing database ones — so the rule turns on the
-/// member and not on the rest of the input.
+/// The rows differ along what else the input states — nothing, a description, the resource link
+/// restated, the TABLE default permissions beside the missing database ones — so the rule turns
+/// on the member and not on the rest of the input.
 #[tokio::test]
-async fn an_update_stating_no_database_default_permissions_is_refused() {
+async fn an_update_stating_no_database_default_permissions_is_served() {
     let router = emulator();
-    given_federated_catalog(&router, "unstated", S3_TABLES_CONNECTION).await;
-    let before = get_catalog(&router, "unstated").await;
+    given_linked_catalog(&router, "unstated").await;
 
     for (case, input) in [
         ("an input carrying nothing at all", json!({})),
@@ -391,8 +424,8 @@ async fn an_update_stating_no_database_default_permissions_is_refused() {
             json!({ "Description": "no setting stated" }),
         ),
         (
-            "the federation restated",
-            json!({ "FederatedCatalog": federation(S3_TABLES_CONNECTION, "unstated") }),
+            "the resource link restated",
+            json!({ "TargetRedshiftCatalog": resource_link("unstated") }),
         ),
         (
             "the table default permissions alone",
@@ -402,48 +435,30 @@ async fn an_update_stating_no_database_default_permissions_is_refused() {
         let (status, body) = call(
             &router,
             "UpdateCatalog",
-            &json!({ "CatalogId": "unstated", "CatalogInput": input }),
+            &json!({ "CatalogId": "unstated", "CatalogInput": &input }),
         )
         .await;
         assert_eq!(
-            status, 400,
-            "case {case}: expected 400, got {status} with {body}"
+            status, 200,
+            "case {case}: expected the update to be served, got {status} with {body}"
         );
-        assert!(
-            error_code(&body).ends_with("InvalidInputException"),
-            "case {case}: expected InvalidInputException, got {}",
-            error_code(&body)
+        let read = get_catalog(&router, "unstated").await;
+        // The input states the catalog's whole definition, so the members it carries are
+        // written and the ones it omits are cleared — the setting among them, which a read
+        // reports as the empty list a catalog configuring no grants carries.
+        assert_eq!(
+            read.get("Description").cloned().unwrap_or(Value::Null),
+            input.get("Description").cloned().unwrap_or(Value::Null),
+            "case {case}: the update must state the description, got {read}"
         );
         assert_eq!(
-            error_message(&body),
-            messages::CREATE_DATABASE_DEFAULT_UNSUPPORTED,
-            "case {case}: expected the setting's refusal, got {:?}",
-            error_message(&body)
-        );
-        assert_eq!(
-            get_catalog(&router, "unstated").await,
-            before,
-            "case {case}: a refused update must change nothing"
+            read["CreateDatabaseDefaultPermissions"]
+                .as_array()
+                .map(Vec::len),
+            Some(0),
+            "case {case}: a setting no write stated is reported empty, got {read}"
         );
     }
-
-    // The same update, stating the setting, is served — so the refusals above are about that
-    // member and not about the update.
-    update(
-        &router,
-        "unstated",
-        &json!({
-            "Description": "the setting stated",
-            "CreateDatabaseDefaultPermissions": [],
-        }),
-    )
-    .await;
-    let read = get_catalog(&router, "unstated").await;
-    assert_eq!(
-        read.get("Description").and_then(Value::as_str),
-        Some("the setting stated"),
-        "the update stating the setting must be written, got {read}"
-    );
 }
 
 /// The two values the setting DOES admit are served, by the create and the update alike, and
@@ -486,12 +501,15 @@ async fn the_admitted_database_default_permissions_are_served() {
         );
 
         // The two ADMITTED values, stated through the update of a catalog that already
-        // exists; an update states the setting always, so the create's "no list at all" is
-        // driven here as the empty list it leaves behind.
-        let mut updated = input.clone();
+        // exists — a catalog whose own definition this Data Catalog holds, since no update of
+        // a federated one is served at all; the create's "no list at all" is driven here as
+        // the empty list it leaves behind.
+        let linked = format!("admitted-link-{index}");
+        given_linked_catalog(&router, &linked).await;
+        let mut updated = json!({ "TargetRedshiftCatalog": resource_link(&linked) });
         updated["CreateDatabaseDefaultPermissions"] = expected.clone();
-        update(&router, &name, &updated).await;
-        let read = get_catalog(&router, &name).await;
+        update(&router, &linked, &updated).await;
+        let read = get_catalog(&router, &linked).await;
         assert_eq!(
             read["CreateDatabaseDefaultPermissions"]
                 .as_array()

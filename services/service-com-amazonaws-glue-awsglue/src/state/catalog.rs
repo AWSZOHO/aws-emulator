@@ -707,39 +707,14 @@ pub(super) fn reported_federated_catalog(stored: &FederatedCatalog) -> Federated
 /// any other permission, or beside another grant states neither.
 ///
 /// A write that states no list at all states nothing about the setting, which is not a value
-/// outside it — Glue applies the default the account's own Data Catalog carries. An UPDATE is
-/// the exception, because it states the catalog's WHOLE definition and so would leave the
-/// setting holding no value at all
-/// ([`update_leaves_create_database_default_permissions_outside_the_setting`]).
+/// outside it — Glue applies the default the account's own Data Catalog carries. That holds
+/// for the UPDATE as much as for the create: the member is optional on the wire, as the model
+/// marks it, and the model documents no requirement to state it, so a write carrying nothing
+/// for it is a write the setting has no verdict on.
 pub fn create_database_default_permissions_outside_the_setting(
     stated: Option<&[PrincipalPermissions]>,
 ) -> bool {
     stated.is_some_and(|grants| !admitted_database_default_permissions(grants))
-}
-
-/// Whether an `UpdateCatalog` would leave the catalog's DATABASE default-permission setting
-/// outside the values it admits: the same verdict as for a create
-/// ([`create_database_default_permissions_outside_the_setting`]), plus the case of stating no
-/// list at all.
-///
-/// `UpdateCatalogRequest$CatalogInput` is "a `CatalogInput` object specifying the new
-/// properties of an existing catalog" — the whole client-settable definition, so a member it
-/// omits is one the write states nothing for ([`CatalogDefinition::apply_input`]). For this
-/// SETTING that is not an option: it holds one of two values, and a write that leaves it
-/// holding neither states no governance decision at all, so it is refused exactly as a list
-/// outside the setting is.
-///
-/// The member is OPTIONAL on the wire, as the model marks it, and the model documents no such
-/// requirement: what pins it is the RECORDED refusal of an update that stated no list at all
-/// ([`messages::CREATE_DATABASE_DEFAULT_UNSUPPORTED`]) — both values the setting admits would
-/// have been served, so the only thing that update could have been refused for is stating
-/// neither. The CREATE is not held to it
-/// ([`create_database_default_permissions_outside_the_setting`]): a create that states no list
-/// leaves Glue's own default in place rather than clearing a setting.
-pub fn update_leaves_create_database_default_permissions_outside_the_setting(
-    stated: Option<&[PrincipalPermissions]>,
-) -> bool {
-    stated.is_none_or(|grants| !admitted_database_default_permissions(grants))
 }
 
 /// Whether `grants` is one of the two values the Lake Formation default-permission setting

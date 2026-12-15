@@ -15,9 +15,9 @@
 //! account's are each the modelled client refusal for that case, and an id this account holds
 //! no catalog under is the same miss a read of it answers.
 //!
-//! The write a catalog whose databases live in a FEDERATED source takes, and the Lake
-//! Formation default-permission setting every catalog write is held to, are pinned by
-//! [`crate::federated_catalog_definition`].
+//! The refusal a catalog whose databases live in a FEDERATED source answers such a write with,
+//! and the Lake Formation default-permission setting every catalog write is held to, are
+//! pinned by [`crate::federated_catalog_definition`].
 //!
 //! The recorded call of an update of an unknown catalog id is one row of the refusal tables
 //! below; the rows differ along which members the input states, the form of the catalog id
@@ -119,10 +119,9 @@ async fn get_catalog_through_the_listing(router: &MultiServiceRouter, name: &str
 ///
 /// One copy, shared with [`crate::catalog_definition_write_scope`].
 ///
-/// Every `input` driven through this helper states the Lake Formation DATABASE
-/// default-permission setting, because an update states the catalog's whole definition and
-/// that setting has to be left holding one of the two values it admits
-/// ([`crate::federated_catalog_definition`] pins that rule).
+/// Every catalog driven through this helper is one whose own definition this Data Catalog
+/// holds, because a catalog whose databases live in a FEDERATED source takes no definition
+/// write at all ([`crate::federated_catalog_definition`] pins that rule).
 pub async fn update(router: &MultiServiceRouter, catalog_id: &str, input: &Value) {
     let answer = ok(
         router,

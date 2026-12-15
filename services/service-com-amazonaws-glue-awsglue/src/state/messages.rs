@@ -1505,6 +1505,16 @@ pub fn custom_catalog_not_supported(catalog_id: &str) -> String {
 /// same reason: the id addresses no catalog a write of this surface describes.
 pub const ROOT_CATALOG_NOT_UPDATABLE: &str = ROOT_CATALOG_NOT_DELETABLE;
 
+/// An `UpdateCatalog` addressing a catalog whose databases live in a source OUTSIDE the Glue
+/// Data Catalog ([`super::CatalogDefinition::is_federated`]): such a catalog's definition is
+/// the federation's, so the Data Catalog serves no write of it at all.
+///
+/// Recorded constant: the whole sentence is fixed text — it names neither the catalog
+/// addressed, nor the source it points at, nor any member of the stated input — and it carries
+/// the service's own spelling of the federation ("FederateCatalog") and a terminal full stop.
+/// The refusal is the operation's modelled `InvalidInputException`.
+pub const UPDATE_FEDERATED_CATALOG_NOT_ALLOWED: &str = "Update on FederateCatalog is not allowed.";
+
 /// `CreateCatalog` for a `CatalogInput` that names no source outside the Glue Data
 /// Catalog. Recorded constant: the whole sentence is fixed text, naming neither the
 /// catalog the request asked for nor any member of its input.
