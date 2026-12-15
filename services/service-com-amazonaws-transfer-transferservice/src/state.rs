@@ -1150,6 +1150,40 @@ pub fn policy_document_violation(member: &str, policy: Option<&str>) -> Option<S
         .then(|| format!("{member} is not a valid JSON document"))
 }
 
+/// How many nanoseconds one millisecond is — the unit [`reported_instant`] keeps.
+const NANOS_PER_MILLISECOND: u32 = 1_000_000;
+
+/// `at` with every fraction finer than a millisecond dropped: the resolution this
+/// service REPORTS an instant at.
+///
+/// A modelled `timestamp` travels on this service's protocol as an epoch-seconds JSON
+/// number, and the serializer AWS answers with carries at most millisecond resolution,
+/// so a value with a finer fraction is one no reader of this service may project. The
+/// host clock is far finer than that, so every instant this service reads off it is
+/// recorded through this ([`now_reported`]) — once, by the write that dates the record
+/// — and each reader then projects a value of the shape this wire carries without
+/// rounding anything itself. An instant a CALLER sends keeps the precision it sent: it
+/// is the caller's value, not this clock's.
+///
+/// An instant before the Unix epoch is kept as read: no clock of this service reports
+/// one.
+pub fn reported_instant(at: SystemTime) -> SystemTime {
+    let Ok(since_epoch) = at.duration_since(SystemTime::UNIX_EPOCH) else {
+        return at;
+    };
+    SystemTime::UNIX_EPOCH
+        + Duration::new(
+            since_epoch.as_secs(),
+            since_epoch.subsec_millis() * NANOS_PER_MILLISECOND,
+        )
+}
+
+/// The wall clock NOW, at the resolution this service reports an instant at — what a
+/// write that dates a record off the clock stores. See [`reported_instant`].
+pub fn now_reported() -> SystemTime {
+    reported_instant(SystemTime::now())
+}
+
 /// One stored SSH public key of a user.
 #[derive(Debug, Clone)]
 pub struct SshKey {
@@ -1157,7 +1191,8 @@ pub struct SshKey {
     pub ssh_public_key_id: String,
     /// The key material as [`stored_ssh_public_key_body`] normalises it.
     pub ssh_public_key_body: String,
-    /// When this key was added to the user.
+    /// When this key was added to the user, at the resolution this service reports an
+    /// instant at ([`reported_instant`]).
     pub date_imported: SystemTime,
 }
 
@@ -1191,7 +1226,8 @@ pub struct HostKey {
     pub key_type: String,
     /// The caller's `Description`, absent when the import named none.
     pub description: Option<String>,
-    /// `DateImported`: when this key was added to the server.
+    /// `DateImported`: when this key was added to the server, at the resolution this
+    /// service reports an instant at ([`reported_instant`]).
     pub date_imported: SystemTime,
     /// The resolved `HostKeyStorageType` (see [`DEFAULT_HOST_KEY_STORAGE_TYPE`]).
     pub storage_type: String,
@@ -2047,7 +2083,8 @@ pub struct ConnectorTransfer {
     pub transfer_id: String,
     /// The files the request named, in the order it named them.
     pub file_paths: Vec<String>,
-    /// When the request was accepted.
+    /// When the request was accepted, at the resolution this service reports an
+    /// instant at ([`reported_instant`]).
     pub requested_at: SystemTime,
     /// What the attempt did to each named file, by that file's position in
     /// [`Self::file_paths`] — `None` for a file no attempt has reported on.
@@ -2173,7 +2210,7 @@ impl ComAmazonawsTransferTransferserviceState {
         let transfer = ConnectorTransfer {
             outcomes: vec![None; file_paths.len()],
             file_paths,
-            requested_at: SystemTime::now(),
+            requested_at: now_reported(),
             reported_at: now + CONNECTOR_TRANSFER_SPAN,
             transfer_id: transfer_id.clone(),
         };
@@ -2904,7 +2941,7 @@ pub struct Access {
 ///
 /// Every member a reader reports is RESOLVED here, at create time — the documented
 /// `WebAppEndpointPolicy` default, the `EndpointType` the endpoint configuration
-/// selects, the web app's own endpoint host name, the `AccessEndpoint` (the caller's
+/// selects, the web app's own endpoint URL, the `AccessEndpoint` (the caller's
 /// custom URL or the default one), and the IAM Identity Center application the create
 /// registered. So `DescribeWebApp` projects the stored record without re-applying a
 /// default, and the identity-provider and endpoint details are kept in the `Described*`
@@ -2920,7 +2957,7 @@ pub struct WebApp {
     /// The URL users are given for this web app: the caller's custom
     /// `AccessEndpoint`, or [`default_access_endpoint`] when the create named none.
     pub access_endpoint: String,
-    /// The web app's own unique endpoint host name — see [`web_app_endpoint`].
+    /// The web app's own unique endpoint URL — see [`web_app_endpoint`].
     pub web_app_endpoint: String,
     /// `WebAppUnits` exactly as the caller set it. The model documents no default, so
     /// a create that named none leaves this `None` rather than inventing a unit count.
@@ -3411,7 +3448,7 @@ impl ComAmazonawsTransferTransferserviceState {
             // caller described it and no caller tagged it, so neither member is
             // invented for it.
             description: None,
-            date_imported: SystemTime::now(),
+            date_imported: now_reported(),
             storage_type: DEFAULT_HOST_KEY_STORAGE_TYPE.to_string(),
             tags: Vec::new(),
             host_key_id: host_key_id.clone(),
@@ -3577,32 +3614,43 @@ pub fn web_app_arn(region: &str, web_app_id: &str) -> String {
     ::engine::emulator_arn(ARN_SERVICE, region, &format!("webapp/{web_app_id}"))
 }
 
-/// The DNS label suffix of a web app's own endpoint host name.
+/// The DNS label suffix of the host name in a web app's own endpoint URL.
 ///
 /// `WebAppEndpoint` is documented as "the unique URL for your Transfer Family web app
-/// ... the value that you use when you configure Origins on CloudFront", i.e. a host
-/// name unique to the web app in its Region. The service publishes no host-name
+/// ... the value that you use when you configure Origins on CloudFront", i.e. a URL
+/// whose host is unique to the web app in its Region. The service publishes no host-name
 /// grammar, so this suffix is the emulator's OWN: what matters, and what
 /// [`web_app_endpoint`] guarantees, is that the name is derived from the web app's id
 /// and Region and so is unique, stable across reads, and different for two web apps.
 /// The emulator serves no web app UI, so nothing resolves this name.
 const WEB_APP_ENDPOINT_SUFFIX: &str = "transfer-webapp";
 
-/// `<WebAppId>.transfer-webapp.<region>.on.aws` — the web app's own endpoint host
-/// name. Derived from the id and the Region, never stored input; see
-/// [`WEB_APP_ENDPOINT_SUFFIX`].
+/// The scheme every URL this service reports a web app under carries.
+///
+/// A web app is reached over HTTPS, and both members that report one of its endpoints
+/// are documented as a URL, so each is ABSOLUTE: a URL parser, a CloudFront origin
+/// configuration or an HTTP client is handed a scheme rather than a bare host it would
+/// resolve against its own base.
+const WEB_APP_URL_SCHEME: &str = "https://";
+
+/// `https://<WebAppId>.transfer-webapp.<region>.on.aws` — the web app's own endpoint
+/// URL. Derived from the id and the Region, never stored input; see
+/// [`WEB_APP_ENDPOINT_SUFFIX`] for the host name and [`WEB_APP_URL_SCHEME`] for why it
+/// is absolute.
 pub fn web_app_endpoint(region: &str, web_app_id: &str) -> String {
-    format!("{web_app_id}.{WEB_APP_ENDPOINT_SUFFIX}.{region}.on.aws")
+    format!("{WEB_APP_URL_SCHEME}{web_app_id}.{WEB_APP_ENDPOINT_SUFFIX}.{region}.on.aws")
 }
 
 /// The `AccessEndpoint` of a web app whose create named none.
 ///
 /// `AccessEndpoint` is documented as "the URL that you provide to your users for them
 /// to interact with the Transfer Family web app. You can specify a custom URL or use
-/// the default value" — so when no custom URL is given the default is the `https://`
-/// URL of the web app's own endpoint, the only URL the service has for the app.
+/// the default value" — so when no custom URL is given the default is the web app's own
+/// endpoint URL, the only URL the service has for the app. It is that URL exactly: both
+/// members then report one absolute URL under one scheme, never a second one prefixed
+/// onto it.
 pub fn default_access_endpoint(web_app_endpoint: &str) -> String {
-    format!("https://{web_app_endpoint}")
+    web_app_endpoint.to_string()
 }
 
 /// The ARN of the IAM Identity Center application a `CreateWebApp` registers in the

@@ -361,7 +361,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // Normalised once, here, so every reader reports the body the
                     // service stores rather than the bytes this request sent.
                     ssh_public_key_body: st::stored_ssh_public_key_body(&body),
-                    date_imported: ::std::time::SystemTime::now(),
+                    date_imported: st::now_reported(),
                 }]
             }
             None => Vec::new(),

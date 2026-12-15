@@ -261,7 +261,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             key_type: imported.key_type,
             public_key: imported.public_key,
             description: input.description,
-            date_imported: ::std::time::SystemTime::now(),
+            date_imported: st::now_reported(),
             // Resolved once, by the write, so a reader reports the storage the key has
             // rather than re-applying the default.
             storage_type: input

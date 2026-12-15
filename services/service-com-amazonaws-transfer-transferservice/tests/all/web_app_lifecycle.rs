@@ -245,7 +245,7 @@ async fn describe_web_app_rebuilds_every_created_member_from_stored_state() {
             &json!({
                 "WebAppId": web_app_id,
                 "Arn": format!("arn:aws:transfer:{REGION}:{ACCOUNT}:webapp/{web_app_id}"),
-                "WebAppEndpoint": format!("{web_app_id}.transfer-webapp.{REGION}.on.aws"),
+                "WebAppEndpoint": format!("https://{web_app_id}.transfer-webapp.{REGION}.on.aws"),
             }),
         );
 
@@ -503,7 +503,7 @@ async fn the_web_app_arn_and_endpoints_carry_the_signing_region() {
             &web_app,
             &json!({
                 "Arn": format!("arn:aws:transfer:{region}:{ACCOUNT}:webapp/{web_app_id}"),
-                "WebAppEndpoint": format!("{web_app_id}.transfer-webapp.{region}.on.aws"),
+                "WebAppEndpoint": format!("https://{web_app_id}.transfer-webapp.{region}.on.aws"),
                 "AccessEndpoint": format!("https://{web_app_id}.transfer-webapp.{region}.on.aws"),
             }),
         );

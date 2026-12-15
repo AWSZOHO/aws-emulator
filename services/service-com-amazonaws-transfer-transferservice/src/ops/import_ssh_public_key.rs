@@ -293,7 +293,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         user.ssh_public_keys.push(st::SshKey {
             ssh_public_key_id: ssh_public_key_id.clone(),
             ssh_public_key_body,
-            date_imported: ::std::time::SystemTime::now(),
+            date_imported: st::now_reported(),
         });
 
         Ok(ImportSshPublicKeyOutput {
