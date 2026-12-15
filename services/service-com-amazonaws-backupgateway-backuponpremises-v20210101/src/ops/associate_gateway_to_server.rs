@@ -2,14 +2,24 @@
 
 //! @op AssociateGatewayToServer
 //!
-//! Links a stored gateway to a stored hypervisor: the `ServerArn` is resolved in the
-//! hypervisor map, the `GatewayArn` in the gateway map, and the link is persisted on the
-//! gateway record
+//! Links a stored gateway to a stored hypervisor: the `GatewayArn` is resolved in the
+//! gateway map FIRST and the `ServerArn` in the hypervisor map second, and the link is
+//! persisted on the gateway record
 //! ([`crate::state::ComAmazonawsBackupgatewayBackuponpremisesV20210101State::associate_gateway_to_server`]),
 //! so every later read of that gateway (`GetGateway`, `ListGateways`) reports the
 //! `HypervisorId` of the server it is now associated with. Nothing is written for a
 //! request naming a resource the store does not hold, or a gateway that is already
 //! associated with a different server.
+//!
+//! The gateway comes first because the call is ABOUT that gateway: it is the record the
+//! link is written on and the only resource the operation answers with (the output
+//! carries a `GatewayArn` and nothing else), while the server is the resource that link
+//! points at — the same order the one other operation of this service that resolves two
+//! resources follows (`TestHypervisorConfiguration` resolves its `GatewayArn` before the
+//! hypervisor its `Host` names). So a request that names NEITHER a stored gateway nor a
+//! stored hypervisor is answered for the gateway — `ResourceNotFoundException` with
+//! `ErrorCode` [`crate::state::GATEWAY_NOT_FOUND`] — one answer for that request rather
+//! than one that depends on which map happened to be consulted first.
 //!
 //! ## Shape of an operation
 //!
@@ -189,9 +199,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // identify no record HERE, exactly as this region's listings omit one:
         // either way the ARN is refused as the invalid resource identifier it is
         // (`crate::state::resolve_resource_arn`, the one place this service answers that
-        // condition) and NOTHING is written. The two ends are asked in the order the store
-        // resolves them, so the scope cannot change which end an answer is about, and both
-        // are settled before the store is asked anything.
+        // condition) and NOTHING is written. The two ends are asked GATEWAY FIRST, the
+        // order the store resolves them in (see the module doc), so the scope cannot
+        // change which end an answer is about, and both are settled before the store is
+        // asked anything.
         for (arn, kind) in [
             (&input.gateway_arn, crate::state::MintedResource::Gateway),
             (&input.server_arn, crate::state::MintedResource::Hypervisor),

@@ -2402,8 +2402,10 @@ impl ComAmazonawsBackupgatewayBackuponpremisesV20210101State {
     /// between two existing resources of one regional endpoint, so an ARN naming a gateway
     /// or a server this service does not have is refused and NOTHING is written
     /// ([`AssociationRefusal::NoSuchGateway`], [`AssociationRefusal::NoSuchServer`]). The
-    /// gateway is resolved first, so a request that names neither is answered for the
-    /// gateway — one answer, not one that depends on which map was consulted first.
+    /// gateway is resolved first — the call is about that gateway, which is the record the
+    /// link is written on and the only resource the operation answers with — so a request
+    /// that names neither is answered for the gateway: one answer, not one that depends on
+    /// which map was consulted first.
     ///
     /// Whether either ARN is in scope for the request at all — this endpoint's region, and
     /// the kind of resource the member that carried it names — is settled before this is

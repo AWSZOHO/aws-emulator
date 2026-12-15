@@ -14,7 +14,9 @@
 //! and `ListGateways` as the server's `HypervisorId`, asserting the link that already
 //! exists changes nothing, a link to a second server is refused with the modelled
 //! `ConflictException`, an ARN naming a resource the store does not hold is refused as the
-//! missing resource it is and writes nothing, and the link is a fact about the
+//! missing resource it is and writes nothing, a request naming NEITHER end is answered for
+//! the gateway (the record the link is written on, resolved first), and the link is a fact
+//! about the
 //! record it was written on rather than about the pair, so removing the other end does not
 //! clear it.
 //!
@@ -66,10 +68,19 @@ pub(crate) fn arn_of(resource_type: &str, id: &str) -> String {
 /// `GatewayArn` carries the SAME pattern with `@length(min: 50, max: 180)`, so the sibling
 /// suites build their gateway-ARN length cases from here too.
 pub(crate) fn arn_of_length(len: usize) -> String {
-    let prefix = format!(
-        "arn:aws:backup-gateway:{REGION}:{}:h/",
-        engine::EMULATOR_ACCOUNT_ID
-    );
+    arn_of_length_naming("h", len)
+}
+
+/// An ARN of exactly `len` characters naming `resource_type` and an id no mint of this
+/// service produces, so it resolves to no record: the one length builder of this suite,
+/// which [`arn_of_length`] narrows to the single-character resource type its own rows
+/// need.
+///
+/// The id segment absorbs the length, so every character stays inside the modelled
+/// pattern's `[a-zA-Z-0-9]+`, and a row naming the kind its member expects reaches the
+/// store instead of the ARN gate.
+pub(crate) fn arn_of_length_naming(resource_type: &str, len: usize) -> String {
+    let prefix = arn_of(resource_type, "");
     assert!(
         len > prefix.len(),
         "a {len}-character ARN cannot hold the {}-character prefix",
@@ -545,6 +556,156 @@ async fn an_association_naming_a_resource_the_store_does_not_hold_is_refused() {
     assert_eq!(
         reported_hypervisor_id(&router, &gateway_arn).await.as_deref(),
         Some(resource_id_of(&server_arn)),
+        "the association that succeeded must read back through GetGateway"
+    );
+}
+
+/// The rule's ORDER half: the two ends of the link are resolved GATEWAY FIRST — the
+/// gateway is the record the link is written on and the only resource the operation
+/// answers with — so a request that names NEITHER a stored gateway nor a stored hypervisor
+/// is answered for the gateway, with the same `ResourceNotFoundException` /
+/// `GatewayNotFound` a request whose gateway alone is missing gets. The answer is a
+/// property of the operation, not of which map a reader of the code consulted first, so it
+/// does not change with the id, the length or the history of the ARNs that name nothing.
+#[tokio::test]
+async fn an_association_naming_neither_end_is_refused_for_the_gateway() {
+    let engine = build_engine();
+    let router = build_router(&engine);
+
+    let live_gateway = create(&router, "gw-order-live").await;
+    let live_server = import(&router, "hv-order-live", "198.51.100.31").await;
+
+    // A pair that EXISTED and was removed: "the store holds no record under this ARN" is
+    // the same condition however the ARN came to name nothing.
+    let removed_gateway = create(&router, "gw-order-removed").await;
+    let removed_server = import(&router, "hv-order-removed", "198.51.100.32").await;
+    for (operation, body) in [
+        (
+            "DeleteGateway",
+            json!({ "GatewayArn": removed_gateway.clone() }),
+        ),
+        (
+            "DeleteHypervisor",
+            json!({ "HypervisorArn": removed_server.clone() }),
+        ),
+    ] {
+        let removed = call(&router, operation, &body).await;
+        assert_eq!(
+            removed.status, 200,
+            "{operation} must answer 200 before its ARN is reused as a missing one, got {} {:?}",
+            removed.status, removed.body
+        );
+    }
+
+    // (case, GatewayArn, ServerArn, the ErrorCode the refusal must carry, its sentence).
+    // Every ARN is well formed and of the kind its member names, so each row reaches the
+    // handler and resolves in the store. The rows differ in which ends resolve to a
+    // record — neither, the gateway only, the server only — and the both-missing rows
+    // differ in the ids they name, in the length of each ARN (up to each member's
+    // published maximum) and in whether the resource was never created or created and
+    // removed.
+    let rows: [(&str, String, String, &str, &str); 6] = [
+        (
+            "neither end was ever created",
+            never_created_arn(),
+            arn_of("hypervisor", "hv-2222222222222222"),
+            "GatewayNotFound",
+            GATEWAY_NOT_FOUND_MESSAGE,
+        ),
+        (
+            "neither end was ever created, under other ids",
+            arn_of("gateway", "bgw-3333333333333333"),
+            arn_of("hypervisor", "hv-4444444444444444"),
+            "GatewayNotFound",
+            GATEWAY_NOT_FOUND_MESSAGE,
+        ),
+        (
+            "neither end was ever created, both ARNs at their published maximum length",
+            // The published maxima of the two members: `GatewayArn` `@length(max: 180)`
+            // and `ServerArn` `@length(max: 500)`
+            // (`smithy_query(query="operation",operation="AssociateGatewayToServer")`).
+            arn_of_length_naming("gateway", 180),
+            arn_of_length_naming("hypervisor", 500),
+            "GatewayNotFound",
+            GATEWAY_NOT_FOUND_MESSAGE,
+        ),
+        (
+            "neither end is still stored: both were created and removed",
+            removed_gateway.clone(),
+            removed_server.clone(),
+            "GatewayNotFound",
+            GATEWAY_NOT_FOUND_MESSAGE,
+        ),
+        (
+            "the gateway alone is missing",
+            never_created_arn(),
+            live_server.clone(),
+            "GatewayNotFound",
+            GATEWAY_NOT_FOUND_MESSAGE,
+        ),
+        (
+            "the server alone is missing",
+            live_gateway.clone(),
+            arn_of("hypervisor", "hv-5555555555555555"),
+            "HypervisorNotFound",
+            HYPERVISOR_NOT_FOUND_MESSAGE,
+        ),
+    ];
+
+    for (case, gateway, server, error_code, message) in &rows {
+        let refused = associate(&router, gateway, server).await;
+        assert_eq!(
+            (
+                refused.status,
+                refused.code.as_deref(),
+                refused.str_at("/ErrorCode"),
+                message_of(&refused).as_str(),
+            ),
+            (
+                400,
+                Some("ResourceNotFoundException"),
+                Some(*error_code),
+                *message
+            ),
+            "case {case:?}: the association must be refused with 400 \
+             ResourceNotFoundException / ErrorCode {error_code:?} and the sentence \
+             {message:?}, got {} {:?}",
+            refused.status,
+            refused.body
+        );
+        assert!(
+            refused.str_at("/GatewayArn").is_none(),
+            "case {case:?}: a refused association must hand back no GatewayArn, got {:?}",
+            refused.body
+        );
+    }
+
+    // Nothing was written by any of them: the gateway that does exist is still associated
+    // with no server.
+    assert_eq!(
+        persisted_server_arn(&engine, &live_gateway),
+        None,
+        "a refused association must leave the gateway unassociated in the store"
+    );
+    assert_eq!(
+        reported_hypervisor_id(&router, &live_gateway).await,
+        None,
+        "a refused association must leave the read side reporting no HypervisorId"
+    );
+
+    // And the pair that exists still associates, so the refusals above are about the ARNs
+    // that name nothing rather than about the operation.
+    let associated = associate(&router, &live_gateway, &live_server).await;
+    assert_eq!(
+        (associated.status, associated.str_at("/GatewayArn")),
+        (200, Some(live_gateway.as_str())),
+        "the association of two records that exist must answer 200, got {} {:?}",
+        associated.status,
+        associated.body
+    );
+    assert_eq!(
+        reported_hypervisor_id(&router, &live_gateway).await.as_deref(),
+        Some(resource_id_of(&live_server)),
         "the association that succeeded must read back through GetGateway"
     );
 }
