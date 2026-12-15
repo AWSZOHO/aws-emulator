@@ -48,7 +48,7 @@ use service_com_amazonaws_ecr_amazonec2containerregistry_v20150921 as ecr;
 use crate::wire::{
     assert_published_registry_authority, at,
     dialled_repository_reference, emulator_served_at_with_engine, given_layer_in_region,
-    ok_in_region, published_repository_uri, registry_connect_and_get,
+    ok_in_region, published_repository_uri, registry_connect_and_get, registry_socket_address,
 };
 
 /// The media type a Docker v2 manifest is pushed and served under.
@@ -156,10 +156,10 @@ async fn a_published_uri_is_dialed_as_an_address_and_asked_for_the_repository_na
                      {uri:?}, got {path:?}"
                 );
 
-                // The AUTHORITY is an ADDRESS rather than a NAME: a published value is dialled
-                // as it stands, and no resolver on the machine a client outside this process
-                // runs on answers a name of this emulator's own — so what the value carries is a
-                // `host:port` of the interface the core bound for that registry.
+                // The AUTHORITY is a host a resolver answers with the interface the core bound:
+                // a published value is dialled as it stands, and the zone its labels are written
+                // over is the one RFC 6761 reserves for that interface — never a zone AWS serves
+                // its own registries in.
                 let host = ::service_common::data_plane_addressing::host_only(&authority);
                 assert!(
                     ::service_common::data_plane_addressing::names_the_loopback_interface(host),
@@ -182,17 +182,16 @@ async fn a_published_uri_is_dialed_as_an_address_and_asked_for_the_repository_na
                      registry in {region:?}, got {served:?}"
                 );
 
-                // That registry's own documented name — the owning account's id, the fixed
-                // labels and the Region, over the zone this emulator may announce a name of its
-                // own in — is SERVED beside that address, for a client of this process that
-                // resolves it: the same registry answers there.
-                let named = ecr::state::published_registry_name(&authority, region);
+                // The socket's own `host:port` is SERVED beside that name, for a client that
+                // dialled the address instead of resolving the name: the same registry answers
+                // there.
+                let named = registry_socket_address(&engine, region);
                 let by_name = ecr::state::registry_region_served_at(&*engine, &named);
                 assert_eq!(
                     by_name.as_deref(),
                     Some(region),
-                    "case {case:?}: expected {named:?}, this registry's own name over the address \
-                     {authority:?}, to answer for its registry in {region:?}, got {by_name:?}"
+                    "case {case:?}: expected {named:?}, the socket serving the registry published \
+                     at {authority:?}, to answer for its registry in {region:?}, got {by_name:?}"
                 );
 
                 // What the pair is FOR: a client holding nothing but the value opens a

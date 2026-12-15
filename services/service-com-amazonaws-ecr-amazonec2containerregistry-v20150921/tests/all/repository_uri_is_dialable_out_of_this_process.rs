@@ -5,8 +5,9 @@
 //! image all depend on.
 //!
 //! The rule under test: **a URI an operation publishes for a client to DIAL carries, as its
-//! authority, an address this emulator ANSWERS ON — an ADDRESS LITERAL of the interface the
-//! core binds its listeners on, never a name, with the port
+//! authority, an address this emulator ANSWERS ON — a host a resolver answers with the interface
+//! the core binds its listeners on, which is a loopback address literal or a name under the zone
+//! RFC 6761 reserves for that interface, and never a name in a zone AWS serves — with the port
 //! of the socket serving the resource — so the value is usable as it stands.**
 //!
 //! ```text
@@ -19,11 +20,12 @@
 //! names — as well as read. The one layout AWS documents for a registry
 //! (`AuthorizationData$proxyEndpoint`: "The Amazon ECR registry URL format is
 //! `https://aws_account_id.dkr.ecr.region.amazonaws.com`") is a name of AWS's own zone: in that
-//! zone it resolves at genuine Amazon ECR. Writing those same labels over the loopback zone RFC
-//! 6761 reserves is no better for the CLIENT THAT WAS HANDED THEM: a resolver inside this process
-//! answers such a name, and the resolver on the machine a client outside it runs on answers
-//! neither it nor any other name of this emulator's own. So what is published is the ADDRESS of
-//! the socket serving the registry. A name of any kind would be published for nobody: the call
+//! zone it resolves at genuine Amazon ECR, so nothing of this emulator's is published there. The
+//! same labels over the zone RFC 6761 reserves for the loopback interface ARE published, because
+//! that RFC reserves `localhost` "and any names falling within `.localhost.`" for that interface:
+//! a resolver answers such a name with the address the core bound, so the value is dialable as it
+//! stands AND still carries the labels a consumer reads the owning account and the Region back
+//! from. A name in anybody else's zone would be published for nobody: the call
 //! succeeds, and the client's next connect fails with nothing in the response to react to.
 //!
 //! What this suite adds to its siblings — which read the member off every response shape
@@ -60,9 +62,15 @@ use crate::wire::{
 const AWS_ENDPOINT_DNS_SUFFIXES: [&str; 4] =
     [".amazonaws.com", ".amazonaws.com.cn", ".api.aws", ".on.aws"];
 
+/// The zone RFC 6761 reserves for the loopback interface — `localhost` "and any names falling
+/// within `.localhost.`" — spelled out here rather than imported so a published name drifting
+/// into a zone a resolver answers with something else fails this suite.
+///
+/// Source: `service_common::data_plane_addressing::LOOPBACK_ZONE`, the tree's one spelling of it.
+const LOOPBACK_ZONE: &str = "localhost";
+
 /// The media type a Docker v2 manifest is pushed and served under.
 const DOCKER_V2_MANIFEST: &str = "application/vnd.docker.distribution.manifest.v2+json";
-
 /// The media type of the config blob a Docker v2 manifest references.
 const DOCKER_CONFIG_MEDIA_TYPE: &str = "application/vnd.docker.container.image.v1+json";
 
@@ -120,18 +128,27 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
         .to_string()
 }
 
-/// Whether `host` is one a client out of this process may ADDRESS: an ADDRESS LITERAL of the
-/// interface the core binds its listeners on — a literal in `127.0.0.0/8`, or the IPv6 loopback,
-/// bracketed or not. A NAME is not one of them, which is the whole point of the check: the
-/// resolver on the machine such a client runs on answers no name of this emulator's own, neither
-/// one in AWS's zone nor one under the zone RFC 6761 reserves for the loopback interface.
+/// Whether `host` is one a client out of this process may ADDRESS: a host a resolver answers with
+/// the interface the core binds its listeners on — an address literal in `127.0.0.0/8` or the
+/// IPv6 loopback, bracketed or not, or a name under the zone RFC 6761 reserves for that
+/// interface (`localhost` "and any names falling within `.localhost.`"). A name in any other
+/// zone is not one of them, which is the whole point of the check: the resolver on the machine
+/// such a client runs on answers no name of this emulator's own outside that reserved zone, least
+/// of all one in AWS's.
 fn addressable_out_of_this_process(host: &str) -> bool {
-    host.trim()
+    let host = host
+        .trim()
         .trim_start_matches('[')
         .trim_end_matches(']')
-        .trim_end_matches('.')
+        .trim_end_matches('.');
+    if host
         .parse::<std::net::IpAddr>()
         .is_ok_and(|address| address.is_loopback())
+    {
+        return true;
+    }
+    let lowered = host.to_ascii_lowercase();
+    lowered == LOOPBACK_ZONE || lowered.ends_with(&format!(".{LOOPBACK_ZONE}"))
 }
 
 /// Assert that `uri` — a `Repository$repositoryUri` — is an address a client can dial followed by
@@ -159,8 +176,9 @@ fn assert_dialable(case: &str, uri: &str, name: &str) -> String {
     assert!(
         addressable_out_of_this_process(host),
         "case {case:?}: expected the host of {uri:?} to be an address a client out of this \
-         process can open a connection to — an address literal of the interface the core binds \
-         its listeners on — got {host:?}, which no client outside this process resolves"
+         process can open a connection to — a loopback address literal, or a name under the zone \
+         RFC 6761 reserves for that interface — got {host:?}, which no client outside this \
+         process resolves"
     );
     let port = ::service_common::data_plane_addressing::addressed_port(Some(&authority));
     assert!(

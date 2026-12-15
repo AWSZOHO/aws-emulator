@@ -3,14 +3,15 @@
 //! Whether an authority this registry PUBLISHED is one this emulator answers at, read by the ONE
 //! reading of that question.
 //!
-//! The rule under test: **an authority this service publishes for a repository is a `host:port` a
-//! client can open a connection to as it stands — its host names the interface this emulator's
-//! listeners are bound on and its port is the port the socket serving that
-//! registry answers on, by the tree's one reading of that question — and that question is decided
-//! by a single reading wherever it is asked:
+//! The rule under test: **an authority this service publishes for a repository is a host a
+//! resolver answers with the interface this emulator's listeners are bound on — the tree's one
+//! reading of that question — carrying the port the socket serving that registry answers on, and
+//! the socket serving it is itself a `host:port` of that interface by the tree's one reading of
+//! THAT question; and both questions are decided by a single reading wherever they are asked:
 //! by this service, by its own suites, and by a consumer in another crate that follows the
-//! published value.** The reading is
-//! `service_common::data_plane_addressing::authority_names_a_bound_socket`, re-exported by
+//! published value.** The readings are
+//! `service_common::data_plane_addressing::names_the_loopback_interface` and
+//! `::authority_names_a_bound_socket`, the second re-exported by
 //! this crate as `state::authority_names_a_bound_socket`, because the crate publishing such an
 //! address
 //! is the one a reader of it already holds; a second implementation of the same question drifts
@@ -93,9 +94,9 @@ fn published_authority(
          {path:?}"
     );
     assert!(
-        authority_names_a_bound_socket(&authority),
-        "case {case:?}: expected the authority of {uri:?} to be a `host:port` of the interface \
-         this emulator binds its listeners on, got {authority:?}"
+        addressing::names_the_loopback_interface(addressing::host_only(&authority)),
+        "case {case:?}: expected the authority of {uri:?} to be a host a resolver answers with \
+         the interface this emulator binds its listeners on, got {authority:?}"
     );
     let port = addressing::addressed_port(Some(&authority));
     assert!(
@@ -128,9 +129,10 @@ fn published_authority(
 }
 
 /// RULE: every authority this service publishes for a repository — on the create and on the read
-/// that follows it — is admitted by the one reading of whether a host names the interface this
-/// emulator's listeners are bound on and carries the port of the socket serving that registry,
-/// while the name AWS publishes for the same registry is admitted by neither reading.
+/// that follows it — is admitted by the one reading of whether a host is answered with the
+/// interface this emulator's listeners are bound on and carries the port of the socket serving
+/// that registry, while the name AWS publishes for the same registry is admitted by neither
+/// reading.
 #[tokio::test]
 async fn a_published_repository_authority_is_a_socket_of_this_emulator() {
     for (served_case, served_base) in SERVED_BASES {
