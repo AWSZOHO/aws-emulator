@@ -140,6 +140,18 @@ pub use tagging::{
     TAGS_PER_RESOURCE_MAXIMUM,
 };
 
+/// A flow's content — the checksum a read reports for it and the rule a published one is
+/// held to: one concern of its own, so its own file, re-exported so a handler reaches it
+/// through `crate::state` like everything else here.
+mod contact_flow_content;
+pub use contact_flow_content::{flow_content_problem, flow_content_sha256};
+
+/// A flow's metadata and the one rule both of its mutations follow: one concern of its own,
+/// so its own file, re-exported so a handler reaches it through `crate::state` like
+/// everything else here.
+mod contact_flow_metadata;
+pub use contact_flow_metadata::{ContactFlowMetadata, ContactFlowMetadataRefusal};
+
 /// The form a phone-number member must have, and why this service checks it rather
 /// than the request boundary: one concern of its own, so its own file, re-exported so
 /// a handler reaches it through `crate::state` like everything else here.
@@ -155,6 +167,7 @@ pub use phone_number_syntax::{
 mod refusals;
 pub use refusals::{
     addressed_instance_not_found, at_least_rule, at_most_rule, constraint_violation,
+    contact_flow_not_found, duplicate_contact_flow_name,
     element_member_path, enum_value_set_rule, instance_id_is_not_valid, instance_label_refusal,
     instance_not_found, instance_not_owned, invalid_enum_value, invalid_parameter, invalid_request,
     invalid_next_token, invalid_next_token_request, invalid_request_body, length_at_least_rule,
@@ -164,12 +177,13 @@ pub use refusals::{
     not_null_rule, page_size_below_minimum,
     referenced_resource_not_found, resource_not_found, resource_not_found_of_type,
     specified_resource_not_found, storage_config_not_found, value_above_maximum_length,
-    value_below_minimum_length,
+    value_below_minimum, value_below_minimum_length,
     RetiredInstanceSentence,
     INSTANCE_ID_MAX_LENGTH, INSTANCE_ID_NOT_VALID_MESSAGE, INSTANCE_NOT_FOUND_MESSAGE,
     INVALID_NEXT_TOKEN_MESSAGE, INVALID_REQUEST_BODY_MESSAGE, INVALID_REQUEST_MESSAGE,
     MAX_RESULT_100_MAXIMUM,
-    MAX_RESULT_100_MINIMUM, QUEUE_NAME_MAX_LENGTH,
+    MAX_RESULT_100_MINIMUM, QUEUE_MAX_CONTACTS_MINIMUM, QUEUE_MAX_CONTACTS_PARAMETER,
+    QUEUE_NAME_MAX_LENGTH,
     QUEUE_NAME_MIN_LENGTH, QUEUE_NAME_PARAMETER, REFERENCED_RESOURCE_NOT_FOUND_MESSAGE,
     RESOURCE_NOT_FOUND_MESSAGE, SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE,
     STORAGE_CONFIG_NOT_FOUND_MESSAGE,
@@ -387,6 +401,12 @@ pub const HOURS_OF_OPERATIONS_PER_INSTANCE_QUOTA: usize = 1_000;
 pub struct DefaultContactFlow {
     pub name: &'static str,
     pub flow_type: &'static str,
+    /// Whether this entry is one of the DEFAULT flows — the one flow of each
+    /// hold/whisper/queue/transfer role the service falls back to — rather than one of the
+    /// SAMPLE flows published beside them. The Administrator Guide names the two sets
+    /// separately ("Sample flows" / "Default flows"), and it is the second that a read
+    /// reports as a default flow.
+    pub is_default: bool,
 }
 
 /// The contact flows every new Connect instance is born with.
@@ -406,80 +426,99 @@ pub const DEFAULT_CONTACT_FLOWS: [DefaultContactFlow; 19] = [
     // caller discovering a flow to start a contact on filters for.
     DefaultContactFlow {
         name: "Sample inbound flow (first contact experience)",
+        is_default: false,
         flow_type: "CONTACT_FLOW",
     },
     DefaultContactFlow {
         name: "Sample AB test",
+        is_default: false,
         flow_type: "CONTACT_FLOW",
     },
     DefaultContactFlow {
         name: "Sample disconnect flow",
+        is_default: false,
         flow_type: "CONTACT_FLOW",
     },
     DefaultContactFlow {
         name: "Sample Lambda integration",
+        is_default: false,
         flow_type: "CONTACT_FLOW",
     },
     DefaultContactFlow {
         name: "Sample note for screenpop",
+        is_default: false,
         flow_type: "CONTACT_FLOW",
     },
     DefaultContactFlow {
         name: "Sample queue configurations flow",
+        is_default: false,
         flow_type: "CONTACT_FLOW",
     },
     DefaultContactFlow {
         name: "Sample recording behavior",
+        is_default: false,
         flow_type: "CONTACT_FLOW",
     },
     DefaultContactFlow {
         name: "Sample secure input with agent",
+        is_default: false,
         flow_type: "CONTACT_FLOW",
     },
     DefaultContactFlow {
         name: "Sample secure input with no agent",
+        is_default: false,
         flow_type: "CONTACT_FLOW",
     },
     // The sample flows that run while a customer waits in queue, and then the default
     // flow of each remaining role.
     DefaultContactFlow {
         name: "Sample interruptible queue flow with callback",
+        is_default: false,
         flow_type: "CUSTOMER_QUEUE",
     },
     DefaultContactFlow {
         name: "Sample queue customer",
+        is_default: false,
         flow_type: "CUSTOMER_QUEUE",
     },
     DefaultContactFlow {
         name: "Default agent hold",
+        is_default: true,
         flow_type: "AGENT_HOLD",
     },
     DefaultContactFlow {
         name: "Default agent whisper",
+        is_default: true,
         flow_type: "AGENT_WHISPER",
     },
     DefaultContactFlow {
         name: "Default customer hold",
+        is_default: true,
         flow_type: "CUSTOMER_HOLD",
     },
     DefaultContactFlow {
         name: "Default customer queue",
+        is_default: true,
         flow_type: "CUSTOMER_QUEUE",
     },
     DefaultContactFlow {
         name: "Default customer whisper",
+        is_default: true,
         flow_type: "CUSTOMER_WHISPER",
     },
     DefaultContactFlow {
         name: "Default outbound whisper",
+        is_default: true,
         flow_type: "OUTBOUND_WHISPER",
     },
     DefaultContactFlow {
         name: "Default agent transfer",
+        is_default: true,
         flow_type: "AGENT_TRANSFER",
     },
     DefaultContactFlow {
         name: "Default queue transfer",
+        is_default: true,
         flow_type: "QUEUE_TRANSFER",
     },
 ];
@@ -1454,17 +1493,25 @@ impl InstanceRecord {
     /// does not change — so the `$SAVED` alias resolves to the same record, while a
     /// numbered version resolves to nothing until flow versions are stored.
     pub fn contact_flow_for_label(&self, label: &str) -> Option<&ContactFlowRecord> {
-        // An ARN's own colons all precede its resource segment, so taking the last
-        // `/`-separated segment first leaves at most the `:<qualifier>` suffix.
-        let resource = label.rsplit_once('/').map_or(label, |(_, last)| last);
-        let (id, qualifier) = match resource.split_once(':') {
-            Some((id, qualifier)) => (id, Some(qualifier)),
-            None => (resource, None),
-        };
-        if qualifier.is_some_and(|qualifier| qualifier != CONTACT_FLOW_SAVED_ALIAS) {
-            return None;
-        }
-        self.contact_flows.get(id)
+        self.contact_flows.get(contact_flow_id_in_label(label)?)
+    }
+
+    /// The same flow [`Self::contact_flow_for_label`] resolves, for WRITING: what the flow
+    /// mutations (`UpdateContactFlowName`, `UpdateContactFlowContent`) edit.
+    ///
+    /// One resolution for both directions, so a label a read accepts is a label a write
+    /// accepts, and a write cannot reach a flow a read of the same label would not.
+    pub fn contact_flow_for_label_mut(&mut self, label: &str) -> Option<&mut ContactFlowRecord> {
+        let id = contact_flow_id_in_label(label)?.to_string();
+        self.contact_flows.get_mut(&id)
+    }
+
+    /// Take the flow [`Self::contact_flow_for_label`] resolves OUT of this instance: what
+    /// `DeleteContactFlow` removes, handing back the record it removed, or `None` when the
+    /// label names no stored flow — in which case nothing is removed.
+    pub fn remove_contact_flow_for_label(&mut self, label: &str) -> Option<ContactFlowRecord> {
+        let id = contact_flow_id_in_label(label)?.to_string();
+        self.contact_flows.remove(&id)
     }
 
     /// This instance's storage configuration for `resource_type`, if it has one.
@@ -1536,6 +1583,31 @@ impl InstanceRecord {
                 && record.resource_type == resource_type
         })
     }
+}
+
+/// The flow id a `ContactFlowId` path label names, or `None` for a label that can name no
+/// stored flow.
+///
+/// `DescribeContactFlow` documents three forms for that label: the bare flow id, the flow's
+/// ARN, and either of those with a `:$SAVED` (or `:<version>`) suffix. The emulator stores
+/// one content per flow — the saved content, which publishing does not change — so the
+/// `$SAVED` alias resolves to the same record, while a numbered version resolves to nothing
+/// until flow versions are stored.
+///
+/// One parse, used by every flow operation's resolution, so the forms a read accepts and the
+/// forms a write accepts cannot drift apart.
+fn contact_flow_id_in_label(label: &str) -> Option<&str> {
+    // An ARN's own colons all precede its resource segment, so taking the last
+    // `/`-separated segment first leaves at most the `:<qualifier>` suffix.
+    let resource = label.rsplit_once('/').map_or(label, |(_, last)| last);
+    let (id, qualifier) = match resource.split_once(':') {
+        Some((id, qualifier)) => (id, Some(qualifier)),
+        None => (resource, None),
+    };
+    if qualifier.is_some_and(|qualifier| qualifier != CONTACT_FLOW_SAVED_ALIAS) {
+        return None;
+    }
+    Some(id)
 }
 
 /// One storage configuration associated with an instance.
@@ -1737,7 +1809,10 @@ impl QueueRecord {
             hours_of_operation_id: Some(self.hours_of_operation_id.clone()),
             max_contacts: self.max_contacts,
             status: Some(self.status.clone()),
-            tags: tags_out(&self.tags),
+            // A queue read reports its `Tags` member whether or not the queue carries any,
+            // so an untagged queue is an empty map rather than a missing key
+            // ([`tags_present`]).
+            tags: tags_present(&self.tags),
             last_modified_time: Some(to_date_time(self.last_modified_time)),
             last_modified_region: Some(self.last_modified_region.clone()),
         }
@@ -1792,6 +1867,11 @@ pub struct ContactFlowRecord {
     pub status: String,
     /// The flow language document the caller sent, kept verbatim.
     pub content: String,
+    /// Whether this is one of the DEFAULT flows an instance is provisioned with
+    /// ([`DefaultContactFlow::is_default`]) rather than a sample or a caller-created flow:
+    /// what a read reports as `ContactFlow$IsDefault`, read off the stored flow and never
+    /// taken from the request.
+    pub is_default: bool,
     pub tags: BTreeMap<String, String>,
     pub last_modified_time: SystemTime,
     pub last_modified_region: String,
@@ -1825,7 +1905,13 @@ impl ContactFlowRecord {
             status: Some(self.status.clone()),
             description: self.description.clone(),
             content: Some(self.content.clone()),
-            tags: tags_out(&self.tags),
+            // Served as the word rather than as a JSON boolean, which is how the recorded
+            // read of a flow carries it; the value itself is the stored flag.
+            is_default: Some(self.is_default.to_string()),
+            // A flow read reports its `Tags` member whether or not the flow carries any,
+            // so an untagged flow is an empty map rather than a missing key
+            // ([`tags_present`]).
+            tags: tags_present(&self.tags),
             flow_content_sha256: Some(flow_content_sha256(&self.content)),
             version: None,
             version_description: None,
@@ -1968,6 +2054,7 @@ pub fn seed_instance_defaults(
                 state: CONTACT_FLOW_STATE_ACTIVE.to_string(),
                 status: CONTACT_FLOW_STATUS_PUBLISHED.to_string(),
                 content: DEFAULT_CONTACT_FLOW_CONTENT.to_string(),
+                is_default: default.is_default,
                 tags: BTreeMap::new(),
                 last_modified_time: now,
                 last_modified_region: region.clone(),
@@ -1996,15 +2083,6 @@ fn default_hours_of_operation_config() -> Vec<HoursOfOperationConfig> {
             },
         })
         .collect()
-}
-
-/// The checksum Connect reports for a flow's content: the SHA-256 of the content
-/// bytes, lowercase hex — 64 characters, which is the only form the modelled
-/// `FlowContentSha256` (`^[a-zA-Z0-9]{64}$`) can take. Derived from the stored
-/// content, so the same content always checksums the same and a changed content
-/// always changes the checksum.
-pub fn flow_content_sha256(content: &str) -> String {
-    hex::encode(Sha256::digest(content.as_bytes()))
 }
 
 /// The region this request was signed for, or [`DEFAULT_REGION`] when it carries no
@@ -2129,6 +2207,24 @@ pub fn map_out<V: Clone>(stored: &BTreeMap<String, V>) -> Option<HashMap<String,
 /// `TagMap` (length 1..50) can take — [`map_out`] is that rule.
 pub fn tags_out(tags: &BTreeMap<String, String>) -> Option<HashMap<String, String>> {
     map_out(tags)
+}
+
+/// Project stored tags back onto the wire for a resource whose read reports the member
+/// WHATEVER the resource carries: the map as stored, and an empty map when it holds
+/// nothing.
+///
+/// The other half of [`tags_out`], and the reason the two exist side by side is that
+/// Connect does not answer the same way for every resource it tags: the recorded reads of
+/// a flow and of a queue carry `Tags` as an empty object for an untagged resource, so a
+/// client reading one of those cannot tell "untagged" from "absent" by the key's presence,
+/// while the resources [`tags_out`] serves omit it. Which projection a read uses is a
+/// property of the resource being read, stated once on that resource's own record.
+pub fn tags_present(tags: &BTreeMap<String, String>) -> Option<HashMap<String, String>> {
+    Some(
+        tags.iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
+    )
 }
 
 /// Encode a pagination cursor: the key of the last item on the page, in a form a

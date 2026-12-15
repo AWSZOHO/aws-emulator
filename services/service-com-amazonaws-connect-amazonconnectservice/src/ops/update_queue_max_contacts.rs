@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateQueueMaxContacts
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateQueueMaxContacts`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateQueueMaxContacts::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Sets how many contacts a stored queue holds before it is considered full, so the
+//! `MaxContacts` every later `DescribeQueue` reports is the value this call carried — and a
+//! request that carries none leaves the queue with no maximum at all. Both path labels are
+//! checked as identifiers before anything is resolved, and an unknown `InstanceId` or
+//! `QueueId` is a 404; the output carries nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -169,18 +166,78 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateQueueMaxContacts` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateQueueMaxContactsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateQueueMaxContacts"))
+        // Both path labels are checked BEFORE any state is resolved, and so before anything
+        // is written: a label the service cannot accept is a client-input fault answered as
+        // one (`InvalidParameterException`, HTTP 400) whatever the store holds. The
+        // constraints come off the request boundary for this (`skip_validation` in
+        // `super::types::update_queue_max_contacts_types`) so the refusal is this service's
+        // own modelled error rather than the framework's.
+        if !crate::state::is_resource_id(&input.instance_id) {
+            return Err(invalid_parameter("InstanceId"));
+        }
+        if !crate::state::is_resource_id(&input.queue_id) {
+            return Err(invalid_parameter("QueueId"));
+        }
+        // The capacity is judged from the request alone, before any state is resolved, and so
+        // before anything is written: a value below the bound its target shape declares is
+        // refused with this service's own modelled error naming that shape and the bound
+        // (`crate::state::value_below_minimum`), not the framework's validation envelope.
+        if input
+            .max_contacts
+            .is_some_and(|requested| requested < crate::state::QUEUE_MAX_CONTACTS_MINIMUM)
+        {
+            return Err(
+                UpdateQueueMaxContactsErrorModeled::InvalidParameterException(
+                    crate::state::value_below_minimum(
+                        crate::state::QUEUE_MAX_CONTACTS_PARAMETER,
+                        crate::state::QUEUE_MAX_CONTACTS_MINIMUM,
+                    ),
+                )
+                .into(),
+            );
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateQueueMaxContactsErrorModeled::InternalServiceException(InternalServiceException {
+                message: Some("the Amazon Connect store is unavailable".to_string()),
+            })
+        })?;
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // The instance is resolved on its own first, so a request naming an instance this
+        // account does not hold is refused rather than read as a queue edit. Connect states
+        // ONE not-found sentence for every resource of the queue plane
+        // (`crate::state::resource_not_found`), quoting nothing the request carried.
+        let instance = store.instances.get_mut(&input.instance_id).ok_or_else(|| {
+            UpdateQueueMaxContactsErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+        })?;
+        let queue = instance.queues.get_mut(&input.queue_id).ok_or_else(|| {
+            UpdateQueueMaxContactsErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+        })?;
+
+        // The member IS the new configuration: `MaxContacts` is optional and the queue
+        // record holds it as an option too, so a request that names a value sets it and one
+        // that names none leaves the queue with no maximum — the state `CreateQueue` stores
+        // for a create that named none.
+        queue.max_contacts = input.max_contacts;
+        queue.last_modified_time = now;
+        queue.last_modified_region = region;
+
+        Ok(UpdateQueueMaxContactsOutput)
     }
+}
+
+/// The modelled `InvalidParameterException` (HTTP 400) a label this operation cannot
+/// accept is refused with, naming the member ([`crate::state::invalid_parameter`]).
+fn invalid_parameter(member: &str) -> UpdateQueueMaxContactsError {
+    UpdateQueueMaxContactsErrorModeled::InvalidParameterException(crate::state::invalid_parameter(
+        member,
+    ))
+    .into()
 }

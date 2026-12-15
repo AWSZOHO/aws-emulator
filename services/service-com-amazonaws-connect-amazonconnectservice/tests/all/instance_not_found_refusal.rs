@@ -15,9 +15,10 @@
 //! The suites below assert that rule over a TABLE: every operation of this service that
 //! has to resolve an `InstanceId` crossed with identifiers of several forms and lengths,
 //! including both ends of the modelled `InstanceId` length bound and an identifier whose
-//! instance really existed until it was deleted. The last suite pins the same sentence on
+//! instance really existed until it was deleted. The last suite pins the sentence on
 //! the other side of the lookup, where the instance IS there and the resource inside it
-//! is not.
+//! is not — the fixed sentence for every plane but the flow plane, which names the flow the
+//! request addressed.
 
 use std::time::{Duration, Instant};
 
@@ -400,33 +401,45 @@ async fn a_deleted_instances_id_is_refused_in_awss_sentence() {
 }
 
 /// RULE (the other side of the lookup): a resource missing from an instance that IS there
-/// is the same refusal — `ResourceNotFoundException` (404) carrying the same fixed
-/// sentence, which quotes neither the instance nor the resource the request named.
+/// is `ResourceNotFoundException` (404) carrying the sentence of the resource the operation
+/// addressed — the fixed `Resource not found`, which quotes neither identifier the request
+/// named, for every plane but the flow plane, which names the flow the request addressed.
 #[tokio::test]
 async fn a_present_instance_with_an_absent_child_reports_the_same_sentence() {
     let connect = Connect::new();
     let (instance_id, _) = connect.create_instance(connect_managed("children")).await;
 
-    let cases: Vec<(&str, &str, String)> = vec![
+    // (case, method, URI, the sentence this plane states for the child it could not resolve)
+    let cases: Vec<(&str, &str, String, String)> = vec![
         (
             "DescribeQueue",
             "GET",
             format!("/queues/{instance_id}/{ABSENT_CHILD}"),
+            RESOURCE_NOT_FOUND.to_string(),
         ),
         (
             "DeleteQueue",
             "DELETE",
             format!("/queues/{instance_id}/{ABSENT_CHILD}"),
+            RESOURCE_NOT_FOUND.to_string(),
         ),
         (
             "DescribeContactFlow",
             "GET",
             format!("/contact-flows/{instance_id}/{ABSENT_CHILD}"),
+            format!("Cannot find flow with id: {ABSENT_CHILD}"),
+        ),
+        (
+            "DeleteContactFlow",
+            "DELETE",
+            format!("/contact-flows/{instance_id}/{ABSENT_CHILD}"),
+            format!("Cannot find flow with id: {ABSENT_CHILD}"),
         ),
         (
             "DescribeHoursOfOperation",
             "GET",
             format!("/hours-of-operations/{instance_id}/{ABSENT_CHILD}"),
+            RESOURCE_NOT_FOUND.to_string(),
         ),
         (
             "DescribeInstanceStorageConfig",
@@ -434,10 +447,11 @@ async fn a_present_instance_with_an_absent_child_reports_the_same_sentence() {
             format!(
                 "/instance/{instance_id}/storage-config/{ABSENT_CHILD}?resourceType=CALL_RECORDINGS"
             ),
+            RESOURCE_NOT_FOUND.to_string(),
         ),
     ];
 
-    for (case, method, uri) in cases {
+    for (case, method, uri, expected) in cases {
         let answer = connect.send_answer(method, &uri, None).await;
         let actual = message_of(&answer.body);
         assert_eq!(
@@ -451,15 +465,23 @@ async fn a_present_instance_with_an_absent_child_reports_the_same_sentence() {
             answer.error_code
         );
         assert_eq!(
-            actual, RESOURCE_NOT_FOUND,
-            "case {case:?}: expected message {RESOURCE_NOT_FOUND:?}, got {actual:?}"
+            actual, expected,
+            "case {case:?}: expected message {expected:?}, got {actual:?}"
         );
+        // The CONTAINER is never quoted, whichever sentence the plane states, and a fixed
+        // sentence quotes no identifier at all.
         assert!(
-            !answer.body.to_string().contains(ABSENT_CHILD)
-                && !answer.body.to_string().contains(&instance_id),
-            "case {case:?}: the refusal must quote neither identifier the request \
-             carried, got {}",
+            !answer.body.to_string().contains(&instance_id),
+            "case {case:?}: the refusal must not quote the instance the request carried, \
+             got {}",
             answer.body
         );
+        if expected == RESOURCE_NOT_FOUND {
+            assert!(
+                !answer.body.to_string().contains(ABSENT_CHILD),
+                "case {case:?}: the fixed sentence quotes no identifier, got {}",
+                answer.body
+            );
+        }
     }
 }

@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateQueueHoursOfOperation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateQueueHoursOfOperation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateQueueHoursOfOperation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Associates a stored queue with the hours of operation the request names, so the
+//! `HoursOfOperationId` every later `DescribeQueue` reports is the one this call carried.
+//! Both path labels are checked as identifiers before anything is resolved, and an unknown
+//! `InstanceId`, `QueueId` or `HoursOfOperationId` is a 404; the output carries nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -169,18 +165,77 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateQueueHoursOfOperation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateQueueHoursOfOperationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateQueueHoursOfOperation"))
+        // Both path labels are checked BEFORE any state is resolved, and so before anything
+        // is written: a label the service cannot accept is a client-input fault answered as
+        // one (`InvalidParameterException`, HTTP 400) whatever the store holds. The
+        // constraints come off the request boundary for this (`skip_validation` in
+        // `super::types::update_queue_hours_of_operation_types`) so the refusal is this
+        // service's own modelled error rather than the framework's.
+        if !crate::state::is_resource_id(&input.instance_id) {
+            return Err(invalid_parameter("InstanceId"));
+        }
+        if !crate::state::is_resource_id(&input.queue_id) {
+            return Err(invalid_parameter("QueueId"));
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateQueueHoursOfOperationErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Amazon Connect store is unavailable".to_string()),
+                },
+            )
+        })?;
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // The instance is resolved on its own first, so a request naming an instance this
+        // account does not hold is refused rather than read as a queue edit. Connect states
+        // ONE not-found sentence for every resource of the queue plane
+        // (`crate::state::resource_not_found`), quoting nothing the request carried, so the
+        // refusal is the same words whether the instance or the queue inside it is the
+        // resource that resolved to nothing.
+        let instance = store.instances.get_mut(&input.instance_id).ok_or_else(|| {
+            UpdateQueueHoursOfOperationErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+        })?;
+        // The hours of operation the request names is a resource of the same instance and is
+        // resolved BEFORE anything is written: one the instance does not hold is refused with
+        // the queue plane's one not-found sentence, and the queue keeps the hours it already
+        // carries.
+        if !instance
+            .hours_of_operations
+            .contains_key(&input.hours_of_operation_id)
+        {
+            return Err(
+                UpdateQueueHoursOfOperationErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(),
+                )
+                .into(),
+            );
+        }
+        let queue = instance.queues.get_mut(&input.queue_id).ok_or_else(|| {
+            UpdateQueueHoursOfOperationErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+        })?;
+
+        // `Queue$HoursOfOperationId` reports the identifier the queue is configured with, so
+        // committing the association here is all a later read needs.
+        queue.hours_of_operation_id = input.hours_of_operation_id;
+        queue.last_modified_time = now;
+        queue.last_modified_region = region;
+
+        Ok(UpdateQueueHoursOfOperationOutput)
     }
+}
+
+/// The modelled `InvalidParameterException` (HTTP 400) a label this operation cannot
+/// accept is refused with, naming the member ([`crate::state::invalid_parameter`]).
+fn invalid_parameter(member: &str) -> UpdateQueueHoursOfOperationError {
+    UpdateQueueHoursOfOperationErrorModeled::InvalidParameterException(
+        crate::state::invalid_parameter(member),
+    )
+    .into()
 }

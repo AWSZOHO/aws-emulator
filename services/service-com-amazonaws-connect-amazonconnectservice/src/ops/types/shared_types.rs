@@ -1672,7 +1672,10 @@ pub struct EvaluationNote {
     pub value: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.connect#ContactFlow")]
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.connect#ContactFlow",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ContactFlow {
     pub arn: Option<String>,
@@ -1683,6 +1686,7 @@ pub struct ContactFlow {
     pub status: Option<String>,
     pub description: Option<String>,
     pub content: Option<String>,
+    pub is_default: Option<String>,
     pub tags: Option<std::collections::HashMap<String, String>>,
     pub flow_content_sha256: Option<String>,
     pub version: Option<i64>,

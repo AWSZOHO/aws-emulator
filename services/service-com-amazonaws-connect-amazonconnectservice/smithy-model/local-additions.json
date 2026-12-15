@@ -1,0 +1,141 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.connect#ContactFlow": {
+      "type": "structure",
+      "members": {
+        "Arn": { "target": "com.amazonaws.connect#ARN" },
+        "Id": { "target": "com.amazonaws.connect#ContactFlowId" },
+        "Name": { "target": "com.amazonaws.connect#ContactFlowName" },
+        "Type": { "target": "com.amazonaws.connect#ContactFlowType" },
+        "State": { "target": "com.amazonaws.connect#ContactFlowState" },
+        "Status": { "target": "com.amazonaws.connect#ContactFlowStatus" },
+        "Description": { "target": "com.amazonaws.connect#ContactFlowDescription" },
+        "Content": { "target": "com.amazonaws.connect#ContactFlowContent" },
+        "Tags": { "target": "com.amazonaws.connect#TagMap" },
+        "FlowContentSha256": { "target": "com.amazonaws.connect#FlowContentSha256" },
+        "Version": { "target": "com.amazonaws.connect#ResourceVersion" },
+        "VersionDescription": { "target": "com.amazonaws.connect#ContactFlowDescription" },
+        "LastModifiedTime": { "target": "com.amazonaws.connect#Timestamp" },
+        "LastModifiedRegion": { "target": "com.amazonaws.connect#RegionName" },
+        "IsDefault": { "target": "com.amazonaws.connect#String" }
+      }
+    },
+    "com.amazonaws.connect#ARN": { "type": "string" },
+    "com.amazonaws.connect#String": { "type": "string" },
+    "com.amazonaws.connect#ContactFlowId": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 0, "max": 500 } }
+    },
+    "com.amazonaws.connect#ContactFlowName": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 1 } }
+    },
+    "com.amazonaws.connect#ContactFlowDescription": { "type": "string" },
+    "com.amazonaws.connect#ContactFlowContent": { "type": "string" },
+    "com.amazonaws.connect#ContactFlowType": {
+      "type": "enum",
+      "members": {
+        "CONTACT_FLOW": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CONTACT_FLOW" }
+        },
+        "CUSTOMER_QUEUE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CUSTOMER_QUEUE" }
+        },
+        "CUSTOMER_HOLD": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CUSTOMER_HOLD" }
+        },
+        "CUSTOMER_WHISPER": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CUSTOMER_WHISPER" }
+        },
+        "AGENT_HOLD": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "AGENT_HOLD" }
+        },
+        "AGENT_WHISPER": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "AGENT_WHISPER" }
+        },
+        "OUTBOUND_WHISPER": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "OUTBOUND_WHISPER" }
+        },
+        "AGENT_TRANSFER": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "AGENT_TRANSFER" }
+        },
+        "QUEUE_TRANSFER": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "QUEUE_TRANSFER" }
+        },
+        "CAMPAIGN": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CAMPAIGN" }
+        }
+      }
+    },
+    "com.amazonaws.connect#ContactFlowState": {
+      "type": "enum",
+      "members": {
+        "ACTIVE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ACTIVE" }
+        },
+        "ARCHIVED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ARCHIVED" }
+        }
+      }
+    },
+    "com.amazonaws.connect#ContactFlowStatus": {
+      "type": "enum",
+      "members": {
+        "PUBLISHED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PUBLISHED" }
+        },
+        "SAVED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SAVED" }
+        }
+      }
+    },
+    "com.amazonaws.connect#FlowContentSha256": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 64 },
+        "smithy.api#pattern": "^[a-zA-Z0-9]{64}$"
+      }
+    },
+    "com.amazonaws.connect#ResourceVersion": {
+      "type": "long",
+      "traits": { "smithy.api#range": { "min": 1 } }
+    },
+    "com.amazonaws.connect#Timestamp": { "type": "timestamp" },
+    "com.amazonaws.connect#RegionName": {
+      "type": "string",
+      "traits": { "smithy.api#pattern": "^[a-z]{2}(-[a-z]+){1,2}(-[0-9])?$" }
+    },
+    "com.amazonaws.connect#TagMap": {
+      "type": "map",
+      "key": { "target": "com.amazonaws.connect#TagKey" },
+      "value": { "target": "com.amazonaws.connect#TagValue" },
+      "traits": { "smithy.api#length": { "min": 1, "max": 50 } }
+    },
+    "com.amazonaws.connect#TagKey": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 128 },
+        "smithy.api#pattern": "^(?!aws:)[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*$"
+      }
+    },
+    "com.amazonaws.connect#TagValue": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 0, "max": 256 } }
+    }
+  }
+}

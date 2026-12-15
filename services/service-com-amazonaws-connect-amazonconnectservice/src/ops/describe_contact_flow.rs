@@ -161,11 +161,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
 
         // The instance is resolved on its own first, so a request naming an instance
-        // this account does not hold is refused rather than read as a flow lookup.
-        // Connect states ONE not-found sentence for every resource
-        // (`crate::state::resource_not_found`), quoting nothing the request carried, so
-        // the refusal is the same words whether the instance or the flow inside it is
-        // the resource that resolved to nothing.
+        // this account does not hold is refused rather than read as a flow lookup. The
+        // instance is the CONTAINER here rather than the addressed resource, so that
+        // refusal is Connect's fixed not-found sentence
+        // (`crate::state::resource_not_found`), which quotes nothing the request carried;
+        // the FLOW the operation addresses is reported by name
+        // (`crate::state::contact_flow_not_found`).
         let instance = store.instances.get(&input.instance_id).ok_or_else(|| {
             DescribeContactFlowErrorModeled::ResourceNotFoundException(
                 crate::state::resource_not_found(),
@@ -175,7 +176,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .contact_flow_for_label(&input.contact_flow_id)
             .ok_or_else(|| {
                 DescribeContactFlowErrorModeled::ResourceNotFoundException(
-                    crate::state::resource_not_found(),
+                    crate::state::contact_flow_not_found(&input.contact_flow_id),
                 )
             })?;
 

@@ -215,6 +215,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // `MaxContacts`'s own `@range` minimum, enforced here for the same reason and in
+        // the same sentence shape, naming the target shape the service publishes for that
+        // member and the bound it broke — the one rule every operation that takes a queue
+        // capacity applies (`UpdateQueueMaxContacts` is the other).
+        if input
+            .max_contacts
+            .is_some_and(|requested| requested < crate::state::QUEUE_MAX_CONTACTS_MINIMUM)
+        {
+            return Err(CreateQueueErrorModeled::InvalidParameterException(
+                crate::state::value_below_minimum(
+                    crate::state::QUEUE_MAX_CONTACTS_PARAMETER,
+                    crate::state::QUEUE_MAX_CONTACTS_MINIMUM,
+                ),
+            )
+            .into());
+        }
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateQueueErrorModeled::InternalServiceException(InternalServiceException {

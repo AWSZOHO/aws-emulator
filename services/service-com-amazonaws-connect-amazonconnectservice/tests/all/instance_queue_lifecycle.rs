@@ -514,9 +514,11 @@ async fn created_queue_members_are_what_every_later_read_reports() {
             body.get("OutboundCallerConfig").cloned().unwrap_or(Value::Null),
             "case {case:?}: OutboundCallerConfig"
         );
+        // A queue read reports its `Tags` member whatever the queue carries: an untagged
+        // queue is an empty object, not a missing key.
         assert_eq!(
             queue["Tags"],
-            body.get("Tags").cloned().unwrap_or(Value::Null),
+            body.get("Tags").cloned().unwrap_or_else(|| json!({})),
             "case {case:?}: Tags"
         );
         assert_eq!(

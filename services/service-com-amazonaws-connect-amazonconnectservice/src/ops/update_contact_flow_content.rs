@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateContactFlowContent
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateContactFlowContent`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateContactFlowContent::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Replaces the flow language document a stored flow holds, so the `Content` the request
+//! carries — and the `FlowContentSha256` derived from it — are what every later
+//! `DescribeContactFlow` reports. A published flow has its new content validated, as the
+//! model's `ContactFlowStatus` documents; an unknown `InstanceId` or `ContactFlowId` is a
+//! 404, and the output carries nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -151,18 +148,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateContactFlowContent` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateContactFlowContentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateContactFlowContent"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateContactFlowContentErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Amazon Connect store is unavailable".to_string()),
+                },
+            )
+        })?;
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // The instance is resolved on its own first, so a request naming an instance this
+        // account does not hold is refused rather than read as a flow edit. The instance is
+        // the CONTAINER here, so it states Connect's fixed not-found sentence; the FLOW this
+        // operation addresses is reported by name.
+        let instance = store.instances.get_mut(&input.instance_id).ok_or_else(|| {
+            UpdateContactFlowContentErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+        })?;
+        let flow = instance
+            .contact_flow_for_label_mut(&input.contact_flow_id)
+            .ok_or_else(|| {
+                UpdateContactFlowContentErrorModeled::ResourceNotFoundException(
+                    crate::state::contact_flow_not_found(&input.contact_flow_id),
+                )
+            })?;
+
+        // "The PUBLISHED status will initiate validation on the content. SAVED does not
+        // initiate validation of the content" (the model's `ContactFlowStatus`): the content
+        // a write publishes is held to the rule `crate::state::flow_content_problem` states,
+        // the same rule `CreateContactFlow` applies, and a content that fails it is refused
+        // before anything is written.
+        if flow.status == crate::state::CONTACT_FLOW_STATUS_PUBLISHED {
+            if let Err(problem) = crate::state::flow_content_problem(&input.content) {
+                return Err(
+                    UpdateContactFlowContentErrorModeled::InvalidContactFlowException(
+                        InvalidContactFlowException {
+                            problems: Some(vec![ProblemDetail {
+                                message: Some(problem),
+                            }]),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        // The stored content IS the checksum's source (`ContactFlow$FlowContentSha256` is
+        // "the checksum value of the flow content"), so replacing it here is all a read
+        // needs for both to follow.
+        flow.content = input.content;
+        flow.last_modified_time = now;
+        flow.last_modified_region = region;
+
+        Ok(UpdateContactFlowContentOutput {})
     }
 }

@@ -196,7 +196,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // emulator performs is that the content parses as a JSON object; what it cannot
         // parse is refused through the modelled `InvalidContactFlowException`.
         if status == crate::state::CONTACT_FLOW_STATUS_PUBLISHED {
-            if let Err(problem) = flow_content_problem(&input.content) {
+            if let Err(problem) = crate::state::flow_content_problem(&input.content) {
                 return Err(CreateContactFlowErrorModeled::InvalidContactFlowException(
                     InvalidContactFlowException {
                         problems: Some(vec![ProblemDetail {
@@ -226,9 +226,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A flow name is unique within its instance.
         if instance.contact_flow_id_named(&input.name).is_some() {
             return Err(CreateContactFlowErrorModeled::DuplicateResourceException(
-                DuplicateResourceException {
-                    message: Some(format!("A flow with the name {} already exists", input.name)),
-                },
+                crate::state::duplicate_contact_flow_name(&input.name),
             )
             .into());
         }
@@ -259,6 +257,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             state: crate::state::CONTACT_FLOW_STATE_ACTIVE.to_string(),
             status,
             content: input.content,
+            // A flow a CALLER created is never one of the service's own default flows
+            // (`crate::state::DEFAULT_CONTACT_FLOWS`), whatever it is named.
+            is_default: false,
             tags: crate::state::tags_in(input.tags),
             last_modified_time: now,
             last_modified_region: region,
@@ -270,32 +271,5 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             contact_flow_arn: Some(arn),
             flow_content_sha256: Some(content_sha256),
         })
-    }
-}
-
-/// What is wrong with a flow content, for the validation a `PUBLISHED` create runs.
-///
-/// `Ok(())` for a content that is a JSON object, which is the form the Connect flow
-/// language takes; otherwise the problem to report, derived from the content itself.
-fn flow_content_problem(content: &str) -> Result<(), String> {
-    match ::serde_json::from_str::<::serde_json::Value>(content) {
-        Ok(::serde_json::Value::Object(_)) => Ok(()),
-        Ok(other) => Err(format!(
-            "The flow content must be a JSON object, got {}",
-            json_kind(&other)
-        )),
-        Err(error) => Err(format!("The flow content is not valid JSON: {error}")),
-    }
-}
-
-/// The JSON kind of a parsed content, for the problem message above.
-fn json_kind(value: &::serde_json::Value) -> &'static str {
-    match value {
-        ::serde_json::Value::Null => "null",
-        ::serde_json::Value::Bool(_) => "a boolean",
-        ::serde_json::Value::Number(_) => "a number",
-        ::serde_json::Value::String(_) => "a string",
-        ::serde_json::Value::Array(_) => "an array",
-        ::serde_json::Value::Object(_) => "an object",
     }
 }

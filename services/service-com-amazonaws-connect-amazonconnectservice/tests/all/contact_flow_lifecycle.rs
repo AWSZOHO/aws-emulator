@@ -8,8 +8,8 @@
 //! what a create persists is exactly what every later read reports, a flow's identity
 //! (a fresh UUID id, the ARN built from its instance's ARN, and the SHA-256 of its
 //! content) is derived from the stored flow, a flow name is unique within its instance,
-//! and the content validation Connect documents for `PUBLISHED` runs for `PUBLISHED`
-//! alone.
+//! and the content validation Connect documents for `PUBLISHED` — the flow language's own
+//! structure — runs for `PUBLISHED` alone.
 
 use std::collections::BTreeSet;
 
@@ -40,6 +40,12 @@ const CONTACT_FLOW_TYPES: [&str; 10] = [
 /// A flow content of the documented form: the JSON string of a flow definition.
 const FLOW_CONTENT: &str =
     r#"{"Version":"2019-10-30","StartAction":"a1","Actions":[{"Identifier":"a1","Type":"DisconnectParticipant","Parameters":{}}]}"#;
+
+/// The smallest document the Amazon Connect Flow language admits: the language version, one
+/// action, and the `StartAction` naming it. Used where a row needs a VALID content that is
+/// not the one above.
+const SMALLEST_FLOW_CONTENT: &str =
+    r#"{"Version":"2019-10-30","StartAction":"only","Actions":[{"Identifier":"only","Type":"DisconnectParticipant"}]}"#;
 
 impl Connect {
     async fn create_contact_flow(&self, instance_id: &str, body: Value) -> Answer {
@@ -118,7 +124,7 @@ async fn created_flow_members_are_what_every_later_read_reports() {
                 // ContactFlowName lower bound: 1 character. Each pass needs its own
                 // name, since a name is unique within the instance.
                 body["Name"] = json!(if index == 3 { "f" } else { "g" });
-                body["Content"] = json!("{}");
+                body["Content"] = json!(SMALLEST_FLOW_CONTENT);
             }
             _ => {
                 body["Name"] = json!(format!("{long_name}-{flow_type}"));
@@ -212,9 +218,11 @@ async fn created_flow_members_are_what_every_later_read_reports() {
             body.get("Description").cloned().unwrap_or(Value::Null),
             "case {case:?}: Description"
         );
+        // A flow read reports its `Tags` member whatever the flow carries: an untagged flow
+        // is an empty object, not a missing key.
         assert_eq!(
             flow["Tags"],
-            body.get("Tags").cloned().unwrap_or(Value::Null),
+            body.get("Tags").cloned().unwrap_or_else(|| json!({})),
             "case {case:?}: Tags"
         );
         assert_eq!(
@@ -274,7 +282,7 @@ async fn flow_names_are_unique_within_an_instance_only() {
             .to_string();
 
         let mut repeat = flow_named(name, "CAMPAIGN");
-        repeat["Content"] = json!("{\"Version\":\"2019-10-30\"}");
+        repeat["Content"] = json!(SMALLEST_FLOW_CONTENT);
         let refused = connect.create_contact_flow(&first_instance, repeat).await;
         assert_eq!(
             refused.status, 409,
@@ -319,20 +327,55 @@ async fn flow_names_are_unique_within_an_instance_only() {
 }
 
 /// RULE: the `PUBLISHED` status initiates validation of the content and the `SAVED`
-/// status does not, so a content that is not a flow definition is refused with
-/// `InvalidContactFlowException` (400) when the flow is published — whether `Status`
-/// says `PUBLISHED` or is absent, which is the same thing — and stored as given when it
-/// is only saved.
+/// status does not, so a content that is not a document of the Amazon Connect Flow language
+/// is refused with `InvalidContactFlowException` (400) when the flow is published — whether
+/// `Status` says `PUBLISHED` or is absent, which is the same thing — and stored as given when
+/// it is only saved.
 #[tokio::test]
 async fn only_a_published_flow_has_its_content_validated() {
     let connect = Connect::new();
     let (instance_id, _) = connect.create_instance(connect_managed("validation")).await;
 
-    // (case, content, whether the content is a flow definition: a JSON object)
+    // (case, content, whether the content is a document of the flow language)
     let contents: Vec<(&str, &str, bool)> = vec![
         ("a flow definition", FLOW_CONTENT, true),
-        ("an empty JSON object", "{}", true),
-        ("a nested JSON object", r#"{"a":{"b":[1,2,{"c":null}]}}"#, true),
+        ("the smallest flow definition", SMALLEST_FLOW_CONTENT, true),
+        (
+            "a flow definition carrying nested parameters and metadata",
+            r#"{"Version":"2019-10-30","StartAction":"a1","Actions":[{"Identifier":"a1","Type":"GetParticipantInput","Parameters":{"Text":"hi","Store":{"Keys":[1,2]}}}],"Metadata":{"x":1}}"#,
+            true,
+        ),
+        ("an empty JSON object", "{}", false),
+        (
+            "a JSON object that is not a flow",
+            r#"{"a":{"b":[1,2,{"c":null}]}}"#,
+            false,
+        ),
+        (
+            "the language version alone",
+            r#"{"Version":"2019-10-30"}"#,
+            false,
+        ),
+        (
+            "an Actions that is not a list",
+            r#"{"Version":"2019-10-30","StartAction":"a1","Actions":{}}"#,
+            false,
+        ),
+        (
+            "no actions at all",
+            r#"{"Version":"2019-10-30","StartAction":"a1","Actions":[]}"#,
+            false,
+        ),
+        (
+            "an action with no Type",
+            r#"{"Version":"2019-10-30","StartAction":"a1","Actions":[{"Identifier":"a1"}]}"#,
+            false,
+        ),
+        (
+            "a StartAction naming no action of the document",
+            r#"{"Version":"2019-10-30","StartAction":"nowhere","Actions":[{"Identifier":"a1","Type":"DisconnectParticipant"}]}"#,
+            false,
+        ),
         ("not JSON at all", "this is not a flow", false),
         ("a JSON array", "[]", false),
         ("a JSON string", "\"flow\"", false),

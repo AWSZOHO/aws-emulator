@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateContactFlowName
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateContactFlowName`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateContactFlowName::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Replaces the metadata of a stored flow: the `Name` and the `Description` the request
+//! carries become the ones every later `DescribeContactFlow` reports, and a member the
+//! request leaves out leaves the stored one alone. A flow `Name` another flow of the same
+//! instance already holds is a 409, an unknown `InstanceId` or `ContactFlowId` a 404, and
+//! the output carries nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -148,18 +145,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateContactFlowName` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateContactFlowNameErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateContactFlowName"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateContactFlowNameErrorModeled::InternalServiceException(InternalServiceException {
+                message: Some("the Amazon Connect store is unavailable".to_string()),
+            })
+        })?;
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // The instance is resolved on its own first, so a request naming an instance this
+        // account does not hold is refused rather than read as a flow edit. The instance is
+        // the CONTAINER here, so it states Connect's fixed not-found sentence; the FLOW this
+        // operation addresses is reported by name.
+        let instance = store.instances.get_mut(&input.instance_id).ok_or_else(|| {
+            UpdateContactFlowNameErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+        })?;
+
+        // The write itself is the one both flow-metadata mutations apply
+        // (`crate::state::InstanceRecord::write_contact_flow_metadata`): the members the
+        // request carries replace the stored ones, an omitted member leaves the stored value
+        // alone, and a name another flow of the instance holds is refused before anything is
+        // written. This operation carries no `ContactFlowState`, so it names none.
+        let metadata = crate::state::ContactFlowMetadata {
+            name: input.name,
+            description: input.description,
+            state: None,
+        };
+        instance
+            .write_contact_flow_metadata(&input.contact_flow_id, metadata, now, &region)
+            .map_err(|refusal| match refusal {
+                crate::state::ContactFlowMetadataRefusal::NoSuchFlow => {
+                    UpdateContactFlowNameErrorModeled::ResourceNotFoundException(
+                        crate::state::contact_flow_not_found(&input.contact_flow_id),
+                    )
+                }
+                crate::state::ContactFlowMetadataRefusal::DuplicateName(name) => {
+                    UpdateContactFlowNameErrorModeled::DuplicateResourceException(
+                        crate::state::duplicate_contact_flow_name(&name),
+                    )
+                }
+            })?;
+
+        Ok(UpdateContactFlowNameOutput {})
     }
 }

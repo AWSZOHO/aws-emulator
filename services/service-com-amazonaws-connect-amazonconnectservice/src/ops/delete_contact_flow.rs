@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteContactFlow
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteContactFlow`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteContactFlow::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes a stored flow from its instance, so every later read of it is the flow plane's
+//! modelled 404: an unknown `InstanceId` and a `ContactFlowId` this instance does not hold
+//! are both a 404, and the `ContactFlowId` label may be the flow id or its ARN, with or
+//! without the documented `:$SAVED` qualifier, exactly as `DescribeContactFlow` reads it.
+//! The output carries nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -146,18 +143,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteContactFlow` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteContactFlowErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteContactFlow"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteContactFlowErrorModeled::InternalServiceException(InternalServiceException {
+                message: Some("the Amazon Connect store is unavailable".to_string()),
+            })
+        })?;
+        let mut store = state.lock();
+
+        // The instance is resolved on its own first, so a request naming an instance this
+        // account does not hold is refused rather than read as a flow delete. The instance
+        // is the CONTAINER here, so it states Connect's fixed not-found sentence; the FLOW
+        // this operation addresses is reported by name.
+        let instance = store.instances.get_mut(&input.instance_id).ok_or_else(|| {
+            DeleteContactFlowErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+        })?;
+
+        // The removal IS the resolution: a label that names no stored flow removes nothing
+        // and is the flow plane's 404, so this cannot report success for a flow it did not
+        // take out of the instance.
+        if instance
+            .remove_contact_flow_for_label(&input.contact_flow_id)
+            .is_none()
+        {
+            return Err(DeleteContactFlowErrorModeled::ResourceNotFoundException(
+                crate::state::contact_flow_not_found(&input.contact_flow_id),
+            )
+            .into());
+        }
+
+        Ok(DeleteContactFlowOutput {})
     }
 }

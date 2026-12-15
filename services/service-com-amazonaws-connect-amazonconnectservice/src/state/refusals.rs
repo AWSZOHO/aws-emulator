@@ -14,8 +14,10 @@
 //!
 //! * a resource that does not exist: the one fixed sentence [`resource_not_found`] for a
 //!   resource INSIDE an instance, for one in the phone-number inventory, and for an
-//!   instance identifier this account never held, and [`instance_not_found`] — which
-//!   names the instance the request addressed, in the one of the two
+//!   instance identifier this account never held, except a FLOW, whose plane names the
+//!   `ContactFlowId` the request carried ([`contact_flow_not_found`]); and
+//!   [`instance_not_found`] — which names the instance the request addressed, in the one of
+//!   the two
 //!   [`RetiredInstanceSentence`] forms the addressing operation states — for an operation
 //!   whose addressed resource IS an instance whose identifier a delete RETIRED
 //!   ([`super::ComAmazonawsConnectAmazonconnectserviceState::missing_instance_refusal`]
@@ -55,7 +57,8 @@
 //! there.
 
 use crate::ops::types::{
-    InvalidParameterException, InvalidRequestException, ResourceNotFoundException,
+    DuplicateResourceException, InvalidParameterException, InvalidRequestException,
+    ResourceNotFoundException,
 };
 
 use super::ComAmazonawsConnectAmazonconnectserviceState;
@@ -548,6 +551,36 @@ pub fn resource_not_found_of_type(resource_type: &str) -> ResourceNotFoundExcept
     }
 }
 
+/// Connect's refusal for a FLOW an operation of the flow plane addressed and this instance
+/// does not hold: `Cannot find flow with id: <ContactFlowId>`.
+///
+/// Fixed text (`Cannot find flow with id: `) plus one variable part — the `ContactFlowId` the
+/// REQUEST carried, verbatim as the path label spelled it. The flow plane is the one plane of
+/// this service whose not-found sentence names the resource it could not resolve rather than
+/// stating the service's fixed [`resource_not_found`] sentence, so every operation that
+/// resolves a flow — a read, a delete and the metadata and content mutations — words its
+/// modelled 404 here and the service has exactly one spelling of it. The INSTANCE such an
+/// operation resolves first is another resource and keeps the fixed sentence: there the
+/// instance is the container rather than the addressed resource.
+pub fn contact_flow_not_found(contact_flow_id: &str) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(format!("Cannot find flow with id: {contact_flow_id}")),
+    }
+}
+
+/// Connect's refusal for a flow `Name` the instance already holds: the modelled
+/// `DuplicateResourceException` (HTTP 409) carrying `A flow with the name <Name> already
+/// exists`.
+///
+/// Fixed text (`A flow with the name `, ` already exists`) plus one variable part — the `Name`
+/// the REQUEST carried, which is the thing that was already taken. A flow name is unique
+/// within its instance, so the create and both metadata mutations state this one sentence.
+pub fn duplicate_contact_flow_name(name: &str) -> DuplicateResourceException {
+    DuplicateResourceException {
+        message: Some(format!("A flow with the name {name} already exists")),
+    }
+}
+
 /// The envelope Connect's request validation states a member-level constraint violation in:
 /// `1 validation error detected: Value at '<member>' failed to satisfy constraint: <rule>`.
 ///
@@ -656,6 +689,33 @@ pub const QUEUE_NAME_PARAMETER: &str = "QueueName";
 pub const QUEUE_NAME_MIN_LENGTH: usize = 1;
 /// See [`QUEUE_NAME_MIN_LENGTH`].
 pub const QUEUE_NAME_MAX_LENGTH: usize = 127;
+
+/// Connect's refusal for a NUMBER below the `@range` minimum the model declares for its
+/// member: `The value for <parameter> must be greater than or equal to <minimum>`.
+///
+/// The same sentence [`value_above_maximum_length`] states for a length bound, which is
+/// what the recorded refusal of a queue capacity below its bound carries: `parameter` is the
+/// name the service publishes for the member — the TARGET shape's name
+/// ([`QUEUE_MAX_CONTACTS_PARAMETER`]), not the member's own — and `minimum` is that shape's
+/// modelled bound, so the sentence states the limit the request actually broke and never the
+/// value it carried.
+pub fn value_below_minimum(parameter: &str, minimum: i32) -> InvalidParameterException {
+    InvalidParameterException {
+        message: Some(format!(
+            "The value for {parameter} must be greater than or equal to {minimum}"
+        )),
+    }
+}
+
+/// The parameter name Connect publishes for a queue's `MaxContacts` member: the member is
+/// `MaxContacts`, and the service names its target shape, `QueueMaxContacts`, when it
+/// refuses a value outside that shape's bound.
+pub const QUEUE_MAX_CONTACTS_PARAMETER: &str = "QueueMaxContacts";
+/// The modelled `@range` minimum of `com.amazonaws.connect#QueueMaxContacts`, the shape a
+/// queue's `MaxContacts` targets
+/// (`smithy_query(query="shape",shape="QueueMaxContacts")` -> range min 0): a queue cannot
+/// be capped below no contacts at all, and the shape declares no maximum.
+pub const QUEUE_MAX_CONTACTS_MINIMUM: i32 = 0;
 
 #[cfg(test)]
 mod tests {
