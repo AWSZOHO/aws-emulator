@@ -24,11 +24,12 @@
 //! the operation says which deployment mode produced the state it ended in.
 //!
 //! The rows span what the rule generalises over: WHOSE failure the rollback followed — a
-//! resource the owning service refused, a pre-deployment validation CloudFormation itself
-//! failed the operation at, and a diagnostic CloudFormation reached with nothing asked of
-//! anybody — whether the caller asked for the failed state to be KEPT (`DisableRollback`), and
-//! the deployment mode the operation ran in (`STANDARD`, the default of a request that names
-//! none, and `EXPRESS`), for an operation that completed and for one that failed.
+//! resource the owning service refused, a diagnostic CloudFormation reached with nothing asked
+//! of anybody, and a signal wait the CLOCK ran out on while another of the operation's waits
+//! was still open, which fails more than one resource at once — whether the caller asked for
+//! the failed state to be KEPT (`DisableRollback`), and the deployment mode the operation ran
+//! in (`STANDARD`, the default of a request that names none, and `EXPRESS`), for an operation
+//! that completed and for one that failed.
 
 use serde_json::json;
 use service_com_amazonaws_cloudformation_cloudformation::state::{
@@ -44,6 +45,20 @@ use crate::harness::{
 /// fail on a RESOURCE: its `Name` resolves to the name the resource declared ahead of it
 /// already holds, so the collision is only reachable once that first resource exists.
 const COLLIDING: &str = "B";
+
+/// The logical ids of the two wait conditions in the row the CLOCK fails: they share one
+/// handle, nothing signals it, and only the first asks for a span short enough to run out —
+/// so the operation is failed by that expiry while the second wait is still open, and neither
+/// resource is carried through.
+const EXPIRES: &str = "Fast";
+/// See [`EXPIRES`].
+const STILL_WAITING: &str = "Slow";
+
+/// The span [`EXPIRES`] asks to wait for, which the clock is what makes due.
+const A_SPAN_THAT_RUNS_OUT: &str = "1";
+/// The span [`STILL_WAITING`] asks for: far longer than any case here takes, so that wait is
+/// still open when the other one's expiry fails the create.
+const A_SPAN_NO_CASE_WAITS_OUT: u32 = 3_600;
 
 /// What an EXPRESS operation reports about a status it COMPLETED in, spelled out here rather
 /// than taken from the implementation: the wording is the requirement, so a reworded sentence
@@ -77,6 +92,33 @@ fn colliding_parameters(stack: &str) -> String {
                     "Name": {"Ref": "A"},
                     "Type": "String",
                     "Value": "the second value",
+                },
+            },
+        },
+    })
+    .to_string()
+}
+
+/// A template whose create the CLOCK fails: two wait conditions on one handle nothing
+/// signals, one asking for a span that runs out and one for a span that does not.
+fn expiring_and_pending_waits() -> String {
+    json!({
+        "Resources": {
+            "Handle": {"Type": "AWS::CloudFormation::WaitConditionHandle"},
+            EXPIRES: {
+                "Type": "AWS::CloudFormation::WaitCondition",
+                "Properties": {
+                    "Handle": {"Ref": "Handle"},
+                    "Timeout": A_SPAN_THAT_RUNS_OUT,
+                    "Count": "1",
+                },
+            },
+            STILL_WAITING: {
+                "Type": "AWS::CloudFormation::WaitCondition",
+                "Properties": {
+                    "Handle": {"Ref": "Handle"},
+                    "Timeout": A_SPAN_NO_CASE_WAITS_OUT,
+                    "Count": "1",
                 },
             },
         },
@@ -138,6 +180,15 @@ fn rollback_rows() -> Vec<RolledBack> {
             template: importing_nothing_published(),
             failure: "No export named no-stack-exports-this-name found.".to_string(),
         },
+        // A failure the CLOCK materialises rather than any call: one wait runs out while
+        // another is still open, so the operation fails on TWO resources at once and the
+        // summary names both — and the stack the rollback leaves still reports no reason.
+        RolledBack {
+            case: "a signal wait that ran out while another of the create's waits was open",
+            stack: "reason-rollback-expired-wait",
+            template: expiring_and_pending_waits(),
+            failure: resource_failure_summary(create_action(false), [EXPIRES, STILL_WAITING]),
+        },
     ]
 }
 
@@ -154,7 +205,13 @@ async fn a_rolled_back_create_reports_no_status_reason() {
             "case {case:?}: CreateStack must be accepted — the deployment is what fails — got \
              {code} {body}"
         );
-        let (reported, reason) = settled(case, &router, row.stack).await;
+        // Read the settled stack's own body: what the rule is about is whether the member is
+        // THERE at all, so the absent member is asserted as absent rather than as empty —
+        // `StackStatusReason` is optional, and a client reading the terminal stack tells a
+        // clean rollback from a failed one by whether it carries one.
+        let described = settled_stack(case, &router, REGION, row.stack).await;
+        let reported = xml_text(&described, "StackStatus").unwrap_or_default();
+        let reason = xml_text(&described, "StackStatusReason");
         assert_eq!(
             reported,
             status::ROLLBACK_COMPLETE,
@@ -162,8 +219,9 @@ async fn a_rolled_back_create_reports_no_status_reason() {
              ({reason:?})"
         );
         assert!(
-            reason.is_empty(),
-            "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
+            reason.is_none(),
+            "case {case:?}: expected the rolled-back stack to carry no StackStatusReason at \
+             all, got {reason:?}"
         );
         // ...and the failure is still reported: the stack's own event stream carries it, which
         // is where a client that polled the operation reads what went wrong.
