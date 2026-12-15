@@ -10,6 +10,14 @@
 //! lists for a moderator; the `AppInstanceUser` that created the channel is its first
 //! one.
 //!
+//! A `ChannelModeratorArn` that names no `AppInstanceUser` or `AppInstanceBot` this
+//! emulator holds is refused with the modelled 403
+//! ([`crate::state::unregistered_member_refusal`]) rather than written onto the channel,
+//! the same decision the writers of the membership set make: there is no identity to make
+//! a moderator of the channel, and a moderator record nothing backs would be read by every
+//! later read of the moderator set — the listing, the per-moderator reads, and the rules
+//! that ask whether a caller moderates the channel.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -172,10 +180,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some("the channel store is unavailable".to_string()),
             })
         })?;
-        // The moderator's `Name` is the one the identity service published for it, which
-        // this response reports beside its ARN; resolved before the store is locked, so the
-        // lock order (this service's store first, the shared directory second) cannot
-        // invert.
+        // The family's shared identity directory answers both what the moderator is CALLED
+        // — the `Name` the identity service published for it, which this response reports
+        // beside its ARN — and whether it exists at all; resolved before the store is
+        // locked, so the lock order (this service's store first, the shared directory
+        // second) cannot invert.
         let names = crate::state::identity_names(&*self.engine).ok_or_else(|| {
             CreateChannelModeratorErrorModeled::ServiceFailureException(ServiceFailureException {
                 code: Some("ServiceFailure".to_string()),
@@ -199,6 +208,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mut store = state.lock();
+        // The identity directory is read for the whole call, under this service's store:
+        // the lock order (this service's store first, the shared directory second) is the
+        // same on every path, so it cannot invert.
+        let names = names.lock();
         // A channel ARN this service cannot resolve names a channel scope the caller
         // cannot reach, which is the modelled `ForbiddenException` — the only terminal
         // client error this operation declares for a channel it will not act on.
@@ -208,6 +221,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         if !channel.is_moderator(&input.chime_bearer) {
             return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
+        }
+
+        // A moderator that names no registered app instance identity is refused before the
+        // moderator write — the SAME decision the writers of the membership set make
+        // ([`crate::state::unregistered_member_refusal`]): there is no identity to make a
+        // moderator of the channel, so nothing is written into the moderator set every
+        // later read of it — and every rule that asks whether a caller moderates the
+        // channel — is computed from.
+        if let Some(refusal) =
+            crate::state::unregistered_member_refusal(&names, &input.channel_moderator_arn)
+        {
+            return Err(membership_refused(refusal));
         }
 
         // Moderation is a SET: adding a moderator the channel already has answers with
@@ -236,7 +261,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 });
         }
 
-        let names = names.lock();
         Ok(CreateChannelModeratorOutput {
             channel_arn: Some(channel.arn.clone()),
             channel_moderator: Some(crate::state::identity_of(
@@ -245,6 +269,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )),
         })
     }
+}
+
+/// Refuse a participant the channel will not take, with the error class, `Code` and
+/// sentence that refusal owes ([`crate::state::MembershipRefusal`]) — the same answer the
+/// writers of the membership set give, so a `ChannelModeratorArn` that names no identity
+/// and a `MemberArn` that names none cannot be told apart by what the refusal says.
+fn membership_refused(refusal: crate::state::MembershipRefusal) -> CreateChannelModeratorError {
+    let code = Some(refusal.error_code().to_string());
+    let message = Some(refusal.message());
+    match refusal {
+        crate::state::MembershipRefusal::UnregisteredMember
+        | crate::state::MembershipRefusal::Banned => {
+            CreateChannelModeratorErrorModeled::ForbiddenException(ForbiddenException {
+                code,
+                message,
+            })
+        }
+        crate::state::MembershipRefusal::ChannelAtCapacity
+        | crate::state::MembershipRefusal::ElasticChannelAtCapacity(_) => {
+            CreateChannelModeratorErrorModeled::ResourceLimitExceededException(
+                ResourceLimitExceededException { code, message },
+            )
+        }
+    }
+    .into()
 }
 
 /// Refuse the request with the modelled 403 and the sentence the refusal owes.

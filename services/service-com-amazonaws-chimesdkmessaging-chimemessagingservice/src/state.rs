@@ -2511,8 +2511,8 @@ impl MembershipRefusal {
     }
 }
 
-/// The refusal a member that names no identity this emulator holds owes, and `None` for a
-/// member the family's identity directory resolves.
+/// The refusal a participant that names no identity this emulator holds owes, and `None` for
+/// a participant the family's identity directory resolves.
 ///
 /// A channel member is an `AppInstanceUser` or an `AppInstanceBot` the Chime SDK Identity
 /// service created, and the record of those is the family's shared identity directory
@@ -2524,11 +2524,15 @@ impl MembershipRefusal {
 /// reads, the membership counts and the send and privacy rules — would be computed against a
 /// member that does not exist.
 ///
-/// One function, so every writer of the membership set decides it the same way — the
-/// single-member add, the batch add and the members a create SEEDS: an add of one member
-/// FAILS the request with the modelled error this refusal's class owes, while a BATCH add
-/// reports the member in its own `Errors` list beside the members it did add
-/// ([`MembershipRefusal`]).
+/// One function, so every writer of a channel's PARTICIPANT sets decides it the same way —
+/// the single-member add, the batch add, the members and moderators a create SEEDS, the
+/// moderator add and the ban: an add of one participant FAILS the request with the modelled
+/// error this refusal's class owes, while a BATCH add reports the member in its own `Errors`
+/// list beside the members it did add ([`MembershipRefusal`]). A `ChannelModeratorArn` and a
+/// banned `MemberArn` name the same kind of identity as a member and are written onto the
+/// same channel record, so a moderator record or a ban nothing backs would be projected by
+/// the moderator and ban reads — and, for a moderator, consulted by every rule that asks
+/// whether a caller moderates the channel — exactly as a ghost member would be.
 #[must_use]
 pub fn unregistered_member_refusal(
     names: &IdentityNameDirectory,

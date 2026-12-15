@@ -83,7 +83,14 @@ pub(crate) async fn list(
 /// Promote `moderator` on `channel` as the channel's creator, which is its first moderator —
 /// the one role that may promote another. `pub(crate)` beside [`list`], and for the same
 /// reason.
+///
+/// The moderator is first registered in the family's shared identity directory, the way
+/// Chime SDK Identity registers an identity its caller created: a channel moderator has to
+/// BE an app instance identity, and the rows below are about which channels a moderator that
+/// exists is reported for. The suite that pins the answer for a moderator no identity was
+/// ever created for is `unregistered_channel_moderators.rs`.
 pub(crate) async fn promote(emulator: &Emulator, case: &str, channel: &str, moderator: &str) {
+    emulator.publish_identity(moderator);
     let reply = emulator
         .call(
             CREATOR,

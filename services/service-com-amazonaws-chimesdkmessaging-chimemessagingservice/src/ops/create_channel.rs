@@ -25,7 +25,9 @@
 //! registration gate every writer of that set asks
 //! ([`crate::state::unregistered_member_refusal`]), so a `MemberArn` that names no
 //! `AppInstanceUser` or `AppInstanceBot` the family holds is refused here exactly as it is
-//! refused when it is added later, rather than seeded into a roster every later read pages.
+//! refused when it is added later, rather than seeded into a roster every later read pages
+//! — and a `ModeratorArns` entry that names none is refused the same way, for the same
+//! reason `CreateChannelModerator` refuses it.
 //!
 //! `ExpirationSettings` is persisted and reported by `DescribeChannel`, which is the
 //! provisioning half of the feature; the automatic deletion that interval owes is NOT
@@ -388,17 +390,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A seeded member that names no registered app instance identity is refused before
-        // the membership write — the SAME decision the single-member add and the batch add
-        // make ([`crate::state::unregistered_member_refusal`]): there is no identity to make
-        // a member of the channel, so nothing is written into the roster every later read of
-        // the channel pages. Asked of every entry before any of them is admitted, so a
-        // create carrying one such member mints no channel at all rather than a channel with
-        // part of the roster it asked for.
+        // A seeded member or MODERATOR that names no registered app instance identity is
+        // refused before the write — the SAME decision the single-member add, the batch add
+        // and `CreateChannelModerator` make
+        // ([`crate::state::unregistered_member_refusal`]): there is no identity to make a
+        // member or a moderator of the channel, so nothing is written into the roster every
+        // later read of the channel pages, nor into the moderator set every rule that asks
+        // whether a caller moderates the channel reads. Asked of every entry before any of
+        // them is admitted, so a create carrying one such participant mints no channel at
+        // all rather than a channel with part of the roster it asked for.
         {
             let names = names.lock();
-            for member_arn in input.member_arns.iter().flatten() {
-                if let Some(refusal) = crate::state::unregistered_member_refusal(&names, member_arn)
+            for participant_arn in input
+                .member_arns
+                .iter()
+                .flatten()
+                .chain(input.moderator_arns.iter().flatten())
+            {
+                if let Some(refusal) =
+                    crate::state::unregistered_member_refusal(&names, participant_arn)
                 {
                     return Err(membership_refused(refusal));
                 }

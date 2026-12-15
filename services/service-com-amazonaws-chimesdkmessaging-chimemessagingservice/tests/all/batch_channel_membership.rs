@@ -137,8 +137,10 @@ async fn add_member(emulator: &Emulator, bearer: &str, channel: &str, who: &str)
         .await
 }
 
-/// Ban `who` from `channel`, called by a moderator.
+/// Ban `who` from `channel`, called by a moderator. `who` is registered as an identity
+/// first, for the reason [`batch`] gives: a banned member has to BE an identity too.
 async fn ban(emulator: &Emulator, bearer: &str, channel: &str, who: &str) -> Reply {
+    emulator.publish_identity(who);
     emulator
         .call(
             bearer,
