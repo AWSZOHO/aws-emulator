@@ -228,6 +228,29 @@ impl MeteringRecord {
         )
     }
 
+    /// What a de-duplication hit on this record replays: its id and the quantity it was
+    /// recorded with (a later report of the key with another quantity is a duplicate).
+    #[must_use]
+    pub fn as_dedup_entry(&self) -> DedupEntry {
+        DedupEntry {
+            metering_record_id: self.metering_record_id.clone(),
+            quantity: self.quantity,
+        }
+    }
+
+    /// Whether this record occupies `key` — the comparison [`Self::dedup_keys`] expresses,
+    /// taken over the record's own members instead, so looking a key up in the ledger
+    /// builds no key of its own.
+    #[must_use]
+    pub fn occupies(&self, key: &DedupKey) -> bool {
+        let (product_code, license_arn, customer, dimension, hour) = key;
+        *hour == hour_bucket(self.timestamp_secs)
+            && self.dimension == *dimension
+            && self.product_code == *product_code
+            && self.license_arn.as_deref().unwrap_or_default() == *license_arn
+            && self.customer().names(customer)
+    }
+
     /// Every [`DedupKey`] this record occupies: one per form its buyer is named by, so the
     /// hour it metered is taken whichever form a later call spells that buyer in.
     ///
@@ -290,9 +313,15 @@ pub const MAX_METERING_RECORDS: usize = 10_000;
 ///
 /// CHOSEN, not cited. Tokens are caller-supplied (`ClientToken`, len 1..64), so this
 /// map is caller-driven growth holding no resource of its own; past this many live
-/// entries the oldest is evicted. An evicted token is indistinguishable from one
-/// whose idempotency window has passed: the next call carrying it is metered afresh,
-/// which the de-duplication index still answers with the already-stored record id.
+/// entries the oldest is evicted. An evicted token is indistinguishable from one whose
+/// idempotency window has passed: the next call carrying it reports usage of its own,
+/// because a request carrying a token is validated by that token alone — "The Timestamp
+/// request parameter is not rounded down to the hour and is not used for duplicate
+/// validation" — so the hour it reports is no de-duplication key to fall back on. What the
+/// hour index still answers, in the other regime, is the record FIRST recorded for that
+/// hour: a later record never repoints it (see [`record_usage`]).
+///
+/// [`record_usage`]: ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState::record_usage
 pub const MAX_IDEMPOTENCY_TOKENS: usize = 1024;
 
 /// The most `RegisterUsage` registrations this emulator remembers.
@@ -397,6 +426,10 @@ pub struct ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState {
     /// stored record names its buyer by ([`MeteringRecord::dedup_keys`]), written and
     /// evicted by [`Self::record_usage`], so it is bounded by the ledger's own cap times
     /// the two forms a record can carry.
+    ///
+    /// Each entry names the OLDEST record the ledger holds under its key — the record
+    /// already recorded for that hour — so what the once-per-hour rule replays cannot be
+    /// changed by a later report of the same hour.
     pub dedup_index: BTreeMap<DedupKey, DedupEntry>,
     /// Index over [`Self::metering_records`] by `ClientToken`. At most
     /// [`MAX_IDEMPOTENCY_TOKENS`] entries.
@@ -429,17 +462,22 @@ impl ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState {
     /// The one place a metering record is written, so `MeterUsage` and
     /// `BatchMeterUsage` cannot drift on what "already metered" means — and the one
     /// place the ledger is bounded: past [`MAX_METERING_RECORDS`] the oldest record is
-    /// dropped together with the de-duplication entry that names it, so the index
-    /// never outlives the record it points at.
+    /// dropped, and a de-duplication entry that named it moves on to the oldest record the
+    /// ledger still holds for its key or is dropped with it, so the index never outlives
+    /// the record it points at.
+    ///
+    /// A key's index entry names the record ALREADY recorded under it and is never
+    /// repointed by a later record of the same key: `MeterUsage` — "You can't modify
+    /// values after they're recorded" — so the id and quantity the once-per-hour rule
+    /// answers with stay the ones that hour was first metered with. A second record for
+    /// one key is what the `ClientToken` regime appends, the hour being no de-duplication
+    /// key there; it joins the ledger without touching the index.
     pub fn record_usage(&mut self, record: MeteringRecord) {
-        let entry = DedupEntry {
-            metering_record_id: record.metering_record_id.clone(),
-            quantity: record.quantity,
-        };
+        let entry = record.as_dedup_entry();
         // Under EVERY form the record names its buyer by, so a later call naming the same
         // buyer by its other form finds this hour already metered.
         for key in record.dedup_keys() {
-            self.dedup_index.insert(key, entry.clone());
+            self.dedup_index.entry(key).or_insert_with(|| entry.clone());
         }
         self.metering_records.push_back(record);
         while self.metering_records.len() > MAX_METERING_RECORDS {
@@ -452,14 +490,41 @@ impl ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState {
                     .get(&key)
                     .is_some_and(|entry| entry.metering_record_id == evicted.metering_record_id)
                 {
-                    self.dedup_index.remove(&key);
+                    // The record the entry named is gone, so the entry moves on to the
+                    // oldest record the ledger still holds under that key — and is dropped
+                    // only where the key holds none, so the index neither outlives its
+                    // record nor forgets an hour the ledger still has a record for.
+                    match self.oldest_dedup_entry(&key) {
+                        Some(remaining) => {
+                            self.dedup_index.insert(key, remaining);
+                        }
+                        None => {
+                            self.dedup_index.remove(&key);
+                        }
+                    }
                 }
             }
         }
     }
 
-    /// The record already stored for this product/license/customer/dimension/hour, if
-    /// any. Pass an empty `license_arn` for usage that named no agreement.
+    /// What the OLDEST record still in the ledger under `key` replays, if the key holds
+    /// one at all. The ledger is oldest-first, so the first match is that record.
+    ///
+    /// Reached only where an eviction dropped the record an entry named, which a key holds
+    /// more than one record under only in `MeterUsage`'s `ClientToken` regime; the walk
+    /// compares the key against each record's members ([`MeteringRecord::occupies`]) rather
+    /// than building one per record.
+    fn oldest_dedup_entry(&self, key: &DedupKey) -> Option<DedupEntry> {
+        self.metering_records
+            .iter()
+            .find(|record| record.occupies(key))
+            .map(MeteringRecord::as_dedup_entry)
+    }
+
+    /// The record already recorded for this product/license/customer/dimension/hour, if
+    /// any — the OLDEST the ledger holds for it, which is the record that hour was first
+    /// metered with ([`Self::record_usage`]). Pass an empty `license_arn` for usage that
+    /// named no agreement.
     ///
     /// The buyer is passed as the whole pair of members the call named it by, never one
     /// chosen form: the stored record belongs to that buyer when ANY form the call carries

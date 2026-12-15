@@ -453,7 +453,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // What is written is indexed by its hour under either regime: the index answers a
         // LATER call that carries no token, and such a call may report an hour only where
-        // nothing has metered it yet.
+        // nothing has metered it yet. A write into an hour the index already holds — which
+        // only this regime can make — leaves that entry naming the record the hour was
+        // first metered with ("You can't modify values after they're recorded"), so a
+        // token the ledger has forgotten re-reports its usage without repointing what the
+        // once-per-hour rule answers.
         let already_metered = if input.client_token.is_some() {
             None
         } else {
