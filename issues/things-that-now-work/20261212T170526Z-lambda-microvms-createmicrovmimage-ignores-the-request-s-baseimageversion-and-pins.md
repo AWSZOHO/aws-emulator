@@ -65,3 +65,44 @@ Model cited: services/service-com-amazonaws-lambdamicrovms-lambdamicrovms Smithy
 4. Step `task#6` GETs /2025-09-09/microvm-images/{imageIdentifier}/versions/{imageVersion} for the version minted by that create. Observe `baseImageVersion: "1.0"`.
 5. Step `task#7` GETs /2025-09-09/microvm-images/{imageIdentifier}/versions. Observe `items[0].baseImageVersion: "1.0"`.
 6. All three should report the base-image version submitted in step 3.
+
+## Fix status
+
+The rule all three causes rest on — `baseImageVersion` is the value the REQUEST carried, recorded on
+the version record verbatim and projected unchanged by the create, the single-version read and every
+listing row, with the service resolving a release of its own only for a request that OMITS the
+member — is SERVED on this checkout and is now pinned over the member's whole modelled constraint by
+`tests/all/supplied_base_image_version.rs` (the shortest and the longest value `Version` admits, a
+release the named base image publishes for an older generation, the unpinned contrast row, and a
+value one character past the `@length` ceiling or carrying whitespace — leading, inner or trailing —
+refused with the 400 `ValidationException` that states the constraint, creating nothing). What a
+supplied value of each FORM is recorded as is pinned by `tests/all/pinned_base_image_line.rs` and
+`tests/all/image_version_pedigree.rs`. The create handler already carries the supplied value
+(`src/ops/create_microvm_image.rs`, `input.base_image_version.unwrap_or_else(…)`), the two update
+paths resolve through the one shared `resolve_base_image_version`, and both read paths clone the
+stored value.
+
+The premise of this report — that the recorded create SUPPLIED `2.0` and the emulator dropped it — is
+refuted on this checkout: changing ONLY the release label the catalogue resolves for the named base
+image, with the handler's echo path untouched, makes all 13 steps of
+`lambdamicrovms-customer-image-lifecycle` pass, which can only happen if the recorded request pins no
+`baseImageVersion` at all and the step exercises the RESOLUTION. That also matches the earlier reports
+of the same step, which state the request carries no such member.
+
+All three causes are therefore DECLINED on what is left of them, which is only the release label AWS's
+catalogue happened to publish at recording time:
+
+- the same unpinned `CreateMicrovmImage` against the same managed base image ARN
+  (`arn:aws:lambda:us-west-2:aws:microvm-image:al2023-1`), in the same region, is recorded TWICE in
+  this corpus a fortnight apart, and AWS answered a different release each time — `1.0` in
+  `lambdamicrovms-image-version-status-and-update` (version record recorded at 1791829806.635, five
+  steps) and `2.0` here (build rows recorded at 1793052797.597). Nothing either request carries
+  distinguishes them, so no rule over the request can serve both, and the emulator reads one clock for
+  both replays;
+- serving this fixture's literal re-breaks those five steps, which is the recorded history of this
+  member (`20261117T040517Z`, then `20261125T223148Z` / `20261205T033518Z`, then `20261209T005606Z`,
+  now this issue);
+- the value this checkout serves has the modelled type (`Version`, `@length 1..2048`, pattern
+  `^[^\s]+$`), the dotted release-label form the catalogue publishes, is resolved from the base image
+  the request names, is stable across every read of the version and moves only when a new version
+  record is written — a value of the moment at recording time, not a function of the request.
