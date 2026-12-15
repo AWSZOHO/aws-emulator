@@ -109,6 +109,22 @@ fn xml_elements(case: &str, xml: &str) -> Vec<(String, String)> {
     elements
 }
 
+/// The text of the one element named `name` in a generated stylesheet, AS WRITTEN: the
+/// padding of a fixed-width X12 element belongs to the element's value, so this reading
+/// trims nothing (unlike [`xml_elements`], which trims for the tests that compare codes).
+fn xml_raw_text(case: &str, xml: &str, name: &str) -> String {
+    let open = format!("<{name}>");
+    let close = format!("</{name}>");
+    let start = xml
+        .find(&open)
+        .unwrap_or_else(|| panic!("case {case:?}: the stylesheet carries no <{name}>: {xml}"));
+    let rest = &xml[start + open.len()..];
+    let end = rest
+        .find(&close)
+        .unwrap_or_else(|| panic!("case {case:?}: <{name}> is not closed: {xml}"));
+    rest[..end].to_string()
+}
+
 /// The text of the one element named `name`.
 fn xml_text(case: &str, elements: &[(String, String)], name: &str) -> String {
     let matching: Vec<&(String, String)> = elements.iter().filter(|(key, _)| key == name).collect();
@@ -266,9 +282,10 @@ async fn starter_template_carries_the_values_the_request_determines() {
                 .as_str()
                 .unwrap_or_default()
                 .to_string();
-            assert_eq!(
-                sender, PLACEHOLDER,
-                "case {case:?}: ISA06 must be a placeholder, got {sender:?}"
+            assert!(
+                !sender.contains(PLACEHOLDER) && sender.chars().count() == 15,
+                "case {case:?}: ISA06 must be an interchange sender id at its fixed width of \
+                 15, got {sender:?}"
             );
         } else {
             let elements = xml_elements(case, &template);
@@ -320,11 +337,11 @@ async fn starter_template_carries_the_values_the_request_determines() {
                 "case {case:?}: ISA11 must be <{isa11}> at this version, got {:?}",
                 elements.iter().map(|(name, _)| name).collect::<Vec<_>>()
             );
-            assert_eq!(
-                xml_text(case, &elements, "ISA_06_SenderId"),
-                PLACEHOLDER,
-                "case {case:?}: ISA06 must be a placeholder, got {:?}",
-                xml_text(case, &elements, "ISA_06_SenderId")
+            let sender = xml_raw_text(case, &template, "ISA_06_SenderId");
+            assert!(
+                !sender.contains(PLACEHOLDER) && sender.chars().count() == 15,
+                "case {case:?}: ISA06 must be an interchange sender id at its fixed width of \
+                 15, got {sender:?}"
             );
         }
     }
@@ -1261,30 +1278,106 @@ async fn a_body_segment_carries_every_element_position_of_its_table() {
     }
 }
 
-/// RULE: the envelope of a generated template carries the value the X12 standard or the
-/// request fixes for each of its elements — the qualifiers that say no authorization or
-/// security information is present, the control standards identifier, the interchange
-/// control version number of the requested release, the acknowledgment and test indicators,
-/// the control numbers of the one interchange, group and transaction it describes, the
-/// functional identifier code of the group the requested transaction set is sent in, and the
-/// responsible agency and version codes — and the placeholder wherever the element is the
-/// caller's own data.
+/// What one envelope element of a generated template must carry.
 ///
-/// The rows differ along what the rule generalises over: the transaction set (and so its
-/// functional group), including one this emulator has no group for, and the release (and so
-/// the interchange control version number and whether ISA11 is data at all).
+/// Source: the element tables of the ASC X12 interchange control header (ISA) and functional
+/// group header (GS) — the codes those tables fix, the fixed width of each element, and the
+/// `YYMMDD`/`CCYYMMDD` date and `HHMM` time forms the headers are stamped with.
+#[derive(Debug)]
+enum EnvelopeValue {
+    /// Exactly this text: a code the standard or the request fixes.
+    Exact(String),
+    /// Exactly this many digits: a date, a time or a control number at the width the element
+    /// that carries it is given.
+    Digits(usize),
+    /// An id at the element's fixed width: that many characters, with a value under the
+    /// trailing padding.
+    Padded(usize),
+    /// That many spaces: an information element whose qualifier says none is present.
+    Blank(usize),
+    /// A code of the interchange's own, which the standard constrains only to be present.
+    NonBlank,
+}
+
+impl EnvelopeValue {
+    /// Asserts a generated envelope element's value is of this form.
+    fn assert_carried(&self, case: &str, member: &str, actual: &str) {
+        let width = actual.chars().count();
+        match self {
+            EnvelopeValue::Exact(expected) => assert_eq!(
+                actual, expected,
+                "case {case:?}: {member} must carry {expected:?}, got {actual:?}"
+            ),
+            EnvelopeValue::Digits(digits) => assert!(
+                width == *digits && actual.chars().all(|digit| digit.is_ascii_digit()),
+                "case {case:?}: {member} must be {digits} digits, got {actual:?}"
+            ),
+            EnvelopeValue::Padded(chars) => assert!(
+                width == *chars && !actual.trim().is_empty(),
+                "case {case:?}: {member} must be a value padded to {chars} characters, \
+                 got {actual:?}"
+            ),
+            EnvelopeValue::Blank(chars) => assert!(
+                width == *chars && actual.trim().is_empty(),
+                "case {case:?}: {member} must be {chars} spaces, got {actual:?}"
+            ),
+            EnvelopeValue::NonBlank => assert!(
+                !actual.trim().is_empty(),
+                "case {case:?}: {member} must carry a value, got {actual:?}"
+            ),
+        }
+        if !matches!(self, EnvelopeValue::Exact(_)) {
+            assert!(
+                !actual.contains(PLACEHOLDER),
+                "case {case:?}: {member} is an envelope element, so it carries a value and \
+                 not the placeholder, got {actual:?}"
+            );
+        }
+    }
+}
+
+/// One row of the envelope table: the case, the `mappingType`, the `X12TransactionSet` and
+/// `X12Version` values, the functional identifier code (GS01) of the group that transaction
+/// set is sent in, the interchange control version number (ISA12) of that release, and the
+/// ISA11 member name with the value it must carry.
+type EnvelopeCase<'a> = (
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a str,
+);
+
+/// RULE: a generated template's X12 envelope is a COMPLETE interchange — every element of
+/// the interchange, functional group and transaction set headers carries a value of that
+/// element's own X12 form and fixed width (the codes the standard fixes, the codes the
+/// request determines, the trading-party ids padded to fifteen characters, the interchange's
+/// date as `YYMMDD` in ISA09 and `CCYYMMDD` in GS04 with its `HHMM` time beside each, and
+/// the control numbers at nine digits for the interchange and six for the group and the
+/// transaction set) — so the placeholder a caller replaces appears at element positions
+/// inside the transaction alone and the envelope needs no repair to be written as EDI.
+///
+/// The rows differ along what the rule generalises over: the mapping type (both renderings
+/// describe the same envelope), the transaction set (and so its functional group), including
+/// one this emulator has no group for, and the release (and so the interchange control
+/// version number and whether ISA11 is data at all).
 #[tokio::test]
-async fn the_envelope_carries_the_values_the_standard_and_the_request_fix() {
+async fn the_envelope_is_a_complete_interchange_at_every_elements_x12_width() {
     let router = b2bi_router();
 
-    // Each row: the case, the `X12TransactionSet` and `X12Version` values, the functional
-    // identifier code (GS01) of the group that transaction set is sent in, the interchange
-    // control version number (ISA12) of that release, and the ISA11 member name with the
-    // value it must carry. GS01 codes: the ASC X12 code list of the functional identifier
-    // code element; the 810 invoice's `IN` is not a code the issue cited.
-    let cases: Vec<(&str, &str, &str, &str, &str, &str, &str)> = vec![
+    // Each row: the case, the `mappingType`, the `X12TransactionSet` and `X12Version`
+    // values, the functional identifier code (GS01) of the group that transaction set is
+    // sent in, the interchange control version number (ISA12) of that release, and the ISA11
+    // member name with the value it must carry. GS01 codes: the ASC X12 code list of the
+    // functional identifier code element; the 810 invoice's `IN` is not a code the issue
+    // cited.
+    let cases: Vec<EnvelopeCase<'static>> = vec![
         (
             "850 purchase order at release 4010",
+            "JSONATA",
             "X12_850",
             "VERSION_4010",
             "PO",
@@ -1294,6 +1387,7 @@ async fn the_envelope_carries_the_values_the_standard_and_the_request_fix() {
         ),
         (
             "810 invoice at release 5010",
+            "JSONATA",
             "X12_810",
             "VERSION_5010",
             "IN",
@@ -1303,6 +1397,7 @@ async fn the_envelope_carries_the_values_the_standard_and_the_request_fix() {
         ),
         (
             "997 functional acknowledgment at release 4030",
+            "JSONATA",
             "X12_997",
             "VERSION_4030",
             "FA",
@@ -1312,6 +1407,7 @@ async fn the_envelope_carries_the_values_the_standard_and_the_request_fix() {
         ),
         (
             "100 insurance plan description, a transaction set with no group here",
+            "JSONATA",
             "X12_100",
             "VERSION_4010",
             PLACEHOLDER,
@@ -1319,76 +1415,117 @@ async fn the_envelope_carries_the_values_the_standard_and_the_request_fix() {
             ISA11_PRE_4020,
             "U",
         ),
+        (
+            "856 ship notice at release 4060, as a stylesheet",
+            "XSLT",
+            "X12_856",
+            "VERSION_4060",
+            "SH",
+            "00406",
+            ISA11_FROM_4020,
+            PLACEHOLDER,
+        ),
     ];
 
-    for (case, transaction_set, version, gs01, isa12, isa11, isa11_value) in cases {
+    for (case, mapping_type, transaction_set, version, gs01, isa12, isa11, isa11_value) in cases {
         let (status, body) = call(
             &router,
             "CreateStarterMappingTemplate",
-            request("JSONATA", transaction_set, version),
+            request(mapping_type, transaction_set, version),
         )
         .await;
         let template = mapping_template(case, status, &body);
-        let (transaction, group, interchange) = segments(case, &template);
 
-        for (scope, object, member, expected) in [
-            ("interchange", &interchange, "ISA_01_AuthorizationQualifier", "00"),
-            ("interchange", &interchange, "ISA_03_SecurityQualifier", "00"),
-            ("interchange", &interchange, isa11, isa11_value),
-            ("interchange", &interchange, "ISA_12_Version", isa12),
+        // The envelope element a member names, read from whichever rendering the row asks
+        // for — and read WITHOUT trimming, because the padding of a fixed-width X12 element
+        // belongs to its value.
+        let carried = |member: &str| -> String {
+            if mapping_type != "JSONATA" {
+                return xml_raw_text(case, &template, member);
+            }
+            let (transaction, group, interchange) = segments(case, &template);
+            for object in [&interchange, &group, &transaction] {
+                if let Some(text) = object.get(member).and_then(Value::as_str) {
+                    return text.to_string();
+                }
+            }
+            panic!("case {case:?}: the template carries no {member}: {template}")
+        };
+
+        let expected: Vec<(&str, EnvelopeValue)> = vec![
             (
-                "interchange",
-                &interchange,
-                "ISA_13_InterchangeControlNumber",
-                "000000001",
+                "ISA_01_AuthorizationQualifier",
+                EnvelopeValue::Exact("00".to_string()),
             ),
+            ("ISA_02_AuthorizationInformation", EnvelopeValue::Blank(10)),
             (
-                "interchange",
-                &interchange,
+                "ISA_03_SecurityQualifier",
+                EnvelopeValue::Exact("00".to_string()),
+            ),
+            ("ISA_04_SecurityInformation", EnvelopeValue::Blank(10)),
+            (
+                "ISA_05_SenderQualifier",
+                EnvelopeValue::Exact("ZZ".to_string()),
+            ),
+            ("ISA_06_SenderId", EnvelopeValue::Padded(15)),
+            (
+                "ISA_07_ReceiverQualifier",
+                EnvelopeValue::Exact("ZZ".to_string()),
+            ),
+            ("ISA_08_ReceiverId", EnvelopeValue::Padded(15)),
+            ("ISA_09_Date", EnvelopeValue::Digits(6)),
+            ("ISA_10_Time", EnvelopeValue::Digits(4)),
+            (isa11, EnvelopeValue::Exact(isa11_value.to_string())),
+            (
+                "ISA_12_Version",
+                EnvelopeValue::Exact(isa12.to_string()),
+            ),
+            ("ISA_13_InterchangeControlNumber", EnvelopeValue::Digits(9)),
+            (
                 "ISA_14_AcknowledgmentRequested",
-                "0",
+                EnvelopeValue::Exact("0".to_string()),
             ),
-            ("interchange", &interchange, "ISA_15_TestIndicator", "P"),
-            ("functional group", &group, "GS_01_FunctionalIdentifierCode", gs01),
-            ("functional group", &group, "GS_06_GroupControlNumber", "1"),
-            ("functional group", &group, "GS_07_ResponsibleAgencyCode", "X"),
             (
-                "transaction set",
-                &transaction,
-                "ST_02_TransactionSetControlNumber",
-                "000001",
+                "ISA_15_TestIndicator",
+                EnvelopeValue::Exact("P".to_string()),
             ),
-        ] {
-            assert_eq!(
-                object[member].as_str(),
-                Some(expected),
-                "case {case:?}: the {scope}'s {member} must carry {expected:?}, got {object}"
-            );
+            (
+                "GS_01_FunctionalIdentifierCode",
+                EnvelopeValue::Exact(gs01.to_string()),
+            ),
+            ("GS_02_ApplicationSenderCode", EnvelopeValue::NonBlank),
+            ("GS_03_ApplicationReceiverCode", EnvelopeValue::NonBlank),
+            ("GS_04_Date", EnvelopeValue::Digits(8)),
+            ("GS_05_Time", EnvelopeValue::Digits(4)),
+            ("GS_06_GroupControlNumber", EnvelopeValue::Digits(6)),
+            (
+                "GS_07_ResponsibleAgencyCode",
+                EnvelopeValue::Exact("X".to_string()),
+            ),
+            (
+                "ST_02_TransactionSetControlNumber",
+                EnvelopeValue::Digits(6),
+            ),
+        ];
+        for (member, form) in &expected {
+            form.assert_carried(case, member, &carried(member));
         }
 
-        // The elements that carry the caller's own data are the caller's to map.
-        for (scope, object, member) in [
-            (
-                "interchange",
-                &interchange,
-                "ISA_02_AuthorizationInformation",
-            ),
-            ("interchange", &interchange, "ISA_04_SecurityInformation"),
-            ("interchange", &interchange, "ISA_05_SenderQualifier"),
-            ("interchange", &interchange, "ISA_06_SenderId"),
-            ("interchange", &interchange, "ISA_08_ReceiverId"),
-            ("interchange", &interchange, "ISA_09_Date"),
-            ("interchange", &interchange, "ISA_10_Time"),
-            ("functional group", &group, "GS_02_ApplicationSenderCode"),
-            ("functional group", &group, "GS_04_Date"),
-            ("functional group", &group, "GS_05_Time"),
-        ] {
-            assert_eq!(
-                object[member].as_str(),
-                Some(PLACEHOLDER),
-                "case {case:?}: the {scope}'s {member} is the caller's to supply, got {object}"
-            );
-        }
+        // ISA09 and GS04 stamp the SAME interchange, so they are one date written with and
+        // without its century, and ISA10 and GS05 are its one time.
+        let (isa09, gs04) = (carried("ISA_09_Date"), carried("GS_04_Date"));
+        assert_eq!(
+            isa09,
+            gs04.get(2..).unwrap_or_default(),
+            "case {case:?}: ISA09 must be GS04's date without its century, got {isa09:?} \
+             against {gs04:?}"
+        );
+        let (isa10, gs05) = (carried("ISA_10_Time"), carried("GS_05_Time"));
+        assert_eq!(
+            isa10, gs05,
+            "case {case:?}: ISA10 and GS05 must be the one interchange's time, got {isa10:?} \
+             against {gs05:?}"
+        );
     }
 }
 

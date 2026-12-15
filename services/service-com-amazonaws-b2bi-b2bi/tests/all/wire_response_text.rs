@@ -317,10 +317,11 @@ async fn a_mapped_document_is_answered_as_pretty_printed_text() {
 }
 
 /// RULE: a starter mapping template generated from `templateDetails` writes the service's
-/// one placeholder value wherever the caller must supply the content, and the segments of
-/// the transaction's body sit in its `segments` list — each one an object whose elements are
-/// keyed by segment and position, which is the shape this service's X12 reader builds for a
-/// parsed document and therefore the shape a mapping written against the template produces.
+/// one placeholder value at every element position of the transaction's body, the content the
+/// caller must supply, and the segments of that body sit in its `segments` list — each one an
+/// object whose elements are keyed by segment and position, which is the shape this service's
+/// X12 reader builds for a parsed document and therefore the shape a mapping written against
+/// the template produces.
 ///
 /// The rows differ in the transaction set (so in the beginning segment and its element
 /// count) and in the X12 release.
@@ -406,10 +407,12 @@ async fn a_starter_template_marks_every_caller_supplied_field_with_one_placehold
         );
 
         // Nothing anywhere in the template is a sentence this emulator composed: every
-        // value is either a value the request determines or the placeholder itself.
+        // value is the placeholder, or a value the request or the X12 standard determines —
+        // which at a fixed-width element carries the padding that element is written at, and
+        // nothing that spaces words of a sentence apart.
         for value in flat_values(&document) {
             assert!(
-                value == PLACEHOLDER || !value.contains(' '),
+                value == PLACEHOLDER || !value.trim().contains(' '),
                 "case {case:?}: a template value is a determined value or the placeholder, \
                  got {value:?}"
             );

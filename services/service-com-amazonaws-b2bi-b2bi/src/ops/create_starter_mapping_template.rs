@@ -2,9 +2,10 @@
 
 //! @op CreateStarterMappingTemplate
 //! Generates a starter mapping template — a JSONata (JSON) document or an XSLT 1.0
-//! stylesheet — for the X12 transaction set and version the request names, with the
-//! values the request determines filled in and a PLACEHOLDER everywhere the caller must
-//! supply an expression over its own input file.
+//! stylesheet — for the X12 transaction set and version the request names: a COMPLETE
+//! example X12 envelope, every one of its elements carrying a value of that element's X12
+//! form and fixed width, around a transaction whose every element position is a
+//! PLACEHOLDER the caller replaces with an expression over its own input file.
 //!
 //! The operation mints no resource and persists nothing: its output is a single
 //! `mappingTemplate` string, and the model gives a template no id and no
@@ -14,8 +15,9 @@
 //! ## Two sources for the template
 //!
 //! * WITHOUT `outputSampleLocation` the template comes from `templateDetails`: the X12
-//!   envelope the requested transaction set and version determine, with the
-//!   [`PLACEHOLDER`] value wherever the caller must supply an expression.
+//!   envelope the requested transaction set and version determine, filled in as a worked
+//!   example interchange, and the [`PLACEHOLDER`] value at every element position INSIDE
+//!   the transaction, which is what the caller must supply an expression for.
 //! * WITH `outputSampleLocation` the template is DERIVED FROM THE SAMPLE at both levels —
 //!   "if you provide a sample EDI file with the same structure as the EDI files that you
 //!   wish to generate, then the service can generate a mapping template": each envelope
@@ -257,9 +259,11 @@ use super::test_parsing::{
     TRANSACTIONS_KEY, TRANSACTION_ITEM,
 };
 
-/// The value a starter template carries wherever the caller must supply the content:
-/// "the starter template contains placeholder values which you can replace with JSONata
-/// or XSLT expressions to take data from your input file".
+/// The value a starter template carries at every element position INSIDE the transaction,
+/// the content the caller must supply: "the starter template contains placeholder values
+/// which you can replace with JSONata or XSLT expressions to take data from your input
+/// file". The envelope around that transaction is filled in, so the template a caller edits
+/// is a complete interchange already.
 ///
 /// One fixed word, carrying neither the element's name nor the expression language nor any
 /// value: it is what a generated template reads for every such field on both paths, so a
@@ -959,9 +963,9 @@ fn occurrence_node(segment: &BodySegment, inside: &[&BodySegment]) -> Node {
 }
 
 /// The interchange control header (ISA) as a template carries it: its fifteen DATA
-/// elements, each one the value the X12 standard or the request fixes for it
-/// ([`isa_element_value`]) and the placeholder wherever the element carries the caller's
-/// own data (the trading parties, the interchange's date and time).
+/// elements, each one the value the X12 standard, the request or the worked example
+/// envelope fixes for it ([`isa_element_value`]) — a generated template describes a
+/// COMPLETE interchange, so no element of the envelope is left to the caller to discover.
 ///
 /// ISA16 is left out: it declares the component element SEPARATOR the interchange is written
 /// with, a delimiter of the file rather than data in it, so a template that asked the caller
@@ -991,18 +995,31 @@ fn isa_elements(release: u32, version_release_industry_code: &str) -> Vec<(Strin
         .collect()
 }
 
-/// The value of the interchange header element at `position`, or `None` when the element
-/// carries the caller's own data and so stays a placeholder.
+/// The value of the interchange header element at `position`, or `None` for the one element
+/// that declares a DELIMITER rather than carrying data (the repetition separator ISA11 takes
+/// from release 4020 on, which is left to the writer the way ISA16 is).
 ///
-/// Source: the ASC X12 interchange control header, whose element code lists fix the value of
-/// every element a generated interchange does not take from its trading parties — the
-/// qualifier that says no authorization or security information is present (and the
-/// fixed-width blank that goes with it), the control standards identifier, the interchange
-/// control version number the requested release names, whether an acknowledgment is asked
-/// for, and whether the interchange is a production one.
+/// Source: the ASC X12 interchange control header. Each element is written at the form and
+/// the fixed width the standard gives it: the qualifier that says no authorization or
+/// security information is present and the blank information element that goes with it, the
+/// mutually defined interchange id qualifier and the trading-party ids of the example
+/// interchange at their fifteen-character width, that interchange's date (`YYMMDD`) and time
+/// (`HHMM`), the control standards identifier, the interchange control version number the
+/// requested release names, the nine-digit interchange control number, whether an
+/// acknowledgment is asked for, and whether the interchange is a production one.
 fn isa_element_value(position: usize, name: &str, version_code: &str) -> Option<String> {
     match position {
         1 | 3 => Some(NO_INFORMATION_QUALIFIER.to_string()),
+        // ISA02 and ISA04 are the authorization and security information themselves: ISA01
+        // and ISA03 say none is present, so each is blank at its own fixed width.
+        2 | 4 => Some(fixed_width("", INFORMATION_CHARS)),
+        5 | 7 => Some(MUTUALLY_DEFINED_QUALIFIER.to_string()),
+        6 => Some(fixed_width(EXAMPLE_SENDER_ID, PARTY_ID_CHARS)),
+        8 => Some(fixed_width(EXAMPLE_RECEIVER_ID, PARTY_ID_CHARS)),
+        // ISA09 is the interchange date without its century; GS04 carries the same date with
+        // it ([`gs_element_value`]).
+        9 => Some(EXAMPLE_DATE[CENTURY_CHARS..].to_string()),
+        10 => Some(EXAMPLE_TIME.to_string()),
         // ISA11 is the control standards identifier up to the release where the repetition
         // separator takes its position; a separator is a delimiter of the file, so from
         // that release on the element is left to the writer the way ISA16 is.
@@ -1015,18 +1032,76 @@ fn isa_element_value(position: usize, name: &str, version_code: &str) -> Option<
                 .take(INTERCHANGE_VERSION_CHARS)
                 .collect(),
         ),
-        13 => Some(FIRST_INTERCHANGE_CONTROL_NUMBER.to_string()),
+        13 => Some(control_number(
+            EXAMPLE_INTERCHANGE_CONTROL_NUMBER,
+            INTERCHANGE_CONTROL_NUMBER_CHARS,
+        )),
         14 => Some(NO_ACKNOWLEDGMENT_REQUESTED.to_string()),
         15 => Some(PRODUCTION_TEST_INDICATOR.to_string()),
         _ => None,
     }
 }
 
+/// `value` at the fixed width X12 gives an element, padded with the trailing SPACES a
+/// fixed-width X12 element carries — which belong to the value, as this service's X12 reader
+/// records (`super::test_parsing`). A value already that wide, or wider, is written as it is.
+fn fixed_width(value: &str, chars: usize) -> String {
+    format!("{value:<chars$}")
+}
+
+/// A control number at the fixed width X12 gives the element that carries it: the number,
+/// zero-padded on the left.
+fn control_number(value: u32, chars: usize) -> String {
+    format!("{value:0chars$}")
+}
+
 /// ISA01 and ISA03, the qualifiers of the interchange header: `00`, no authorization and no
-/// security information is present — the authorization and security information elements
-/// themselves (ISA02 and ISA04) stay the caller's, the way every other element a mapping
-/// supplies does.
+/// security information is present — so the information elements themselves (ISA02 and
+/// ISA04) are blank at their fixed width.
 const NO_INFORMATION_QUALIFIER: &str = "00";
+
+/// The fixed width X12 gives the authorization information (ISA02) and the security
+/// information (ISA04): ten characters, blank when the qualifier beside each says no
+/// information is present.
+const INFORMATION_CHARS: usize = 10;
+
+/// ISA05 and ISA07, the interchange id qualifiers of the example envelope: `ZZ`, mutually
+/// defined — the qualifier trading parties use for ids they agreed between themselves,
+/// which is what the ids of a generated example interchange are.
+const MUTUALLY_DEFINED_QUALIFIER: &str = "ZZ";
+
+/// The fixed width X12 gives the interchange sender id (ISA06) and the interchange receiver
+/// id (ISA08): fifteen characters, the id padded with trailing spaces.
+const PARTY_ID_CHARS: usize = 15;
+
+/// The interchange sender id (ISA06) of the example interchange a generated template
+/// describes, before it is padded to [`PARTY_ID_CHARS`].
+const EXAMPLE_SENDER_ID: &str = "04000";
+
+/// The interchange receiver id (ISA08) of that same example interchange.
+const EXAMPLE_RECEIVER_ID: &str = "58401";
+
+/// The application sender code (GS02) of the example interchange's functional group.
+const EXAMPLE_APPLICATION_SENDER_CODE: &str = "11111";
+
+/// The application receiver code (GS03) of that functional group.
+const EXAMPLE_APPLICATION_RECEIVER_CODE: &str = "22222";
+
+/// The date the example interchange is stamped with, in the `CCYYMMDD` form GS04 carries it
+/// in; ISA09 carries the same date in the `YYMMDD` form, without its century.
+///
+/// A date of the TEMPLATE, not of the call: the template is a function of the request, so two
+/// identical requests answer with the identical template and nothing in it moves with the
+/// clock.
+const EXAMPLE_DATE: &str = "20090122";
+
+/// How many characters of [`EXAMPLE_DATE`] are the century, the part the `YYMMDD` form of a
+/// date drops.
+const CENTURY_CHARS: usize = 2;
+
+/// The time the example interchange is stamped with, in the `HHMM` form ISA10 and GS05 carry
+/// it in.
+const EXAMPLE_TIME: &str = "0519";
 
 /// ISA11, the interchange control standards identifier: `U`, the U.S. EDI community of ASC
 /// X12, TDCC and UCS.
@@ -1043,16 +1118,19 @@ const NO_ACKNOWLEDGMENT_REQUESTED: &str = "0";
 /// ISA15: the interchange a template describes is a production one, not a test.
 const PRODUCTION_TEST_INDICATOR: &str = "P";
 
-/// ISA13, the interchange control number of the ONE interchange a template describes: the
-/// first one, at the nine-digit fixed width X12 gives the element.
-const FIRST_INTERCHANGE_CONTROL_NUMBER: &str = "000000001";
+/// ISA13, the interchange control number of the ONE interchange a template describes.
+const EXAMPLE_INTERCHANGE_CONTROL_NUMBER: u32 = 15_712;
 
-/// GS06, the group control number of the ONE functional group a template describes.
-const FIRST_GROUP_CONTROL_NUMBER: &str = "1";
+/// The fixed width X12 gives the interchange control number (ISA13): nine digits.
+const INTERCHANGE_CONTROL_NUMBER_CHARS: usize = 9;
 
-/// ST02, the transaction set control number of the ONE transaction set a template
-/// describes: the first one, in the six-digit form a generated template carries it in.
-const FIRST_TRANSACTION_SET_CONTROL_NUMBER: &str = "000001";
+/// GS06, the group control number of the ONE functional group a template describes, and
+/// ST02, the control number of the ONE transaction set inside it: the first of each.
+const FIRST_CONTROL_NUMBER: u32 = 1;
+
+/// The width a generated template writes the group control number (GS06) and the transaction
+/// set control number (ST02) at: six digits.
+const CONTROL_NUMBER_CHARS: usize = 6;
 
 /// The name the X12 reader gives ISA16, the element that declares the component element
 /// separator the interchange is written with — the one element of the interchange header a
@@ -1061,9 +1139,9 @@ const COMPONENT_SEPARATOR_ELEMENT: &str = "ComponentSeparator";
 
 /// The functional group header (GS): GS01 is the functional identifier code of the group the
 /// requested transaction set is sent in ([`FUNCTIONAL_IDENTIFIER_CODES`]), GS06 the group's
-/// control number, GS07 the fixed [`X12_RESPONSIBLE_AGENCY_CODE`] and GS08 the
-/// version/release/industry identifier code the request determines; the application sender
-/// and receiver codes and the group's date and time are the caller's.
+/// control number at its six-digit width, GS07 the fixed [`X12_RESPONSIBLE_AGENCY_CODE`] and
+/// GS08 the version/release/industry identifier code the request determines; the application
+/// sender and receiver codes and the group's date and time are the example envelope's.
 fn gs_elements(
     transaction_set_code: &str,
     version_release_industry_code: &str,
@@ -1086,8 +1164,9 @@ fn gs_elements(
         .collect()
 }
 
-/// The value of the functional group header element at `position`, or `None` when the
-/// element carries the caller's own data and so stays a placeholder.
+/// The value of the functional group header element at `position`, or `None` for an element
+/// this emulator has no value for (GS01, when the requested transaction set belongs to no
+/// functional group it knows).
 fn gs_element_value(
     position: usize,
     transaction_set_code: &str,
@@ -1095,7 +1174,12 @@ fn gs_element_value(
 ) -> Option<String> {
     match position {
         1 => functional_identifier_code(transaction_set_code).map(str::to_string),
-        6 => Some(FIRST_GROUP_CONTROL_NUMBER.to_string()),
+        2 => Some(EXAMPLE_APPLICATION_SENDER_CODE.to_string()),
+        3 => Some(EXAMPLE_APPLICATION_RECEIVER_CODE.to_string()),
+        // GS04 carries the example interchange's date with its century, GS05 its time.
+        4 => Some(EXAMPLE_DATE.to_string()),
+        5 => Some(EXAMPLE_TIME.to_string()),
+        6 => Some(control_number(FIRST_CONTROL_NUMBER, CONTROL_NUMBER_CHARS)),
         7 => Some(X12_RESPONSIBLE_AGENCY_CODE.to_string()),
         8 => Some(version_release_industry_code.to_string()),
         _ => None,
@@ -1170,7 +1254,7 @@ fn st_elements(
         ),
         (
             element_key("ST", 2, ST_ELEMENTS[1]),
-            Node::Text(FIRST_TRANSACTION_SET_CONTROL_NUMBER.to_string()),
+            Node::Text(control_number(FIRST_CONTROL_NUMBER, CONTROL_NUMBER_CHARS)),
         ),
     ];
     if let Some(convention) = implementation_convention {
@@ -1190,10 +1274,10 @@ fn st_elements(
 /// transaction set — sits in its `segments` list, one entry per segment of the requested
 /// transaction set's X12 table, with that table's detail loop grouped the way the reader
 /// groups the parsed document ([`transaction_body`]); the segments after those are
-/// what the caller adds to the template. The envelope carries the value the X12 standard or
-/// the request fixes for each of its elements, and every element this operation does not
-/// determine — the caller's own data, and every element of a body segment — is a
-/// placeholder.
+/// what the caller adds to the template. The envelope is COMPLETE — each of its elements
+/// carries the value the X12 standard, the request or the example interchange fixes for it,
+/// at that element's own form and fixed width — and the placeholder sits at every element
+/// of a body segment, the fields a mapping supplies.
 ///
 /// No envelope TRAILER is written: IEA, GE and SE carry the count of what the envelope
 /// encloses and the echo of its control number, which the EDI writer derives from the
