@@ -23,6 +23,14 @@
 //!   recovers the data key;
 //! * framed content, one frame, because a verification code is far shorter than a frame.
 //!
+//! Under this message format version every initialization vector is DERIVED rather than
+//! carried: the header authenticates under an all-zero one ([`header_nonce`]) and each frame
+//! encrypts under its own sequence number ([`frame_nonce`]), so neither the header
+//! authentication nor a frame holds an IV field of its own. A message that carried one would
+//! not be the published format at all: a reader of that format takes the field after a
+//! frame's sequence number as the content length, so twelve bytes nothing declares make every
+//! field behind them read as something else and the code unreadable.
+//!
 //! The two directions are each other's inverse ([`seal`] and [`parse`] + [`Message::open`]),
 //! which is what the round-trip tests below pin; nothing else in this crate reads a message.
 
@@ -142,8 +150,9 @@ fn content_cipher(key: &[u8]) -> Result<LessSafeKey, MessageFault> {
         .map_err(|_| MessageFault("the content key could not be used".to_string()))
 }
 
-/// The initialization vector of the frame numbered `sequence`: the sequence number in the
-/// last eight bytes, so no two frames of one message share one.
+/// The initialization vector of the frame numbered `sequence`: the sequence number itself,
+/// as a big-endian integer of the IV's own width, so no two frames of one message share one
+/// and a reader derives it from the frame's own sequence number rather than reading it.
 fn frame_nonce(sequence: u32) -> Nonce {
     let mut iv = [0_u8; NONCE_LEN];
     iv[NONCE_LEN - 8..].copy_from_slice(&u64::from(sequence).to_be_bytes());
@@ -233,7 +242,8 @@ pub fn seal(
     message.extend_from_slice(header_tag.as_ref());
     message.extend_from_slice(&FINAL_FRAME_MARKER.to_be_bytes());
     message.extend_from_slice(&FIRST_FRAME.to_be_bytes());
-    message.extend_from_slice(frame_nonce(FIRST_FRAME).as_ref());
+    // No IV travels with the frame: under this message format version it is derived from the
+    // sequence number just read, so the content length follows the sequence number directly.
     message.extend_from_slice(
         &u32::try_from(plaintext.len())
             .map_err(|_| MessageFault("the message is too long to frame".to_string()))?
@@ -375,7 +385,6 @@ pub fn parse(bytes: &[u8]) -> Result<Message, MessageFault> {
         ));
     }
     let sequence = reader.be_u32()?;
-    let _iv = reader.take(NONCE_LEN)?;
     let content_length = reader.be_u32()? as usize;
     let frame = reader.rest().to_vec();
     if frame.len() != content_length + TAG_LENGTH {
@@ -512,6 +521,131 @@ mod tests {
             "expected the committing algorithm suite, got {:#06x}",
             u16::from_be_bytes([written[1], written[2]])
         );
+    }
+
+    /// RULE: every field of a written message sits where the message format declares it, and
+    /// the body carries NO initialization vector: under this format version the IV is derived
+    /// from the frame's own sequence number, so the field a reader finds after that sequence
+    /// number is the frame's content length.
+    ///
+    /// Walked here by an independent reader — offsets computed from the lengths the header
+    /// itself declares, not from [`parse`] — so a message with a field this format does not
+    /// have, or one short of a field it does, is caught however [`parse`] reads it back. The
+    /// rows span what the layout generalises over: how long the content is, how long the
+    /// wrapped data key is, and how long the key the provider info names is.
+    #[test]
+    fn a_written_message_is_laid_out_as_the_format_declares_it() {
+        /// The big-endian `u16` at `at`.
+        fn be_u16(bytes: &[u8], at: usize) -> u16 {
+            u16::from_be_bytes([bytes[at], bytes[at + 1]])
+        }
+        /// The big-endian `u32` at `at`.
+        fn be_u32(bytes: &[u8], at: usize) -> u32 {
+            u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+        }
+
+        let longest = vec![b'1'; FRAME_LENGTH as usize - 1];
+        let rows: [(&str, &[u8], &str, usize); 5] = [
+            ("a six-digit code", b"123456", "arn:aws:kms:us-east-1:000000000000:key/a", 64),
+            ("an eight-digit code", b"87654321", "arn:aws:kms:eu-west-1:000000000000:key/b", 97),
+            ("one byte", b"7", "alias/sender", 1),
+            ("bytes that are not text", &[0, 159, 146, 150], "mrk-0123456789", 200),
+            ("the longest content one frame takes", &longest, "arn:aws:kms:ap-south-1:000000000000:key/c", 48),
+        ];
+        for (index, (case, content, key, wrapped_length)) in rows.into_iter().enumerate() {
+            let key_bytes = data_key(index as u8);
+            let wrapped = vec![0xAB_u8; wrapped_length];
+            let written = seal(&key_bytes, &wrapped, key, &message_id(index as u8), content)
+                .unwrap_or_else(|fault| panic!("case {case:?}: a message is written: {fault}"));
+
+            let mut at = 0_usize;
+            assert_eq!(
+                written[at], MESSAGE_FORMAT_VERSION,
+                "case {case:?}: expected the message format version first, got {}",
+                written[at]
+            );
+            at += 1;
+            assert_eq!(
+                be_u16(&written, at),
+                ALGORITHM_SUITE_ID,
+                "case {case:?}: expected the committing algorithm suite, got {:#06x}",
+                be_u16(&written, at)
+            );
+            at += 2 + MESSAGE_ID_LENGTH;
+            assert_eq!(
+                be_u16(&written, at),
+                0,
+                "case {case:?}: expected an empty encryption context, got {} bytes of one",
+                be_u16(&written, at)
+            );
+            at += 2;
+            assert_eq!(
+                be_u16(&written, at),
+                1,
+                "case {case:?}: expected one encrypted data key, got {}",
+                be_u16(&written, at)
+            );
+            at += 2;
+            for (field, length) in [
+                ("the key provider", KEY_PROVIDER_ID.len()),
+                ("the key provider info", key.len()),
+                ("the encrypted data key", wrapped.len()),
+            ] {
+                assert_eq!(
+                    be_u16(&written, at) as usize,
+                    length,
+                    "case {case:?}: expected {field} to declare {length} bytes, got {}",
+                    be_u16(&written, at)
+                );
+                at += 2 + length;
+            }
+            assert_eq!(
+                written[at], CONTENT_TYPE_FRAMED,
+                "case {case:?}: expected a framed body, got content type {}",
+                written[at]
+            );
+            at += 1;
+            assert_eq!(
+                be_u32(&written, at),
+                FRAME_LENGTH,
+                "case {case:?}: expected the declared frame length, got {}",
+                be_u32(&written, at)
+            );
+            // The frame length is followed by the algorithm suite data — the key commitment —
+            // and then by the header's authentication tag, with no IV between them.
+            at += 4 + MESSAGE_ID_LENGTH + TAG_LENGTH;
+            assert_eq!(
+                be_u32(&written, at),
+                FINAL_FRAME_MARKER,
+                "case {case:?}: expected the body's one frame to be a final frame, got {:#010x}",
+                be_u32(&written, at)
+            );
+            at += 4;
+            assert_eq!(
+                be_u32(&written, at),
+                FIRST_FRAME,
+                "case {case:?}: expected the first frame's sequence number, got {}",
+                be_u32(&written, at)
+            );
+            at += 4;
+            // The field after the sequence number is the content length: no IV is carried,
+            // because this format version derives it from that sequence number.
+            assert_eq!(
+                be_u32(&written, at) as usize,
+                content.len(),
+                "case {case:?}: expected the content length right after the sequence number, \
+                 got {}",
+                be_u32(&written, at)
+            );
+            at += 4;
+            assert_eq!(
+                written.len(),
+                at + content.len() + TAG_LENGTH,
+                "case {case:?}: expected the message to end after its content and tag, got {} \
+                 bytes",
+                written.len()
+            );
+        }
     }
 
     /// RULE: every key but the one a message was written under is refused, and so is a

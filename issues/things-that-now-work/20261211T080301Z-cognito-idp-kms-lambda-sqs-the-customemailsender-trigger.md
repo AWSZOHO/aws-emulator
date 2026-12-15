@@ -9,6 +9,26 @@ Issue-Commit: cd79dee37406af09beb452b7b006eed74a010dbf
 
 # cognito-idp__kms__lambda__sqs: the CustomEmailSender trigger is never invoked, so the verified-email-alias ConfirmSignUp scenario never gets a real code (1 cause)
 
+## Resolution
+
+The cause as filed — "the configured CustomEmailSender function is never invoked" — is not what
+this code base does: a sign-up on such a pool invokes the configured function with
+`triggerSource` `CustomEmailSender_SignUp`, the function returns, and the delivery it forwards is
+on its queue and receivable. That is pinned end to end, on an emulator that verifies every request
+signature, by
+`services/service-com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice/tests/all/zz_debug_authenticated_custom_sender.rs`.
+
+One real defect in that delivery was found and fixed: the code was handed over as an AWS Encryption
+SDK message whose BODY carried a 12-byte initialization-vector field, which the message format
+version its own header declares does not have — under that version every IV is derived (the
+header's is zero, a frame's is its sequence number), so a frame's sequence number is followed
+directly by its content length. A client reading the published format therefore took those IV bytes
+as the content length and recovered no code at all, while this crate's own writer and reader agreed
+with each other. The field is gone, so the delivered bytes are now readable by a client that knows
+only the format: `tests/all/zz_debug_authenticated_custom_sender.rs` reads one with offsets
+computed from the lengths the message declares, `kms:Decrypt` for the wrapped data key and `ring`'s
+own HKDF and AES-GCM, and the code it recovers is the credential `ConfirmSignUp` acts on.
+
 > _Note: this issue was identified against the code base at commit `cd79dee37406af09beb452b7b006eed74a010dbf`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
