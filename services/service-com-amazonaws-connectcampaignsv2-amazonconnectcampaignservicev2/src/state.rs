@@ -77,19 +77,71 @@ pub const ARN_NAMESPACE: &str = "connect-campaigns";
 /// scope to read one from (an anonymous or host-routed call).
 pub const DEFAULT_REGION: &str = "us-east-1";
 
-/// The region this request was signed for: the SigV4 credential scope's region,
-/// which is the region every ARN minted while serving it belongs to.
+/// Whether `candidate` is a Region this service's own ARNs can carry, rather than
+/// arbitrary caller text.
+///
+/// Two requirements, both from the model: a Region LABEL as
+/// [`::service_common::arn::region_label`] reads one — non-empty, at most
+/// `MAX_REGION_LENGTH` characters and composed only of `[a-z0-9-]`, which is what keeps a
+/// minted ARN inside `Arn`'s `@length` 20..500 — and of the form that shape's `@pattern`
+/// states for the field, `[a-z]{2}-[a-z]+-\d{1,2}`: two letters, a word, and a one- or
+/// two-digit number, joined by `-` (`us-east-1`, `ap-southeast-2`).
+///
+/// `Arn` is the shape every operation that addresses a campaign BY ARN binds its `arn`
+/// label to, so a value outside this grammar is one the centralized constraint walk
+/// refuses at the boundary, before any handler of this service runs.
+fn is_arn_region(candidate: &str) -> bool {
+    let Some(candidate) = ::service_common::arn::region_label(candidate) else {
+        return false;
+    };
+    // `region_label` has already held every byte to `[a-z0-9-]`; what is left to weigh is
+    // the three dash-joined fields the pattern spells out.
+    let mut fields = candidate.split('-');
+    let (Some(area), Some(direction), Some(ordinal), None) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    else {
+        return false;
+    };
+    area.len() == 2
+        && area.bytes().all(|byte| byte.is_ascii_lowercase())
+        && !direction.is_empty()
+        && direction.bytes().all(|byte| byte.is_ascii_lowercase())
+        && (1..=2).contains(&ordinal.len())
+        && ordinal.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// The region this service serves this request in: the SigV4 credential scope's region
+/// when that value names a Region at all ([`is_arn_region`]), and [`DEFAULT_REGION`]
+/// otherwise — for a request carrying no credential scope, and for one whose scope
+/// carries text that is no Region label.
+///
+/// ONE value for both things a region decides here, so the two cannot disagree: which
+/// region's records the request resolves in, and which region the ARNs minted while
+/// serving it are rooted in. A campaign's ARN is addressed back to this service by its
+/// tag operations, whose `arn` the model binds to a shape admitting only a Region of
+/// that grammar, so a campaign served under a scope outside it would be a record whose
+/// whole tag plane no caller could reach; such a request is served in the default region
+/// instead, the one region whose ARNs resolve.
 pub fn request_region(ctx: &smithy_server_runtime::OperationContext<'_>) -> String {
     ::emulator_server::sigv4_credential_scope(&ctx.parts().headers)
         .map(|scope| scope.region)
+        .filter(|region| is_arn_region(region))
         .unwrap_or_else(|| DEFAULT_REGION.to_string())
 }
 
 /// The ARN of a campaign: `arn:aws:connect-campaigns:<region>:<account>:campaign/<id>`.
 ///
 /// Built through [`emulator_server::emulator_arn`] so the account segment is the
-/// emulator's canonical placeholder account rather than a literal.
+/// emulator's canonical placeholder account rather than a literal, and rooted in
+/// `region` only when that is a Region this service's own ARNs can carry
+/// ([`is_arn_region`]) — otherwise in [`DEFAULT_REGION`], so every ARN this service
+/// mints is one its own ARN-addressed operations can be given back.
 pub fn campaign_arn(region: &str, id: &str) -> String {
+    let region = if is_arn_region(region) {
+        region
+    } else {
+        DEFAULT_REGION
+    };
     ::emulator_server::emulator_arn(ARN_NAMESPACE, region, &format!("campaign/{id}"))
 }
 
@@ -2744,9 +2796,11 @@ pub const MAX_ONBOARDED_INSTANCES: usize = 1_000;
 /// refused with the same error class a full region is refused with, while the sentence
 /// names THIS ceiling ([`region_ceiling_message`]), and nothing is written.
 ///
-/// The region of a request is its SigV4 credential scope, which the caller chooses,
-/// so without a ceiling a caller could repeat a write under fresh region names until
-/// the process runs out of memory, each one carrying its own set of the stores above.
+/// The region of a request is its SigV4 credential scope, which the caller chooses —
+/// read as a Region LABEL and nothing else ([`request_region`]), but still one label out
+/// of many — so without a ceiling a caller could repeat a write under fresh region names
+/// until the process runs out of memory, each one carrying its own set of the stores
+/// above.
 /// A partition's regions are a fixed, published set; AWS publishes no limit of this
 /// kind, so the figure is the emulator's own, set well above the largest partition.
 pub const MAX_REGIONS: usize = 64;
