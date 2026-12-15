@@ -511,8 +511,8 @@ async fn the_listing_follows_the_store_per_server() {
 
 /// RULE: a `NextToken` this service never issued resumes nothing, so it is refused with
 /// `InvalidNextTokenException` (HTTP 400); the token the service DID hand out resumes
-/// the listing after the page it closed; and the named server is resolved first, so a
-/// malformed token on an unknown server is a not-found.
+/// the listing after the page it closed; and the token is judged BEFORE the named server
+/// is resolved, so a malformed token on an unknown server is an invalid-token.
 #[tokio::test]
 async fn a_next_token_this_service_never_issued_is_refused() {
     let emulator = Emulator::new();
@@ -549,8 +549,9 @@ async fn a_next_token_this_service_never_issued_is_refused() {
         );
     }
 
-    // The named resource is resolved first: the SAME malformed token on a server that
-    // does not exist is a not-found, not an invalid-token.
+    // The paging cursor is judged first: the SAME malformed token on a server that does
+    // not exist is still an invalid-token, so a paginator learns to restart the listing
+    // rather than concluding the server is gone.
     for (case, absent) in [
         ("a server never created", "s-0000000000000dead"),
         ("another server never created", "s-fffffffffffffffff"),
@@ -563,8 +564,28 @@ async fn a_next_token_this_service_never_issued_is_refused() {
             .await;
         assert_eq!(
             answer.error_code(),
+            "InvalidNextTokenException",
+            "case {case:?}: expected the unissued token to be refused first, got {}",
+            answer.body
+        );
+    }
+
+    // A token of the form the codec DOES issue reaches the server lookup, which answers
+    // for the server the store does not hold.
+    for (case, absent) in [
+        ("a server never created", "s-0000000000000dead"),
+        ("another server never created", "s-fffffffffffffffff"),
+    ] {
+        let answer = emulator
+            .call(
+                "ListHostKeys",
+                json!({"ServerId": absent, "NextToken": "6162"}),
+            )
+            .await;
+        assert_eq!(
+            answer.error_code(),
             "ResourceNotFoundException",
-            "case {case:?}: expected the unknown server to be refused first, got {}",
+            "case {case:?}: expected the unknown server behind a well-formed token, got {}",
             answer.body
         );
     }

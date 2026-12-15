@@ -193,9 +193,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is called.
         let guard = state.lock();
 
-        // The named resource is resolved FIRST: "If the specified workflow ID cannot be
-        // found, ListExecutions returns a ResourceNotFound exception", whatever paging
-        // the request carries.
+        // The PAGING CURSOR is judged first, ahead of the resource the request names: a
+        // token this service did not hand out resumes nothing, so a request carrying one
+        // is refused for its token whatever else it names.
+        let after = match input.next_token.as_deref() {
+            Some(token) => Some(st::decode_page_token(token).ok_or_else(|| {
+                ListExecutionsErrorModeled::InvalidNextTokenException(st::invalid_next_token())
+            })?),
+            None => None,
+        };
+
+        // Then the named resource: "If the specified workflow ID cannot be found,
+        // ListExecutions returns a ResourceNotFound exception", whatever else the
+        // request carries.
         if !guard.workflows.contains_key(&input.workflow_id) {
             return Err(st::not_found(
                 ListExecutionsErrorModeled::ResourceNotFoundException(st::unknown_workflow(
@@ -203,15 +213,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )),
             ));
         }
-
-        // A token this service did not hand out resumes nothing, so it is refused
-        // rather than silently restarting the listing.
-        let after = match input.next_token.as_deref() {
-            Some(token) => Some(st::decode_page_token(token).ok_or_else(|| {
-                ListExecutionsErrorModeled::InvalidNextTokenException(st::invalid_next_token())
-            })?),
-            None => None,
-        };
 
         // ONE range scan over this workflow's run of the execution map, scoped to the
         // runs still going: the records to render come straight out of it, so no row is

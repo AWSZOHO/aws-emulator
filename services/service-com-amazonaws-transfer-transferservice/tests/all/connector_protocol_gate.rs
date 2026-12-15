@@ -505,7 +505,10 @@ fn gated_rows(transfer_id: &str) -> Vec<Row> {
         (
             "a later page of the results".to_string(),
             "ListFileTransferResults",
-            json!({"TransferId": transfer_id, "MaxResults": 1, "NextToken": "1"}),
+            // A `NextToken` of the form this service's paging codec issues (the hex of a
+            // stored key), so the gate is what refuses the request rather than the token:
+            // an unissued token is judged ahead of the connector it names.
+            json!({"TransferId": transfer_id, "MaxResults": 1, "NextToken": "61"}),
             LIST_FILE_TRANSFER_RESULTS_UNSUPPORTED,
             None,
         ),

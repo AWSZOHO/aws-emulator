@@ -26,6 +26,11 @@
 //!   text reaches the caller in the member this model declares it in
 //!   ([`error_message_member`]).
 //!
+//! A request whose body carries a value the modelled member it is bound to cannot be
+//! READ from is a different refusal from all of those: the value never became a value,
+//! so the awsJson wire protocol refuses it and no operation of this model is reached.
+//! [`unreadable_values`] is that layer.
+//!
 //! EDIT THIS FILE. It is emitted once with working defaults and is never
 //! regenerated, so a choice made here survives adding another service or
 //! re-running the generator.
@@ -66,6 +71,7 @@
 mod clause_order;
 mod error_message_member;
 mod input_schemas;
+mod unreadable_values;
 
 use service_common::validation_message;
 use smithy_server_runtime::{
@@ -336,9 +342,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // decision itself is NOT overridden — the key is resolved by the model's own
         // protocol — and a request the table cannot serve is declined here, so the
         // framework's routing-error path stays exactly as it was.
-        ::service_common::restated_refusal::routes(self.definition(), req).then_some(
-            &error_message_member::SERVED_OPERATION_LAYER as &dyn ErasedOperation,
-        )
+        //
+        // A request whose body carries a value the modelled member it is bound to cannot be
+        // READ from never reaches that walk at all: it is the wire protocol's own refusal
+        // rather than any operation's, so it is served by `unreadable_values` instead (see
+        // that module for why the separation lives here).
+        if !::service_common::restated_refusal::routes(self.definition(), req) {
+            return None;
+        }
+        if unreadable_values::refuses(self.definition(), req) {
+            return Some(&unreadable_values::UNREADABLE_VALUES as &dyn ErasedOperation);
+        }
+        Some(&error_message_member::SERVED_OPERATION_LAYER as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

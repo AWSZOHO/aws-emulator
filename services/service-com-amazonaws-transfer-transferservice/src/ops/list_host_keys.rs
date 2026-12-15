@@ -169,8 +169,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let guard = state.lock();
 
-        // The named resource is resolved FIRST: a listing for a server that does not
-        // exist is a not-found, whatever else the request carries.
+        // The PAGING CURSOR is judged first, ahead of the resource the request names: a
+        // token this service did not hand out resumes nothing, so a request carrying one
+        // is refused for its token whatever else it names.
+        let after = match input.next_token.as_deref() {
+            Some(token) => Some(st::decode_page_token(token).ok_or_else(|| {
+                ListHostKeysErrorModeled::InvalidNextTokenException(st::invalid_next_token())
+            })?),
+            None => None,
+        };
+
+        // Then the named resource: a listing for a server that does not exist is a
+        // not-found, whatever else the request carries.
         if !guard.servers.contains_key(&input.server_id) {
             return Err(st::not_found(
                 ListHostKeysErrorModeled::ResourceNotFoundException(st::unknown_server(
@@ -178,15 +188,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )),
             ));
         }
-
-        // A token this service did not hand out resumes nothing, so it is refused
-        // rather than silently restarting the listing.
-        let after = match input.next_token.as_deref() {
-            Some(token) => Some(st::decode_page_token(token).ok_or_else(|| {
-                ListHostKeysErrorModeled::InvalidNextTokenException(st::invalid_next_token())
-            })?),
-            None => None,
-        };
 
         // ONE range scan over this server's run of the host key map: the records to
         // render come straight out of it, so no row is looked up a second time.

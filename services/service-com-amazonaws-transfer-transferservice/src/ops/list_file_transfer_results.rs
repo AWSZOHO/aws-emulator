@@ -191,7 +191,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let guard = state.lock();
 
-        // The connector is resolved first — it is the resource the request is addressed
+        // The PAGING CURSOR is judged first, ahead of the resources the request names: a
+        // token this service did not hand out resumes nothing, so a request carrying one
+        // is refused for its token whatever else it names.
+        let after = match input.next_token.as_deref() {
+            Some(token) => Some(st::decode_page_token(token).ok_or_else(|| {
+                ListFileTransferResultsErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: st::INVALID_NEXT_TOKEN.to_string(),
+                    },
+                )
+            })?),
+            None => None,
+        };
+
+        // Then the connector — it is the resource the request is addressed
         // at — and then, before anything INSIDE it, the protocol it configures: these
         // results are reported for an SFTP connector's transfers, so an AS2 connector is
         // one this operation is not supported for at all
@@ -228,16 +242,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let results = transfer.results(::std::time::Instant::now());
-        let after = match input.next_token.as_deref() {
-            Some(token) => Some(st::decode_page_token(token).ok_or_else(|| {
-                ListFileTransferResultsErrorModeled::InvalidRequestException(
-                    InvalidRequestException {
-                        message: st::INVALID_NEXT_TOKEN.to_string(),
-                    },
-                )
-            })?),
-            None => None,
-        };
         let (page, next) = st::page_bounds_by_position(
             results.len(),
             after.as_deref(),

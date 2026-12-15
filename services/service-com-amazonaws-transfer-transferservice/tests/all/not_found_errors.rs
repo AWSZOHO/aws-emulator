@@ -156,15 +156,16 @@ async fn operations_on_resources_that_were_never_created_answer_the_generic_400_
             ("DeleteServer", json!({"ServerId": absent})),
             ("ListUsers", json!({"ServerId": absent})),
             ("ListHostKeys", json!({"ServerId": absent})),
-            // A malformed `NextToken` does not change WHICH refusal the caller gets:
-            // the named server is resolved first, by both listings of that server.
+            // A `NextToken` of the form the codec DOES issue reaches the server lookup, so
+            // the named server is still what both listings of that server answer for. (An
+            // unissued token is judged ahead of it; `refusal_class_precedence` pins that.)
             (
                 "ListUsers",
-                json!({"ServerId": absent, "NextToken": "not-a-token"}),
+                json!({"ServerId": absent, "NextToken": "6162"}),
             ),
             (
                 "ListHostKeys",
-                json!({"ServerId": absent, "NextToken": "not-a-token"}),
+                json!({"ServerId": absent, "NextToken": "6162"}),
             ),
             (
                 "DescribeUser",
