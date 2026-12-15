@@ -386,31 +386,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // queues, using MessageGroupId enables fair queues"), where it identifies a
         // tenant and orders nothing.
         //
-        // A member holding no character supplied no value, so an empty one takes the
-        // ABSENT branch rather than the form check (`sqs::supplied_value`): a FIFO send
-        // with an empty group id is refused for the parameter it did not carry.
-        let group_id = sqs::supplied_value(input.message_group_id.clone());
-        match &group_id {
-            Some(given) => {
-                if let Some(reason) = sqs::message_token_refusal("MessageGroupId", given) {
-                    return Err(Scaffolded::invalid_parameter_value(reason));
-                }
+        // The member the FIFO queue REQUIRES is judged first, and a member holding no
+        // character carries it no more than leaving it out did (`sqs::supplied_value`): a
+        // FIFO send with an empty group id is refused for the parameter it did not carry.
+        // Everywhere else the member is optional, so the empty string is a value the
+        // request SUPPLIED — and one the published form ("the length of MessageGroupId is
+        // 128 characters. Valid values: alphanumeric characters and punctuation") does not
+        // accept, so it is refused for its form rather than taken for an absent tag.
+        let group_id = input.message_group_id.clone();
+        if fifo && sqs::supplied_value(group_id.clone()).is_none() {
+            // Absent, not invalid: the refusal names the parameter the request had to
+            // carry.
+            return Err(Scaffolded::missing_parameter("MessageGroupId"));
+        }
+        if let Some(given) = &group_id {
+            if let Some(reason) = sqs::message_token_refusal("MessageGroupId", given) {
+                return Err(Scaffolded::invalid_parameter_value(reason));
             }
-            None if fifo => {
-                // Absent, not invalid: the refusal names the parameter the request had
-                // to carry.
-                return Err(Scaffolded::missing_parameter("MessageGroupId"));
-            }
-            None => {}
         }
 
         // The token this message is deduplicated under, on a FIFO queue: the one the
         // request supplied, or — "if you aren't able to provide a MessageDeduplicationId
         // and you enable ContentBasedDeduplication for your queue" — a SHA-256 hash of
         // the body. "If you don't provide a MessageDeduplicationId and the queue doesn't
-        // have ContentBasedDeduplication set, the action fails with an error." A member
-        // holding no character supplied no token, so it is answered as an absent one.
-        let deduplication_id = match sqs::supplied_value(input.message_deduplication_id.clone()) {
+        // have ContentBasedDeduplication set, the action fails with an error." That
+        // complaint belongs to the member being ABSENT; a member the request carries with
+        // no character in it is a value it SUPPLIED, and one outside the form the member
+        // publishes ("MessageDeduplicationId can contain alphanumeric characters ... and
+        // punctuation", at most 128 of them), so it is refused for its form before the
+        // content-based-deduplication fallback decides anything.
+        let deduplication_id = match input.message_deduplication_id.clone() {
             Some(given) => {
                 if !fifo {
                     return Err(Scaffolded::invalid_parameter_value(sqs::invalid_parameter_message(

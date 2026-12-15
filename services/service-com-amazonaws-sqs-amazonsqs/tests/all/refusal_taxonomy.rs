@@ -404,9 +404,10 @@ async fn every_input_refusal_carries_a_code_this_service_has() {
             message: bad_token("tenant 7", "MessageGroupId"),
         },
         Row {
-            // A member holding no character supplied no token, so the send is answered as
-            // one naming no deduplication token at all — on a queue that derives none,
-            // that is the refusal above rather than a value of the wrong form.
+            // A member holding no character is a value the request SUPPLIED, and one the
+            // member's published form does not accept — so it is refused for its form,
+            // where the content-based-deduplication complaint above belongs to the request
+            // that OMITTED the member.
             case: "an empty MessageDeduplicationId on a queue that derives none",
             operation: "SendMessage",
             address: Address::Url("fifo"),
@@ -416,9 +417,7 @@ async fn every_input_refusal_carries_a_code_this_service_has() {
                 "MessageDeduplicationId": "",
             }),
             code: "InvalidParameterValue",
-            message: "The queue should either have ContentBasedDeduplication enabled or \
-                      MessageDeduplicationId provided explicitly"
-                .to_string(),
+            message: bad_token("", "MessageDeduplicationId"),
         },
         Row {
             case: "a ReceiveRequestAttemptId one character past the token bound",

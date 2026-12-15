@@ -806,31 +806,33 @@ fn prepare(
     // do not provide a MessageGroupId when sending a message to a FIFO queue, the action
     // fails." A standard queue may carry one too ("in standard queues, using
     // MessageGroupId enables fair queues"), where it identifies a tenant and orders
-    // nothing. A member holding no character supplied no value, so an empty group id takes
-    // the ABSENT branch (`sqs::supplied_value`), exactly as `SendMessage` takes it.
-    let group_id = sqs::supplied_value(entry.message_group_id.clone());
-    match &group_id {
-        Some(given) => {
-            if let Some(reason) = sqs::message_token_reason("MessageGroupId", given) {
-                return Err(refused_parameter(entry, given, "MessageGroupId", &reason));
-            }
+    // nothing. The member a FIFO queue REQUIRES is judged first, and a member holding no
+    // character carries it no more than leaving it out did (`sqs::supplied_value`),
+    // exactly as `SendMessage` takes it; everywhere else the empty string is a value the
+    // entry SUPPLIED, judged by the form the member publishes.
+    let group_id = entry.message_group_id.clone();
+    if fifo && sqs::supplied_value(group_id.clone()).is_none() {
+        return Err(refused(
+            entry,
+            MISSING_PARAMETER,
+            sqs::missing_parameter_message("MessageGroupId"),
+        ));
+    }
+    if let Some(given) = &group_id {
+        if let Some(reason) = sqs::message_token_reason("MessageGroupId", given) {
+            return Err(refused_parameter(entry, given, "MessageGroupId", &reason));
         }
-        None if fifo => {
-            return Err(refused(
-                entry,
-                MISSING_PARAMETER,
-                sqs::missing_parameter_message("MessageGroupId"),
-            ));
-        }
-        None => {}
     }
 
     // The token this message is deduplicated under, on a FIFO queue: the one the entry
     // supplied, or — "if you aren't able to provide a MessageDeduplicationId and you
     // enable ContentBasedDeduplication for your queue" — a SHA-256 hash of the body. "If
     // you don't provide a MessageDeduplicationId and the queue doesn't have
-    // ContentBasedDeduplication set, the action fails with an error."
-    let deduplication_id = match sqs::supplied_value(entry.message_deduplication_id.clone()) {
+    // ContentBasedDeduplication set, the action fails with an error" — the complaint of an
+    // ABSENT member, while a member the entry carries with no character in it is a value it
+    // supplied and one the member's published form does not accept, exactly as
+    // `SendMessage` judges it.
+    let deduplication_id = match entry.message_deduplication_id.clone() {
         Some(given) => {
             // A deduplication token is a FIFO member: a standard queue takes no such
             // parameter at all, which is this ENTRY's fault and not the request's — every
@@ -874,7 +876,7 @@ fn prepare(
     // inside the range the model documents for the attribute.
     let (min_delay, max_delay) = sqs::integer_bounds(sqs::DELAY_SECONDS);
     if let Some(requested) = entry.delay_seconds.filter(|delay| fifo && *delay > 0) {
-        return Err(refused_parameter(
+        return Err(refused_parameter_verbatim(
             entry,
             &requested.to_string(),
             sqs::DELAY_SECONDS,
@@ -886,7 +888,7 @@ fn prepare(
         None => queue.integer(sqs::DELAY_SECONDS),
     };
     if delay < min_delay || delay > max_delay {
-        return Err(refused_parameter(
+        return Err(refused_parameter_verbatim(
             entry,
             &delay.to_string(),
             sqs::DELAY_SECONDS,
@@ -997,6 +999,30 @@ fn refused_parameter(
             parameter,
             reason: reason.to_string(),
         },
+    }
+}
+
+/// Report `entry` as not taken for the value it supplied for `parameter`, with the SAME
+/// sentence in both forms: the result entry carries the whole single-send sentence, the
+/// value and the parameter included.
+///
+/// Which of the two forms a refusal takes belongs to the parameter it is about, because
+/// that is how Amazon SQS words it. RECORDED: the entry reporting a `DelaySeconds` outside
+/// the range its member publishes carries `Value <value> for parameter DelaySeconds is
+/// invalid. Reason: <rule>.` — the same sentence a single `SendMessage` answers that value
+/// with — where the entry reporting a FIFO token outside its published form carries the
+/// rule alone ([`refused_parameter`]). So a batch producer reading this entry's
+/// explanation is told which member of which entry was refused and with what value.
+fn refused_parameter_verbatim(
+    entry: &SendMessageBatchRequestEntry,
+    value: &str,
+    parameter: &'static str,
+    reason: &str,
+) -> EntryRefusal {
+    EntryRefusal {
+        id: entry.id.clone(),
+        code: INVALID_PARAMETER_VALUE,
+        wording: RefusalWording::Fixed(sqs::invalid_parameter_message(value, parameter, reason)),
     }
 }
 

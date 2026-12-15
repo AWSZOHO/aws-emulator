@@ -64,16 +64,19 @@ pub fn batch_entry_reason(reason: &str) -> String {
     reason.strip_suffix('.').unwrap_or(reason).to_string()
 }
 
-/// The value a request supplied for `member`, or `None` when it supplied none: text
-/// holding no character is no value.
+/// The value a request supplied for a member the call cannot be served without, or `None`
+/// when it supplied none: text holding no character carries such a member no more than a
+/// request leaving it out did ([`absent_required_parameter`] states the same rule for a
+/// member the call requires outright), so the call takes the branch it takes for an ABSENT
+/// member — the absent-parameter refusal. RECORDED: a FIFO send whose `MessageGroupId`
+/// holds no character is refused for the parameter it did not carry.
 ///
-/// A member carrying an empty value supplied that member no more than a request leaving it
-/// out did ([`absent_required_parameter`] states the same rule for a member the call
-/// requires outright), so the call takes the branch it takes for an ABSENT member: the
-/// absent-parameter refusal where the queue requires it, the derived value where the queue
-/// derives one, and no value at all where the member is simply optional. RECORDED: a FIFO
-/// send whose `MessageGroupId` holds no character is refused for the parameter it did not
-/// carry, not for the form of the value it never set.
+/// This is the rule for a member whose empty form names NOTHING the call could act on: one
+/// the call requires, or one naming a thing to look up (a receive to retry). It is NOT the
+/// rule for a member that is merely optional and publishes a form of its own: there the
+/// empty string is a value the request SUPPLIED, judged by that published form
+/// ([`message_token_refusal`]), because the branch for an absent member — a token the queue
+/// derives, a tag that orders nothing — belongs to a request that OMITTED the member.
 pub fn supplied_value(given: Option<String>) -> Option<String> {
     given.filter(|value| !value.is_empty())
 }
