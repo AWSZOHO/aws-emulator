@@ -489,8 +489,22 @@ impl Reading {
     /// The confidence reported: strictly inside `(0, 1)` for any reading carrying
     /// evidence.
     pub fn confidence(&self) -> f32 {
+        self.likelihood() as f32
+    }
+
+    /// The same tally at the width it is COMPUTED in, for a detection that rests on
+    /// more than one reading at once.
+    ///
+    /// A detection whose claim is the conjunction of several readings — every word of a
+    /// chunked span had to belong to the one phrase — is read as the joint reading they
+    /// make, and the joint reading is a product of theirs. Rounding each factor to the
+    /// width a confidence is REPORTED at before multiplying them quantises that product
+    /// onto the reported width, where two spans written differently land on one value.
+    /// So the factors are taken at this width and only the answer is reported at the
+    /// other.
+    pub fn likelihood(&self) -> f64 {
         let total = self.support + self.competing + self.never_excluded;
-        (self.support / total.max(f64::MIN_POSITIVE)) as f32
+        self.support / total.max(f64::MIN_POSITIVE)
     }
 
     /// The share of this reading's own evidence that SUPPORTS it, in `[0, 1]`: what

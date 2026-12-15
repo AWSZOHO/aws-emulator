@@ -142,8 +142,8 @@ use crate::state::{
 // own spellings.
 use crate::ops::detect_entities::{Characters, Reading};
 
-/// The weight of the reading in which a phrase the document holds is NOT a key phrase
-/// of it, on the scale the phrase's own characters are tallied in.
+/// The weight of the reading in which a WORD the document holds is not part of a key
+/// phrase of it, on the scale that word's own characters are tallied in.
 ///
 /// Always open: no chunking rule excludes it, so this is what keeps every reported
 /// `Score` strictly below 1 — a key phrase is a detection, and the modelled member is
@@ -151,21 +151,21 @@ use crate::ops::detect_entities::{Characters, Reading};
 /// detection", never a certainty.
 ///
 /// Its size is what puts the tally on the scale a confidence is read on. It is stated
-/// in the same unit as the evidence — one character of the phrase as the analysis read
-/// it — and is a thousandth of one such character: a phrase whose every word the
-/// analysis settled keeps a residual in the fourth decimal place, which is where a
-/// client pruning a key-phrase list to build tags, facets or search terms reads it,
-/// and a longer phrase, which the document gives more material for, keeps less of one
-/// than a one-word phrase. A weight of the order of the evidence itself would instead
-/// report a short phrase the analysis is sure about down in the ninth decimal of a
-/// confidence — below any gate a client sets.
+/// in the same unit as the evidence — one character of the word as the analysis read
+/// it — and is a thousandth of one such character: a word the analysis settled, written
+/// out by the document, leaves a residual in the fourth decimal place, which is where a
+/// client pruning a key-phrase list to build tags, facets or search terms reads it, so a
+/// phrase reaching over a handful of such words is still reported as the near-certain
+/// detection it is. A weight of the order of the evidence itself would instead report a
+/// short phrase the analysis is sure about down in the ninth decimal of a confidence —
+/// below any gate a client sets.
 ///
 /// It is also the scale the doubt one word of the span leaves is carried in: what the
-/// tagging weighed beside the class it reported widens this room rather than taking the
-/// span's characters out of the evidence ([`noun_phrase`]), so a phrase resting on a
-/// word two readings claim keeps up to twice the residual of an equally spelled-out
-/// phrase the analysis settled, and both are reported as the near-certain detections
-/// they are.
+/// tagging weighed beside the class it reported widens the room that word keeps rather
+/// than taking its characters out of the evidence ([`joint_confidence`]), so a phrase
+/// resting on a word two readings claim keeps up to twice that word's residual against
+/// an equally spelled-out phrase the analysis settled, and both are reported as the
+/// near-certain detections they are.
 const READING_NOT_A_KEY_PHRASE: f64 = 1e-3;
 
 // What `KeyPhrase$Score` answers, and what it does NOT answer. The modelled member is
@@ -185,9 +185,10 @@ const READING_NOT_A_KEY_PHRASE: f64 = 1e-3;
 // confidence recurring across unrelated detections of one document is an observable
 // tell that it is no per-detection confidence at all.
 //
-// So the reported value comes from the phrase and from nothing else: the material the
-// span is written with as the document writes it, and how much of that material the
-// analysis settled (`noun_phrase`, `content_runs`).
+// So the reported value comes from the phrase and from nothing else: the material each
+// of the span's own words is written with as the document writes it, and how much of
+// each word the analysis settled, read as the joint claim the span makes
+// (`joint_confidence`, `noun_phrase`, `content_runs`).
 
 /// The family every job this operation creates belongs to.
 const FAMILY: JobFamily = JobFamily::KeyPhrasesDetection;
@@ -439,19 +440,19 @@ impl KeyPhraseAnalyser {
 ///
 /// `Score` is the confidence of the detection, and the detection is that THIS span is a
 /// key noun phrase of THIS document, so the tally carries what the document says about
-/// THAT span and nothing about the other spans it holds. It runs over the phrase's own
-/// characters as the analysis read them, counted in what they NARROW in the document
-/// ([`Characters::information_in`]): the span's material is the evidence, weighed beside
-/// the reading no rule closes off — that a phrase the document holds is not a KEY phrase
-/// of it ([`READING_NOT_A_KEY_PHRASE`]) — which the share of the span whose word class
-/// the analysis did not settle widens. So the confidence follows the phrase: a span the
+/// THAT span and nothing about the other spans it holds. The chunk asserts one membership
+/// per word it reaches over, so the reported value is the JOINT reading those words make
+/// ([`joint_confidence`]): each word's own characters as the analysis read them, counted
+/// in what they NARROW in the document ([`Characters::information_in`]) and widened by
+/// whatever its tagging left open. So the confidence follows the phrase: a span the
 /// document spells out comes back near 1 but never at it, one resting on a word the
 /// context only resolved stays measurably below an equally spelled-out span the analysis
-/// settled, and two phrases of the same length written with different words are
-/// separated by their own spellings rather than reported with one value. How IMPORTANT
-/// the span is to the document is a different question, and this member does not answer
-/// it. Nothing here is invented: both the phrase and its confidence come from the
-/// analysis of the submitted document.
+/// settled, two phrases of the same length written with different words are separated by
+/// their own spellings rather than reported with one value, and reaching over a further
+/// word — a strictly stronger claim — never reports a more certain detection. How
+/// IMPORTANT the span is to the document is a different question, and this member does
+/// not answer it. Nothing here is invented: both the phrase and its confidence come from
+/// the analysis of the submitted document.
 fn noun_phrases(text: &str) -> Vec<KeyPhrase> {
     let tokens = crate::ops::detect_syntax::analyse(text);
     // The document every phrase's own characters are counted against, built once per
@@ -591,6 +592,50 @@ fn coordinated(
     phrases
 }
 
+/// The confidence that a chunked span is a key noun phrase of the document it was read
+/// in: the JOINT reading the span's own words make.
+///
+/// Each item is ONE word of the span, as `(the material that word's characters narrow in
+/// the document it was read in, the share of that word's class the analysis did NOT
+/// settle)`.
+///
+/// Why the tally is a joint one. The detection a `KeyPhrase` reports is that the WHOLE
+/// span is one key noun phrase of the document, and that claim is the conjunction of one
+/// claim per word the span reaches over: each of them had to be read as part of that one
+/// phrase. A conjunction is no more probable than the weakest of its parts and never more
+/// probable than any of them, so a span's confidence is the product of its words' own
+/// readings and is bounded above by each of them. Tallying the span's words into ONE
+/// reading instead makes the confidence grow with the span's extent, so merely reaching
+/// over a further word reports the strictly STRONGER claim as the strictly more certain
+/// one, and a document's phrases come back ranked by which of them is longest — a
+/// property of the span's size rather than of the analysis of it, and the ordering a
+/// client ranking phrases by `Score` reads.
+///
+/// Each word's own reading is the one tally of this service's scorers
+/// ([`Reading`]): its characters as the document writes them, weighed beside the reading
+/// no rule closes off — that the word the document holds is not part of a key phrase of
+/// it ([`READING_NOT_A_KEY_PHRASE`]) — widened by whatever the tagging of that word left
+/// open, at most doubling it. So a span resting on a word two readings claim stays
+/// measurably below an equally spelled-out span the analysis settled, two spans written
+/// with different words are separated by their own spellings, and every reported value
+/// stays strictly below 1: a key phrase is a detection, never a certainty.
+///
+/// The factors are multiplied at the width they are computed in
+/// ([`Reading::likelihood`]) and only the answer is reported at the modelled float's
+/// width.
+fn joint_confidence(words: impl IntoIterator<Item = (f64, f64)>) -> f32 {
+    let mut joint = 1.0f64;
+    for (material, unsettled) in words {
+        joint *= Reading {
+            support: material,
+            competing: READING_NOT_A_KEY_PHRASE * unsettled,
+            never_excluded: READING_NOT_A_KEY_PHRASE,
+        }
+        .likelihood();
+    }
+    joint as f32
+}
+
 /// The key phrase the words `first..=head` of a document hold: the characters that
 /// phrase occupies, and the confidence of the analysis that found it.
 ///
@@ -604,35 +649,18 @@ fn noun_phrase(
     head: usize,
 ) -> KeyPhrase {
     let span = &tokens[first..=head];
-    // The phrase's own material, and the share of it whose word class the analysis did
-    // not settle outright.
-    let mut material = 0.0f64;
-    let mut unsettled = 0.0f64;
-    for token in span {
-        // The word's characters as the document writes them: how much they narrow a
-        // reading of THIS document rather than how many of them there are, which is how
-        // every scorer of this service counts the material a detection rests on.
-        let characters = document.information_in(token.text);
-        material += characters;
-        unsettled += characters * (1.0 - f64::from(token.score()));
-    }
-    // What the tagging left open is carried into THIS question on the scale of this
-    // question's own open reading, not on the scale of the span's material: a word the
-    // analysis weighed two ways is still a word the chunker read inside this phrase, and
-    // the class it weighed beside the reported one — a noun also written as an adjective,
-    // a nominal also read as a verb form — leaves the span the noun phrase it was chunked
-    // as. So the doubt widens the room the document keeps for the span not being a key
-    // phrase of it, at most doubling it, rather than taking the span's own characters out
-    // of the evidence: a phrase resting on a word two readings claim stays measurably
-    // below an equally spelled-out phrase the analysis settled, and both stay the
-    // near-certain detections of whole phrases of the document that they are.
-    let reading = Reading {
-        support: material,
-        competing: READING_NOT_A_KEY_PHRASE * (unsettled / material.max(f64::MIN_POSITIVE)),
-        never_excluded: READING_NOT_A_KEY_PHRASE,
-    };
     KeyPhrase {
-        score: Some(reading.confidence()),
+        // The chunk asserts one membership per word it reaches over, so the detection is
+        // the joint reading those words make: each word's characters as the document
+        // writes them — how much they narrow a reading of THIS document rather than how
+        // many of them there are, which is how every scorer of this service counts the
+        // material a detection rests on — and whatever its tagging left open.
+        score: Some(joint_confidence(span.iter().map(|token| {
+            (
+                document.information_in(token.text),
+                1.0 - f64::from(token.score()),
+            )
+        }))),
         // The reported text is the document's own characters between the offsets
         // reported beside it, so a client slicing its copy of the document at those
         // offsets gets exactly the phrase back.
@@ -654,18 +682,19 @@ fn noun_phrase(
 /// [`KeyPhraseAnalyser::for_language`] and handed in, so a job of many documents does
 /// not rebuild it per document.
 ///
-/// `Score` is the confidence of the detection, tallied over the phrase's own characters
-/// as the document writes them ([`Characters::information_in`]): the run is cut AT the
-/// language's stop words, so every word inside it is one the delimitation settled and
-/// its characters are evidence for the phrase, weighed beside the reading no rule closes
-/// off — that a span the document holds is not a KEY phrase of it
-/// ([`READING_NOT_A_KEY_PHRASE`]). So a phrase the document spells out comes back near 1
-/// without reaching it, and two phrases of one length written with different words are
-/// separated by their own spellings rather than reported with one value. The tally and
-/// the room it leaves are the ones the noun-phrase analyser above uses over a span whose
-/// every word the analysis settled, so a document read by either analyser is reported on
-/// one scale. Nothing here is invented: a document with no content word produces no key
-/// phrase at all.
+/// `Score` is the confidence of the detection, tallied over the phrase's own WORDS as the
+/// document writes them ([`joint_confidence`]): the run is cut AT the language's stop
+/// words, so every word inside it is one the delimitation settled and its characters are
+/// evidence for the phrase, weighed beside the reading no rule closes off — that a span
+/// the document holds is not a KEY phrase of it ([`READING_NOT_A_KEY_PHRASE`]). The run
+/// asserts one membership per word it reaches over, so those readings are read as the
+/// joint one they make: a phrase the document spells out comes back near 1 without
+/// reaching it, two phrases of one length written with different words are separated by
+/// their own spellings rather than reported with one value, and reaching over a further
+/// word never reports a more certain detection. The tally and the room it leaves are the
+/// ones the noun-phrase analyser above uses over a span whose every word the analysis
+/// settled, so a document read by either analyser is reported on one scale. Nothing here
+/// is invented: a document with no content word produces no key phrase at all.
 fn content_runs(text: &str, stopwords: &HashSet<String>) -> Vec<KeyPhrase> {
     let words = words(text);
     let candidates = candidates(&words, stopwords);
@@ -676,14 +705,20 @@ fn content_runs(text: &str, stopwords: &HashSet<String>) -> Vec<KeyPhrase> {
         .iter()
         .filter_map(|candidate| {
             let (first, last) = (candidate.words.first()?, candidate.words.last()?);
+            // Every word of the run, and nothing between them: the whitespace the
+            // document separates them with carries no key phrase of its own. The
+            // delimitation settled each of them, so none leaves a reading open.
+            let score = joint_confidence(candidate.words.iter().map(|index| {
+                let word = &words[*index];
+                (
+                    document.information_in(&text[word.byte_begin..word.byte_end]),
+                    0.0,
+                )
+            }));
             let (first, last) = (&words[*first], &words[*last]);
-            let phrase = text[first.byte_begin..last.byte_end].to_string();
             Some(KeyPhrase {
-                score: Some(
-                    Reading::over_in(&document, &phrase, 1.0, 0.0, READING_NOT_A_KEY_PHRASE)
-                        .confidence(),
-                ),
-                text: Some(phrase),
+                score: Some(score),
+                text: Some(text[first.byte_begin..last.byte_end].to_string()),
                 begin_offset: Some(first.begin as i32),
                 end_offset: Some(last.end as i32),
             })
