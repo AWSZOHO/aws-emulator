@@ -52,6 +52,19 @@ pub fn is_published(version: &str) -> bool {
     PUBLISHED_VERSIONS.contains(&version)
 }
 
+/// How this service states that it publishes no schema under the version a request named:
+/// the version AS THE CALLER SENT IT, then the job category the version was looked up
+/// under.
+///
+/// A schema is addressed by BOTH halves — a job category and a version within it — so the
+/// refusal names both: a caller probing several categories for one version tells from the
+/// sentence alone which pair the service holds no schema for. Both values come from the
+/// request, and the sentence carries nothing else.
+#[must_use]
+pub fn version_not_found(version: &str, job_category: &str) -> String {
+    format!("Schema version {version} not found for job category {job_category}")
+}
+
 /// How many schema versions one page of `ListJobSchemaVersions` carries when the request
 /// names no `MaxResults`: that member's own doc ("The maximum number of schema versions to
 /// return in the response. The default value is 5.").

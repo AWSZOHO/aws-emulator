@@ -185,7 +185,7 @@ async fn an_alias_no_version_holds_is_refused_by_every_operation_that_resolves_o
                 "case {target} with the unheld alias {alias:?}: expected ResourceNotFound, got \
                  {refused}"
             );
-            let expected = format!("Pipeline {arn} does not have a version with alias {alias}.");
+            let expected = format!("Alias '{alias}' not found for pipeline {arn}");
             assert_eq!(
                 message(&refused),
                 expected,

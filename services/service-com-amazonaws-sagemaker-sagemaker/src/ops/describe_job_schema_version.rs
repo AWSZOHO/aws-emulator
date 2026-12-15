@@ -156,9 +156,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or_else(|| crate::state::JOB_CONFIG_SCHEMA_VERSION.to_string());
         if !crate::state::job_config_schema::is_published(&requested) {
             return Err(DescribeJobSchemaVersionErrorModeled::ResourceNotFound(ResourceNotFound {
-                message: Some(crate::state::could_not_find(
-                    crate::state::JOB_CONFIG_SCHEMA_KIND_LABEL,
+                message: Some(crate::state::job_config_schema::version_not_found(
                     &requested,
+                    &input.job_category,
                 )),
             })
             .into());

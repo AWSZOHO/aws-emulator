@@ -553,7 +553,7 @@ async fn a_request_that_cannot_name_the_nodes_to_delete_is_refused() {
             "unknown-cluster-by-name",
             json!({ "ClusterName": "no-such-cluster", "NodeIds": [node.instance_id.clone()] }),
             "ResourceNotFound",
-            cluster_not_found("no-such-cluster", true),
+            cluster_not_found("no-such-cluster"),
         ),
         (
             "unknown-cluster-by-arn",
@@ -562,9 +562,9 @@ async fn a_request_that_cannot_name_the_nodes_to_delete_is_refused() {
                 "NodeIds": [node.instance_id.clone()],
             }),
             "ResourceNotFound",
-            // This account holds the fixture's cluster, so the ARN is resolved against a
-            // directory that holds one and the refusal is the condition alone.
-            cluster_not_found(&missing_arn, true),
+            // The ARN names no cluster this account holds, so the refusal is the
+            // condition alone.
+            cluster_not_found(&missing_arn),
         ),
     ];
     for (case, request, expected, expected_message) in rows {

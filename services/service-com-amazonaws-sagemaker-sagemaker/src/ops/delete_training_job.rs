@@ -171,26 +171,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // or Completed) and don't retain an Available managed warm pool. You cannot delete a
         // job that is in the InProgress or Stopping state": the one precondition, read off the
         // record. Both halves are reachable — every non-terminal span is never zero — and the
-        // job SURVIVES the refusal, so a later read still replays it.
+        // job SURVIVES the refusal, so a later read still replays it. The non-terminal half
+        // states the rule, then the job the request named, the account it was looked up in
+        // and the status standing in the way, all read off the request and the record.
         let in_use = if !job.is_terminal() {
-            Some(format!("it is in the {} state", job.status))
+            Some(format!(
+                "A training job must be in a terminal state to be deleted. Job with name {} \
+                 and account {} is in {} status.",
+                job.name,
+                ::emulator_server::EMULATOR_ACCOUNT_ID,
+                job.status
+            ))
         } else if job
             .warm_pool_status
             .as_ref()
             .is_some_and(|warm_pool| warm_pool.status == WARM_POOL_AVAILABLE)
         {
-            Some(format!("it retains an {WARM_POOL_AVAILABLE} managed warm pool"))
+            Some(format!(
+                "Unable to delete training job {} because it retains an {WARM_POOL_AVAILABLE} \
+                 managed warm pool. You can delete only training jobs that are in a terminal \
+                 state (Stopped, Failed, or Completed) and don't retain an \
+                 {WARM_POOL_AVAILABLE} managed warm pool.",
+                job.name
+            ))
         } else {
             None
         };
-        if let Some(reason) = in_use {
+        if let Some(message) = in_use {
             let refusal = DeleteTrainingJobErrorModeled::ResourceInUse(ResourceInUse {
-                message: Some(format!(
-                    "Unable to delete training job {} because {reason}. You can delete only \
-                     training jobs that are in a terminal state (Stopped, Failed, or \
-                     Completed) and don't retain an {WARM_POOL_AVAILABLE} managed warm pool.",
-                    job.name
-                )),
+                message: Some(message),
             });
             drop(store);
             if settled {

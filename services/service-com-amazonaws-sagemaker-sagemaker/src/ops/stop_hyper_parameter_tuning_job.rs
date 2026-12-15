@@ -5,8 +5,8 @@
 //! in `crate::state`, with the instant the clock owes it `Stopped`, so a caller that
 //! describes it straight after observes the transient status and one that waits observes
 //! the terminal one. A job this account does not hold is the modelled `ResourceNotFound`,
-//! and a job that has already ended has nothing to stop. This is the ONLY file to touch
-//! for this operation.
+//! and a job the service is already stopping or that has already ended has no run left to
+//! stop. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -177,36 +177,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // against a stale one. That transition is a state change like any other, so it
         // leaves the same audit record here as it does on a reporting path.
         let settled = job.settle_status(now);
-        if job.is_terminal() {
-            // There is no running job to stop: the status the caller would be asking for
-            // is one the job has already passed.
+        // There is no running job for this call to act on in either of two cases: the stop
+        // an earlier call started is still in flight, so restarting its span would push the
+        // terminal status further away, and a job that has reached a terminal status has
+        // already passed the status this call would ask for. The service answers both with
+        // ONE sentence, naming neither which of them held nor the status the job is in.
+        if job.is_terminal() || job.status == crate::state::TUNING_STATUS_STOPPING {
             let arn = job.arn.clone();
-            let refusal = crate::scaffolded::Scaffolded::validation(format!(
-                "The hyperparameter tuning job \"{}\" is {} and is not running, so there is \
-                 nothing to stop.",
-                job.name, job.status
-            ));
+            // The name the REQUEST carried, the way every other refusal of a tuning-job
+            // reference names it: the lookup folds the name's case, so the stored spelling
+            // is not the one this caller can match the sentence against.
+            let refusal = crate::scaffolded::Scaffolded::validation(
+                crate::state::tuning_job_not_stoppable(&input.hyper_parameter_tuning_job_name),
+            );
             drop(store);
             if settled {
                 crate::state::record_state_change(Self::NAME, &arn, ctx);
             }
             return Err(refusal);
         }
-        // A job already stopping is left alone: the stop the earlier call started is still
-        // in flight, and restarting its span would push the terminal status further away.
-        let stopping = job.status == crate::state::TUNING_STATUS_STOPPING;
-        if !stopping {
-            job.request_stop(now);
-        }
+        job.request_stop(now);
         let arn = job.arn.clone();
         drop(store);
 
-        // Recorded only when this call actually moved the job: a repeat of a stop already
-        // in flight changed nothing. A transition the clock owed is a move too, so either
-        // one leaves the record.
-        if !stopping || settled {
-            crate::state::record_state_change(Self::NAME, &arn, ctx);
-        }
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
         Ok(StopHyperParameterTuningJobOutput)
     }
 }

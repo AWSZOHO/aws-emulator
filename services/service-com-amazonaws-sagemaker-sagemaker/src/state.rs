@@ -3908,10 +3908,18 @@ pub fn pipeline_version_id_not_found(pipeline_arn: &str, version: i64) -> String
 
 /// How this service states a pipeline version a request named by ALIAS that no version of
 /// that pipeline holds — the refusal each of those members documents ("if no version of the
-/// pipeline has this alias, the request fails with a `ResourceNotFound` error"), worded like
-/// its id counterpart above.
+/// pipeline has this alias, the request fails with a `ResourceNotFound` error").
+///
+/// The ALIAS leads, in single quotes, and the pipeline it was looked up in trails as the ARN
+/// the request's `PipelineName` resolves to: a client telling "no such alias" from "no such
+/// pipeline" matches the opening clause, so the thing that was missing is what the sentence
+/// opens with. Worded differently from its id counterpart above, which names the pipeline
+/// first, because the service words the two lookups as it records them.
+///
+/// Stated once here so the describe of a pipeline, the start of an execution and the listing
+/// of a pipeline's executions cannot word the one fact differently.
 pub fn pipeline_version_alias_not_found(pipeline_arn: &str, alias: &str) -> String {
-    format!("Pipeline {pipeline_arn} does not have a version with alias {alias}.")
+    format!("Alias '{alias}' not found for pipeline {pipeline_arn}")
 }
 
 /// The ARN resource kind a pipeline carries, i.e. the `<kind>` in [`resource_arn`], as
@@ -4126,9 +4134,6 @@ pub const ENDPOINT_CONFIG_KIND_LABEL: &str = "endpoint configuration";
 /// The kind label [`could_not_find`] names an endpoint by.
 pub const ENDPOINT_KIND_LABEL: &str = "endpoint";
 
-/// The kind label [`could_not_find`] names a job configuration schema version by.
-pub const JOB_CONFIG_SCHEMA_KIND_LABEL: &str = "job config schema version";
-
 /// The entity label [`entity_does_not_exist`] names a model package by — one word, the
 /// way the service spells it for this resource.
 pub const MODEL_PACKAGE_ENTITY: &str = "ModelPackage";
@@ -4268,6 +4273,22 @@ pub fn tuning_job_not_found(name: &str) -> String {
     format!("Amazon SageMaker can't find a tuning job called {name}. Type another name.")
 }
 
+/// How SageMaker states that a hyperparameter tuning job has no run left to stop: the name
+/// AS THE CALLER SENT IT, in the ONE sentence that covers both ways a stop arrives too
+/// late.
+///
+/// A job the service is already stopping and a job that has reached a terminal status are
+/// the same answer — there is no running job for this call to act on — so the sentence
+/// names neither the status the job is in nor which of the two conditions held: a caller
+/// stopping jobs idempotently matches one sentence rather than one per status. The job's
+/// name is the only value it carries, taken from the request.
+pub fn tuning_job_not_stoppable(name: &str) -> String {
+    format!(
+        "You can't stop the {name} tuning job because it is being stopped or is already in \
+         a terminal state."
+    )
+}
+
 /// How SageMaker words a HyperPod cluster this account does not hold, as the CONDITION
 /// alone: the sentence every refusal of this fact is built from.
 ///
@@ -4279,22 +4300,8 @@ pub fn tuning_job_not_found(name: &str) -> String {
 /// identifier: the cluster as a request PARAMETER of an operation whose subject hangs off
 /// the cluster and that models no not-found of its own — a scheduling policy's create,
 /// refused 400 `ValidationException` — and the cluster as the ARN-addressed SUBJECT of an
-/// operation that answers the modelled not-found, for as long as the directory that lookup
-/// searched held a cluster of this account to search ([`cluster_not_found`]).
+/// operation that answers the modelled not-found ([`cluster_not_found`]).
 pub const CLUSTER_NOT_FOUND: &str = "Specified cluster not found";
-
-/// The class the HyperPod cluster DIRECTORY states its own failure under, which an
-/// ARN-addressed cluster lookup carries in front of [`CLUSTER_NOT_FOUND`] when the directory
-/// held no cluster of this account to resolve the ARN against.
-///
-/// The one condition of this service whose sentence is framed by the thing that stated it:
-/// the directory answers the ARN form (a cluster's ARN carries the id SageMaker minted, which
-/// only the directory holds), so a directory with nothing in it fails as a directory rather
-/// than resolving the ARN to none of the account's clusters. Which of the two the lookup did
-/// is what [`cluster_not_found`] words, and the class never reaches the other sentences: the
-/// name form names its identifier, the node lookup states [`CLUSTER_NODE_NOT_FOUND`], and a
-/// cluster that is a request PARAMETER is refused [`CLUSTER_NOT_FOUND`] alone.
-const CLUSTER_DIRECTORY_CLASS: &str = "ClusterNotExistsException";
 
 /// How SageMaker words a HyperPod cluster this account does not hold, for the operations
 /// that address the cluster ITSELF.
@@ -4309,30 +4316,17 @@ const CLUSTER_DIRECTORY_CLASS: &str = "ClusterNotExistsException";
 ///   identifier nobody supplied;
 /// * an ARN names no cluster this account holds, and the ARN is not echoed back, so the
 ///   refusal is the condition alone \u2014 [`CLUSTER_NOT_FOUND`], the fixed sentence and
-///   nothing else \u2014 as long as the directory held a cluster of this account to resolve
-///   that ARN against, which `directory_holds_a_cluster` is. A directory with no cluster of
-///   the account in it resolves nothing at all rather than resolving the ARN to none of
-///   them, and states that as its own class ([`CLUSTER_DIRECTORY_CLASS`]) in front of the
-///   same condition.
+///   nothing else, whatever the account's directory happens to hold.
 ///
-/// Each arm is the RECORDED wording for what answered: the name arm is what the node-scaling
-/// path answers for a `ClusterName` nothing was created under; the condition alone is what
-/// the cluster readers and the node-volume attachment answer for a well-formed ARN naming
-/// none of the clusters the account holds; and the class-framed one is what the same lookups
-/// answer for a well-formed ARN in an account holding no cluster whatsoever. No OTHER arm is
-/// framed: the error class of a refusal travels in the response's error code, and the one
-/// place it reaches a sentence is where the directory itself is what failed.
+/// Neither sentence names the class the refusal was raised under: an error's class travels
+/// in the response's error-code field, so no arm of this wording carries one.
 ///
 /// Stated once here so the cluster readers, the delete, the node-inventory, the node-batch
 /// and the node-volume operations cannot word the same fact differently; reached through
-/// [`ComAmazonawsSagemakerSagemakerState::cluster_not_found`], which reads
-/// `directory_holds_a_cluster` off the store rather than leaving each handler to decide it.
-pub fn cluster_not_found(identifier: &str, directory_holds_a_cluster: bool) -> String {
+/// [`ComAmazonawsSagemakerSagemakerState::cluster_not_found`].
+pub fn cluster_not_found(identifier: &str) -> String {
     if identifier.starts_with(ARN_PREFIX) {
-        if directory_holds_a_cluster {
-            return CLUSTER_NOT_FOUND.to_string();
-        }
-        return format!("{CLUSTER_DIRECTORY_CLASS}: {CLUSTER_NOT_FOUND}");
+        return CLUSTER_NOT_FOUND.to_string();
     }
     format!("Cluster with name {identifier} not found")
 }

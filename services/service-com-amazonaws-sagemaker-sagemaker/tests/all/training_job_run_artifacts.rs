@@ -191,7 +191,7 @@ async fn a_training_runs_artifacts_are_listable_and_then_deletable() {
             assert!(
                 said.contains(row.name)
                     && said.contains(
-                        "You can delete only training jobs that are in a terminal state"
+                        "A training job must be in a terminal state to be deleted"
                     ),
                 "case {case:?}: the refusal names the job and the condition to clear, got \
                  {said:?}"

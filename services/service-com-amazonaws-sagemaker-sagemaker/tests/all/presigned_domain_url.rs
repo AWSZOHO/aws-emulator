@@ -620,7 +620,7 @@ async fn create_presigned_domain_url_refuses_what_it_cannot_sign_in() {
             json!({ "DomainId": live, "UserProfileName": "absent" }),
             RESOURCE_NOT_FOUND,
             format!(
-                "UserProfile [{}] does not exist.",
+                "UserProfile [{}] does not exist",
                 user_profile_arn(REGION, live, "absent")
             ),
         ),

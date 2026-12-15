@@ -115,10 +115,26 @@ pub fn user_profile_not_found(user_profile_name: &str) -> String {
 /// are: AWS words the one fact for the reader it answers. `DescribeUserProfile` and
 /// `DeleteUserProfile` address the PROFILE, so they name it by the ARN their request
 /// resolves to, while an operation whose subject is something else and that merely resolves
-/// the profile as a member (`CreateApp`'s owner) names the value the caller passed.
+/// the profile as a member (`CreateApp`'s owner) names the value the caller passed. The
+/// presigned-URL mint states the same subject with NO closing period
+/// ([`user_profile_arn_absent`]).
 pub fn user_profile_arn_not_found(region: &str, domain_id: &str, user_profile_name: &str) -> String {
+    format!("{}.", user_profile_arn_absent(region, domain_id, user_profile_name))
+}
+
+/// How the presigned-URL mint states a `(DomainId, UserProfileName)` pair this account holds
+/// no profile under: the same subject [`user_profile_arn_not_found`] names — the entity, then
+/// the ARN the requested pair resolves to in the Region the request signed for IN SQUARE
+/// BRACKETS — then `does not exist` with NO closing period.
+///
+/// Recorded AWS behaviour, and the terminator is the whole of the difference: the Studio
+/// family's readers close this sentence with a period and the mint does not, the same split
+/// the domain's own two sentences have ([`crate::state::domain_not_found`] against
+/// [`crate::state::domain_id_not_found`]). Written once here so both spellings come from one
+/// subject rather than from two format strings that can drift apart.
+pub fn user_profile_arn_absent(region: &str, domain_id: &str, user_profile_name: &str) -> String {
     format!(
-        "UserProfile [{}] does not exist.",
+        "UserProfile [{}] does not exist",
         resource_arn(
             region,
             USER_PROFILE_ARN_KIND,

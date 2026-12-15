@@ -984,7 +984,8 @@ async fn capacity_past_an_account_quota_names_the_quota_the_limit_and_the_utiliz
 /// RULE: `StopHyperParameterTuningJob` moves a RUNNING job to `Stopping` and leaves the
 /// `Stopped` it owes to the clock, so a caller acting straight after the stop still
 /// observes the transient status; a job the account does not hold is the modelled
-/// `ResourceNotFound`, and a job that has already ended has nothing to stop.
+/// `ResourceNotFound`, and a job the service is already stopping or that has already ended
+/// has no run left for a stop to act on.
 #[tokio::test]
 async fn stopping_a_tuning_job_moves_it_through_stopping_to_stopped() {
     let emulator = Emulator::new();
@@ -994,25 +995,33 @@ async fn stopping_a_tuning_job_moves_it_through_stopping_to_stopped() {
         .await;
     let describe = json!({ "HyperParameterTuningJobName": name });
 
-    // A second stop while one is in flight changes nothing, so both rows are accepted and
-    // the job is still `Stopping` after them.
-    for attempt in ["first", "repeated"] {
-        emulator
-            .ok("StopHyperParameterTuningJob", &describe)
-            .await;
-        let stopping = emulator
-            .ok("DescribeHyperParameterTuningJob", &describe)
-            .await;
-        assert_eq!(
-            str_field(&stopping, "HyperParameterTuningJobStatus"),
-            "Stopping",
-            "case {attempt:?} stop: the span before `Stopped` is never zero, got {stopping}"
-        );
-        assert!(
-            stopping.get("FailureReason").is_none(),
-            "case {attempt:?} stop: a job asked to stop has not failed, got {stopping}"
-        );
-    }
+    // The first stop is served and leaves the job in the transient status; a second one,
+    // arriving while that stop is still in flight, has no running job to act on and is
+    // refused with the sentence the service words that fact with.
+    emulator
+        .ok("StopHyperParameterTuningJob", &describe)
+        .await;
+    let stopping = emulator
+        .ok("DescribeHyperParameterTuningJob", &describe)
+        .await;
+    assert_eq!(
+        str_field(&stopping, "HyperParameterTuningJobStatus"),
+        "Stopping",
+        "case first stop: the span before `Stopped` is never zero, got {stopping}"
+    );
+    assert!(
+        stopping.get("FailureReason").is_none(),
+        "case first stop: a job asked to stop has not failed, got {stopping}"
+    );
+    let (status, refused) = emulator
+        .call("StopHyperParameterTuningJob", &describe)
+        .await;
+    assert_eq!(
+        (status, error_code(&refused).as_str()),
+        (400, "ValidationException"),
+        "case repeated stop: a job already being stopped has no run to stop, got {status} \
+         with {refused}"
+    );
 
     // Wait for the CONDITION — the job leaving the transient `Stopping` — not for a fixed time.
     let stopped = poll_until(

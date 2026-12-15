@@ -4,17 +4,16 @@
 //! identifier a request addresses the cluster by resolves to no cluster of the account.
 //!
 //! RULE: a refusal of a HyperPod cluster this account does not hold carries the service's own
-//! sentence for the lookup that answered, and — for an account whose cluster directory holds
-//! clusters for the identifier to be resolved against, which every case below sets up — NOTHING
-//! in front of it: no exception class, no error code and no other framing, because the class of
+//! sentence for the lookup that answered, and NOTHING in front of it: no exception class, no
+//! error code and no other framing, because the class of
 //! the failure travels in the response's error code (`ResourceNotFound`, HTTP 400, the only
 //! error these operations model: smithy_query query="operation"
 //! operation="DescribeCluster,AttachClusterNodeVolume"). Which
 //! lookup answered is decided by the FORM the identifier arrived in: an ARN, which carries the
 //! minted cluster id rather than a name anyone chose, is echoed nowhere and is answered the
 //! condition alone, `Specified cluster not found`; a NAME is answered
-//! `Cluster with name <identifier> not found`, the identifier as the request sent it. What an
-//! account holding NO cluster at all is answered for the ARN form is the
+//! `Cluster with name <identifier> not found`, the identifier as the request sent it. That an
+//! account holding NO cluster at all is answered the very same sentences is the
 //! `cluster_directory_refusal_class` suite's table.
 //!
 //! Why it matters on the wire: SageMaker reuses the one code `ResourceNotFound` for every
@@ -48,10 +47,10 @@ const HELD: &str = "hyperpod-held";
 
 /// The sentence a cluster lookup handed an ARN states. Spelled out here rather than read off
 /// the crate under test, so the rows assert the wording AWS uses.
-const CLUSTER_NOT_FOUND: &str = "Specified cluster not found";
+pub(crate) const CLUSTER_NOT_FOUND: &str = "Specified cluster not found";
 
 /// The sentence the NODE lookup states, which the cluster sentence has to stay distinct from.
-const CLUSTER_NODE_NOT_FOUND: &str = "Specified cluster node not found";
+pub(crate) const CLUSTER_NODE_NOT_FOUND: &str = "Specified cluster node not found";
 
 /// A well-formed `VolumeId` (pattern `^vol-[a-f0-9]{8}(?:[a-f0-9]{9})?$`).
 const VOLUME: &str = "vol-0123456789abcdef0";
@@ -66,7 +65,7 @@ const VOLUME: &str = "vol-0123456789abcdef0";
 /// takes a `ClusterArn` (pattern `^arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:cluster/`
 /// `[a-z0-9]{12}$`, smithy_query query="operation" operation="AttachClusterNodeVolume"), so a
 /// name is not a request it can carry.
-fn cluster_operations(identifier: &str) -> Vec<(&'static str, Value)> {
+pub(crate) fn cluster_operations(identifier: &str) -> Vec<(&'static str, Value)> {
     let mut operations: Vec<(&'static str, Value)> = vec![
         ("DescribeCluster", json!({ "ClusterName": identifier })),
         ("DeleteCluster", json!({ "ClusterName": identifier })),
@@ -107,7 +106,7 @@ fn cluster_operations(identifier: &str) -> Vec<(&'static str, Value)> {
 /// Assert `operation` refused `body` with the modelled not-found carrying exactly `expected`,
 /// and that the sentence it carries is the service's own: no exception class, no error code
 /// and no other framing in front of it.
-async fn assert_refused(emulator: &Emulator, case: &str, operation: &str, body: &Value, expected: &str) {
+pub(crate) async fn assert_refused(emulator: &Emulator, case: &str, operation: &str, body: &Value, expected: &str) {
     let (status, refused) = emulator.call(operation, body).await;
     assert_eq!(
         (status, error_code(&refused).as_str()),

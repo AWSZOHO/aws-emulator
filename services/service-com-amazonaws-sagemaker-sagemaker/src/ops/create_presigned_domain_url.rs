@@ -265,7 +265,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         else {
             return Err(CreatePresignedDomainUrlErrorModeled::ResourceNotFound(
                 ResourceNotFound {
-                    message: Some(crate::state::user_profile_arn_not_found(
+                    message: Some(crate::state::user_profile_arn_absent(
                         &region,
                         &input.domain_id,
                         &input.user_profile_name,
