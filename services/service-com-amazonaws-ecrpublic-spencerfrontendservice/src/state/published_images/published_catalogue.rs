@@ -8,6 +8,21 @@
 //! own listing of that repository. What is DECIDED from them is the parent module's
 //! ([`super`]), which is also where the shape of an entry is stated
 //! ([`super::PublishedRepository`]).
+//!
+//! ## Why a variant tag stands beside every other name a release is published under
+//!
+//! A Docker Official Image publishes ONE release under several names at once — the full
+//! version, each version family that release leads, and the moving channel it is on — and it
+//! publishes a BUILD VARIANT of that release (an Alpine-based build, a libc flavour, a build
+//! carrying an extra interpreter) under that same set of names with the variant's suffix on
+//! each of them, the suffix ALONE standing for the variant of the `latest` channel. That is how
+//! each of these repositories' own tag listing is grouped: one line per release and variant,
+//! naming the full version, the families it leads and the channel together.
+//!
+//! So a list carrying a family tag without that family's variants answers with NO IMAGE for a
+//! reference the gallery serves — and a client whose deployment names the variant of a family
+//! (the ordinary way a release is pinned without pinning its minor) has its container fail to
+//! pull an image that exists.
 
 use super::*;
 
@@ -15,7 +30,9 @@ use super::*;
 ///
 /// The image's own release tags (its `1.x` versions, each also reachable under the version
 /// family it leads), the moving `latest`/`stable`/`unstable` channels, and the libc variants
-/// that image documents (`glibc`, `musl`, `uclibc`), alone and on a channel.
+/// that image documents (`glibc`, `musl`, `uclibc`) — each of them alone, which is the variant
+/// of the `latest` channel, and on EVERY other name a release is published under (see this
+/// module's own docs).
 pub(super) const BUSYBOX_TAGS: &[&str] = &[
     "latest",
     "stable",
@@ -34,6 +51,21 @@ pub(super) const BUSYBOX_TAGS: &[&str] = &[
     "unstable-glibc",
     "unstable-musl",
     "unstable-uclibc",
+    "1-glibc",
+    "1-musl",
+    "1-uclibc",
+    "1.36-glibc",
+    "1.36-musl",
+    "1.36-uclibc",
+    "1.36.1-glibc",
+    "1.36.1-musl",
+    "1.36.1-uclibc",
+    "1.37-glibc",
+    "1.37-musl",
+    "1.37-uclibc",
+    "1.37.0-glibc",
+    "1.37.0-musl",
+    "1.37.0-uclibc",
 ];
 
 /// The tags the gallery's mirror of the nginx official image publishes: its `1.x` release
@@ -48,33 +80,59 @@ pub(super) const BUSYBOX_TAGS: &[&str] = &[
 /// from the oldest branch the mirror still carries up to the current pair, and a release of a
 /// branch cut after this list was written is published too — a family left out here is a release
 /// of the image that the gallery serves and this emulator would answer for with no image.
+///
+/// The build VARIANTS that image documents (`alpine`, `alpine-slim`, `perl`) are published on
+/// every one of those names as well as alone (see this module's own docs), the bare variant
+/// being the variant of the `latest` channel.
 pub(super) const NGINX_TAGS: &[&str] = &[
     "latest",
     "mainline",
     "stable",
     "alpine",
     "alpine-slim",
-    "mainline-alpine",
-    "stable-alpine",
     "perl",
+    "mainline-alpine",
+    "mainline-alpine-slim",
+    "mainline-perl",
+    "stable-alpine",
+    "stable-alpine-slim",
+    "stable-perl",
     "1",
+    "1-alpine",
+    "1-alpine-slim",
+    "1-perl",
     "1.26",
     "1.26-alpine",
+    "1.26-alpine-slim",
+    "1.26-perl",
     "1.27",
     "1.27-alpine",
+    "1.27-alpine-slim",
+    "1.27-perl",
     "1.28",
     "1.28-alpine",
+    "1.28-alpine-slim",
+    "1.28-perl",
     "1.29",
     "1.29-alpine",
+    "1.29-alpine-slim",
+    "1.29-perl",
     "1.30",
     "1.30-alpine",
+    "1.30-alpine-slim",
+    "1.30-perl",
     "1.31",
     "1.31-alpine",
+    "1.31-alpine-slim",
+    "1.31-perl",
 ];
 
-/// The tags the gallery's mirror of the Apache HTTP Server official image publishes: its
-/// `2.4` release family, the Alpine-based variant of it, and `latest`.
-pub(super) const HTTPD_TAGS: &[&str] = &["latest", "alpine", "2", "2.4", "2.4-alpine"];
+/// The tags the gallery's mirror of the Apache HTTP Server official image publishes: its `2`
+/// and `2.4` release families, the Alpine-based variant that image documents — alone, which is
+/// the variant of the `latest` channel, and on each of those families (see this module's own
+/// docs) — and `latest`.
+pub(super) const HTTPD_TAGS: &[&str] =
+    &["latest", "alpine", "2", "2-alpine", "2.4", "2.4-alpine"];
 
 /// The repositories of the gallery's mirror whose RELEASES and declared program this emulator
 /// holds — the entries that refine what the mirror's own catalogue already decides (see the

@@ -216,6 +216,26 @@ const MAX_DESCRIBED_TASKS: usize = 100;
 /// for a task that is gone.
 const UNREPORTED_LAST_STATUS: &str = "UNKNOWN";
 
+/// The member a service reports its deployments under, and the `Deployment$status` of the one
+/// a NEW deployment is replacing.
+///
+/// `Deployment$status` is "the status of the deployment": `PRIMARY` is "the most recent
+/// deployment of a service", `ACTIVE` is "a service deployment that still has running tasks,
+/// but are in the process of being replaced with a new `PRIMARY` deployment", and `INACTIVE`
+/// is "a deployment that has been completely replaced" — which is no longer reported at all.
+/// Source: `smithy_query(query="shape",shape="Deployment")`.
+const DEPLOYMENTS_MEMBER: &str = "deployments";
+const DEPLOYMENT_BEING_REPLACED: &str = "ACTIVE";
+const DEPLOYMENT_TAKING_OVER: &str = "PRIMARY";
+
+/// The member a deployment reports how far its rollout has got in
+/// (`Deployment$rolloutState`), which is what a wait on it reports as the state the service was
+/// still in, and the state that member documents a rollout as having STARTED in: "when a
+/// service deployment is started, it begins in an `IN_PROGRESS` state"
+/// (`smithy_query(query="shape",shape="DeploymentRolloutState")`).
+const ROLLOUT_STATE_MEMBER: &str = "rolloutState";
+const ROLLOUT_IN_PROGRESS: &str = "IN_PROGRESS";
+
 /// The status Amazon ECS reports a service whose deletion has gone through in.
 ///
 /// `DeleteService`: "the service status moves from `ACTIVE` to `DRAINING` … After all tasks
@@ -346,6 +366,91 @@ pub(super) async fn update_ecs_service(
             .unwrap_or(name),
     );
     Ok(Created::attributes(attributes))
+}
+
+/// Whether Amazon ECS has finished rolling the service onto the configuration the stack
+/// declared — the answer that holds this resource's creation, and its CHANGE, open until that
+/// service has carried it out ([`super::Provisioner::readiness`]).
+///
+/// A changed task definition, network configuration or load balancer starts a NEW deployment:
+/// "when you update any of these parameters, Amazon ECS starts new tasks with the new
+/// configuration" (`UpdateService`), and that deployment REPLACES the task set it inherited
+/// rather than taking over as the call answers. While it is doing so the service reports the
+/// deployment being replaced as one of its own — `Deployment$status` `ACTIVE` is "a service
+/// deployment that still has running tasks, but are in the process of being replaced with a new
+/// `PRIMARY` deployment", and a deployment "that has been completely replaced" is `INACTIVE`
+/// and reported no longer — so a service reporting one is a service still running the tasks the
+/// configuration BEFORE this change placed.
+///
+/// That is what makes the resource unfinished: a client that waited for the stack and then read
+/// the service would find the pre-update tasks still running and the release it deployed not
+/// yet live. A service with no such deployment is running the configuration the stack declared
+/// alone, which includes every service this resource CREATES — a service's first deployment
+/// replaces nothing, so a create answers `Ready` without waiting.
+pub(super) async fn ecs_service_readiness(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    physical_resource_id: &str,
+) -> Result<Readiness, Refusal> {
+    let Some((cluster, service)) = addressed_service(physical_resource_id) else {
+        return Ok(Readiness::Ready);
+    };
+    let mut request = Map::new();
+    request.insert("cluster".to_string(), Value::String(cluster));
+    request.insert(
+        "services".to_string(),
+        Value::Array(vec![Value::String(service)]),
+    );
+    let answered = match call_json_rpc(
+        ctx,
+        ECS_SIGNING_NAME,
+        region,
+        AWS_JSON_1_1,
+        &format!("{ECS_TARGET_PREFIX}.DescribeServices"),
+        &Value::Object(request),
+    )
+    .await
+    {
+        Ok(answered) => answered,
+        // A service — or a cluster — that service no longer holds is nothing to wait for: the
+        // deployment this resource belongs to has nothing left to roll out.
+        Err(refusal) if refusal.code == SERVICE_NOT_FOUND || refusal.code == CLUSTER_NOT_FOUND => {
+            return Ok(Readiness::Ready)
+        }
+        Err(refusal) => return Err(refusal),
+    };
+    let Some(reported) = answered
+        .get("services")
+        .and_then(Value::as_array)
+        .and_then(|services| services.first())
+    else {
+        return Ok(Readiness::Ready);
+    };
+    let deployments = reported
+        .get(DEPLOYMENTS_MEMBER)
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let being_replaced = deployments.iter().any(|deployment| {
+        reported_text(deployment, "status").as_deref() == Some(DEPLOYMENT_BEING_REPLACED)
+    });
+    if !being_replaced {
+        return Ok(Readiness::Ready);
+    }
+    // The state the service is still in, for the reason a wait that ran out would carry: how
+    // far the rollout replacing that task set has got (`Deployment$rolloutState`), read off the
+    // deployment that is taking over — the `PRIMARY` one, "the most recent deployment of a
+    // service". A deployment that reports no rollout state of its own is one that has started
+    // and not finished, which is what that member's own first state says: "when a service
+    // deployment is started, it begins in an `IN_PROGRESS` state".
+    let rolling_out = deployments
+        .iter()
+        .find(|deployment| {
+            reported_text(deployment, "status").as_deref() == Some(DEPLOYMENT_TAKING_OVER)
+        })
+        .and_then(|deployment| reported_text(deployment, ROLLOUT_STATE_MEMBER))
+        .unwrap_or_else(|| ROLLOUT_IN_PROGRESS.to_string());
+    Ok(Readiness::Pending(rolling_out))
 }
 
 /// Delete the service a stack created, by its own name inside the cluster it runs on.

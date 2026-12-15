@@ -441,6 +441,17 @@ impl Provisioner {
             Self::SsmDocument => {
                 ssm_document_readiness(ctx, region, physical_resource_id).await
             }
+            // A changed task definition, network configuration or load balancer starts a NEW
+            // deployment of the service — "when you update any of these parameters, Amazon ECS
+            // starts new tasks with the new configuration" (`UpdateService`) — which REPLACES
+            // the task set it inherited rather than taking over as the call answers, so the
+            // resource is held open while that service still reports the deployment being
+            // replaced ([`ecs_services::ecs_service_readiness`]). A service this resource
+            // CREATES replaces nothing, so that read ends the wait at once. Boxed, as the arms
+            // that reach another of this emulator's own services are.
+            Self::EcsService => {
+                Box::pin(ecs_service_readiness(ctx, region, physical_resource_id)).await
+            }
             // `CreateCapacityProvider` answers a provider whose capacity Amazon ECS has to
             // stand up `PROVISIONING` — "Only capacity providers in an ACTIVE state can be
             // used in a cluster" — so the resource is held open until that service reports it

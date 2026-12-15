@@ -405,6 +405,79 @@ fn every_release_branch_of_a_mirrored_entry_is_published_under_either_spelling()
     }
 }
 
+/// The moving channel whose variant is published as the bare suffix, so no entry carries a
+/// `latest-<variant>` tag (the published catalogue's own docs state that grouping).
+const LATEST_CHANNEL: &str = "latest";
+
+/// RULE: a repository publishes a BUILD VARIANT of a release under every name that release
+/// itself is published under — its full version, each version family it leads and the moving
+/// channel it is on — with the variant's suffix carried on each of them, the suffix ALONE
+/// standing for the variant of the `latest` channel. So an entry that publishes a variant and a
+/// release name publishes the two TOGETHER, and a reference naming that pair resolves to an
+/// image.
+///
+/// Asserted over EVERY entry and every pair it implies rather than over a named tag, so an
+/// image whose releases are extended later is covered the moment its entry carries them: the
+/// variant of a FAMILY is what a half-filled list leaves out, and a deployment that pins a
+/// release without pinning its minor is exactly the reference that names one.
+#[test]
+fn every_build_variant_of_a_held_entry_stands_on_every_release_name_it_publishes() {
+    for published in PUBLISHED_REPOSITORIES {
+        let tags = published.image_tags;
+        // The variant SUFFIXES the entry publishes: a tag published as a bare name — the
+        // variant of the `latest` channel — that another of its tags carries after a `-`.
+        let carried_by_another = |variant: &str| {
+            tags.iter()
+                .any(|tag| tag.strip_suffix(variant).is_some_and(|rest| rest.ends_with('-')))
+        };
+        let variants: Vec<&str> = tags
+            .iter()
+            .copied()
+            .filter(|variant| carried_by_another(variant))
+            .collect();
+        // An entry whose image documents no build variant has no pair for the rule to hold of,
+        // so there is nothing to assert for it.
+        if variants.is_empty() {
+            continue;
+        }
+        // The RELEASE NAMES it publishes: every tag that is neither one of those variants nor
+        // a variant carried on another name — a full version, a version family or a channel.
+        let releases = tags.iter().copied().filter(|tag| {
+            !variants.contains(tag)
+                && !variants.iter().any(|variant| {
+                    tag.strip_suffix(variant).is_some_and(|rest| rest.ends_with('-'))
+                })
+        });
+        for release in releases.filter(|release| *release != LATEST_CHANNEL) {
+            for variant in &variants {
+                let pair = format!("{release}-{variant}");
+                let case = format!("{}:{pair}", published.repository_name);
+                assert!(
+                    tags.contains(&pair.as_str()),
+                    "case {case:?}: expected the {variant:?} build of {release:?} beside them, \
+                     got {tags:?}"
+                );
+                let asked = reference(
+                    published.registry_alias,
+                    published.repository_name,
+                    Some(&pair),
+                    None,
+                );
+                let answered = published_image(&asked);
+                assert_eq!(
+                    answered,
+                    Some(PublishedImage::Published),
+                    "case {case:?}: expected the gallery's mirror to publish it, got {answered:?}"
+                );
+                assert!(
+                    published_image_digest(&asked).is_some(),
+                    "case {case:?}: expected the release to resolve to a manifest digest"
+                );
+            }
+        }
+    }
+}
+
 /// Every repository this emulator holds an image of under the mirrored alias is a
 /// repository that namespace PUBLISHES: the entries are its mirror of those images, so a
 /// held entry the catalogue did not list would answer "no such repository" for the very
