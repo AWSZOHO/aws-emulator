@@ -1019,9 +1019,10 @@ struct Publisher {
 /// Every one of them renders the stored record through the one representation conversion
 /// and the one protocol seam, so neither the date-time form of a timestamp member nor the
 /// form of the concurrency token can depend on which operation published it: the token is
-/// the record's revision in decimal and advances by one per write — including the write the
-/// CLOCK owes a resource change once it has taken effect — and `createdAt`, `updatedAt` and
-/// a pending change's `effectiveDate` are RFC 3339 date-time strings.
+/// the record's revision in decimal and advances by one per write a caller makes — while a
+/// resource change the CLOCK completes, which no caller wrote, leaves it standing — and
+/// `createdAt`, `updatedAt` and a pending change's `effectiveDate` are RFC 3339 date-time
+/// strings.
 ///
 /// The rows differ along what the rules generalise over: the publisher, the plan family,
 /// the tier, the kind and number of resources the subscription holds, how many join or
@@ -1215,11 +1216,10 @@ async fn the_resource_change_publishers_use_the_same_wire_form() {
 
         if owed_a_settling_write {
             // The resource change the call started is owed by the clock: the subscription
-            // moves back to ACTIVE on its own, and that move is a write like any other, so
-            // the token advances once more. Both reporting paths are read AFTER it, so what
-            // they report cannot race the change settling between them.
+            // moves back to ACTIVE on its own, and no caller wrote the record for it, so the
+            // token the call published still stands. Both reporting paths are read AFTER
+            // that move, so what they report cannot race the change settling between them.
             let settled = poll_until_active(&router, &arn, label).await;
-            revision += 1;
             let settled_case = format!("{case}/settled");
             let reported = check_published_subscription(&settled_case, &settled, revision);
             assert_eq!(

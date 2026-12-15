@@ -328,9 +328,9 @@ async fn every_mutator_dates_its_write_from_the_guard_it_writes_under() {
         }
 
         // The ROUND TRIP: a read reports the instants the write stored. A change this write
-        // started is applied when the clock reaches its completion, and that transition is a
-        // write of its own, so the read's `updatedAt` is at or after the one the write
-        // published rather than equal to it.
+        // started is applied when the clock reaches its completion, and no caller writes the
+        // record for that, so the read's `updatedAt` is the one the write published — what
+        // this asserts is that it is never earlier.
         let read = call(&router, "GetSubscription", json!({"arn": arn.clone()}), None).await;
         assert_eq!(
             read.status, 200,

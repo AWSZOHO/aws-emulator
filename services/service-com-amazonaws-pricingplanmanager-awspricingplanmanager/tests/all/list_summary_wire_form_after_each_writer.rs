@@ -12,18 +12,20 @@
 //!    and format are the requirement.
 //! 2. `SubscriptionSummary.eTag` is the record's monotonic revision in decimal — the same
 //!    token the `ETag` response header of a read of the same subscription carries — so it
-//!    counts the writes the record has taken rather than digesting its content.
+//!    counts the writes CALLERS have made to the record rather than digesting its content,
+//!    and a transition the clock already owed, materialised by whichever call arrives next,
+//!    leaves it where the last of those writes put it.
 //!
 //! What this suite adds to `subscription_wire_form` (which carries both rules onto every
 //! publisher of a `Subscription` payload, including a resource change the clock has
 //! completed) and to `list_subscriptions_summary_wire_form` (every row of every page, over
-//! records a caller wrote) is the WRITER no other suite reads the listing after: the CLOCK
-//! APPLYING A SCHEDULED DOWNGRADE once the instant it was due at has passed. Both rules
-//! are a property of the one summary conversion the listing maps over, so the form a row
-//! carries cannot depend on whether its last write was made by the create, by a caller, or
-//! by the clock materialising a change it already owed. The rows below differ along exactly
-//! that, and along the plan family, the tier, the tier moved to and the kind and number of
-//! resources held.
+//! records a caller wrote) is the last MOVE no other suite reads the listing after: the
+//! CLOCK APPLYING A SCHEDULED DOWNGRADE once the instant it was due at has passed. Both
+//! rules are a property of the one summary conversion the listing maps over, so the form a
+//! row carries cannot depend on whether the record was last moved by the create, by a
+//! caller, or by the clock materialising a change it already owed. The rows below differ
+//! along exactly that, and along the plan family, the tier, the tier moved to and the kind
+//! and number of resources held.
 //!
 //! No row waits at all: a scheduled change's instants are WRITTEN into the past rather
 //! than waited out, so nothing here depends on how fast the host runs and the suite costs
@@ -52,7 +54,7 @@ use super::subscription_wire_form::{
 /// so the clock already owes it. All that matters is that it is before now.
 const ALREADY_PASSED_SECONDS: i64 = 1_600_000_000;
 
-/// Who makes the record's LAST write before the listing is read.
+/// What moves the record LAST before the listing is read.
 enum LastWriter {
     /// Nobody after the create: putting a subscription into service is the create's own
     /// second write, so the record is published as the create left it.
@@ -151,10 +153,10 @@ async fn mutate(
     answer
 }
 
-/// Drive `row` up to its last write and report the revision the record has reached.
+/// Drive `row` up to its last move and report the revision the record has reached.
 ///
-/// The writes are COUNTED here, so what the listing must publish is known from the calls
-/// that were made rather than read back out of the answer being checked.
+/// The callers' writes are COUNTED here, so what the listing must publish is known from the
+/// calls that were made rather than read back out of the answer being checked.
 async fn drive(
     router: &MultiServiceRouter,
     engine: &Arc<engine::InMemoryEngine>,
@@ -196,15 +198,16 @@ async fn drive(
                 answer.body
             );
             // The instant the change is applied at is WRITTEN into the past rather than
-            // waited for, so the clock owes the change by the time the next call runs —
-            // and applying it is a write like any other.
+            // waited for, so the clock owes the change by the time the next call runs.
+            // Materialising it is no caller's write, so the revision the token publishes is
+            // the one the scheduling call left behind.
             move_change_instants(
                 engine,
                 arn,
                 aws_smithy_types::DateTime::from_secs(ALREADY_PASSED_SECONDS),
                 label,
             );
-            minted + 2
+            minted + 1
         }
     }
 }
@@ -261,8 +264,8 @@ async fn the_summary_keeps_its_wire_form_whoever_wrote_the_record_last() {
              {listed:?} vs {reported:?}"
         );
 
-        // The clock-owed write the row counted really was made: the state it materialises
-        // is what the listing reports.
+        // The clock-owed transition the row set up really was materialised: the state it
+        // leaves is what the listing reports.
         if let LastWriter::TheClockApplyingADowngrade(target) = row.last_writer {
             assert_eq!(
                 summary["planTier"],

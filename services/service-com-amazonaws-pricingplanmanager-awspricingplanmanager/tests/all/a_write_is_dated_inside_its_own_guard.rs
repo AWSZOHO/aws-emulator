@@ -357,9 +357,9 @@ async fn a_write_names_an_instant_from_the_guard_it_lands_in() {
         }
 
         // The ROUND TRIP: a read reports the instants the write stored. A change this
-        // writer started is applied when the clock reaches its completion, and that
-        // transition is a write of its own, so the read's `updatedAt` is at or after the
-        // one the write published rather than equal to it.
+        // writer started is applied when the clock reaches its completion, and no caller
+        // writes the record for that, so the read's `updatedAt` is the one the write
+        // published — what this asserts is that it is never earlier.
         let arn = answer.string("arn");
         let read = call(&router, "GetSubscription", json!({"arn": arn}), None).await;
         assert_eq!(

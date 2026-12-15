@@ -297,8 +297,8 @@ async fn a_change_is_owed_its_whole_span_from_the_guard_that_started_it() {
         );
 
         // The ROUND TRIP: a read reports the set the write stored, and the instants it
-        // published. Applying the change is a write of its own, so the read's `updatedAt` is
-        // at or after the one the write published rather than equal to it.
+        // published. Applying the change is no caller's write, so the read's `updatedAt` is
+        // the one the write published — what this asserts is that it is never earlier.
         let read = call(&router, "GetSubscription", json!({"arn": arn.clone()}), None).await;
         assert_eq!(
             read.status, 200,

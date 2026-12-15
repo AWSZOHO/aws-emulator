@@ -486,9 +486,14 @@ impl SubscriptionRecord {
         }
     }
 
-    /// Record a mutation made at `now`: bump `updatedAt` and the revision the
+    /// Record a mutation a CALLER made at `now`: bump `updatedAt` and the revision the
     /// eTag is, so the next read sees a new modification time and the next
     /// concurrency token.
+    ///
+    /// Every write a caller asks for goes through here, and nothing else does: a transition
+    /// the clock owed is materialised without it
+    /// ([`ComAmazonawsPricingplanmanagerAwspricingplanmanagerState::apply_due_changes`]),
+    /// because no caller wrote the record.
     pub fn touch(&mut self, now: DateTime) {
         self.updated_at = now;
         self.revision = self.revision.saturating_add(1);
@@ -839,6 +844,17 @@ impl ComAmazonawsPricingplanmanagerAwspricingplanmanagerState {
     /// materialises what the clock already made due, and it is a no-op for a store with
     /// nothing due.
     ///
+    /// NONE of these materialisations is a revision of the subscription: no caller wrote the
+    /// record — what the clock owes was settled by the write that started it, and the call
+    /// that happens to arrive first only reports it — so neither `updatedAt`, "the date and
+    /// time when the subscription was last modified", nor the concurrency token
+    /// [`SubscriptionRecord::etag`] publishes moves for any of them. Only
+    /// [`SubscriptionRecord::touch`], which every caller's write goes through, moves those.
+    /// That is what keeps the published token the token it is documented to be: two reads of
+    /// a subscription nobody has written answer the same one, and the tag the last write
+    /// published is still the record's current version however long the caller holds it and
+    /// whatever falls due meanwhile.
+    ///
     /// Costs one pass over the store, which [`MAX_SUBSCRIPTIONS`] bounds, so the work a
     /// single call can cause is bounded by a constant rather than by caller traffic.
     pub fn apply_due_changes(&mut self, now: DateTime) {
@@ -853,7 +869,6 @@ impl ComAmazonawsPricingplanmanagerAwspricingplanmanagerState {
             {
                 record.status = Status::Active;
                 record.sync_completes_at = None;
-                record.touch(now);
             }
             let Some(change) = record.scheduled_change.as_mut() else {
                 continue;
@@ -862,9 +877,7 @@ impl ComAmazonawsPricingplanmanagerAwspricingplanmanagerState {
             // DATES it: `effectiveDate` "is populated after the change is confirmed by the
             // billing system", so once the clock has reached the instant the confirmation
             // was owed at the change reports the date it takes effect, whether or not
-            // anybody called. Dating the change is not a revision of the subscription: no
-            // caller wrote the record, so neither its `updatedAt` nor the concurrency token
-            // it publishes moves.
+            // anybody called.
             if !change.confirmed && instant_key(change.confirm_at) <= instant_key(now) {
                 change.confirmed = true;
             }
@@ -886,7 +899,6 @@ impl ComAmazonawsPricingplanmanagerAwspricingplanmanagerState {
                     }
                     record.usage_level = change.usage_level;
                     record.scheduled_change = None;
-                    record.touch(now);
                 }
             }
         }
