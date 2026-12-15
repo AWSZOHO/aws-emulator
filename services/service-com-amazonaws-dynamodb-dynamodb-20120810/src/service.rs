@@ -387,8 +387,12 @@ fn requirement(kind: &ViolationKind) -> Option<String> {
 ///   `UPDATED_NEW` as `UPDATE_NEW`;
 /// * `conditionalOperator` states the values its own `ConditionalOperator` declares
 ///   (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ConditionalOperator")`
-///   gives `AND OR`), in that order — a set the clause names is a set the API accepts, so
-///   no value outside the member's enum is ever listed as admissible.
+///   gives `AND OR`), in that order, and spells the combining value `AND` as `ALL` — the
+///   legacy spelling of that operator, the one the service's own check of the member states.
+///   A set this check names is the service's own rendering and not the set the API accepts:
+///   it is the same kind of difference `returnValues` states one member of, and a request
+///   carrying a spelling the clause lists but the model does not declare is refused exactly
+///   like any other value outside the member's enum.
 ///
 /// Every difference is the service's and is reproduced rather than normalised, because a
 /// client matching the message has to read the same text from the emulator and from
@@ -402,7 +406,7 @@ const SERVICE_CHECKED_ENUMS: &[(&str, &[&str], CheckedEnumClause)] = &[
     ),
     (
         "conditionalOperator",
-        &["AND", "OR"],
+        &["ALL", "OR"],
         CheckedEnumClause::RequirementAlone,
     ),
 ];
@@ -1096,10 +1100,11 @@ const PUBLISHED_ENUM_ORDERS: &[&[&str]] = &[
     // `ConditionalOperator`, the legacy member that combines the entries of a condition map,
     // which the model declares as `AND OR`
     // (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ConditionalOperator")`),
-    // while the VALIDATOR's own clause about it states the two in this one. The set the
-    // service's OWN check of that member states keeps the declared order
-    // ([`SERVICE_CHECKED_ENUMS`] holds it beside the member): one member, two readers, two
-    // orders, which is why the published order is not read for the clause that check words.
+    // while the VALIDATOR's own clause about it states the two in this one. The clause the
+    // service's OWN check of that member words states a set of its own instead — the declared
+    // order with the combining value spelled `ALL` ([`SERVICE_CHECKED_ENUMS`] holds it beside
+    // the member): one member, two readers, two sets, which is why the published order is not
+    // read for the clause that check words.
     &["OR", "AND"],
 ];
 

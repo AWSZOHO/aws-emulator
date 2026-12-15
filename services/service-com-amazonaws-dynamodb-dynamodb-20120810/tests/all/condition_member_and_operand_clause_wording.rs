@@ -206,10 +206,11 @@ async fn the_operand_clause_does_not_depend_on_the_surface_that_carried_the_expr
     );
 }
 
-/// The set this service publishes for the legacy combining member: the values the model
-/// declares for its enum
-/// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ConditionalOperator")`).
-const CONDITIONAL_OPERATOR_SET: &str = "[AND, OR]";
+/// The set this service's own check publishes for the legacy combining member: the values
+/// the model declares for its enum
+/// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ConditionalOperator")` gives
+/// `AND OR`), with the combining value spelled `ALL` as that check states it.
+const CONDITIONAL_OPERATOR_SET: &str = "[ALL, OR]";
 
 /// The set it publishes for the legacy comparator.
 const COMPARISON_OPERATOR_SET: &str = "[IN, NULL, BETWEEN, LT, NOT_CONTAINS, EQ, GT, NOT_NULL, \

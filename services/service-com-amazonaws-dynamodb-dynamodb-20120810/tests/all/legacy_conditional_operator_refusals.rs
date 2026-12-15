@@ -41,11 +41,14 @@ const TABLE: &str = "LegacyConditions";
 /// The envelope a write's refusal carries, and a read's does not.
 const ENVELOPE: &str = "1 validation error detected: ";
 
-/// The set the service states for `ConditionalOperator`: the values the model declares for
-/// the member's own enum
+/// The set the service's own check states for `ConditionalOperator`: the values the model
+/// declares for the member's own enum
 /// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ConditionalOperator")` gives
-/// `AND OR`), in that order.
-const CONDITIONAL_OPERATOR_SET: &str = "[AND, OR]";
+/// `AND OR`), in that order, with the combining value spelled `ALL` — the service's own
+/// rendering of this member's set rather than the model's member names, which is why a
+/// request carrying `ALL` is refused by it like any other value outside the enum
+/// (`tests/all/conditional_operator_stated_set.rs` reads that back on every carrier).
+const CONDITIONAL_OPERATOR_SET: &str = "[ALL, OR]";
 
 /// The clause the single-item DELETE's and the KEYED read's refusals of that member state:
 /// the member path and the value the request carried, so a caller can read out of the message

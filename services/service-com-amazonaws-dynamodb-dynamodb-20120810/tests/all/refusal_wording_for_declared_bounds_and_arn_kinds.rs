@@ -105,8 +105,9 @@ fn enum_clause(value: &str, path: &str, declared: &[&str]) -> String {
 /// The sets the rows below state, each read off the member's own enum:
 /// `ConditionalOperator` (`smithy_query(query="shape",
 /// shape="com.amazonaws.dynamodb#ConditionalOperator")` gives `AND OR`), stated in its
-/// declared order.
-const CONDITIONAL_OPERATOR: &[&str] = &["AND", "OR"];
+/// declared order with the combining value spelled `ALL` as this service's own check of that
+/// member states it.
+const CONDITIONAL_OPERATOR: &[&str] = &["ALL", "OR"];
 
 /// The set an index declaration's projection type states, which this service publishes in an
 /// order of its own: the model declares `ALL KEYS_ONLY INCLUDE`
