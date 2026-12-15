@@ -469,6 +469,13 @@ impl Answered {
 /// itself, and then what the name it stands for holds, chased while that name is still inside a
 /// zone this server is authoritative for and bounded by [`MAX_ALIAS_RECORDS`].
 ///
+/// An answer that carries NO record of the asked-for type is the zone's own negative answer
+/// whichever way it came to be — a name the zone holds no record set of that type at, and one
+/// whose record set answered with values no record of that type carries the data of (an alias
+/// whose target is a domain name rather than an address) — so a resolver is told the absence by
+/// the zone's own `SOA` either way ([`Answered::negative`], RFC 2308 §2.2) rather than by an empty
+/// answer section with nothing behind it.
+///
 /// A name at or below a DELEGATION inside the zone is answered by neither of those readings: the
 /// zone's authority ends at the cut, so the query is REFERRED to the servers the delegation names
 /// ([`delegation_referral`]) and no record the parent holds there is served.
@@ -523,8 +530,20 @@ fn answered_question(
         }
         let (code, values) = answered_records(store, zone, &owner, record_type, origin, served);
         if !values.is_empty() {
-            records.extend(wire_records(&owner, record_type, &values));
-            return Answered::positive(records, zone);
+            let answers = wire_records(&owner, record_type, &values);
+            if !answers.is_empty() {
+                records.extend(answers);
+                return Answered::positive(records, zone);
+            }
+            // The zone answered with values this emulator carries no record of the asked-for type
+            // for — an alias whose target is a domain name rather than an address, which is no
+            // address record's data. NOTHING of that type travels, so what the server states is
+            // the zone's own NEGATIVE answer, carrying the `SOA` a resolver reads the
+            // negative-caching TTL off (RFC 2308 §2.2), exactly as it states one for every other
+            // name of the zone it holds no record of the asked-for type at
+            // ([`Answered::negative`]) — rather than an empty answer section with no authority
+            // behind it, which states nothing a resolver can act on.
+            return Answered::negative(records, RESPONSE_NO_ERROR, zone);
         }
         // Nothing of the type asked about stands at the name. An ALIAS does, for every type but
         // the alias's own: it is answered, and the name it stands for is asked about next.

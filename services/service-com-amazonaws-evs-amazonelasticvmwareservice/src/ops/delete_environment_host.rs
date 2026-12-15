@@ -268,7 +268,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let pending = crate::state::PendingStatus::starting_now(crate::state::HOST_DELETED);
             due_at = Some(pending.due_at);
             host.state = crate::state::HOST_DELETING.to_string();
-            host.modified_at_ms = modified_at_ms;
+            host.modified_at_ms =
+                crate::state::applied_change_at_ms(host.modified_at_ms, modified_at_ms);
             host.pending = Some(pending);
             terminated_instance = host.ec2.as_ref().map(|ec2| ec2.instance_id.clone());
         }

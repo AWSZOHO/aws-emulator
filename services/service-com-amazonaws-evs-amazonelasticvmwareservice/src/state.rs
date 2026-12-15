@@ -407,6 +407,25 @@ pub fn note_modified_at(modified_at_ms: &mut i64, at_ms: i64) {
     *modified_at_ms = (*modified_at_ms).max(at_ms);
 }
 
+/// Date one stored record's `modifiedAt` at a change a handler has just APPLIED to it at
+/// `at_ms`: the LATER of that instant and the millisecond after the one the record already
+/// carries.
+///
+/// A change applied to a record is a LATER change than whatever the record was last
+/// stamped for, so the stamp it leaves states it: a reader compares the two stamps to see
+/// that the record moved. `at_ms` alone does not always say so. It is read from the wall
+/// clock with the store lock held, after the materialisation of whatever transition the
+/// record was owed ([`due_after_transition_delay`] states why that reading is never
+/// EARLIER than the stamp that materialisation wrote), so the two land in the same
+/// millisecond whenever a transition came due inside the millisecond the change was
+/// applied in — and the record would then report the change it has just served as no
+/// change at all. The stamp then takes the next millisecond, the earliest instant that
+/// states the change, which is also what keeps it from ever moving backwards
+/// ([`note_modified_at`] is that guard where a record shares one stamp with another).
+pub fn applied_change_at_ms(previous_ms: i64, at_ms: i64) -> i64 {
+    at_ms.max(previous_ms.saturating_add(1))
+}
+
 /// A stored millisecond timestamp as the modelled `Timestamp` type.
 pub fn timestamp(ms: i64) -> ::aws_smithy_types::DateTime {
     ::aws_smithy_types::DateTime::from_millis(ms)
@@ -4793,4 +4812,57 @@ fn trailing_backslashes(text: &str) -> usize {
 /// drift from the walk it reads paths from.
 fn collection_holding(path: &str) -> Option<&str> {
     ::service_common::validation::list_of_element(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The two guards a stored `modifiedAt` is written through, side by side: the one for a
+    /// record that SHARES its stamp with another ([`note_modified_at`], which takes the later
+    /// of the two instants and so may leave the stamp where it stands) and the one for a
+    /// change a handler APPLIED to a record of its own ([`applied_change_at_ms`], which leaves
+    /// a stamp that states the change).
+    ///
+    /// The rows span what each guard generalises over: an instant past the stored stamp, the
+    /// stored stamp itself — the case a transition coming due inside the millisecond a change
+    /// is applied in produces — and an instant behind it, which no stamp may move back to.
+    #[test]
+    fn a_stamp_states_the_change_applied_to_its_record_and_never_moves_backwards() {
+        // (case, the stamp the record carries, the instant the change was applied at,
+        //  what a shared stamp becomes, what an applied change's stamp becomes)
+        let rows: &[(&str, i64, i64, i64, i64)] = &[
+            ("a change applied a while after the stored stamp", 1_000, 1_500, 1_500, 1_500),
+            ("a change applied one millisecond later", 1_000, 1_001, 1_001, 1_001),
+            (
+                "a change applied inside the millisecond the stored stamp names",
+                1_000,
+                1_000,
+                1_000,
+                1_001,
+            ),
+            ("an instant behind the stored stamp", 1_000, 900, 1_000, 1_001),
+            ("the epoch itself, behind every stamp", 1_000, 0, 1_000, 1_001),
+        ];
+        for (case, stored, applied, shared, changed) in rows {
+            let mut noted = *stored;
+            note_modified_at(&mut noted, *applied);
+            assert_eq!(
+                noted, *shared,
+                "case {case:?}: a shared stamp takes the later instant, expected {shared}, got \
+                 {noted}"
+            );
+            let stamped = applied_change_at_ms(*stored, *applied);
+            assert_eq!(
+                stamped, *changed,
+                "case {case:?}: an applied change leaves a stamp past the one the record \
+                 carried, expected {changed}, got {stamped}"
+            );
+            assert!(
+                stamped > *stored,
+                "case {case:?}: an applied change is a later change than the record's own \
+                 stamp, got {stamped} against {stored}"
+            );
+        }
+    }
 }

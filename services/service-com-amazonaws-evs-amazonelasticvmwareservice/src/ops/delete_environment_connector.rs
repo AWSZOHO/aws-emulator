@@ -305,7 +305,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::PendingConnectorState::starting_now(crate::state::CONNECTOR_DELETED);
             let due_at = pending.due_at;
             connector.state = crate::state::CONNECTOR_DELETING.to_string();
-            connector.modified_at_ms = modified_at_ms;
+            connector.modified_at_ms =
+                crate::state::applied_change_at_ms(connector.modified_at_ms, modified_at_ms);
             connector.pending = Some(pending);
             Some(due_at)
         };
