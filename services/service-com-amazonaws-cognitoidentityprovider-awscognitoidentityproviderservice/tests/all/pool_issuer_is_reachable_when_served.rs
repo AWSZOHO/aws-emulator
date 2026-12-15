@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The ADDRESS a user pool publishes the documents under its token issuer on when this
-//! emulator IS served on a port — the deployment every client of the emulator meets.
+//! The ADDRESS a user pool publishes its token issuer, and the documents under it, on when
+//! this emulator IS served on a port — the deployment every client of the emulator meets.
 //!
 //! The RULE the rows assert, one level above the recorded case (a pool whose key set was
 //! located on a real-AWS host no client of this emulator can fetch anything from):
 //!
-//! > A pool's token ISSUER names the pool — the provider name AWS gives it, carrying no
-//! > address of this process — while the two documents a relying party DEREFERENCES under
-//! > it, `/.well-known/openid-configuration` and `/.well-known/jwks.json`, are located on
-//! > an authority THIS emulator answers on: the `host[:port]` of the endpoint the creating
+//! > A pool's token ISSUER is the base a relying party DEREFERENCES
+//! > `/.well-known/openid-configuration` and `/.well-known/jwks.json` under, so it is an
+//! > authority THIS emulator answers on: the `host[:port]` of the endpoint the creating
 //! > request reached when that endpoint is the emulator's own, and otherwise of the address
-//! > this emulator is served at, with the pool's id as the path they sit under.
+//! > this emulator is served at, with the pool's id as the path. The documented
+//! > `https://cognito-idp.<region>.<dns-suffix>/<UserPoolId>` form stays the pool's provider
+//! > name, and a verifier holding it resolves the same pool.
 //!
 //! The issuer is token content, which this service's model does not describe:
 //! `IssuerConfigurationType.Type`
@@ -251,8 +252,8 @@ async fn signed_in(router: &MultiServiceRouter, row: &Row, index: usize) -> (Str
     (user_pool_id, authenticated["AuthenticationResult"].clone())
 }
 
-/// Every token a pool of a SERVED emulator mints announces the pool's own issuer, and the
-/// two documents a verifier dereferences are served on an address this emulator answers on.
+/// Every token a pool of a SERVED emulator mints announces, as its issuer, an address this
+/// emulator answers on, and the two documents a verifier dereferences are served there.
 #[tokio::test]
 async fn a_served_pool_publishes_its_documents_where_this_emulator_answers() {
     let router = router();
@@ -260,8 +261,16 @@ async fn a_served_pool_publishes_its_documents_where_this_emulator_answers() {
     for (index, row) in rows().iter().enumerate() {
         let case = row.case;
         let (user_pool_id, result) = signed_in(&router, row, index).await;
-        let expected = documented_issuer(row.region, row.issuer_type, &user_pool_id);
         let served_base = format!("https://{}/{user_pool_id}", row.expected_authority);
+        let expected = served_base.clone();
+
+        // The documented spelling of the same pool's issuer still names this pool, which is
+        // what a verifier configured from AWS's own documentation holds.
+        let documented = documented_issuer(row.region, row.issuer_type, &user_pool_id);
+        assert!(
+            cognito_idp::state::is_pool_issuer(row.region, &user_pool_id, &documented),
+            "case {case:?}: the documented issuer {documented:?} must still name this pool"
+        );
 
         // Both signed tokens of one sign-in announce that issuer.
         for token_member in TOKEN_MEMBERS {
@@ -320,6 +329,99 @@ async fn a_served_pool_publishes_its_documents_where_this_emulator_answers() {
                 verified.claims.get("iss").and_then(Value::as_str),
                 Some(expected.as_str()),
                 "case {case:?}: {token_member}'s SIGNED claims must name {expected:?}, got {:?}",
+                verified.claims
+            );
+        }
+    }
+}
+
+/// A relying party that follows NOTHING BUT the `iss` claim — read `iss`, GET
+/// `<iss>/.well-known/openid-configuration`, fetch the `jwks_uri` it names, verify the
+/// signature, compare `iss` against the issuer the document states — completes every step
+/// against this emulator, for each token a sign-in returns.
+///
+/// That procedure is what an ID or access token exists for (Amazon Cognito Developer Guide,
+/// "Verifying a JSON web token", and OpenID Connect Discovery 1.0 §4), and it is the whole
+/// rule this suite's rows span: the issuer carries no authority outside this emulator, so
+/// each of those fetches is addressed at the value the claim itself names rather than at a
+/// base the test composed.
+#[tokio::test]
+async fn a_verifier_following_only_the_iss_claim_reaches_this_emulator() {
+    let router = router();
+
+    for (index, row) in rows().iter().enumerate() {
+        let case = row.case;
+        let (user_pool_id, result) = signed_in(&router, row, 200 + index).await;
+
+        for token_member in TOKEN_MEMBERS {
+            let token = result[token_member]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: a sign-in returns {token_member}"));
+            let announced = member(case, &header_and_claims(case, token).1, "iss");
+
+            // The authority the claim leads a holder to is one this emulator answers on, and
+            // no host AWS publishes its own endpoints at: the readings every announced
+            // address of this workspace is judged by
+            // (`service_common::data_plane_addressing`).
+            let (authority, path) = announced
+                .strip_prefix("https://")
+                .and_then(|rest| rest.split_once('/'))
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: an issuer is an https URL with a path, got {announced:?}")
+                });
+            assert_eq!(
+                path, user_pool_id,
+                "case {case:?}: the issuer's whole path must be the pool's id, got {announced:?}"
+            );
+            assert!(
+                !service_common::data_plane_addressing::addresses_an_aws_endpoint(authority),
+                "case {case:?}: {token_member} must announce an issuer this emulator answers \
+                 on, got {announced:?}"
+            );
+            assert!(
+                service_common::data_plane_addressing::names_the_loopback_interface(authority),
+                "case {case:?}: the issuer's host must be one a resolver answers with the \
+                 interface this emulator binds on, got {announced:?}"
+            );
+
+            // Step one of the procedure: the discovery document UNDER the claim.
+            let discovery_url = format!("{announced}{OPENID_CONFIGURATION}");
+            let (status, document) = fetch(&router, case, &discovery_url).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: GET {discovery_url} (built from {token_member}'s iss alone) must \
+                 be served, got {status} with {document}"
+            );
+            assert_eq!(
+                member(case, &document, "issuer"),
+                announced,
+                "case {case:?}: the document the issuer leads to must state that same issuer, \
+                 got {document}"
+            );
+
+            // Step two: the key set the document names, and the signature it verifies.
+            let jwks_uri = member(case, &document, "jwks_uri");
+            assert_eq!(
+                jwks_uri,
+                format!("{announced}{JWKS}"),
+                "case {case:?}: the key set must sit under the announced issuer, got {jwks_uri:?}"
+            );
+            let (status, key_set) = fetch(&router, case, &jwks_uri).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: GET {jwks_uri} must be served, got {status} with {key_set}"
+            );
+            let verified = service_common::jwt::verify(token, &key_set).unwrap_or_else(|defect| {
+                panic!(
+                    "case {case:?}: {token_member} must verify against the key set its own iss \
+                     leads to, got {defect:?}"
+                )
+            });
+            assert_eq!(
+                verified.claims.get("iss").and_then(Value::as_str),
+                Some(announced.as_str()),
+                "case {case:?}: {token_member}'s SIGNED iss must be the value it was followed \
+                 from ({announced:?}), got {:?}",
                 verified.claims
             );
         }

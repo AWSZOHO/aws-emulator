@@ -1,22 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The HOST FORM a user pool's token issuer carries, over the deployments a pool can be
-//! created through.
+//! The HOST a user pool's token issuer carries, over the deployments a pool can be created
+//! through.
 //!
 //! The RULE the rows assert, one level above the recorded case (a pool whose tokens
-//! announced an issuer that was the emulator's own listener address rather than a name of
-//! the pool):
+//! announced an issuer on a real-AWS host no client of this emulator can fetch anything
+//! from):
 //!
 //! > A user pool's token issuer is `https://<host form>/<id>`: the single path segment is
-//! > the pool's id as the create minted it, and the HOST is the one the model documents for
-//! > the pool's Region and issuer configuration —
-//! > `<endpoint-prefix>.<region>.amazonaws.com`, with the `issuer-` label in front of the
-//! > endpoint prefix for the `UPDATED` issuer type — whatever address this emulator is
-//! > served at or the create reached, because an issuer names the POOL and a relying party
-//! > pins it. The documents a verifier then dereferences are served at an address this
-//! > emulator answers on. Either spelling of a pool's issuer names that pool for every
-//! > verifier of a user-pool token, so a verifier configured with one and handed a token
-//! > carrying the other resolves the same pool.
+//! > the pool's id as the create minted it, and the HOST is the authority of the endpoint
+//! > THIS emulator is reached at — the endpoint the create addressed when that is the
+//! > emulator's own, otherwise the address the emulator is served at, and the host the
+//! > documented form names (`<endpoint-prefix>.<region>.amazonaws.com`, with the `issuer-`
+//! > label in front of the endpoint prefix for the `UPDATED` issuer type) only for an
+//! > emulator served on no port at all, whose caller is the one that resolves AWS's own
+//! > hostnames. An issuer is DEREFERENCED — a relying party fetches
+//! > `<iss>/.well-known/openid-configuration` and the key set under it — so it is the base
+//! > those documents are served at. Either spelling of a pool's issuer, the announced one
+//! > and the documented one, names that pool for every verifier of a user-pool token, so a
+//! > verifier configured with one and handed a token carrying the other resolves the same
+//! > pool.
 //!
 //! The issuer is token content, which this service's model does not describe:
 //! `IssuerConfigurationType.Type` (`smithy_query(query="shape",shape="IssuerConfigurationType")`)
@@ -26,10 +29,10 @@
 //! "updated issuers have the format of
 //! `https://issuer-cognito-idp.[region].amazonaws.com/[userPoolId]`, where region is the
 //! primary Amazon Web Services Region of your user pool" — and the `iss` claim itself is
-//! recorded behaviour. That same string is the pool's provider name, which every caller that
-//! federates the pool presents, so the issuer carries it whatever address this process
-//! answers on; a zone AWS serves its endpoints in resolves nowhere near this process, so the
-//! DOCUMENTS under the issuer are published on the address a client already dialled.
+//! recorded behaviour. That documented string stays the pool's provider name, which every
+//! caller that federates the pool presents; a zone AWS serves its endpoints in resolves
+//! nowhere near this process, so what the TOKENS announce, and the documents under it, are
+//! published on the address a client already dialled.
 //!
 //! The rows span what the rule generalises over: the ADDRESS the documents are published at
 //! (an
@@ -272,21 +275,17 @@ async fn signed_in(router: &MultiServiceRouter, row: &Row, index: usize) -> (Str
     (user_pool_id, authenticated["AuthenticationResult"].clone())
 }
 
-/// Every token a pool mints announces the issuer host form AWS documents for the pool's
-/// Region and issuer configuration, with the pool's id as its whole path, and the documents
-/// a verifier dereferences are served at an address this emulator answers on.
+/// Every token a pool mints announces the issuer the pool publishes its documents under —
+/// the authority of an endpoint this emulator answers on, with the pool's id as its whole
+/// path — and both of those documents are served there.
 #[tokio::test]
-async fn an_issuer_carries_the_documented_host_form_of_its_pool() {
+async fn an_issuer_is_the_base_the_pools_documents_are_served_under() {
     for (index, row) in ROWS.iter().enumerate() {
         let case = row.case;
         let (router, _engine) = router(row);
         let (user_pool_id, result) = signed_in(&router, row, index).await;
-        let documented_host = match row.issuer_type {
-            Some("UPDATED") => format!("issuer-{SIGNING_NAME}.{}.amazonaws.com", row.region),
-            _ => format!("{SIGNING_NAME}.{}.amazonaws.com", row.region),
-        };
-        let expected = format!("https://{documented_host}/{user_pool_id}");
         let served_base = format!("https://{}/{user_pool_id}", row.expected_authority);
+        let expected = served_base.clone();
 
         for token_member in TOKEN_MEMBERS {
             let token = result[token_member]
@@ -307,24 +306,18 @@ async fn an_issuer_carries_the_documented_host_form_of_its_pool() {
         let announced = member(case, &claims(case, id_token), "iss");
 
         // The form of the value the pool ANNOUNCED, stated separately so a failure says
-        // which part of it is wrong: the host labels are this service's endpoint prefix
-        // (under the `issuer-` label for the UPDATED issuer type), the pool's Region and
-        // AWS's own zone, and nothing of the address this emulator is served at.
+        // which part of it is wrong: the authority is the one this emulator is reached at
+        // for this deployment, and the whole path is the pool's id.
         let (authority, path) = announced
             .strip_prefix("https://")
             .and_then(|rest| rest.split_once('/'))
             .unwrap_or_else(|| {
                 panic!("case {case:?}: an issuer carries a path, got {announced:?}")
             });
-        let expected_prefix = match row.issuer_type {
-            Some("UPDATED") => format!("issuer-{SIGNING_NAME}"),
-            _ => SIGNING_NAME.to_string(),
-        };
         assert_eq!(
-            authority,
-            format!("{expected_prefix}.{}.amazonaws.com", row.region),
-            "case {case:?}: the issuer must carry the documented host of the pool's Region \
-             and issuer configuration, got {announced:?}"
+            authority, row.expected_authority,
+            "case {case:?}: the issuer must carry the authority this emulator is reached at, \
+             got {announced:?}"
         );
         assert_eq!(
             path, user_pool_id,

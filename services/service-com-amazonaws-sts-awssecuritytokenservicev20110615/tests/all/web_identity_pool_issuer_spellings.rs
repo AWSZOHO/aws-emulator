@@ -4,9 +4,9 @@
 //! register its OpenID Connect provider under.
 //!
 //! RULE: an issuer this emulator serves answers for more than one spelling of the ONE issuer
-//! — the host AWS documents for it, which its tokens carry in `iss`, and the address of this
-//! emulator through which a client reached the resource that issues them — and every one of
-//! them names the same identity provider. So the provider the account resolves for a
+//! — the address of this emulator through which a client reached the resource that issues
+//! the tokens, which they carry in `iss`, and the host AWS documents for it — and every one
+//! of them names the same identity provider. So the provider the account resolves for a
 //! presented token, the `Federated` principal its role's trust policy may name and the
 //! condition keys the exchange is decided under are read from EVERY spelling of that issuer,
 //! and a client that registered the provider under the endpoint it dials federates the same
@@ -20,8 +20,8 @@
 //! `iam:CreateOpenIDConnectProvider` and the role's trust policy is the document
 //! `iam:CreateRole` stored. The rows differ along what the rule generalises over: which
 //! spelling of the issuer the account registered and wrote its trust policy with — the
-//! documented regional host, the address of this emulator the pool was created through, that
-//! address on another port — and, for the refusals, a spelling that names another pool of
+//! address of this emulator the pool was created through, that address on another port, the
+//! documented regional host — and, for the refusals, a spelling that names another pool of
 //! this emulator and one that names an issuer outside it.
 
 use serde_json::json;
@@ -82,13 +82,18 @@ fn pool_id_of(issuer: &str) -> String {
 /// Which spelling of an issuer a row registers its OpenID Connect provider under.
 #[derive(Debug, Clone, Copy)]
 enum Spelling {
-    /// The `iss` the token itself carries: the documented regional host of a pool of that
-    /// Region, followed by the pool's id.
+    /// The `iss` the token itself carries: the address of this emulator the pool was created
+    /// through, followed by the pool's id — and the documented regional host for a pool
+    /// created by a client that resolves AWS's own hostnames.
     TokensOwn,
     /// The address of this emulator the pool was created through, followed by the pool's id
     /// — what a client that dials this emulator builds from the endpoint it is configured
     /// with.
     ReachedAddress,
+    /// The host AWS DOCUMENTS for a pool of that Region, followed by the pool's id — what a
+    /// client configured from that documentation registers, whichever endpoint the pool was
+    /// created through.
+    DocumentedHost,
     /// That same address, followed by ANOTHER pool's id: an issuer of this emulator, but not
     /// of the pool the token came from.
     AnotherPoolAtTheAddress,
@@ -117,6 +122,12 @@ fn registered_url(
         Spelling::TokensOwn => signed_in.issuer.clone(),
         Spelling::ReachedAddress => {
             format!("https://{host}/{}", pool_id_of(&signed_in.issuer))
+        }
+        Spelling::DocumentedHost => {
+            format!(
+                "https://{REGIONAL_COGNITO_HOST}/{}",
+                pool_id_of(&signed_in.issuer)
+            )
         }
         Spelling::AnotherPoolAtTheAddress => {
             format!("https://{host}/{}", pool_id_of(&other_pool.issuer))
@@ -197,7 +208,7 @@ async fn a_pool_token_is_federated_under_every_spelling_of_its_own_issuer() {
             "the documented host, for a pool created through this emulator's address",
             "spelling-documented-at-address",
             EMULATOR_AUTHORITY,
-            Spelling::TokensOwn,
+            Spelling::DocumentedHost,
             Expected::Federated,
         ),
         (
@@ -289,7 +300,10 @@ async fn a_pool_token_is_federated_under_every_spelling_of_its_own_issuer() {
 #[tokio::test]
 async fn a_clause_is_decided_under_the_spelling_the_account_registered() {
     let (router, _engine) = emulator_with_providers();
-    let signed_in = sign_in_at(&router, "spelling-condition", EMULATOR_AUTHORITY).await;
+    // As above: the token carries the documented spelling of its pool's issuer and the
+    // account registered the address spelling of the same issuer, so a clause written under
+    // either names this provider.
+    let signed_in = sign_in_at(&router, "spelling-condition", REGIONAL_COGNITO_HOST).await;
     let registered = format!(
         "https://{EMULATOR_AUTHORITY}/{}",
         pool_id_of(&signed_in.issuer)
@@ -395,7 +409,11 @@ async fn create_role_trusting(
 #[tokio::test]
 async fn the_registered_providers_arn_names_the_federated_principal() {
     let (router, _engine) = emulator_with_providers();
-    let signed_in = sign_in_at(&router, "spelling-principal", EMULATOR_AUTHORITY).await;
+    // The pool is created through the service's own regional endpoint, so the issuer its
+    // tokens carry is the documented one, while the account registers its provider under the
+    // OTHER spelling of that same issuer — this emulator's own address — which is what makes
+    // the two names of one provider observable here.
+    let signed_in = sign_in_at(&router, "spelling-principal", REGIONAL_COGNITO_HOST).await;
     let registered = format!(
         "https://{EMULATOR_AUTHORITY}/{}",
         pool_id_of(&signed_in.issuer)

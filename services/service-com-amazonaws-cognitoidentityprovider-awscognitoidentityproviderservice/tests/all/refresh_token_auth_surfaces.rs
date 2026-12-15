@@ -49,12 +49,11 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
 /// authority the pools it creates publish their documents on.
 const EMULATOR_ENDPOINT: &str = "127.0.0.1:9297";
 
-/// The ISSUER AUTHORITY a pool of the Region these calls are signed for announces: the
-/// documented user-pool issuer host of that Region (`IssuerConfigurationType.Type`:
-/// "Original issuers have the format of
-/// `https://cognito-idp.[region].amazonaws.com/[userPoolId]`"), which names the pool
-/// whatever endpoint its creator dialled.
-const ISSUER_AUTHORITY: &str = "cognito-idp.us-west-2.amazonaws.com";
+/// The ISSUER AUTHORITY a pool created through that endpoint announces: the endpoint
+/// itself, because an issuer is the base a relying party fetches
+/// `/.well-known/openid-configuration` and the pool's key set under, so it has to lead back
+/// to the emulator the holder reached.
+const ISSUER_AUTHORITY: &str = EMULATOR_ENDPOINT;
 
 /// A password satisfying a default pool's password policy.
 const GOOD_PASSWORD: &str = "Passw0rd!2024";
@@ -529,7 +528,7 @@ async fn a_deactivated_user_cannot_refresh_until_it_is_re_enabled() {
     assert_eq!(
         issuer,
         format!("https://{ISSUER_AUTHORITY}/{user_pool_id}"),
-        "case {case:?}: the refreshed token announces the pool's own issuer, the documented \
-         user-pool issuer of the pool's Region, got {issuer:?}"
+        "case {case:?}: the refreshed token announces the pool's own issuer, the endpoint \
+         this emulator serves the pool's documents on, got {issuer:?}"
     );
 }

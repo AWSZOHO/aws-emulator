@@ -1,33 +1,35 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end HTTP tests for the ISSUER a user pool announces, and for the address the
+//! End-to-end HTTP tests for the ISSUER a user pool announces, which is the address the
 //! documents under it are served at.
 //!
-//! The rule, one level above the recorded case (a pool created through a client configured
-//! with the emulator's own endpoint, whose tokens announced that endpoint as their issuer
-//! while the pool's own provider name named the pool):
+//! The rule, one level above the recorded case (a pool whose tokens announced an issuer on a
+//! real-AWS host, so the discovery document and key set that issuer leads to could not be
+//! fetched from this emulator at all):
 //!
-//! > A pool's token issuer NAMES THE POOL rather than naming a process: the `iss` claim of
-//! > every token it mints, and the `issuer` its discovery document states, are
-//! > `https://cognito-idp.<region>.<dns-suffix>/<UserPoolId>` — the pool's own Region,
-//! > issuer configuration and id, with no address of this emulator in them — whatever
-//! > endpoint the pool was created through, so the value a relying party reads out of a
-//! > token is byte-identical to the provider name it registered. What a relying party
-//! > DEREFERENCES is not the issuer but the two well-known documents published for the
-//! > pool, and those locators carry the authority of an endpoint this emulator answers on.
+//! > A pool's token issuer is the base the documents under it are SERVED at: the `iss` claim
+//! > of every token it mints, and the `issuer` its discovery document states, carry the
+//! > authority of the endpoint of THIS emulator the pool was created through, with the
+//! > pool's id as the whole path — and, only for a pool created by a client that resolves
+//! > AWS's own hostnames on an emulator served on no port at all, the documented
+//! > `https://cognito-idp.<region>.<dns-suffix>/<UserPoolId>` host that caller does resolve.
+//! > A relying party reads `iss`, fetches `<iss>/.well-known/openid-configuration` and the
+//! > key set it names, and verifies the token against it, so every one of those locators
+//! > leads back to the emulator the holder reached.
 //!
 //! The issuer itself is token content, which this service's model does not describe:
 //! `IssuerConfigurationType.Type`
 //! (`smithy_query(query="shape",shape="IssuerConfigurationType")`) is the only place the
-//! model states an issuer, and it states the two forms a pool publishes — "Original issuers
+//! model states an issuer, and it states the two forms AWS documents — "Original issuers
 //! have the format of `https://cognito-idp.[region].amazonaws.com/[userPoolId]`" and
 //! "updated issuers have the format of
 //! `https://issuer-cognito-idp.[region].amazonaws.com/[userPoolId]`, where region is the
-//! primary Amazon Web Services Region of your user pool". The same string is what
+//! primary Amazon Web Services Region of your user pool". That same string is what
 //! `CognitoIdentityProvider$ProviderName` carries in Amazon Cognito Identity ("The provider
 //! name for an Amazon Cognito user pool. For example:
 //! cognito-idp.us-east-1.amazonaws.com/us-east-1_123456789") and what
-//! `AWS::Cognito::UserPool`'s `ProviderName`/`ProviderURL` return.
+//! `AWS::Cognito::UserPool`'s `ProviderName`/`ProviderURL` return, so a pool answers for that
+//! spelling of its issuer as well as for the one its tokens announce.
 //!
 //! The rows span what the rule generalises over: the endpoint the creating request was
 //! addressed at (an IPv4 loopback literal with a port, a loopback NAME on another port, a
@@ -288,8 +290,8 @@ pub(crate) fn member(case: &str, document: &Value, name: &str) -> String {
         .to_string()
 }
 
-/// The issuer a pool of `region` with the issuer type `issuer_type` announces, which is the
-/// pool's provider name as an `https` URL.
+/// The issuer form AWS DOCUMENTS for a pool of `region` with the issuer type `issuer_type`,
+/// which is that pool's provider name as an `https` URL.
 ///
 /// The two forms are the ones `IssuerConfigurationType.Type` states
 /// (`smithy_query(query="shape",shape="IssuerConfigurationType")`): the original
@@ -386,13 +388,14 @@ async fn a_pool_announces_its_own_issuer_and_serves_its_documents_where_it_was_c
         let case = row.case;
         let (user_pool_id, result) = signed_in(&router, row, index).await;
 
-        // The issuer is the pool's own, whichever endpoint the create reached.
-        let expected = documented_issuer(row.region, row.issuer_type, &user_pool_id);
-        // The documents under it are served where that client can fetch them.
-        let served_base = match row.reaches_only_the_emulator {
+        // The issuer is the base the pool's documents are served at: the endpoint the create
+        // reached for a client that resolves nothing else, and the documented host for one
+        // that resolves AWS's own.
+        let expected = match row.reaches_only_the_emulator {
             true => format!("https://{}/{user_pool_id}", row.announced_authority),
-            false => expected.clone(),
+            false => documented_issuer(row.region, row.issuer_type, &user_pool_id),
         };
+        let served_base = expected.clone();
 
         // Both signed tokens of one sign-in announce that issuer.
         let mut key_ids = Vec::new();
@@ -458,16 +461,16 @@ async fn a_pool_announces_its_own_issuer_and_serves_its_documents_where_it_was_c
     }
 }
 
-/// A pool created through this emulator's own endpoint still announces the issuer that names
-/// the POOL — the provider name a relying party registered — rather than the address its
-/// creator happened to dial.
+/// A pool created through this emulator's own endpoint announces THAT endpoint as its
+/// issuer, so the documents the issuer leads a relying party to are fetched from the
+/// emulator it already reached — while the pool still answers for the documented spelling of
+/// its issuer, which is the provider name a relying party registered.
 ///
 /// The assertion the recorded case needs, stated on its own so a failure says WHICH part of
-/// the issuer is wrong: the authority is the documented issuer host of the pool's Region and
-/// issuer configuration, the whole path is the pool's id, and no address of this process
-/// appears in it.
+/// the issuer is wrong: the authority is the one the create reached, the whole path is the
+/// pool's id, and the documented form still resolves this pool for a verifier holding it.
 #[tokio::test]
-async fn an_issuer_published_to_a_local_client_still_names_the_pool() {
+async fn an_issuer_published_to_a_local_client_is_the_endpoint_it_reached() {
     let router = router();
 
     for (index, row) in rows()
@@ -490,20 +493,28 @@ async fn an_issuer_published_to_a_local_client_still_names_the_pool() {
         let (authority, path) = rest
             .split_once('/')
             .unwrap_or_else(|| panic!("case {case:?}: expected a path, got {announced:?}"));
-        let documented = documented_issuer(row.region, row.issuer_type, &user_pool_id);
         assert_eq!(
-            announced, documented,
-            "case {case:?}: the issuer must be the pool's own provider name as an https URL \
-             ({documented}), got {announced:?}"
+            announced,
+            format!("https://{reached}/{user_pool_id}"),
+            "case {case:?}: the issuer must be the endpoint the create reached with the pool's \
+             id as its path, got {announced:?}"
         );
         assert_eq!(
             path, user_pool_id,
             "case {case:?}: the issuer's whole path must be the pool's id, got {announced:?}"
         );
-        assert_ne!(
+        assert_eq!(
             authority, reached,
-            "case {case:?}: the issuer must not be the address the create happened to reach, \
-             got {announced:?}"
+            "case {case:?}: the issuer must carry the address the create reached, got \
+             {announced:?}"
+        );
+
+        // The documented spelling of the same pool's issuer still names this pool, which is
+        // what a verifier configured from AWS's own documentation holds.
+        let documented = documented_issuer(row.region, row.issuer_type, &user_pool_id);
+        assert!(
+            cognito_idp::state::is_pool_issuer(row.region, &user_pool_id, &documented),
+            "case {case:?}: the documented issuer {documented:?} must still name this pool"
         );
     }
 }

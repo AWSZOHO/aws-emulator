@@ -77,8 +77,9 @@ pub struct UserPool {
     /// Settled by the create ([`reached_endpoint_authority`]) and never rewritten by a
     /// read, because a locator this pool publishes is fetched later: one pool hands out
     /// ONE address for its whole life, however each later caller addresses this
-    /// emulator. It is NOT the pool's token issuer: that is the issuer form AWS
-    /// documents, carrying no address of this process ([`UserPool::issuer`]).
+    /// emulator. It is the authority the pool's token ISSUER carries as well
+    /// ([`UserPool::issuer`]), because the issuer is the base those documents hang
+    /// under and a verifier dereferences it.
     pub issuer_endpoint: Option<String>,
     /// The custom names this pool reports for the four fixed authentication
     /// context class reference levels, ALWAYS all four: the levels are fixed and
@@ -627,10 +628,12 @@ const UPDATED_ISSUER_HOST_LABEL_PREFIX: &str = "issuer-";
 ///
 /// This is the form AWS's OWN endpoint host carries, which is what a verifier configured
 /// from the documentation holds ([`is_pool_issuer`] reads it in whichever zone it is
-/// spelled), and the form the issuer a pool ANNOUNCES carries ([`UserPool::issuer`]): an
-/// issuer names the pool rather than an address of this process. A host of this form
-/// resolves nowhere near this process, so the documents under it are SERVED at an address
-/// this emulator answers on instead ([`UserPool::served_document_base`]).
+/// spelled), and the form a pool's PROVIDER NAME carries
+/// ([`UserPool::documented_issuer`]): such a name names the pool rather than an address of
+/// this process. A host of this form resolves nowhere near this process, so the issuer a
+/// pool's tokens ANNOUNCE, and the documents under it, are published at an address this
+/// emulator answers on instead ([`UserPool::issuer`],
+/// [`UserPool::served_document_base`]).
 ///
 /// An issuer is hosted in the POOL's own Region and names this service: "the
 /// issuer URL is hosted in the user pool's region and provides OIDC endpoints
@@ -651,8 +654,8 @@ fn issuer_host_labels(region: &str, issuer_type: &str) -> String {
     format!("{label_prefix}{SIGNING_NAME}.{region}")
 }
 
-/// The host a user pool of `region` publishes its token issuer on: the documented form
-/// ([`issuer_host_labels`]) in the zone AWS serves its endpoints in
+/// The host a user pool of `region` carries in the issuer form AWS DOCUMENTS: that form's
+/// labels ([`issuer_host_labels`]) in the zone AWS serves its endpoints in
 /// ([`ENDPOINT_DNS_SUFFIX`]).
 fn issuer_host(region: &str, issuer_type: &str) -> String {
     format!(
@@ -725,10 +728,10 @@ pub fn published_pool_issuer<Eng: Send + Sync + 'static>(
 /// serves — the reading that joins two spellings of one pool's issuer.
 ///
 /// A pool of this emulator answers for more than one spelling of its own issuer
-/// ([`UserPool::publishes_issuer`]): the issuer it ANNOUNCES, which carries the host AWS
-/// documents for a pool of its Region and is what its tokens stamp into `iss`, and the
-/// address of this emulator a client reached that pool through, which is what a client
-/// configured with this emulator's endpoint builds an issuer from. Both name the one
+/// ([`UserPool::publishes_issuer`]): the issuer it ANNOUNCES, which is the address of this
+/// emulator the pool publishes its documents on and what its tokens stamp into `iss`, and
+/// the issuer form AWS documents for a pool of its Region, which is what a verifier
+/// configured from that documentation holds. Both name the one
 /// provider, so a verifier holding a token's issuer and a value some OTHER record spells
 /// that issuer in asks here whether the two are the same issuer rather than comparing the
 /// strings — which would read two spellings of one pool as two providers.
@@ -854,30 +857,49 @@ impl UserPool {
             .unwrap_or(DEFAULT_ISSUER_TYPE)
     }
 
-    /// This pool's TOKEN ISSUER: the user-pool issuer URL it publishes, with this
+    /// This pool's TOKEN ISSUER: the issuer URL its tokens stamp into `iss`, with this
     /// pool's id as the whole path.
     ///
-    /// It is the issuer FORM a pool of this Region and issuer configuration publishes
-    /// ([`issuer_host`]): `https://cognito-idp.<region>.<dns-suffix>/<UserPoolId>` for a
-    /// pool issuing the original way. That string is the pool's PROVIDER NAME as well — the
-    /// name an identity pool's `CognitoIdentityProviders`, a principal-tag mapping's
-    /// `IdentityProviderName` and a `Logins` entry address this pool by, and what
-    /// `AWS::Cognito::UserPool`'s `ProviderName`/`ProviderURL` report — so the value a
-    /// relying party reads out of `iss` is byte-identical to the provider it registered and
-    /// to the key it must present in `Logins`. It names the pool rather than naming a
-    /// process: nothing of the address this emulator happens to be served at is part of it,
-    /// so a client can pin it.
+    /// An issuer is DEREFERENCED: a relying party reads `iss`, fetches
+    /// `<iss>/.well-known/openid-configuration` and `<iss>/.well-known/jwks.json` under it,
+    /// and verifies the token against the key set it finds there. So the issuer is the base
+    /// those documents are served at ([`UserPool::served_document_base`]) — the address of
+    /// THIS emulator the pool publishes on, with the pool's id as the whole path — and not
+    /// an authority nothing on the caller's machine resolves: a URL this service hands a
+    /// caller to fetch later leads back to the emulator that caller reached.
     ///
-    /// Both halves are rendered from what the pool STORES — its Region, its issuer
-    /// configuration and its id — so one pool announces ONE issuer for its whole life,
-    /// however each later caller addresses this emulator.
+    /// What stays fixed in it is the FORM — the `https` scheme and the `/<UserPoolId>`
+    /// path — while the authority is the endpoint this pool was created through. A pool
+    /// created by a client that resolves AWS's own hostnames on an emulator served on no
+    /// port at all has no address of this emulator to announce, and announces the host the
+    /// documented form names instead ([`issuer_host`]:
+    /// `https://cognito-idp.<region>.<dns-suffix>/<UserPoolId>`, with the `issuer-` label in
+    /// front for the `UPDATED` issuer type), which is the only address such a caller
+    /// resolves.
     ///
-    /// What a verifier DEREFERENCES is not the issuer itself but the two well-known
-    /// documents under it, and those locators are published at an address this emulator
-    /// answers on ([`UserPool::served_document_base`], which is where [`UserPool::jwks_uri`]
-    /// leads): a URL this service hands a caller to fetch later leads back to the emulator
-    /// that caller reached.
+    /// It is rendered from what the pool STORED when it was created — that endpoint, its
+    /// Region, its issuer configuration and its id — so one pool announces ONE issuer for
+    /// its whole life, however each later caller addresses this emulator.
+    ///
+    /// The issuer form AWS DOCUMENTS stays this pool's provider name — the name an identity
+    /// pool's `CognitoIdentityProviders`, a principal-tag mapping's `IdentityProviderName`
+    /// and a `Logins` entry address it by ([`UserPool::documented_issuer`]) — and a verifier
+    /// holding either spelling resolves this one pool ([`UserPool::publishes_issuer`]).
     pub fn issuer(&self) -> String {
+        self.served_document_base()
+    }
+
+    /// The issuer form AWS's own documentation gives a pool of this Region and issuer
+    /// configuration ([`issuer_host`]), which is this pool's PROVIDER NAME as an `https`
+    /// URL: `https://cognito-idp.<region>.<dns-suffix>/<UserPoolId>` for a pool issuing the
+    /// original way.
+    ///
+    /// It names the pool rather than an address of this process, so a verifier configured
+    /// from AWS's documentation holds it and a client can pin it — but nothing on the
+    /// machine a client of this emulator runs on resolves that host, which is why it is not
+    /// what the tokens announce ([`UserPool::issuer`]). Both spellings name this one pool
+    /// ([`UserPool::publishes_issuer`]).
+    pub fn documented_issuer(&self) -> String {
         format!(
             "https://{}/{}",
             issuer_host(&self.region, self.issuer_type()),
@@ -888,7 +910,8 @@ impl UserPool {
     /// Where the documents this pool publishes are SERVED: the base a relying party fetches
     /// `/.well-known/jwks.json` and `/.well-known/openid-configuration` under
     /// ([`UserPool::jwks_uri`]), and the origin its hosted authorization server answers on
-    /// ([`UserPool::hosted_ui_base`]).
+    /// ([`UserPool::hosted_ui_base`]). It is the issuer the pool's tokens announce as well
+    /// ([`UserPool::issuer`]), since that issuer is the base those documents hang under.
     ///
     /// The AUTHORITY is the endpoint of THIS emulator the pool was created through
     /// ([`UserPool::issuer_endpoint`]), exactly as that endpoint was reached, with no label
@@ -929,19 +952,19 @@ impl UserPool {
     /// Whether `issuer` is a token issuer OF THIS POOL — the question a verifier
     /// holding a token asks to find the pool whose key set verifies it.
     ///
-    /// The pool's OWN announced issuer ([`UserPool::issuer`]) names it, compared as a
-    /// base URI so a trailing `/` names the same provider. So does the address its
-    /// documents are served at ([`UserPool::served_document_base`]), which is what a
-    /// verifier configured from this emulator's own endpoint holds — including a host an
-    /// operator serves this emulator under, which no reading without the pool in hand
-    /// could tell from another service's. Beside them, [`is_pool_issuer`] is the reading a
+    /// The pool's OWN announced issuer ([`UserPool::issuer`], the address its documents are
+    /// served at) names it, compared as a base URI so a trailing `/` names the same
+    /// provider — including a host an operator serves this emulator under, which no reading
+    /// without the pool in hand could tell from another service's. So does the issuer form
+    /// AWS documents for a pool of this Region ([`UserPool::documented_issuer`]), which is
+    /// what a verifier configured from that documentation holds and the name every caller
+    /// that federates this pool presents. Beside them, [`is_pool_issuer`] is the reading a
     /// verifier with no pool record shares: the documented host form of a pool of this
-    /// Region, in whichever zone it is spelled, which is what a verifier configured from
-    /// AWS's documentation holds.
+    /// Region, in whichever zone it is spelled, and an address this emulator is reached at.
     pub fn publishes_issuer(&self, issuer: &str) -> bool {
         let presented = issuer.trim().trim_end_matches('/');
         presented == self.issuer().trim_end_matches('/')
-            || presented == self.served_document_base().trim_end_matches('/')
+            || presented == self.documented_issuer().trim_end_matches('/')
             || is_pool_issuer(&self.region, &self.id, issuer)
     }
 

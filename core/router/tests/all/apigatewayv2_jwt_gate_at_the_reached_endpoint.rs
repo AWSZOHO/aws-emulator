@@ -11,12 +11,12 @@
 //!
 //! The rule the rows assert, one level above the recorded case:
 //!
-//! > A user pool announces its token issuer as the name AWS gives the pool — the documented
-//! > `https://cognito-idp.{region}.amazonaws.com/{userPoolId}` (`JWTConfiguration$Issuer`),
-//! > whatever endpoint the pool was CREATED through or the token minted on — and that value
-//! > is the `iss` claim its tokens carry, while the verification material (the OpenID
-//! > Connect discovery document and the key set) is published at the endpoint of this
-//! > emulator the create reached, so a verifier can fetch
+//! > A user pool announces its token issuer as the base the verification material under it
+//! > is served at — the endpoint of this emulator the pool was CREATED through, with the
+//! > pool's id as the path, which is the value `JWTConfiguration$Issuer` records — and that
+//! > value is the `iss` claim its tokens carry, whatever endpoint a later token was minted
+//! > on, with the OpenID Connect discovery document and the key set published under it, so a
+//! > verifier can fetch
 //! > it. A route whose `AuthorizationType` is `JWT` therefore admits a request to its
 //! > integration exactly when the token at the authorizer's identity source is a signed JWT
 //! > whose `iss` is that authorizer's `Issuer` (compared as a base URI, so a trailing `/`
@@ -102,9 +102,9 @@ struct Addressing {
     /// The authority the API Gateway V2 control plane is dialled at.
     control_host: &'static str,
     /// The AUTHORITY of the issuer a pool created at [`Addressing::cognito_host`] announces:
-    /// the documented regional host of the pool's Region, which is the pool's own provider
-    /// name and the value `JWTConfiguration$Issuer` records, whatever endpoint the create
-    /// reached.
+    /// the endpoint of this emulator that create reached, since an issuer is the base the
+    /// pool's well-known documents hang under, and it is the value `JWTConfiguration$Issuer`
+    /// records.
     issuer_authority: &'static str,
     /// The AUTHORITY the pool's well-known documents are served on: the endpoint of this
     /// emulator that create reached — the one address a client of this emulator resolves —
@@ -120,14 +120,14 @@ const LOOPBACK_ENDPOINT: Addressing = Addressing {
     case: "a loopback address with a port, which is how this emulator is reached",
     cognito_host: "127.0.0.1:9297",
     control_host: "127.0.0.1:9297",
-    issuer_authority: "cognito-idp.us-west-2.amazonaws.com",
+    issuer_authority: "127.0.0.1:9297",
     documents_authority: "127.0.0.1:9297",
 };
 const NAMED_LOCAL_ENDPOINT: Addressing = Addressing {
     case: "a named local endpoint with a port",
     cognito_host: "localhost:4566",
     control_host: "localhost:4566",
-    issuer_authority: "cognito-idp.us-west-2.amazonaws.com",
+    issuer_authority: "localhost:4566",
     documents_authority: "localhost:4566",
 };
 const PUBLISHED_REGIONAL_HOSTS: Addressing = Addressing {
@@ -583,11 +583,9 @@ async fn the_gate_at(addressing: &Addressing) {
         let admitted_token = access_tokens[0].clone();
         let second_client_token = access_tokens[1].clone();
 
-        // The issuer the pool announces, which names the POOL: the documented
-        // `https://cognito-idp.{region}.amazonaws.com/{userPoolId}`
-        // (`JWTConfiguration$Issuer`), the value a relying party registers, whatever
-        // endpoint the create reached. The documents under it are served where that create
-        // reached this emulator.
+        // The issuer the pool announces: the base its well-known documents are served at —
+        // the endpoint the create reached — which is the value a relying party and
+        // `JWTConfiguration$Issuer` record, and the documents under it are served there.
         let issuer = format!("https://{}/{pool_id}", addressing.issuer_authority);
         let served_base = format!("https://{}/{pool_id}", addressing.documents_authority);
         let (header, claims) = parts_of(&admitted_token);

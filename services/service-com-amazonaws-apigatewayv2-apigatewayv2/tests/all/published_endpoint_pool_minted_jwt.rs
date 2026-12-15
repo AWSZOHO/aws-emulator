@@ -25,10 +25,12 @@
 //! `http_api_jwt_scope_gate`, `http_api_jwt_issuer_addressing` and
 //! `http_api_jwt_claims_reach_the_integration` drive the gate IN PROCESS, and
 //! `published_endpoint_jwt_authorizer` drives the published socket with tokens written in the
-//! suite. The recorded deployment is BOTH at once: the pool mints its tokens under the issuer
+//! suite. The recorded deployment is BOTH at once: the pool mints its tokens under the base its
+//! own OIDC documents are served at — the address this emulator answers on, where a holder
+//! fetches the key set — while the authorizer here is configured from the name
 //! `JWTConfiguration$Issuer` documents
 //! ("https://cognito-idp.{region}.amazonaws.com/{userPoolId}"), which is the name a relying
-//! party composes `Issuer` from,
+//! party composes `Issuer` from and another name of that one provider,
 //! and the client reaches the route only at the address the control plane published. So every
 //! row here is sent over a real TCP connection to that published address, holding a token
 //! `GetClientToken` minted for an app client of a pool created in this same engine.
@@ -102,12 +104,24 @@ struct Pool {
     client_id: String,
 }
 
+/// The `host[:port]` this emulator is SERVED at in this suite — the authority
+/// [`served_emulator`] gives it, and so the one every address it publishes carries.
+const SERVED_AUTHORITY: &str = "127.0.0.1:9297";
+
 impl Pool {
     /// The issuer a relying party composes the way `JWTConfiguration$Issuer` documents it:
     /// "an Amazon Cognito user pool has the following format:
     /// https://cognito-idp.{region}.amazonaws.com/{userPoolId}".
     fn documented_issuer(&self) -> String {
         format!("https://{}/{}", cognito_host(), self.id)
+    }
+
+    /// The issuer the pool MINTS its tokens under: the base its own OIDC documents are served
+    /// at, which on this served emulator is the address it answers on
+    /// ([`SERVED_AUTHORITY`]) with the pool's id as the path — the address a holder fetches
+    /// the key set that verifies those tokens from.
+    fn served_issuer(&self) -> String {
+        format!("https://{SERVED_AUTHORITY}/{}", self.id)
     }
 }
 
@@ -382,14 +396,15 @@ async fn the_published_route_serves_a_pool_minted_token_and_tells_its_refusals_a
     let unlisted_audience_token = granted_token(&emulator, &unlisted_client, &one_scope).await;
     let foreign_issuer_token = granted_token(&emulator, &foreign.client_id, &one_scope).await;
 
-    // The condition every row is about: the pool mints under the issuer AWS documents for it,
-    // which is the name the api's authorizer is configured from — and each pool mints under
-    // an issuer of its own, so the gate tells the two providers apart.
+    // The condition every row is about: the pool mints under the base its own documents are
+    // served at, while the api's authorizer is configured from the name AWS documents for the
+    // same pool — both name the one provider — and each pool mints under an issuer of its
+    // own, so the gate tells the two providers apart.
     let issued_by_home = minted_issuer(&read_token);
     assert_eq!(
         issued_by_home,
-        home.documented_issuer(),
-        "a pool mints under the issuer AWS documents for it, got {issued_by_home:?}"
+        home.served_issuer(),
+        "a pool mints under the base its own documents are served at, got {issued_by_home:?}"
     );
     assert_ne!(
         minted_issuer(&foreign_issuer_token),

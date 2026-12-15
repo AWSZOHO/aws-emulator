@@ -18,9 +18,9 @@
 //! > port, reached by a client that resolves AWS's own hostnames — publishes the host its
 //! > model documents (`cognito-idp.<region>.amazonaws.com`). The hosted server's endpoints
 //! > are the PATHS under that authority AWS serves them at under the domain's own host, so no
-//! > path carries the domain name either. The pool's ISSUER is not such a locator: it NAMES
-//! > the pool — the provider name AWS gives it — and a client dereferences the documents
-//! > published for the pool rather than the issuer itself.
+//! > path carries the domain name either. The pool's ISSUER is such a locator too: a relying
+//! > party fetches the two well-known documents UNDER it, so it carries that same authority
+//! > with the pool's id as its path.
 //!
 //! The issuer itself is token content, which this service's model does not describe:
 //! `IssuerConfigurationType.Type`
@@ -55,8 +55,8 @@ use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderserv
 // the JOSE reading — are `crate::pool_issuer_address`'s own, imported rather than written
 // again here.
 use crate::pool_issuer_address::{
-    authorization, documented_issuer, fetch, header_and_claims, member, GOOD_PASSWORD, JWKS,
-    OPENID_CONFIGURATION, TARGET_PREFIX, TOKEN_MEMBERS,
+    authorization, fetch, header_and_claims, member, GOOD_PASSWORD, JWKS, OPENID_CONFIGURATION,
+    TARGET_PREFIX, TOKEN_MEMBERS,
 };
 
 /// The user every row signs in.
@@ -65,8 +65,8 @@ const USERNAME: &str = "dialled";
 /// The members of the discovery document that carry a URL a client then dereferences: the
 /// key set, and the four endpoints the hosted authorization server serves
 /// (RFC 8414 §2, and `smithy_query(query="operation",operation="CreateUserPoolDomain")` for
-/// the server that hosts them). The document's `issuer` is not one of them: it names the
-/// pool, and is asserted on its own below.
+/// the server that hosts them). The document's `issuer` is a locator as well — the base the
+/// two well-known documents hang under — and is asserted on its own below.
 const PUBLISHED_LOCATORS: [&str; 6] = [
     "jwks_uri",
     "authorization_endpoint",
@@ -314,9 +314,10 @@ async fn every_locator_a_pool_publishes_carries_an_authority_this_emulator_answe
         let router = router(row);
         let pool = signed_in(&router, row, index).await;
         let served_base = format!("https://{}/{}", row.expected_authority, pool.user_pool_id);
-        let issuer = documented_issuer(row.region, row.issuer_type, &pool.user_pool_id);
+        let issuer = served_base.clone();
 
-        // Both signed tokens of one sign-in announce the pool's own issuer.
+        // Both signed tokens of one sign-in announce the base the pool's documents are
+        // served under, which is the issuer a relying party dereferences.
         for token_member in TOKEN_MEMBERS {
             let token = pool.tokens[token_member]
                 .as_str()
@@ -336,7 +337,7 @@ async fn every_locator_a_pool_publishes_carries_an_authority_this_emulator_answe
             "case {case:?}: the discovery document under {served_base} must be served, got \
              {status} with {document}"
         );
-        // It states the pool's own issuer, which names the pool rather than an address.
+        // It states the pool's own issuer, which is the base it was itself fetched under.
         let stated = member(case, &document, "issuer");
         assert_eq!(
             stated, issuer,
@@ -439,11 +440,7 @@ async fn a_later_caller_elsewhere_does_not_move_the_authority_a_pool_published()
         "https://{}/{}",
         created_through.expected_authority, pool.user_pool_id
     );
-    let issuer = documented_issuer(
-        created_through.region,
-        created_through.issuer_type,
-        &pool.user_pool_id,
-    );
+    let issuer = served_base.clone();
 
     for elsewhere in ROWS.iter().skip(1) {
         let case = elsewhere.case;

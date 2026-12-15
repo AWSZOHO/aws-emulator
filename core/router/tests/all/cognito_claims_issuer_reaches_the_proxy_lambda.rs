@@ -6,12 +6,12 @@
 //! party can dereference.
 //!
 //! RULE: **the `iss` claim a user-pool authorizer publishes to its integration is the minting
-//! pool's own stored issuer, passed through verbatim: the documented
-//! `https://cognito-idp.{region}.amazonaws.com/{userPoolId}` of the pool's Region with the
-//! pool's id as its whole path, whichever endpoint the create or the sign-in reached. The
-//! documents a relying party then dereferences —
+//! pool's own stored issuer, passed through verbatim: the base the pool's own documents are
+//! SERVED under — the address the creating request reached, with the pool's id as its whole
+//! path — whichever endpoint the sign-in reached. The documents a relying party then
+//! dereferences under it —
 //! `/.well-known/openid-configuration` and the `/.well-known/jwks.json` that document
-//! locates — are served under the pool's id on the address the creating request reached, the
+//! locates — are served there, the
 //! key set holding the key the presented token names.**
 //!
 //! The issuer is token content, which no model describes. What states its FORM is API
@@ -20,9 +20,9 @@
 //! `https://cognito-idp.{region}.amazonaws.com/{userPoolId}`" — which is the pool's own
 //! provider name, the value a relying party registers and pins. What a verifier DEREFERENCES
 //! is the key set and the discovery document (Amazon Cognito Developer Guide, "Verifying
-//! a JSON web token"), and those have to lead back HERE: a host in a zone AWS serves resolves
-//! nowhere near this process, so an emulator served on a port publishes them at the address
-//! it is reached at.
+//! a JSON web token") UNDER that issuer, and those have to lead back HERE: a host in a zone
+//! AWS serves resolves nowhere near this process, so an emulator served on a port announces
+//! the address it is reached at.
 //!
 //! Five crates have to agree for that to hold — Amazon Cognito user pools mint the token,
 //! store the issuer and serve the two documents under it, IAM holds the execution role,
@@ -481,8 +481,8 @@ async fn pool(router: &MultiServiceRouter, row: &Row, index: usize) -> Pool {
         }),
     )
     .await;
-    let expected_issuer = format!("https://{}/{id}", published_host());
     let served_base = format!("https://{}/{id}", row.expected_authority);
+    let expected_issuer = served_base.clone();
     Pool {
         case: row.case,
         id,

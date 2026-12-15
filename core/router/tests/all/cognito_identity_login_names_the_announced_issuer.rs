@@ -10,13 +10,13 @@
 //!
 //! The RULE the rows assert, one level above the recorded case:
 //!
-//! > A user pool's token issuer NAMES THE POOL — the documented
-//! > `cognito-idp.<region>.<domain>/<UserPoolId>` form, whatever endpoint the create reached
-//! > — and that issuer is the value an identity pool matches a `Logins` provider name
-//! > against: the announced issuer without its scheme names the pool, while a name that is
-//! > not an issuer of that pool — the documented form of another Region, or an address of
-//! > this emulator rather than a name of the pool — names no pool of this one, and the login
-//! > presented under it is refused.
+//! > A user pool's token issuer is the base its own documents are SERVED at — the endpoint
+//! > of this emulator the create reached — and that issuer is the value an identity pool
+//! > matches a `Logins` provider name against: the announced issuer without its scheme names
+//! > the pool, so does the documented `cognito-idp.<region>.<domain>/<UserPoolId>` form AWS
+//! > keys a `Logins` entry by, while a name that is not an issuer of that pool — the
+//! > documented form of another Region, or this emulator's own authority under another
+//! > pool's id — names no pool of this one, and the login presented under it is refused.
 //!
 //! The `Logins` key is "`cognito-idp.<region>.<domain>/<YOUR_USER_POOL_ID>`" (`GetId.Logins`
 //! in the cognito-identity model), which is the pool's issuer without its scheme; the issuer
@@ -27,9 +27,10 @@
 //!
 //! The rows span what the rule generalises over: the spelling the identity pool is
 //! configured with and the `Logins` entry is keyed by (the issuer the pool announced, which
-//! is the documented `amazonaws.com` form) and the names that must NOT resolve (the
-//! documented spelling of another Region, and the address this emulator serves the same
-//! pool's documents on, which is no issuer of any pool).
+//! is the address this emulator serves its documents on, and the documented
+//! `amazonaws.com` form of the pool's own Region) and the names that must NOT resolve (the
+//! documented spelling of another Region, and this emulator's own authority under an id that
+//! is not this pool's).
 //! Each admitted row goes the whole way: `GetId`, then `GetCredentialsForIdentity`, then the
 //! vended session's own `sts:GetCallerIdentity`.
 //!
@@ -112,23 +113,33 @@ struct Row {
 enum Spelling {
     /// The issuer the pool ANNOUNCED, as its tokens carry it, without its scheme.
     Announced,
-    /// The address this emulator serves the same pool's own documents on, without its
-    /// scheme, which is no issuer of any pool.
-    ServedAddress,
+    /// The documented `cognito-idp.<region>.amazonaws.com/<UserPoolId>` form of the pool's OWN
+    /// Region, which is the provider name AWS keys a `Logins` entry by.
+    DocumentedOwnRegion,
+    /// This emulator's own authority under an id that is not this pool's, which names no pool
+    /// of this emulator.
+    AnnouncedAuthorityAnotherPool,
     /// The documented spelling of ANOTHER Region, which names no pool of this one.
     DocumentedElsewhere,
 }
 
 const ROWS: &[Row] = &[
     Row {
-        case: "the issuer the pool announced, which is the documented form of its Region",
+        case: "the issuer the pool announced, which is the base this emulator serves its \
+               documents on",
         spelling: Spelling::Announced,
         admitted: true,
     },
     Row {
-        case: "the address this emulator serves the same pool's documents on, which names no \
-               pool",
-        spelling: Spelling::ServedAddress,
+        case: "the documented provider name of the pool's own Region, which is the key AWS \
+               documents for a Logins entry",
+        spelling: Spelling::DocumentedOwnRegion,
+        admitted: true,
+    },
+    Row {
+        case: "this emulator's own authority under another pool's id, which names no pool of \
+               this one",
+        spelling: Spelling::AnnouncedAuthorityAnotherPool,
         admitted: false,
     },
     Row {
@@ -228,17 +239,17 @@ fn an_identity_pool_admits_the_login_its_user_pools_issuer_names() {
                 .expect("an id token carries a string iss claim")
                 .to_string();
 
-            // The issuer the pool announced names the POOL: the documented user-pool issuer
-            // of its Region, with the pool's id as its whole path, which is the value a
-            // relying party registers and presents as a `Logins` key.
-            let expected = format!("https://cognito-idp.{REGION}.amazonaws.com/{user_pool_id}");
+            // The issuer the pool announced is the base its own documents are SERVED at: the
+            // endpoint of this emulator the create reached, with the pool's id as the whole
+            // path, which is what a relying party dereferences and presents as a `Logins`
+            // key.
+            let served_base = format!("https://127.0.0.1:9297/{user_pool_id}");
+            let expected = served_base.clone();
             assert_eq!(
                 announced, expected,
                 "the pool must announce iss {expected:?}, got {announced:?}"
             );
-            // The documents under it are served where the create reached this emulator, and
-            // the discovery document there states that same issuer.
-            let served_base = format!("https://127.0.0.1:9297/{user_pool_id}");
+            // The discovery document under it is served there, and states that same issuer.
             let discovery = fetch(
                 &router,
                 &runtime,
@@ -267,10 +278,17 @@ fn an_identity_pool_admits_the_login_its_user_pools_issuer_names() {
                         .strip_prefix("https://")
                         .expect("the announced issuer is an https URL")
                         .to_string(),
-                    Spelling::ServedAddress => served_base
-                        .strip_prefix("https://")
-                        .expect("the served base is an https URL")
-                        .to_string(),
+                    Spelling::DocumentedOwnRegion => {
+                        format!("cognito-idp.{REGION}.amazonaws.com/{user_pool_id}")
+                    }
+                    Spelling::AnnouncedAuthorityAnotherPool => {
+                        let authority = announced
+                            .strip_prefix("https://")
+                            .and_then(|rest| rest.split_once('/'))
+                            .expect("the announced issuer is an https URL with a path")
+                            .0;
+                        format!("{authority}/{REGION}_000000000")
+                    }
                     Spelling::DocumentedElsewhere => {
                         format!("cognito-idp.{FOREIGN_REGION}.amazonaws.com/{user_pool_id}")
                     }
