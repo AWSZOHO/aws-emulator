@@ -475,11 +475,12 @@ fn now_secs() -> i64 {
 
 /// RULE: an `EndTimestamp` ahead of the instant the request is decided at is not
 /// a bad argument in any operation whose range carries the documented "must be in
-/// the past" sentence: it names media nothing has ingested yet, so the answer is
-/// the absence of fragments (`ResourceNotFoundException`, 404) — the same answer
-/// such a window gets when the selector reads producer timestamps, which the
-/// service does not stamp at all — and a window the archive DOES hold media in is
-/// served whichever timestamp the selector reads.
+/// the past" sentence: the stream's retention period is bounded at its START, not
+/// ahead of the clock, so such a window names media nothing has ingested yet and
+/// the answer is the absence of fragments (`ResourceNotFoundException`, 404) —
+/// the same answer such a window gets when the selector reads producer
+/// timestamps, which the service does not stamp at all — and a window the archive
+/// DOES hold media in is served whichever timestamp the selector reads.
 ///
 /// The rows differ along what the rule generalises over: which timestamp the
 /// selector reads, how far ahead of or behind the clock the end lies (a day, an
@@ -615,6 +616,10 @@ enum RangeAnswer {
     /// A clause refuses it: HTTP 400 `InvalidArgumentException` with this
     /// sentence and nothing of the request in it.
     Refused(&'static str),
+    /// The clause on a server-stamped end refuses it, because the end lies
+    /// before the stream's retention period: HTTP 400 `InvalidArgumentException`
+    /// with that end named in the sentence.
+    OutOfRetention,
     /// Every clause admits it and the archive holds no fragment in it: HTTP 404
     /// `ResourceNotFoundException`.
     NoFragments,
@@ -638,8 +643,10 @@ fn addressed_by(body: &serde_json::Value, member: &str, value: &str) -> serde_js
 /// breaks (`InvalidArgumentException`, 400, carrying nothing of the request);
 /// and a range those clauses ADMIT is answered from the archive alone — a window
 /// the archive holds no fragment in is `ResourceNotFoundException` (404) wherever
-/// it lies, before the archive, after the stream head or ahead of the clock on
-/// either timestamp, never a bad-argument refusal.
+/// the stream's retention period reaches it, in a gap, after the stream head or
+/// ahead of the clock on either timestamp, never a bad-argument refusal — while a
+/// window whose server-stamped end lies BEFORE that retention period is the
+/// argument refusal naming that end.
 ///
 /// The rows differ along what the rule generalises over: which clause the range
 /// breaks and how many at once, which timestamp the selector reads, where each
@@ -733,7 +740,7 @@ async fn the_clauses_on_a_range_end_decide_in_order_and_the_archive_decides_the_
             "SERVER_TIMESTAMP",
             T0_SECS - 3 * ARCHIVE_SPAN_SECS,
             T0_SECS - 2 * ARCHIVE_SPAN_SECS,
-            RangeAnswer::NoFragments,
+            RangeAnswer::OutOfRetention,
         ),
         (
             "a window ending at the clock, on server timestamps",
@@ -803,6 +810,27 @@ async fn the_clauses_on_a_range_end_decide_in_order_and_the_archive_decides_the_
                                  {message:?} contains {carried:?}"
                             );
                         }
+                    }
+                    RangeAnswer::OutOfRetention => {
+                        assert_eq!(
+                            status,
+                            400,
+                            "case {case}: expected HTTP 400, got {status} with body {:?}",
+                            String::from_utf8_lossy(response.body())
+                        );
+                        let (code, message) = reported(&response);
+                        assert_eq!(
+                            code, "InvalidArgumentException",
+                            "case {case}: expected InvalidArgumentException, got {code:?}"
+                        );
+                        let expected = format!(
+                            "End timestamp {} is outside of the stream retention period.",
+                            end * 1_000
+                        );
+                        assert_eq!(
+                            message, expected,
+                            "case {case}: expected {expected:?}, got {message:?}"
+                        );
                     }
                     RangeAnswer::NoFragments => {
                         assert_eq!(

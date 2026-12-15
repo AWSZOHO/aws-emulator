@@ -23,12 +23,16 @@
 //! * `DASHFragmentSelector` is required for ON_DEMAND and LIVE_REPLAY and must
 //!   carry a `TimestampRange`; a `TimestampRange` on a LIVE session is refused.
 //!   `EndTimestamp` is required for ON_DEMAND and optional for LIVE_REPLAY, and
-//!   an `EndTimestamp` must be later than the `StartTimestamp` and within 24
-//!   hours of it.
-//! * Those two clauses on its own timestamps are the ONLY bounds a range
-//!   carries: the model states no further condition on where the window sits, so
-//!   a window the archive holds no fragment in — before the stream's retention
-//!   reaches, in a gap, past the stream head or ahead of the clock — is the
+//!   an `EndTimestamp` must be later than the `StartTimestamp`, within 24
+//!   hours of it, and — when the selector reads SERVER timestamps — inside the
+//!   stream's retention period, which starts at the later of the stream's
+//!   creation and its `DataRetentionInHours` before the present instant and
+//!   reaches back over the media the archive still holds: a server-stamped end
+//!   BEFORE that period is `InvalidArgumentException` (400) naming that end.
+//! * Those clauses are the only bounds a range carries: the period is bounded at
+//!   its START alone, and only on the axis this service stamps, so a window they
+//!   admit that the archive holds no fragment in — in a gap, past the stream
+//!   head or ahead of the clock — is the
 //!   no-fragments `ResourceNotFoundException` (404) below rather than an
 //!   argument error.
 //! * The session is RECORDED in state with the selection it plays and the
@@ -368,6 +372,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             expires_in_secs,
             max_fragments,
             window,
+            requested_end_millis,
         } = session_parameters(SessionRequest {
             selector_member: SELECTOR_MEMBER,
             playback_mode: input.playback_mode.as_deref(),
@@ -421,6 +426,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut state = state.lock();
 
+        // The instant this request is decided at: the stream's retention period,
+        // the manifest the session starts from and the session's own creation
+        // are read against ONE clock, so they cannot disagree about when the
+        // request happened.
+        let now = SystemTime::now();
+
         // Resolve the stream and select the manifest the session starts from
         // while the borrow of the archive is still immutable, then record the
         // session.
@@ -449,20 +460,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
             }
 
+            // "If FragmentSelectorType for the request is SERVER_TIMESTAMP,
+            // this value must be in the past": a server timestamp names an
+            // instant THIS service stamped, so the end of such a range is
+            // bounded by the stream's own retention period, decided by the one
+            // rule both streaming-session operations use. A window ending
+            // before that period names a stretch of the stream's timeline no
+            // read may ask about, which is an argument error rather than the
+            // absence below.
+            if let Some(refusal) = requested_end_millis
+                .and_then(|end_millis| stream.out_of_retention_refusal(origin, end_millis, now))
+            {
+                return Err(invalid(refusal));
+            }
+
             // The manifest the session starts from, by the one selection rule
             // both streaming-session operations share — the maximum filled the
             // way this mode fills it, with no playback elapsed yet. A session
-            // with nothing to serve does not exist: the only bounds this
-            // operation puts on a range are the ones its two timestamps carry
-            // (decided above), so an admitted window the stream holds no
-            // fragment in — however far back it reaches — is the ABSENCE
-            // reported here rather than an argument error.
+            // with nothing to serve does not exist: the bounds this operation
+            // puts on a range are the ones its two timestamps carry and the
+            // stream's retention period (both decided above), so a window those
+            // admit that the stream holds no fragment in — in a gap, past the
+            // stream head or ahead of the clock — is the ABSENCE reported here
+            // rather than an argument error.
             let selected = stream.minted_session_fragment_numbers(
                 window,
                 origin,
                 max_fragments,
                 PlaylistCap::at_mint(&playback_mode),
-                SystemTime::now(),
+                now,
             );
             if selected.is_empty() {
                 return Err(not_found(NO_FRAGMENTS_MESSAGE.to_string()));
@@ -499,7 +525,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // streaming session to be used for accessing content in a stream" — so
         // it is recorded, with the selection it plays and the manifest it
         // starts from, and a second call mints a distinct one.
-        let created_at = SystemTime::now();
+        let created_at = now;
         let token = state.mint_session_token(created_at);
         state.record_session(StreamingSession {
             token: token.clone(),

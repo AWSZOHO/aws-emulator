@@ -473,6 +473,10 @@ pub fn range_holds_media(
         .any(|f| fragment_covers_range(f, origin, start_millis, end_millis))
 }
 
+/// How many milliseconds one hour of a stream's `DataRetentionInHours` is: the
+/// unit that member states its period in.
+pub const MILLIS_PER_HOUR: i64 = 60 * 60 * 1_000;
+
 /// The one stream an archived-media read addresses.
 ///
 /// Its IDENTITY and RETENTION are the Kinesis Video Streams control plane's,
@@ -496,6 +500,10 @@ pub struct ResolvedStream<'a> {
     /// — and what empties [`Self::fragments`], because a stream at zero retains
     /// no media for any read to report.
     pub data_retention_in_hours: i64,
+    /// `StreamInfo$CreationTime` in epoch milliseconds, as the control plane
+    /// holds it: the first instant this stream could retain anything, since no
+    /// media was ingested into a stream before it existed.
+    pub created_at_millis: i64,
     /// The content type of the archived container, reported by
     /// `GetMediaForFragmentList$ContentType`.
     pub archive_content_type: String,
@@ -512,6 +520,62 @@ impl ResolvedStream<'_> {
     #[must_use]
     pub fn retains_data(&self) -> bool {
         self.data_retention_in_hours > 0
+    }
+
+    /// The oldest instant, in epoch milliseconds, this stream's RETENTION
+    /// PERIOD reaches at `now`, read on `origin`.
+    ///
+    /// A stream retains "the data in the stream" for its
+    /// `DataRetentionInHours`, so the period reaches that far back from the
+    /// present instant — and no further than the stream itself: nothing was
+    /// ingested into a stream before it was created, so a retention longer than
+    /// the stream's own age reaches only to where the stream starts. The media
+    /// the archive still HOLDS is inside the period whatever those two say,
+    /// because media a read can still serve is media the stream still retains.
+    #[must_use]
+    pub fn retention_period_start_millis(&self, origin: TimestampOrigin, now: SystemTime) -> i64 {
+        let retained_for_millis = self
+            .data_retention_in_hours
+            .max(0)
+            .saturating_mul(MILLIS_PER_HOUR);
+        let from_retention = epoch_millis(now).saturating_sub(retained_for_millis);
+        let start = from_retention.max(self.created_at_millis);
+        self.fragments
+            .iter()
+            .map(|fragment| epoch_millis(origin.of(fragment)))
+            .min()
+            .map_or(start, |oldest_held| start.min(oldest_held))
+    }
+
+    /// The refusal a request carries when the range it asks of THIS stream ends
+    /// before the stream's retention period begins, or `None` when the period
+    /// admits that end.
+    ///
+    /// The documented clause on the end of a clip or streaming-session range —
+    /// "If FragmentSelectorType for the request is SERVER_TIMESTAMP, this value
+    /// must be in the past" — bounds that end by the stream rather than by the
+    /// range alone: a server timestamp is an instant THIS service stamped as it
+    /// ingested, so a window ending before the stream's retention period
+    /// ([`Self::retention_period_start_millis`]) names a stretch of that
+    /// timeline the stream cannot be asked about at all. That is a parameter
+    /// restriction, and it carries [`out_of_retention_end_message`]. A range
+    /// read on PRODUCER timestamps carries instants a producer stamped, which
+    /// this service does not stamp and this period does not bound.
+    ///
+    /// Only the START of the period bounds the end: nothing is retained ahead of
+    /// the clock either, but a window reaching there is a window the archive
+    /// holds no fragment in, which each operation reports as the absence its
+    /// `ResourceNotFoundException` documents rather than as an argument error.
+    #[must_use]
+    pub fn out_of_retention_refusal(
+        &self,
+        origin: TimestampOrigin,
+        end_millis: i64,
+        now: SystemTime,
+    ) -> Option<String> {
+        let before_the_period = origin == TimestampOrigin::Server
+            && end_millis < self.retention_period_start_millis(origin, now);
+        before_the_period.then(|| out_of_retention_end_message(end_millis))
     }
 
     /// The fragment with this fragment number, if the archive holds it.
@@ -1106,6 +1170,12 @@ pub struct SessionParameters {
     pub max_fragments: usize,
     /// Which fragments of the archive the session serves.
     pub window: SessionWindow,
+    /// The `EndTimestamp` the request STATED, in epoch milliseconds, or `None`
+    /// when it stated none — a `LIVE` session, or a `LIVE_REPLAY` range left open
+    /// at its end. Read where the end must be bounded by something other than the
+    /// range itself, so the one derivation of it lives here rather than beside
+    /// each handler's own re-reading of the selector.
+    pub requested_end_millis: Option<i64>,
 }
 
 /// The documented session-parameter defaults and the playback mode's selector
@@ -1116,12 +1186,12 @@ pub struct SessionParameters {
 /// `PlaybackMode` default, the `Expires` and maximum-fragment defaults, the
 /// `LIVE` session that must carry no `TimestampRange`, the selector a non-`LIVE`
 /// session must carry, the `StartTimestamp` every such range must carry, the
-/// `EndTimestamp` `ON_DEMAND` must carry, the end that must be later than the
-/// start and within [`MAX_RANGE_SPAN_MILLIS`] of it, and the window built from
-/// those bounds. The model states no further condition on where that window
-/// sits: a window the archive holds no fragment in is the absence each operation
-/// reports as `ResourceNotFoundException`, not an argument error. The two
-/// operations differ only
+/// `EndTimestamp` `ON_DEMAND` must carry, the clauses [`range_end_refusal`]
+/// decides on that end, and the window built from
+/// those bounds. Where an admitted window sits over the archive is no further
+/// condition: a window the archive holds no fragment in is the absence each
+/// operation reports as `ResourceNotFoundException`, not an argument error. The
+/// two operations differ only
 /// in [`SessionRequest::selector_member`], which every refusal that names the
 /// selector is worded with, and in the per-protocol members each input
 /// additionally carries, which stay in their own handlers.
@@ -1184,9 +1254,11 @@ pub fn session_parameters(request: SessionRequest<'_>) -> Result<SessionParamete
         // wording that range does not carry. The divergence is the model's, not
         // an inconsistency here.
         if let Some(end_millis) = range.end_millis {
-            // Both clauses that paragraph states are decided by
-            // [`range_end_refusal`], so no session is minted over a window the
-            // clip plane would refuse.
+            // Both clauses that paragraph states about the range ALONE are
+            // decided by [`range_end_refusal`], so no session is minted over a
+            // window the clip plane would refuse. The clause that bounds a
+            // server-stamped end by the stream's retention period is decided
+            // where the stream is resolved, in each handler.
             if let Some(refusal) = range_end_refusal(start_millis, end_millis) {
                 return Err(refusal.to_string());
             }
@@ -1204,6 +1276,7 @@ pub fn session_parameters(request: SessionRequest<'_>) -> Result<SessionParamete
         expires_in_secs,
         max_fragments,
         window,
+        requested_end_millis: request.range.and_then(|range| range.end_millis),
     })
 }
 
@@ -1498,6 +1571,20 @@ pub fn range_within_max_span(start_millis: i64, end_millis: i64) -> bool {
     end_millis.saturating_sub(start_millis) <= MAX_RANGE_SPAN_MILLIS
 }
 
+/// The refusal a range whose end falls BEFORE the first instant the stream's
+/// retention period holds carries, worded with that end in epoch milliseconds.
+///
+/// The retention period of a stream starts at the later of the stream's creation
+/// and its `DataRetentionInHours` before the present instant, so a range ending
+/// before it asks for a stretch of the stream's timeline no retention period
+/// covers ([`ResolvedStream::out_of_retention_refusal`], the one caller). The
+/// end the request stated is the one variable part of the sentence; the rest is
+/// fixed text, and neither the stream nor the period's own bound is named.
+#[must_use]
+pub fn out_of_retention_end_message(end_millis: i64) -> String {
+    format!("End timestamp {end_millis} is outside of the stream retention period.")
+}
+
 /// The sentence that refuses the inclusive range `[start_millis, end_millis]`,
 /// or `None` when both clauses the end of such a range carries admit it.
 ///
@@ -1511,16 +1598,18 @@ pub fn range_within_max_span(start_millis: i64, end_millis: i64) -> bool {
 /// first clause it breaks.
 ///
 /// The neighbouring sentence — "If FragmentSelectorType for the request is
-/// SERVER_TIMESTAMP, this value must be in the past" — is NOT one of them: a
-/// range whose end lies ahead of the clock names media nothing has ingested yet,
-/// which these operations answer with the absence of fragments rather than with
-/// an argument error.
+/// SERVER_TIMESTAMP, this value must be in the past" — is not decided here,
+/// because it is not a condition on the range alone: the instants a server
+/// timestamp names belong to ONE stream's retention period, so the end of such a
+/// range is bounded by the stream it is asked of
+/// ([`ResolvedStream::out_of_retention_refusal`]), which this function has none
+/// of.
 ///
-/// WHERE an admitted range lies relative to the archive is not decided here, and
+/// WHERE an admitted range lies relative to the ARCHIVE is not decided here, and
 /// is not decided anywhere as an argument error: a range these clauses admit
 /// that holds no fragment is the absence each operation reports as
-/// `ResourceNotFoundException`, whether it lies before the oldest media the
-/// stream still retains, in a gap, after the stream head or ahead of the clock.
+/// `ResourceNotFoundException`, whether it lies in a gap, after the stream head
+/// or ahead of the clock.
 /// The ranges that do NOT carry this paragraph keep their own documented bounds
 /// instead — `ListFragments`'s `TimestampRange`, whose end is documented as
 /// nothing more than the end of the range, and `GetImages`, whose window its own
@@ -1937,6 +2026,7 @@ impl ComAmazonawsKinesisvideoarchivedmediaAwsacuityreaderState {
             name: registered.name,
             arn: registered.arn,
             data_retention_in_hours: registered.data_retention_in_hours,
+            created_at_millis: registered.created_at_millis,
             archive_content_type: archive.map_or_else(
                 || ARCHIVE_CONTENT_TYPE.to_string(),
                 |held| held.archive_content_type.clone(),
@@ -2065,6 +2155,8 @@ struct RegisteredStream {
     arn: String,
     /// The stream's retention AS OF THIS CALL.
     data_retention_in_hours: i64,
+    /// The stream's `CreationTime`, in epoch milliseconds.
+    created_at_millis: i64,
     /// The stream's `Status` AS OF THIS CALL, which decides whether the record
     /// is one an archived-media read may serve.
     status: String,
@@ -2116,6 +2208,7 @@ fn registered_stream<Eng: Send + Sync + 'static>(
         name: stream.stream_name.clone(),
         arn: stream.stream_arn.clone(),
         data_retention_in_hours: i64::from(stream.data_retention_in_hours),
+        created_at_millis: stream.creation_time_millis,
         status: stream.status.clone(),
     })
 }

@@ -3,13 +3,15 @@
 //! A streaming-session window the archive holds no fragment in.
 //!
 //! The rule both streaming-session operations follow: once the documented
-//! clauses on a range's own two timestamps admit it, WHERE that window sits
-//! relative to the archive draws no refusal of its own — a window the stream
+//! clauses on a range's own two timestamps admit it, and the stream's retention
+//! period reaches the end it asks for, WHERE that window sits relative to the
+//! archive draws no refusal of its own — a window the stream
 //! holds no fragment in is the absence the operations model, HTTP 404
 //! `ResourceNotFoundException` with one entirely fixed sentence, and no session
 //! is minted. The same window is admitted by `ListFragments`, which reports the
 //! same emptiness as an empty fragment list, so the window is valid and only the
-//! fragment set is empty.
+//! fragment set is empty. A window whose server-stamped end lies before that
+//! retention period is the argument refusal that names the end instead.
 //!
 //! Every case drives one router carrying the archived-media reader AND the
 //! Kinesis Video Streams control plane over ONE shared engine, so the stream is a
@@ -52,6 +54,16 @@ const RETENTION_HOURS: i32 = 2;
 /// `PlaybackMode` of `ON_DEMAND` or `LIVE_REPLAY` is requested for a stream that
 /// has no fragments within the requested time range").
 const NO_FRAGMENTS: &str = "No fragments found in the stream for the streaming request.";
+
+/// The sentence a session request whose server-stamped `EndTimestamp` lies
+/// before the stream's retention period is refused with: fixed text around that
+/// end in epoch milliseconds, which is its one variable part.
+fn out_of_retention(end_secs: i64) -> String {
+    format!(
+        "End timestamp {} is outside of the stream retention period.",
+        end_secs * 1_000
+    )
+}
 
 /// One streaming-session operation: its route, the member it carries its
 /// fragment selector in, and the member its session URL is reported in.
@@ -142,10 +154,14 @@ impl Harness {
 
     /// Create `name` with [`RETENTION_HOURS`] of retention and wait until the
     /// control plane reports it `ACTIVE`, the one status an archived-media read
-    /// serves.
+    /// serves, and until the second-truncated clock the rows place their bounds
+    /// with has passed the stream's own `CreationTime` — a stream retains nothing
+    /// from before it existed, so a window written as "ending at the clock" is
+    /// one the retention period admits only once that truncated second is at or
+    /// after the creation instant.
     ///
-    /// Waits for the CONDITION, not for a span: it looks again until the status
-    /// holds, under a deadline far longer than the transition needs.
+    /// Waits for the CONDITION, not for a span: it looks again until both hold,
+    /// under a deadline far longer than either needs.
     async fn active_stream(&self, name: &str) -> String {
         let (status, _, body) = self
             .call(
@@ -168,6 +184,7 @@ impl Harness {
 
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
         let mut last = String::new();
+        let mut created = f64::MAX;
         while std::time::Instant::now() < deadline {
             let (status, _, body) = self
                 .call("/describeStream", serde_json::json!({ "StreamName": name }))
@@ -180,12 +197,20 @@ impl Harness {
                 .as_str()
                 .unwrap_or_default()
                 .to_string();
-            if last == "ACTIVE" {
+            created = body["StreamInfo"]["CreationTime"]
+                .as_f64()
+                .unwrap_or(f64::MAX);
+            #[allow(clippy::cast_precision_loss)]
+            let truncated_now = now_secs() as f64;
+            if last == "ACTIVE" && truncated_now >= created {
                 return arn;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        panic!("case create {name:?}: expected Status ACTIVE before the deadline, got {last:?}");
+        panic!(
+            "case create {name:?}: expected Status ACTIVE and a creation instant the truncated \
+             clock has passed before the deadline, got {last:?} created at {created}"
+        );
     }
 
     /// Put one fragment per instant in `at_secs` into `stream`'s archive, with one
@@ -241,10 +266,12 @@ fn now_secs() -> i64 {
 }
 
 /// RULE: a streaming-session range the documented clauses on its own two
-/// timestamps admit is answered from the ARCHIVE, so a window the stream holds no
-/// fragment in — wherever on the time line it sits — is HTTP 404
+/// timestamps admit, and that the stream's retention period reaches, is answered
+/// from the ARCHIVE, so a window the stream holds no fragment in is HTTP 404
 /// `ResourceNotFoundException` with the fixed sentence [`NO_FRAGMENTS`], with no
-/// session minted, and never an argument refusal.
+/// session minted, and never an argument refusal — while a window whose end lies
+/// BEFORE that retention period, read on the server timestamps the service
+/// stamps itself, is the argument refusal [`out_of_retention`] (400) instead.
 ///
 /// The rows differ along what the rule generalises over: where the empty window
 /// sits relative to the media the archive holds (a hundred days before it, an
@@ -266,35 +293,48 @@ async fn an_admitted_window_holding_no_fragment_is_the_no_fragments_answer() {
         head_secs,
     ];
 
-    // (case, the window's start and end in seconds from the clock)
-    let rows: &[(&str, i64, i64)] = &[
+    // (case, the window's start and end in seconds from the clock, whether the
+    // end lies before the oldest instant this stream's retention period reaches
+    // — the oldest media its archive still holds, since the stream itself was
+    // created moments ago)
+    let rows: &[(&str, i64, i64, bool)] = &[
         (
             "a day wide, a hundred days before the archive",
             -100 * 24 * HOUR_SECS,
             -100 * 24 * HOUR_SECS + 24 * HOUR_SECS,
+            true,
         ),
         (
             "an hour wide, ending an hour before the archive",
             -2 * HOUR_SECS - HOUR_SECS - 30 * 60,
             -2 * HOUR_SECS - 30 * 60,
+            true,
         ),
         (
             "a minute wide, inside the gap between two fragments",
             -HOUR_SECS - 20 * 60 + 60,
             -HOUR_SECS - 20 * 60 + 120,
+            false,
         ),
         (
             "a second wide, inside the gap between two fragments",
             -HOUR_SECS - 15 * 60,
             -HOUR_SECS - 15 * 60 + 1,
+            false,
         ),
         (
             "a minute wide, just past the newest fragment",
             -HOUR_SECS + 60,
             -HOUR_SECS + 120,
+            false,
         ),
-        ("an hour wide, ending at the clock", -HOUR_SECS + 1, 0),
-        ("a minute wide, past the clock", HOUR_SECS, HOUR_SECS + 60),
+        ("an hour wide, ending at the clock", -HOUR_SECS + 1, 0, false),
+        (
+            "a minute wide, past the clock",
+            HOUR_SECS,
+            HOUR_SECS + 60,
+            false,
+        ),
     ];
 
     let harness = Harness::new();
@@ -302,7 +342,7 @@ async fn an_admitted_window_holding_no_fragment_is_the_no_fragments_answer() {
     let arn = harness.active_stream(stream).await;
     harness.seed_archive(stream, &arn, &archive_secs);
 
-    for (case, start_from_now_secs, end_from_now_secs) in rows {
+    for (case, start_from_now_secs, end_from_now_secs, before_the_period) in rows {
         let now = now_secs();
         let start_secs = now + start_from_now_secs;
         let end_secs = now + end_from_now_secs;
@@ -361,11 +401,27 @@ async fn an_admitted_window_holding_no_fragment_is_the_no_fragments_answer() {
                         )
                         .await;
                     let message = reported["Message"].as_str().unwrap_or_default().to_string();
+                    // A server-stamped end before the stream's retention period
+                    // is the argument refusal; everything else is the absence.
+                    let expected = match *before_the_period
+                        && selector_type == "SERVER_TIMESTAMP"
+                    {
+                        true => (
+                            400,
+                            "InvalidArgumentException",
+                            out_of_retention(end_secs),
+                        ),
+                        false => (
+                            404,
+                            "ResourceNotFoundException",
+                            NO_FRAGMENTS.to_string(),
+                        ),
+                    };
                     assert_eq!(
                         (status, code.as_str(), message.as_str()),
-                        (404, "ResourceNotFoundException", NO_FRAGMENTS),
-                        "case {case}: expected (404, \"ResourceNotFoundException\", \
-                         {NO_FRAGMENTS:?}), got ({status}, {code:?}, {message:?})"
+                        (expected.0, expected.1, expected.2.as_str()),
+                        "case {case}: expected {expected:?}, got ({status}, {code:?}, \
+                         {message:?})"
                     );
                     assert!(
                         reported[operation.url_member].is_null(),

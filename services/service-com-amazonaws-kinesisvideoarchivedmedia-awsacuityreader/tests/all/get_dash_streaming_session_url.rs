@@ -574,22 +574,22 @@ async fn a_session_with_no_fragments_to_serve_is_not_found() {
             404,
         ),
         (
-            "LIVE_REPLAY over a range the server timestamps miss",
+            "LIVE_REPLAY over a range after the server timestamps, inside the retention period",
             serde_json::json!({
                 "StreamName": STREAM,
                 "PlaybackMode": "LIVE_REPLAY",
                 "DASHFragmentSelector": {
                     "FragmentSelectorType": "SERVER_TIMESTAMP",
                     "TimestampRange": {
-                        "StartTimestamp": T0_SECS - 1000,
-                        "EndTimestamp": T0_SECS - 1,
+                        "StartTimestamp": T0_SECS + 200,
+                        "EndTimestamp": T0_SECS + 300,
                     },
                 },
             }),
             404,
         ),
         (
-            "LIVE_REPLAY over the same range the producer timestamps hit",
+            "LIVE_REPLAY over a range the producer timestamps hit",
             serde_json::json!({
                 "StreamName": STREAM,
                 "PlaybackMode": "LIVE_REPLAY",

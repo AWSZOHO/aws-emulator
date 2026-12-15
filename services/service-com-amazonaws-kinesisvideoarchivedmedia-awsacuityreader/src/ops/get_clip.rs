@@ -18,8 +18,9 @@
 //!   timestamp falls inside the inclusive `ClipTimestampRange`, bounded by the
 //!   documented clip limits ("the first 100 MB or the first 200 fragments from
 //!   the specified start timestamp"). The range's `EndTimestamp` must be later
-//!   than its `StartTimestamp`, within 24 hours of it, and in the past when the
-//!   selector reads server timestamps, or the request is
+//!   than its `StartTimestamp`, within 24 hours of it, and — when the selector
+//!   reads server timestamps — inside the stream's retention period, which no
+//!   window ending before that period is, or the request is
 //!   `InvalidArgumentException` (400). A range those clauses admit that the
 //!   archive holds no fragment in — before the archive, after its head, or in a
 //!   gap — is `ResourceNotFoundException`.
@@ -160,6 +161,7 @@ use crate::state::{
     service_state, ArchivedStream, StoredFragment, StreamLookupError, TimestampOrigin,
     NO_DATA_RETENTION_MESSAGE,
 };
+use std::time::SystemTime;
 
 /// The content type `GetClip` reports.
 ///
@@ -359,13 +361,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             let start_millis = date_time_millis(&selector.timestamp_range.start_timestamp);
             let end_millis = date_time_millis(&selector.timestamp_range.end_timestamp);
-            // Every clause `ClipTimestampRange$EndTimestamp` states — the end
-            // later than the start, within 24 hours of it, and in the past when
-            // the selector reads server timestamps — is decided by the one check
-            // every range of this service carrying them is decided by, so a
-            // window the streaming-session planes refuse is not clipped either.
+            // The two clauses `ClipTimestampRange$EndTimestamp` states about the
+            // range ALONE — the end later than the start and within 24 hours of
+            // it — are decided by the one check every range of this service
+            // carrying them is decided by, so a window the streaming-session
+            // planes refuse is not clipped either.
             if let Some(refusal) = range_end_refusal(start_millis, end_millis) {
                 return Err(invalid(refusal.to_string()));
+            }
+            // The third clause of that same sentence — "If FragmentSelectorType
+            // for the request is SERVER_TIMESTAMP, this value must be in the
+            // past" — bounds the end by the STREAM: a window ending before this
+            // stream's retention period names a stretch of the timeline the
+            // stream cannot be asked about, which is the same argument refusal
+            // the streaming-session planes carry for it.
+            if let Some(refusal) =
+                stream.out_of_retention_refusal(origin, end_millis, SystemTime::now())
+            {
+                return Err(invalid(refusal));
             }
 
             // The selector's own deduplication rule, which the clip's selector

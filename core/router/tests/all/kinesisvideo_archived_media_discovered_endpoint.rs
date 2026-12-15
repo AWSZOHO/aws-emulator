@@ -358,18 +358,33 @@ fn image_window(stream: &str) -> Value {
     })
 }
 
-/// A clip selector over a window of the archive.
-fn clip_window(stream: &str) -> Value {
+/// A clip selector over a window of the archive, placed by its two bounds in
+/// epoch seconds.
+fn clip_window(stream: &str, start_secs: i64, end_secs: i64) -> Value {
     json!({
         "StreamName": stream,
         "ClipFragmentSelector": {
             "FragmentSelectorType": "SERVER_TIMESTAMP",
             "TimestampRange": {
-                "StartTimestamp": 1_761_000_000_i64,
-                "EndTimestamp": 1_761_000_600_i64,
+                "StartTimestamp": start_secs,
+                "EndTimestamp": end_secs,
             },
         },
     })
+}
+
+/// A clip window AHEAD of the clock, which every stream's retention period
+/// admits — the period is bounded at its start, not ahead of the clock — and
+/// which no archive holds media in.
+fn clip_window_ahead_of_the_clock(stream: &str) -> Value {
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("the clock is after the Unix epoch")
+            .as_secs(),
+    )
+    .expect("an epoch second this archive can hold");
+    clip_window(stream, now + 300, now + 900)
 }
 
 /// What one row expects back from the discovered origin: either a success whose body the
@@ -487,9 +502,9 @@ async fn the_discovered_archived_media_origin_serves_its_plane_to_a_stock_client
             Expected::Refused(400, "NoDataRetentionException", Some(NO_RETENTION)),
         ),
         (
-            "GetClip over a window of a stream that never ingested",
+            "GetClip over a window ahead of the clock on a stream that never ingested",
             "/getClip",
-            clip_window(RETAINED),
+            clip_window_ahead_of_the_clock(RETAINED),
             Expected::Refused(
                 404,
                 "ResourceNotFoundException",
@@ -497,9 +512,22 @@ async fn the_discovered_archived_media_origin_serves_its_plane_to_a_stock_client
             ),
         ),
         (
+            // A clip range read on server timestamps must end inside the
+            // stream's retention period, and this stream — created moments ago
+            // — retains nothing from the year this window sits in.
+            "GetClip over a window before the stream's retention period",
+            "/getClip",
+            clip_window(RETAINED, 1_761_000_000, 1_761_000_600),
+            Expected::Refused(
+                400,
+                "InvalidArgumentException",
+                Some("End timestamp 1761000600000 is outside of the stream retention period."),
+            ),
+        ),
+        (
             "GetClip on a stream that retains nothing",
             "/getClip",
-            clip_window(UNRETAINED),
+            clip_window_ahead_of_the_clock(UNRETAINED),
             Expected::Refused(400, "NoDataRetentionException", Some(NO_RETENTION)),
         ),
         (

@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! How far BACK a streaming session's timestamp range may reach: nothing bounds
-//! it, and the stream's retention draws no refusal of its own.
+//! How far BACK a streaming session's timestamp range may reach: the stream's
+//! own retention period bounds it on the axis the service stamps itself.
 //!
-//! The rule both streaming-session operations follow — the only bounds a session
-//! range carries are the documented clauses on its own two timestamps, so a
-//! window the stream holds no fragment in is the absence those operations report
-//! (404 `ResourceNotFoundException` with one fixed sentence), however far back
-//! the window reaches and whatever the stream's `DataRetentionInHours` is. The
-//! retention value decides one thing only: a stream retaining nothing at all has
-//! no archive to read, which is the modelled `NoDataRetentionException` (400).
+//! The rule both streaming-session operations follow — the end of a range read
+//! on SERVER timestamps must lie inside the stream's retention period, which
+//! starts at the later of the stream's creation and `DataRetentionInHours`
+//! before the present instant and reaches back over whatever media the archive
+//! still holds, so a window ending before it is `InvalidArgumentException` (400)
+//! naming that end, while every window the period admits is answered from the
+//! archive: the absence of fragments (404 `ResourceNotFoundException` with one
+//! fixed sentence) or a minted session. A range read on PRODUCER timestamps
+//! carries instants the service never stamped, so the period bounds none of it.
+//! The retention value also decides one thing on its own: a stream retaining
+//! nothing at all has no archive to read, which is the modelled
+//! `NoDataRetentionException` (400).
 //!
 //! Every case drives one router carrying the archived-media reader AND the
 //! Kinesis Video Streams control plane over ONE shared engine, so each stream is
@@ -120,13 +125,19 @@ impl Harness {
 
     /// Wait until the control plane reports `name` `ACTIVE`, the one status an
     /// archived-media read serves, as a client of the real service does after
-    /// "CreateStream is an asynchronous operation".
+    /// "CreateStream is an asynchronous operation" — and until the
+    /// second-truncated clock the rows place their bounds with has passed the
+    /// stream's own `CreationTime`, because a stream retains nothing from before
+    /// it existed: a window this suite writes as "ending at the clock" is one the
+    /// retention period admits only once that truncated second is at or after the
+    /// creation instant.
     ///
-    /// Waits for the CONDITION, not for a span: it looks again until the status
-    /// holds, under a deadline far longer than the transition needs.
+    /// Waits for the CONDITION, not for a span: it looks again until both hold,
+    /// under a deadline far longer than either needs.
     async fn await_active(&self, name: &str) {
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
         let mut last = String::new();
+        let mut created = f64::MAX;
         while std::time::Instant::now() < deadline {
             let (status, _, body) = self
                 .call("/describeStream", serde_json::json!({ "StreamName": name }))
@@ -139,12 +150,20 @@ impl Harness {
                 .as_str()
                 .unwrap_or_default()
                 .to_string();
-            if last == "ACTIVE" {
+            created = body["StreamInfo"]["CreationTime"]
+                .as_f64()
+                .unwrap_or(f64::MAX);
+            #[allow(clippy::cast_precision_loss)]
+            let truncated_now = now_secs() as f64;
+            if last == "ACTIVE" && truncated_now >= created {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        panic!("case create {name:?}: expected Status ACTIVE before the deadline, got {last:?}");
+        panic!(
+            "case create {name:?}: expected Status ACTIVE and a creation instant the truncated \
+             clock has passed before the deadline, got {last:?} created at {created}"
+        );
     }
 
     /// Put [`SEEDED_FRAGMENTS`] fragments into `stream`'s archive, ending at
@@ -239,6 +258,20 @@ enum Answer {
     NoFragments,
     /// The archive answers over the window.
     Minted,
+    /// The window ends before the stream's retention period, which only a range
+    /// read on SERVER timestamps can do: HTTP 400 `InvalidArgumentException`
+    /// naming that end.
+    OutOfRetention,
+}
+
+/// The sentence a session request whose server-stamped `EndTimestamp` lies
+/// before the stream's retention period is refused with: fixed text around that
+/// end in epoch milliseconds, its one variable part.
+fn out_of_retention(end_secs: i64) -> String {
+    format!(
+        "End timestamp {} is outside of the stream retention period.",
+        end_secs * 1_000
+    )
 }
 
 /// One row: a retention, where the requested bounds sit relative to the stream
@@ -252,16 +285,25 @@ struct Row {
     /// The requested `EndTimestamp`, in seconds from the stream head.
     end_from_head_secs: i64,
     expect: Answer,
+    /// Whether that end lies before the stream's retention period, which is what
+    /// a range read on SERVER timestamps is refused for.
+    before_the_period: bool,
 }
 
 /// An hour, in seconds.
 const HOUR_SECS: i64 = 60 * 60;
 
-/// RULE: the only bounds a streaming-session range carries are the documented
-/// clauses on its own two timestamps, so an admitted window the archive holds no
-/// fragment in is answered as that absence (404 `ResourceNotFoundException` with
-/// [`NO_FRAGMENTS`]) however far back it reaches and whatever the stream's
-/// `DataRetentionInHours` is, and a window over the archive mints a session.
+/// RULE: how far back a streaming-session range may reach is bounded by the
+/// stream's retention period on the axis the service stamps itself: a window
+/// whose end lies before that period — read on SERVER timestamps — is
+/// [`out_of_retention`] (400 `InvalidArgumentException`), while the same window
+/// read on PRODUCER timestamps, and every window the period admits, is answered
+/// from the archive (404 `ResourceNotFoundException` with [`NO_FRAGMENTS`] when
+/// it holds no fragment, a session when it does), however far back it reaches
+/// and whatever the stream's `DataRetentionInHours` is.
+///
+/// The period of a stream created moments ago reaches back only over the media
+/// its archive still holds, which is what the rows are placed relative to.
 ///
 /// The rows differ along what the rule generalises over: the retention the
 /// stream carries (an hour, two, a day, a year), how far before or after the
@@ -271,7 +313,7 @@ const HOUR_SECS: i64 = 60 * 60;
 /// each row is driven through both streaming-session operations, in both playback
 /// modes that carry a range, on both timestamps a selector reads.
 #[tokio::test]
-async fn nothing_bounds_how_far_back_a_session_range_reaches() {
+async fn how_far_back_a_session_range_reaches_is_bounded_by_the_streams_retention_period() {
     // One hour behind the clock, so a row may place its end after the head and
     // still behind the clock, or past the clock altogether.
     let head_secs = now_secs() - HOUR_SECS;
@@ -282,6 +324,7 @@ async fn nothing_bounds_how_far_back_a_session_range_reaches() {
             start_from_head_secs: -2 * HOUR_SECS - 24 * HOUR_SECS - 60,
             end_from_head_secs: -2 * HOUR_SECS - 24 * HOUR_SECS,
             expect: Answer::NoFragments,
+            before_the_period: true,
         },
         Row {
             case: "one second before two hours of retention reaches",
@@ -289,6 +332,7 @@ async fn nothing_bounds_how_far_back_a_session_range_reaches() {
             start_from_head_secs: -2 * HOUR_SECS - 61,
             end_from_head_secs: -2 * HOUR_SECS - 1,
             expect: Answer::NoFragments,
+            before_the_period: true,
         },
         Row {
             case: "exactly at the first instant two hours of retention reaches",
@@ -296,6 +340,7 @@ async fn nothing_bounds_how_far_back_a_session_range_reaches() {
             start_from_head_secs: -2 * HOUR_SECS - 60,
             end_from_head_secs: -2 * HOUR_SECS,
             expect: Answer::NoFragments,
+            before_the_period: true,
         },
         Row {
             case: "an hour before the head, inside two hours of retention",
@@ -303,6 +348,17 @@ async fn nothing_bounds_how_far_back_a_session_range_reaches() {
             start_from_head_secs: -HOUR_SECS - 60,
             end_from_head_secs: -HOUR_SECS,
             expect: Answer::NoFragments,
+            before_the_period: true,
+        },
+        Row {
+            // Ends ON the oldest media the archive holds, which the period
+            // reaches whichever timestamp the selector reads.
+            case: "ending at the oldest fragment the archive holds",
+            retention_hours: 2,
+            start_from_head_secs: -(SEEDED_FRAGMENTS * FRAGMENT_SPACING_SECS),
+            end_from_head_secs: -((SEEDED_FRAGMENTS - 1) * FRAGMENT_SPACING_SECS),
+            expect: Answer::Minted,
+            before_the_period: false,
         },
         Row {
             case: "over the archive, two hours of retention",
@@ -310,6 +366,7 @@ async fn nothing_bounds_how_far_back_a_session_range_reaches() {
             start_from_head_secs: -(SEEDED_FRAGMENTS * FRAGMENT_SPACING_SECS),
             end_from_head_secs: 0,
             expect: Answer::Minted,
+            before_the_period: false,
         },
         Row {
             case: "ending after the head but behind the clock, two hours of retention",
@@ -317,15 +374,18 @@ async fn nothing_bounds_how_far_back_a_session_range_reaches() {
             start_from_head_secs: -(SEEDED_FRAGMENTS * FRAGMENT_SPACING_SECS),
             end_from_head_secs: 60,
             expect: Answer::Minted,
+            before_the_period: false,
         },
         Row {
-            // Past the head AND past the clock: nothing is ingested there, so
-            // the archive answers this one as the empty window it is.
+            // Past the head AND past the clock: the period is bounded at its
+            // start alone, so nothing is ingested there and the archive answers
+            // this one as the empty window it is.
             case: "wholly past the clock, two hours of retention",
             retention_hours: 2,
             start_from_head_secs: 2 * HOUR_SECS,
             end_from_head_secs: 2 * HOUR_SECS + 60,
             expect: Answer::NoFragments,
+            before_the_period: false,
         },
         Row {
             // The SHORTEST retention a stream may retain data with.
@@ -334,6 +394,7 @@ async fn nothing_bounds_how_far_back_a_session_range_reaches() {
             start_from_head_secs: -HOUR_SECS - 61,
             end_from_head_secs: -HOUR_SECS - 1,
             expect: Answer::NoFragments,
+            before_the_period: true,
         },
         Row {
             case: "a minute inside one hour of retention",
@@ -341,6 +402,7 @@ async fn nothing_bounds_how_far_back_a_session_range_reaches() {
             start_from_head_secs: -HOUR_SECS,
             end_from_head_secs: -HOUR_SECS + 60,
             expect: Answer::NoFragments,
+            before_the_period: true,
         },
         Row {
             case: "a day before the head, outside a day of retention",
@@ -348,6 +410,7 @@ async fn nothing_bounds_how_far_back_a_session_range_reaches() {
             start_from_head_secs: -24 * HOUR_SECS - 120,
             end_from_head_secs: -24 * HOUR_SECS - 60,
             expect: Answer::NoFragments,
+            before_the_period: true,
         },
         Row {
             case: "a day before the head, inside a year of retention",
@@ -355,6 +418,7 @@ async fn nothing_bounds_how_far_back_a_session_range_reaches() {
             start_from_head_secs: -24 * HOUR_SECS - 120,
             end_from_head_secs: -24 * HOUR_SECS - 60,
             expect: Answer::NoFragments,
+            before_the_period: true,
         },
         Row {
             case: "a hundred days before the head, outside a year of retention",
@@ -362,6 +426,7 @@ async fn nothing_bounds_how_far_back_a_session_range_reaches() {
             start_from_head_secs: -8_760 * HOUR_SECS - 100 * 24 * HOUR_SECS - 60,
             end_from_head_secs: -8_760 * HOUR_SECS - 100 * 24 * HOUR_SECS,
             expect: Answer::NoFragments,
+            before_the_period: true,
         },
     ];
 
@@ -411,7 +476,23 @@ async fn nothing_bounds_how_far_back_a_session_range_reaches() {
                     });
                     let (status, code, reported) = harness.call(operation.path, body).await;
                     let message = reported["Message"].as_str().unwrap_or_default().to_string();
-                    match row.expect {
+                    // The period bounds the SERVER axis alone: on producer
+                    // timestamps the row's own answer stands.
+                    let expect = match row.before_the_period && selector_type == "SERVER_TIMESTAMP"
+                    {
+                        true => Answer::OutOfRetention,
+                        false => row.expect,
+                    };
+                    match expect {
+                        Answer::OutOfRetention => {
+                            let expected = out_of_retention(end_secs);
+                            assert_eq!(
+                                (status, code.as_str(), message.as_str()),
+                                (400, "InvalidArgumentException", expected.as_str()),
+                                "case {case}: expected (400, \"InvalidArgumentException\", \
+                                 {expected:?}), got ({status}, {code:?}, {message:?})"
+                            );
+                        }
                         Answer::NoFragments => {
                             assert_eq!(
                                 (status, code.as_str(), message.as_str()),
@@ -454,44 +535,79 @@ const RANGE_TOO_WIDE: &str = "EndTimestamp must be within 24 hours of StartTimes
 
 /// RULE (over an empty archive): a stream that took no media holds no fragment
 /// in any window at all, so every range the documented bounds on its own two
-/// timestamps admit is answered from that empty archive, as the absence of
-/// fragments (404 `ResourceNotFoundException` with [`NO_FRAGMENTS`]), whatever
-/// the stream's `DataRetentionInHours` is.
+/// timestamps admit AND the stream's retention period reaches is answered from
+/// that empty archive, as the absence of fragments (404
+/// `ResourceNotFoundException` with [`NO_FRAGMENTS`]), whatever the stream's
+/// `DataRetentionInHours` is — while a window ending before that period, which
+/// for a stream created moments ago is every window behind its creation, is
+/// [`out_of_retention`] on the SERVER axis the service stamps itself.
 ///
 /// The rows differ along what the rule generalises over: the retention the stream
 /// carries (the smallest retaining value, a day, a year), where the window sits
-/// relative to the clock (two days behind it, a day, an hour, ending at the very
-/// instant the client read, and ahead of it) and how wide it is (a minute, an
-/// hour, exactly the published 24-hour maximum); and each row is driven through
-/// both streaming-session operations, in both playback modes that carry a range,
-/// on both timestamps a selector reads.
+/// relative to the clock (a year behind it, two days, a day, an hour, ending at
+/// the very instant the client read, and ahead of it) and how wide it is (a
+/// minute, an hour, exactly the published 24-hour maximum); and each row is
+/// driven through both streaming-session operations, in both playback modes that
+/// carry a range, on both timestamps a selector reads.
 #[tokio::test]
-async fn an_empty_archive_bounds_no_window_and_answers_every_one_as_no_fragments() {
+async fn an_empty_archive_answers_every_window_its_retention_period_reaches_as_no_fragments() {
     // (case, retention hours, the end in seconds from the clock, the width in
-    // seconds)
-    let rows: &[(&str, i32, i64, i64)] = &[
-        ("a minute ending at the clock, an hour of retention", 1, 0, 60),
-        ("an hour ending at the clock, an hour of retention", 1, 0, HOUR_SECS),
-        ("a minute an hour behind the clock", 2, -HOUR_SECS, 60),
-        ("an hour a day behind the clock", 2, -24 * HOUR_SECS, HOUR_SECS),
+    // seconds, whether that end lies before the stream's retention period)
+    let rows: &[(&str, i32, i64, i64, bool)] = &[
+        (
+            "a minute ending at the clock, an hour of retention",
+            1,
+            0,
+            60,
+            false,
+        ),
+        (
+            "an hour ending at the clock, an hour of retention",
+            1,
+            0,
+            HOUR_SECS,
+            false,
+        ),
+        ("a minute an hour behind the clock", 2, -HOUR_SECS, 60, true),
+        (
+            "an hour a day behind the clock",
+            2,
+            -24 * HOUR_SECS,
+            HOUR_SECS,
+            true,
+        ),
         (
             "exactly the published width, two days behind the clock",
             1,
             -24 * HOUR_SECS,
             24 * HOUR_SECS,
+            true,
         ),
         (
             "exactly the published width, two days behind the clock, a day of retention",
             24,
             -24 * HOUR_SECS,
             24 * HOUR_SECS,
+            true,
         ),
-        ("a minute a year behind the clock", 8_760, -8_760 * HOUR_SECS, 60),
-        ("an hour ahead of the clock", 2, HOUR_SECS, HOUR_SECS),
+        (
+            "a minute a year behind the clock",
+            8_760,
+            -8_760 * HOUR_SECS,
+            60,
+            true,
+        ),
+        (
+            "an hour ahead of the clock",
+            2,
+            HOUR_SECS,
+            HOUR_SECS,
+            false,
+        ),
     ];
 
     let harness = Harness::new();
-    let mut retentions: Vec<i32> = rows.iter().map(|(_, retention, _, _)| *retention).collect();
+    let mut retentions: Vec<i32> = rows.iter().map(|(_, retention, _, _, _)| *retention).collect();
     retentions.sort_unstable();
     retentions.dedup();
     let mut streams: Vec<(i32, String)> = Vec::new();
@@ -506,7 +622,7 @@ async fn an_empty_archive_bounds_no_window_and_answers_every_one_as_no_fragments
         harness.await_active(name).await;
     }
 
-    for (case, retention_hours, end_from_now_secs, width_secs) in rows {
+    for (case, retention_hours, end_from_now_secs, width_secs, before_the_period) in rows {
         let (_, stream) = streams
             .iter()
             .find(|(retention, _)| retention == retention_hours)
@@ -532,11 +648,20 @@ async fn an_empty_archive_bounds_no_window_and_answers_every_one_as_no_fragments
                     });
                     let (status, code, reported) = harness.call(operation.path, body).await;
                     let message = reported["Message"].as_str().unwrap_or_default().to_string();
+                    // The period bounds the SERVER axis alone: a producer-stamped
+                    // range is answered from the empty archive wherever it sits.
+                    let expected = match *before_the_period && selector_type == "SERVER_TIMESTAMP" {
+                        true => (
+                            400,
+                            "InvalidArgumentException",
+                            out_of_retention(end_secs),
+                        ),
+                        false => (404, "ResourceNotFoundException", NO_FRAGMENTS.to_string()),
+                    };
                     assert_eq!(
                         (status, code.as_str(), message.as_str()),
-                        (404, "ResourceNotFoundException", NO_FRAGMENTS),
-                        "case {case}: expected (404, \"ResourceNotFoundException\", \
-                         {NO_FRAGMENTS:?}), got ({status}, {code:?}, {message:?})"
+                        (expected.0, expected.1, expected.2.as_str()),
+                        "case {case}: expected {expected:?}, got ({status}, {code:?}, {message:?})"
                     );
                 }
             }
@@ -688,9 +813,9 @@ async fn raising_a_streams_retention_moves_the_refusal_to_the_no_fragments_answe
     harness.seed_archive(stream, &arn, Some(head_secs));
     harness.await_active(stream).await;
 
-    // A window three hours before the head, which the archive holds no fragment
-    // in under any retention.
-    let end_secs = head_secs - 3 * HOUR_SECS;
+    // A window ending at the instant the client reads, which this stream's
+    // retention period reaches at every retaining value and which the archive
+    // (an hour behind it) holds no fragment in.
 
     /// One step: the retention change applied before the request, the retention
     /// it leaves, and whether the stream then retains data at all.
@@ -780,6 +905,7 @@ async fn raising_a_streams_retention_moves_the_refusal_to_the_no_fragments_answe
 
         for operation in SESSION_OPERATIONS {
             let case = format!("{case} over {}", operation.path);
+            let end_secs = now_secs();
             let body = serde_json::json!({
                 "StreamName": stream,
                 "PlaybackMode": "ON_DEMAND",
