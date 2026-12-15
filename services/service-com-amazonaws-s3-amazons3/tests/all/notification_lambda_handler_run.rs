@@ -131,6 +131,9 @@ pub(crate) struct Emulator {
 pub(crate) struct Answer {
     pub(crate) status: u16,
     pub(crate) body: String,
+    /// The media type the response was served under, when it carried one — what a client reads
+    /// an object's own `Content-Type` off.
+    pub(crate) content_type: Option<String>,
 }
 
 impl Emulator {
@@ -198,6 +201,11 @@ impl Emulator {
         Answer {
             status: parts.status.as_u16(),
             body: String::from_utf8_lossy(&body).into_owned(),
+            content_type: parts
+                .headers
+                .get(http::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string),
         }
     }
 

@@ -49,3 +49,44 @@ Note on timing: the check's own notification-propagation budget is 540 s with 15
 6. lambda Invoke once per discovered CSV as a backfill; then expect one object per CSV at 'converted/<stem>.xlsx' with Content-Type 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', each a valid OPC package whose sheet1.xml inline-string cells equal the CSV rows.
 7. Probe arming: every 15 s upload a NEW '.csv' key under 'raw/' and expect its converted '.xlsx' to appear with no explicit Invoke.
 8. Re-replay: iam__lambda__s3.e2e-csv-to-xlsx-pipeline-lifecycle.
+
+## Fix status
+
+Cause 1 (the pipeline reaching no gradeable state) — DECLINED: the only thing that differs is a
+per-run wall-clock value, not an answer this emulator computes. Every call of the recorded
+trajectory is SERVED — the replay records no AWS error code, no non-2xx answer and no assertion at
+all — and each observable the check grades is produced: the role is assumable the moment IAM holds
+it, so `CreateFunction` is accepted on its first attempt; the function reaches `State=Active`
+within its provisioning window; `AddPermission` records the `s3.amazonaws.com` grant that
+`PutBucketNotificationConfiguration` then reads; the configuration is in force from the instant it
+is recorded, so every later write its prefix/suffix filter admits invokes the named function with
+no further call, and a write made BEFORE it was recorded is published to nobody and is reached
+only by the client's own backfill `Invoke`; the handler runs and its own Amazon S3 write lands the
+derived `<OutputPrefix><stem>.xlsx` object under the Office Open XML media type, carrying the rows
+of the CSV it fetched at run time.
+
+What the recording's own clock carries is AWS's notification arming latency, which the S3 User
+Guide bounds only as "usually takes about five minutes" and which the check spends its wall clock
+on by design — it re-uploads a fresh probe key per round and then, once the positive control has
+arrived, watches the keys its filter excludes for an ABSENCE over a window of its own. The frame
+the replay names is that leg (`_watch_absent#9|Timeout|return found`), reached only after a
+conversion has been observed. This emulator's whole share of the trajectory is single-digit
+seconds: the suite added below drives the recorded estate end to end — role, two functions each
+carrying its own `Environment`, the invoke grants, the bucket, the seeded sources, the armed
+configuration, the listing the backfill is discovered through, the backfill `Invoke` per seed and
+a fresh probe delivered with no explicit call — in 3.4 s, so no speed on this side shortens the
+check's own window. The same check, with the same key, was adjudicated the same way in
+`issues/things-that-now-work/20261123T111903Z-…`, `…/20261126T050240Z-…`,
+`…/20261130T221842Z-…`, `…/20261205T200624Z-…` and `…/20261211T152413Z-…`.
+
+What this change adds is the one leg of the trajectory no suite pinned: WHERE the handler writes
+when the location is its function's own configuration rather than a constant in its source, over
+both ways a run is started
+(`services/service-com-amazonaws-s3-amazons3/tests/all/notification_handler_environment_decides_its_output.rs`).
+The suites that pin the rest are `notification_lambda_handler_run.rs`,
+`notification_filter_delivery.rs`, `notification_covers_writes_after_it_is_recorded.rs`,
+`notification_probe_rounds_convert_each_admitted_write.rs`, `notification_suffix_rule_case_symmetry.rs`
+and `notification_pipeline_dismantling.rs` in the Amazon S3 crate, `handler_workbook_pipeline.rs`
+in the Lambda crate, and `s3_notification_pipeline_lifecycle.rs`,
+`s3_notification_converts_csv_into_a_workbook.rs` and
+`s3_notification_delivers_once_per_object_write.rs` in `core/router/tests/all/`.
