@@ -75,16 +75,16 @@ pub(crate) fn removed_sentence(named: &str) -> String {
     format!("{REMOVED_FIXED_TEXT}{named}")
 }
 
-/// `arn:aws:rds:<region>:<account>:cluster-auto-backup:<DbClusterResourceId>` — an ARN of the
+/// `arn:aws:rds:<region>:<account>:cluster-auto-backup:<DbClusterResourceId>` — the ARN of the
 /// resource type `DBClusterAutomatedBackupsArn` carries, built around the SOURCE CLUSTER's
 /// resource id.
 ///
-/// It is not the form the member PUBLISHES: a published ARN carries the backup's own `ab-` id
-/// (`snapshot_and_backup_envelope_members` pins that shape). This is the legacy spelling the
-/// operations still ACCEPT as input — `cluster_resource_id_named_by` reads the resource id
-/// straight out of it — which is what makes it the second spelling the rows below name a
-/// backup by ("the DbClusterResourceId value of the source DB cluster or the Amazon Resource
-/// Name (ARN) of the automated backups").
+/// It is the form the member PUBLISHES (`snapshot_and_backup_envelope_members` pins that
+/// shape) and the second spelling the operations ACCEPT as input —
+/// `cluster_resource_id_named_by` reads the resource id straight out of it — which is what
+/// makes it the second spelling the rows below name a backup by ("the DbClusterResourceId
+/// value of the source DB cluster or the Amazon Resource Name (ARN) of the automated
+/// backups").
 ///
 /// `pub(crate)` for the reason [`NOT_FOUND`] is: one reading of that form for every suite of
 /// this test target that builds one.

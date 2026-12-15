@@ -119,6 +119,10 @@ const GLOBAL_CLUSTER_RESOURCE_ID_TOKEN_LEN: usize = 16;
 /// characters of the same server-minted alphabet [`mint_dbi_resource_id`] draws on. Both
 /// are minted from the one store-wide counter and the per-minting seed, so no two
 /// resources of this service can be minted the same id.
+///
+/// It is also the id a cluster automated backup's ARN names that backup by
+/// ([`super::cluster_automated_backup_arn`]), so the value is read by clients both as this
+/// member and as that ARN's resource-id segment.
 pub fn mint_db_cluster_resource_id(mint: u64) -> String {
     format!(
         "cluster-{}",

@@ -56,12 +56,11 @@ const ACCOUNT: &str = "000000000000";
 const MASTER_USER: &str = "emuadmin";
 const MASTER_PASSWORD: &str = "emu-Secret-99";
 
-/// How many characters an automated backup's OWN id carries behind its `ab-` prefix, and the
-/// alphabet it is written in: the width and the alphabet the recorded rds automated-backup
-/// ARN carries — the lowercase base32 alphabet, `a`-`z` and the digits `2`-`7`, so none of
-/// `0`, `1`, `8` or `9`. The particular characters of one id are a per-run minted value; the
-/// width and the alphabet are the form a client parsing the ARN reads.
-const AUTOMATED_BACKUP_ID_TOKEN_LEN: usize = 64;
+/// The `cluster-` prefix a DB cluster's resource id carries
+/// (`smithy_query` shape=DBClusterAutomatedBackup, member DbClusterResourceId: "the resource
+/// ID for the source DB cluster"), which is also the prefix of the resource-id segment of the
+/// `cluster-auto-backup` ARN that names the backup of that cluster.
+const CLUSTER_RESOURCE_ID_PREFIX: &str = "cluster-";
 
 /// `[(name, value.to_string()), ..]` — the query parameters of one call.
 macro_rules! params {
@@ -647,25 +646,19 @@ async fn a_retained_cluster_automated_backup_carries_no_tags_and_is_answered_del
     )
     .await;
     let backup = one(case, &report, "DBClusterAutomatedBackup");
-    // The ARN carries the BACKUP's own id, in the one form an automated backup's id is
-    // published in: the `ab-` prefix and a token of the published width drawn from the
-    // lowercase base32 alphabet — not the `cluster-` plus digits-and-uppercase form of the
-    // source cluster's resource id it is derived from.
+    // The ARN names the backup by the SOURCE CLUSTER's own resource id: the resource-id
+    // segment of a `cluster-auto-backup` ARN is the `DbClusterResourceId` the same envelope
+    // reports, so the two cross-reference, and it is not an id of a form of its own.
     let arn = text(&backup, "DBClusterAutomatedBackupsArn");
-    let published = rds_arn("cluster-auto-backup:ab-");
-    let token = arn.strip_prefix(published.as_str()).unwrap_or_else(|| {
-        panic!("case {case:?}: expected a cluster-auto-backup ARN carrying an ab- id, got {arn}")
-    });
     assert_eq!(
-        token.len(),
-        AUTOMATED_BACKUP_ID_TOKEN_LEN,
-        "case {case:?}: expected a {AUTOMATED_BACKUP_ID_TOKEN_LEN}-character id, got {arn}"
+        arn,
+        rds_arn(&format!("cluster-auto-backup:{resource_id}")),
+        "case {case:?}: expected a cluster-auto-backup ARN carrying the source cluster's \
+         resource id {resource_id}, got {arn}"
     );
     assert!(
-        token
-            .bytes()
-            .all(|byte| matches!(byte, b'a'..=b'z' | b'2'..=b'7')),
-        "case {case:?}: the id is written in the lowercase base32 alphabet, got {arn}"
+        resource_id.starts_with(CLUSTER_RESOURCE_ID_PREFIX),
+        "case {case:?}: the id the ARN carries is a cluster resource id, got {resource_id}"
     );
     // An automated backup is a system record of a deleted cluster, not a resource of the
     // account's own: the tags the cluster carried went with it.

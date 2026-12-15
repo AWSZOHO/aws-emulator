@@ -209,20 +209,19 @@ impl RetainedClusterBackupRecord {
     }
 }
 
-/// `arn:aws:rds:<region>:<account>:cluster-auto-backup:ab-<the backup's own id>` — the ARN
+/// `arn:aws:rds:<region>:<account>:cluster-auto-backup:<DbClusterResourceId>` — the ARN
 /// form `DBClusterAutomatedBackupsArn` publishes.
 ///
 /// A function of the source cluster's Region and its resource id, which "can't be changed and
 /// … is unique to an Amazon Web Services Region": one cluster has one automated backup, so
 /// the ARN is derived rather than minted beside it, and it still names the same backup after
-/// the cluster is deleted. The id the ARN carries is the BACKUP's own id, written in the one
-/// form an automated backup's id is published in
-/// ([`super::instance_automated_backups::automated_backup_own_id`]) rather than in the
-/// `cluster-` plus digits-and-uppercase form of the cluster resource id it is derived from —
-/// the same relationship the DB INSTANCE side's ARN carries
-/// ([`instance_automated_backups_arn`]), so a client that parses an rds automated-backup ARN
-/// reads one kind of id whichever resource the backup is of. The source cluster's own id
-/// reads back out of it ([`cluster_resource_id_named_by`]).
+/// the cluster is deleted. The resource-id segment IS that cluster resource id — the same
+/// value the envelope reports beside the ARN as `DbClusterResourceId` — so a client that
+/// parses the ARN recovers the source cluster, and one that matches the ARN against that
+/// member finds the two agree. It is NOT the separate `ab-` automated-backup id of the DB
+/// INSTANCE plane ([`instance_automated_backups_arn`]), which is that plane's own form. The
+/// cluster's id reads back out of the ARN by taking the segment
+/// ([`cluster_resource_id_named_by`]).
 ///
 /// The one reading of that form, shared by the live cluster's
 /// projection ([`DbClusterRecord::automated_backup_arn`]) and by the retained record above,
@@ -231,24 +230,12 @@ pub fn cluster_automated_backup_arn(region: &str, resource_id: &str) -> String {
     emulator_server::emulator_arn(
         ARN_NAMESPACE,
         region,
-        &format!(
-            "{CLUSTER_AUTOMATED_BACKUP_RESOURCE}:{}",
-            super::instance_automated_backups::automated_backup_own_id(
-                CLUSTER_AUTOMATED_BACKUP_RESOURCE,
-                region,
-                CLUSTER_RESOURCE_ID_PREFIX,
-                resource_id,
-            )
-        ),
+        &format!("{CLUSTER_AUTOMATED_BACKUP_RESOURCE}:{resource_id}"),
     )
 }
 
 /// The resource type of a cluster automated backup's ARN.
 const CLUSTER_AUTOMATED_BACKUP_RESOURCE: &str = "cluster-auto-backup";
-
-/// The `cluster-` a DB cluster's resource id begins with, which the backup's own id is read
-/// against and written back under ([`cluster_automated_backup_arn`]).
-const CLUSTER_RESOURCE_ID_PREFIX: &str = "cluster-";
 
 /// The segment a cluster automated backup's ARN carries its source cluster's resource id
 /// behind, which is what that id is read back out of the ARN after.
@@ -261,24 +248,17 @@ const CLUSTER_AUTOMATED_BACKUP_ARN_SEGMENT: &str = ":cluster-auto-backup:";
 /// (`DeleteDBClusterAutomatedBackup`), which is also the pair the report's
 /// `db-cluster-resource-id` filter matches.
 ///
-/// The ARN carries the BACKUP's own id rather than the cluster's
-/// ([`cluster_automated_backup_arn`]), and the source cluster's id reads back out of that id's
-/// source field ([`super::instance_automated_backups::source_resource_id_in_automated_backup_id`]);
-/// a value that is no such ARN is the id itself, and whether it names a backup is the lookup's
-/// question. An ARN whose id carries no readable source field names no backup of this store,
-/// so the id segment it carries stands as the value, which resolves to nothing.
+/// The ARN carries that very resource id as its own resource-id segment
+/// ([`cluster_automated_backup_arn`]), so reading one back is taking the segment: minting and
+/// parsing are the ONE rule, and the ARN this service hands out is the ARN it resolves. A
+/// value that is no such ARN is the id itself, and whether it names a backup is the lookup's
+/// question; an ARN whose segment is EMPTY names no id at all, so the value stands as written,
+/// which resolves to nothing.
 pub fn cluster_resource_id_named_by(value: &str) -> String {
-    let Some((_, resource)) = value.rsplit_once(CLUSTER_AUTOMATED_BACKUP_ARN_SEGMENT) else {
-        return value.to_string();
-    };
-    if resource.is_empty() {
-        return value.to_string();
+    match value.rsplit_once(CLUSTER_AUTOMATED_BACKUP_ARN_SEGMENT) {
+        Some((_, resource)) if !resource.is_empty() => resource.to_string(),
+        _ => value.to_string(),
     }
-    super::instance_automated_backups::source_resource_id_in_automated_backup_id(
-        resource,
-        CLUSTER_RESOURCE_ID_PREFIX,
-    )
-    .unwrap_or_else(|| resource.to_string())
 }
 
 impl DbClusterRecord {

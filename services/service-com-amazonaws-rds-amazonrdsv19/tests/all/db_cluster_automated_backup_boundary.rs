@@ -305,10 +305,10 @@ async fn a_deleted_clusters_retained_automated_backup_appears_and_is_then_reclai
             "case {:?}: the backup reports the retention the source cluster kept: {backup}",
             row.case
         );
-        // The ARN carries the BACKUP's own id — the `ab-` form an automated backup's id is
-        // published in, whose shape `snapshot_and_backup_envelope_members` pins — and it is
-        // the SAME ARN the backup published while its cluster was still here, so the value a
-        // client read before the delete still names the backup after it.
+        // The ARN names the backup by the SOURCE CLUSTER's resource id — the form
+        // `snapshot_and_backup_envelope_members` pins — and it is the SAME ARN the backup
+        // published while its cluster was still here, so the value a client read before the
+        // delete still names the backup after it.
         assert_eq!(
             text(backup, "DBClusterAutomatedBackupsArn"),
             live_arn,

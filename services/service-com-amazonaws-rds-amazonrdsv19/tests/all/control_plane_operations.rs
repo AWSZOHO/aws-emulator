@@ -2142,20 +2142,14 @@ async fn cluster_automated_backups_are_projected_from_the_cluster_they_are_of() 
             "true",
             "case {case:?}: {reported}"
         );
-        // The ARN carries the BACKUP's own id, in the one form an automated backup's id is
-        // published in: the `ab-` prefix and 64 characters of the lowercase base32 alphabet
-        // (`a`-`z` and the digits `2`-`7`), of the Region the source cluster was created in.
+        // The ARN names the backup by the SOURCE CLUSTER's own resource id: the resource-id
+        // segment of a `cluster-auto-backup` ARN is the `DbClusterResourceId` the same
+        // envelope reports, of the Region the source cluster was created in.
         let arn = text(&reported, "DBClusterAutomatedBackupsArn");
-        let published = format!("arn:aws:rds:{REGION}:{ACCOUNT}:cluster-auto-backup:ab-");
-        let token = arn.strip_prefix(published.as_str()).unwrap_or_else(|| {
-            panic!("case {case:?}: expected a cluster-auto-backup ARN carrying an ab- id: {arn}")
-        });
-        assert!(
-            token.len() == 64
-                && token
-                    .bytes()
-                    .all(|byte| matches!(byte, b'a'..=b'z' | b'2'..=b'7')),
-            "case {case:?}: the backup's id is 64 lowercase base32 characters, got {arn}"
+        assert_eq!(
+            arn,
+            format!("arn:aws:rds:{REGION}:{ACCOUNT}:cluster-auto-backup:{resource_id}"),
+            "case {case:?}: expected a cluster-auto-backup ARN carrying {resource_id}: {arn}"
         );
         assert_eq!(
             texts(&reported, "EarliestTime").len(),
