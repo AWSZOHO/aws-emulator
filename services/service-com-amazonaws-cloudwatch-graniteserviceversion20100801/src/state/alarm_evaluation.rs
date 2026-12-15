@@ -113,7 +113,7 @@ use super::{
     dimension_set, to_timestamp, weighted_percentile, AlarmStateSnapshot, BasicStatistics,
     ComAmazonawsCloudwatchGraniteserviceversion20100801State as State, MetricKey, StoredDatum,
     ALARM_STATE_ALARM, ALARM_STATE_INSUFFICIENT_DATA, ALARM_STATE_OK, ALARM_TYPE_METRIC,
-    EXTENDED_STATISTIC_MEMBER, HISTORY_DATA_VERSION, MAX_STATE_REASON_DATA_LEN, STATISTIC_MEMBER,
+    HISTORY_DATA_VERSION, MAX_STATE_REASON_DATA_LEN, STATISTIC_MEMBER,
 };
 use crate::ops::types::{
     AlarmHistoryItem, MetricAlarm, MetricDataQuery, STATISTIC_VALUES,
@@ -2750,23 +2750,6 @@ impl AlarmStatistic<'_> {
             Self::Basic(name) | Self::Percentile(name, _) => name,
         }
     }
-
-    /// The member a decision record of this service names this statistic under: the lower camel
-    /// case of the MODELLED member the alarm configured it on.
-    ///
-    /// `MetricAlarm$Statistic` and `MetricAlarm$ExtendedStatistic` are two distinct members —
-    /// "you must specify either Statistic or ExtendedStatistic but not both"
-    /// (`smithy_query(query="doc",shape="PutMetricAlarmInput",member="Statistic")`) — and only
-    /// the first is the `Statistic` enum, whose values are the basic five. A percentile is
-    /// therefore never a value the basic member can hold, so a record states it under the
-    /// extended member instead ([`EXTENDED_STATISTIC_MEMBER`]) and a reader recovers which of
-    /// the two the alarm is defined on from the member the statistic arrives under.
-    fn document_member(&self) -> &'static str {
-        match self {
-            Self::Basic(_) => STATISTIC_MEMBER,
-            Self::Percentile(..) => EXTENDED_STATISTIC_MEMBER,
-        }
-    }
 }
 
 /// The `EvaluateLowSampleCountPercentile` value under which a percentile alarm's state is NOT
@@ -3169,11 +3152,15 @@ fn document_seconds(secs: f64) -> Value {
 /// windows than the bound holds. Every instant inside it is written in the form a document of
 /// this service stamps an instant with ([`super::document_instant`]).
 ///
-/// The statistic is the one the graded series was FOLDED by, reported under the lower camel
-/// case of the MODELLED member the alarm configured it on
-/// ([`AlarmStatistic::document_member`]) — a basic statistic under `statistic` and a percentile
-/// under `extendedStatistic` — so a series a query array computed, which no single statistic
-/// describes, contributes no statistic member at all.
+/// The statistic is the one the graded series was FOLDED by, reported in the single slot this
+/// document keeps for it ([`STATISTIC_MEMBER`]) and spelled as the alarm spelled it, whichever of
+/// the two modelled members configured it: "you must specify either Statistic or ExtendedStatistic
+/// but not both" (`smithy_query(query="doc",shape="PutMetricAlarmInput",member="Statistic")`), so
+/// at most one statistic ever folded the series and what this record reports is the fold that was
+/// PERFORMED rather than the request member it was configured from — while a series a query array
+/// computed, which no single statistic describes, contributes no statistic member at all. The
+/// alarm-history SNAPSHOT of a configuration is a different document, and states its statistic
+/// under its own member ([`super::EXTENDED_STATISTIC_MEMBER`]).
 ///
 /// The UNIT the graded series was read under is part of the record too — "The unit of the metric
 /// associated with the alarm." (`MetricAlarm$Unit`) is what selects which datapoints of the
@@ -3230,14 +3217,12 @@ fn state_reason_data(
     if let Some(unit) = unit {
         document.insert("unit".to_string(), Value::from(unit));
     }
-    // The statistic the windows were folded by, under the member the alarm DEFINED it on: one
-    // of the basic five under `MetricAlarm$Statistic`'s own name, and the percentile
-    // `MetricAlarm$ExtendedStatistic` names under that member's
-    // ([`AlarmStatistic::document_member`]), the two being distinct members of which only the
-    // first is the `Statistic` enum.
+    // The statistic the windows were folded by, in the one slot this document keeps for it: a
+    // record reports the fold that was PERFORMED, and at most one statistic ever folded the
+    // series, so a percentile is named there exactly as one of the basic five is.
     if let Some(statistic) = statistic {
         document.insert(
-            statistic.document_member().to_string(),
+            STATISTIC_MEMBER.to_string(),
             Value::from(statistic.name()),
         );
     }

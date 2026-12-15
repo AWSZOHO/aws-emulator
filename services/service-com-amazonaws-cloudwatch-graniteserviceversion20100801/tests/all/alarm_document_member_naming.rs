@@ -11,11 +11,11 @@
 //! written in and which members are there at all. Three rules, each asserted over a table whose
 //! rows differ along what the rule generalises over:
 //!
-//! 1. A decision record names the statistic the evaluation folded its windows by under the lower
-//!    camel case of the member the alarm is DEFINED on — `statistic` for one of the five the
-//!    `Statistic` enum declares and `extendedStatistic` for the percentile form
-//!    (`MetricAlarm$Statistic`, `MetricAlarm$ExtendedStatistic`, two distinct members: "you must
-//!    specify either Statistic or ExtendedStatistic but not both") — and under that member only.
+//! 1. A decision record names the statistic the evaluation folded its windows by in ONE slot —
+//!    `statistic` — spelled as the alarm spelled it, whichever of the two modelled members
+//!    configured it (`MetricAlarm$Statistic`, `MetricAlarm$ExtendedStatistic`: "you must specify
+//!    either Statistic or ExtendedStatistic but not both", so at most one statistic ever folded
+//!    the series) — and under that member only.
 //!    Its members are stated in the order the record is written in: the version, the query the
 //!    evaluation made, the statistic, the width of a period, the window of values, the
 //!    threshold, and last the datapoints the verdict rests on.
@@ -136,8 +136,9 @@ async fn until_explained(router: &MultiServiceRouter, case: &str, name: &str, wa
 
 /// The members a decision record states, in the order it writes them.
 ///
-/// The two statistic members occupy ONE slot: a record names the statistic under the member the
-/// alarm is defined on ([`reason_statistic_member`]), so exactly one of them is ever present.
+/// A record keeps ONE slot for the statistic it folded by ([`reason_statistic_member`]); the
+/// alarm-history snapshot's own statistic member is listed beside it only so that a record that
+/// wrongly carried it is reported as out of order rather than as an unknown member.
 fn record_member_order() -> Vec<&'static str> {
     vec![
         "version",
@@ -321,20 +322,16 @@ async fn a_decision_record_names_the_statistic_the_alarm_configured_and_states_i
 
         let document = serde_json::from_str::<Value>(&raw)
             .unwrap_or_else(|error| panic!("case {case:?}: the record is not JSON: {error}"));
-        // The statistic is named under the member the alarm DEFINED it on, so a client reads
-        // which of the two the alarm uses off the member the value arrives under.
+        // The statistic is named in the one slot a decision record keeps for the fold it
+        // PERFORMED, spelled as the alarm spelled it, whichever member configured it.
         let member = reason_statistic_member(row.configured_on);
-        let other = if member == REASON_STATISTIC_MEMBER {
-            HISTORY_STATISTIC_MEMBER
-        } else {
-            REASON_STATISTIC_MEMBER
-        };
+        let other = HISTORY_STATISTIC_MEMBER;
         assert_eq!(
             document.get(member).and_then(Value::as_str),
             Some(row.statistic),
             "case {case:?}: expected the statistic under {member}, got {raw}"
         );
-        // …and named ONCE: the member the alarm did not configure it on is absent.
+        // …and named ONCE: the alarm-history snapshot's own statistic member is absent.
         assert!(
             document.get(other).is_none(),
             "case {case:?}: the statistic is named under one member only, got {raw}"

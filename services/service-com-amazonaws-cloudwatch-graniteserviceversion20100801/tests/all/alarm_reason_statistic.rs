@@ -5,13 +5,14 @@
 //! ONE rule, asserted over a table: the machine-readable explanation of a state an evaluation
 //! computed ("An explanation for the alarm state, in JSON format.",
 //! `smithy_query(query="shape",shape="StateReasonData")`) names the statistic the evaluation
-//! folded each window by under the lower camel case of the MODELLED member the alarm is defined
-//! on — `statistic` for one of the five the `Statistic` enum declares, `extendedStatistic` for
-//! the percentile form — since "you must specify either Statistic or ExtendedStatistic but not
-//! both" (`smithy_query(query="doc",shape="PutMetricAlarmInput",member="Statistic")`) makes the
-//! two distinct members and a percentile no value of `Statistic`. So a client that reconstructs
-//! an alarm's decision reads which statistic drove it AND which member it is defined on off the
-//! record, and an alarm whose statistic nothing folds names none.
+//! folded each window by in ONE slot — `statistic` — spelled as the alarm spelled it, whichever
+//! of the two modelled members configured it. "you must specify either Statistic or
+//! ExtendedStatistic but not both"
+//! (`smithy_query(query="doc",shape="PutMetricAlarmInput",member="Statistic")`), so at most one
+//! statistic ever folded the series and the record reports the fold that was PERFORMED rather
+//! than the request member it was configured from. So a client that reconstructs an alarm's
+//! decision reads which statistic drove it off that one member, and an alarm whose statistic
+//! nothing folds names none.
 //!
 //! The rows differ along what the rule generalises over: which member carried the statistic,
 //! which statistic it names, the value that statistic folds the same window to, and the
@@ -33,8 +34,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::alarm_evaluation::{datum, patched, publish};
 use crate::harness::{
     build_router, document_instant_secs, now_secs, ok, reason_statistic_member,
-    wait_for_evaluation, HISTORY_STATISTIC_MEMBER, LOOK_INTERVAL, REASON_STATISTIC_MEMBER,
-    WORK_WAIT,
+    wait_for_evaluation, HISTORY_STATISTIC_MEMBER, LOOK_INTERVAL, WORK_WAIT,
 };
 
 /// The values every row publishes into its own series, inside ONE window: a distribution whose
@@ -72,7 +72,7 @@ struct Row {
     configured_on: &'static str,
     /// The statistic members this row sets on the base alarm.
     patch: Value,
-    /// The name the document must report under the member the alarm is defined on.
+    /// The name the document must report in the one slot it keeps for the statistic.
     statistic: &'static str,
     /// The value the statistic takes over [`PUBLISHED`].
     value: f64,
@@ -315,17 +315,9 @@ async fn until_explained(router: &MultiServiceRouter, case: &str, name: &str) ->
     }
 }
 
-/// The member the statistic is NOT named under, for an alarm defined on `configured_on`.
-fn other_statistic_member(configured_on: &str) -> &'static str {
-    if reason_statistic_member(configured_on) == REASON_STATISTIC_MEMBER {
-        HISTORY_STATISTIC_MEMBER
-    } else {
-        REASON_STATISTIC_MEMBER
-    }
-}
-
-/// Assert that `document` names `statistic` under the member an alarm defined on
-/// `configured_on` reports it under, and under that member alone.
+/// Assert that `document` names `statistic` in the one slot a decision record keeps for the
+/// statistic it folded by, and in that slot alone — the alarm-history snapshot's own member
+/// ([`HISTORY_STATISTIC_MEMBER`]) is no part of this document.
 fn assert_keyed(case: &str, configured_on: &str, statistic: &str, document: &Value) {
     let member = reason_statistic_member(configured_on);
     assert_eq!(
@@ -334,24 +326,25 @@ fn assert_keyed(case: &str, configured_on: &str, statistic: &str, document: &Val
         "case {case:?}: an alarm defined on {configured_on} reports its statistic under \
          {member}, got {document}"
     );
-    let other = other_statistic_member(configured_on);
     assert!(
-        document.get(other).is_none(),
+        document.get(HISTORY_STATISTIC_MEMBER).is_none(),
         "case {case:?}: the statistic is reported under one member only, got {document}"
     );
 }
 
 #[tokio::test]
-async fn every_read_path_keys_the_statistic_by_the_member_the_alarm_is_defined_on() {
+async fn every_read_path_keys_the_statistic_in_the_one_slot_a_decision_record_keeps() {
     // The rows differ along the member the statistic arrives on and along the statistic itself,
     // over a look-back the series held NOTHING over — the state is decided by the missing-data
     // treatment, so every row's record reports an empty window and rests on no measurement, and
-    // what the record still has to say is WHICH statistic the alarm is defined on and where.
+    // what the record still has to say is WHICH statistic the evaluation folded by.
     let rows = [
         ("a percentile", "ExtendedStatistic", "p90"),
+        ("a mid percentile", "ExtendedStatistic", "p50"),
         ("a fractional percentile", "ExtendedStatistic", "p99.9"),
         ("the upper bound of the percentile range", "ExtendedStatistic", "p100"),
         ("a basic statistic", "Statistic", "Maximum"),
+        ("the mean", "Statistic", "Average"),
         ("the sample count", "Statistic", "SampleCount"),
     ];
 
