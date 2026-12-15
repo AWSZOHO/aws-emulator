@@ -21,8 +21,10 @@
 //!   for anything the model does not express: a signing name shared by several
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
-//!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table. Return `Some(op)` to route one yourself.
+//!   correctly. This service names ONE such request class: a `DELETE` of its
+//!   `/tags/{ResourceArn}` URI that carries no `tagKeys` parameter, which the
+//!   framework's route lookup withholds a route from even though this model binds
+//!   that method and URI to exactly one operation. See the method below.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
@@ -231,12 +233,41 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // One request class this service SERVES reaches no route in the generated table.
+        // The REST router rejects a candidate route whose `@required` header or query
+        // bindings the request does not carry (`route_lookup`,
+        // `vendor/smithy-schema-server/src/rest_xml.rs`) — the rule that tells several
+        // operations bound to ONE method and URI template apart by the shape of the
+        // request. This model binds `DELETE /tags/{ResourceArn}` to exactly one operation,
+        // whose `TagKeys` is `@required` and bound to the `tagKeys` query parameter
+        // (`smithy_query(query="shape",shape="UntagResourceRequest")`), so here that rule
+        // never has two candidates to choose between: it only withholds the route of a
+        // request that left the parameter out — and the protocol default then answers 501
+        // `NotImplemented`, claiming nobody implemented the removal, when the operation IS
+        // implemented and the request's only fault is an absent required member.
+        //
+        // Naming that operation here hands such a request to the same centralized walk
+        // every other request of this service goes through, so the absent member is
+        // refused with the modelled `ValidationException` (400) naming it, exactly as an
+        // absent member of a request BODY is. Absent is the only thing it can be: this
+        // model bounds `TagKeyList` at `len 1..50`
+        // (`smithy_query(query="shape",shape="TagKeyList")`), so a request carrying no
+        // `tagKeys` cannot be read as the empty list either — a service whose list admits
+        // none could serve such a request, and this one has no list value to serve it with.
+        //
+        // The method and URI pattern are read off that operation's own `@http` binding and
+        // the routing key off its own `NAME`, rather than written out here, so neither can
+        // drift from the model; a request this service's model binds no route for keeps the
+        // framework's answer.
+        if !::service_common::addresses_modeled_http_route(
+            req,
+            crate::ops::types::UNTAG_RESOURCE_INPUT_SCHEMA,
+        ) {
+            return None;
+        }
+        self.entry.routing_table().get(
+            <crate::ops::untag_resource::UntagResource<Eng> as smithy_server_runtime::Operation>::NAME,
+        )
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

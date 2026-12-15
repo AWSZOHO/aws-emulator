@@ -24,6 +24,13 @@
 //!    an account the graph holds no record of is the 404 with the missing-membership
 //!    text, a record that never got past invitation or verification is the same 404 under
 //!    the text that names that fact, and neither call changes the stored record.
+//! 7. Every member the model marks `@required` on an operation's input is enforced at
+//!    this service's boundary: a request sent to that operation's modelled method and URI
+//!    that leaves the member out is refused with the modelled `ValidationException` (400)
+//!    naming it, whatever the operation, whatever the member, and whether the member
+//!    travels in the body or in the query string — and whether or not that operation's
+//!    handler is implemented, because the constraint walk runs before any handler. A
+//!    request refused there reaches no handler, so it stores nothing.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -32,9 +39,9 @@ use serde_json::{json, Map, Value};
 use service_com_amazonaws_detective_amazondetective::state::{
     service_state, DATASOURCE_PACKAGE_STATE_STARTED, DATASOURCE_PACKAGE_STATE_STOPPED,
     GRAPH_NOT_FOUND_MESSAGE, INVESTIGATION_GRAPH_NOT_FOUND_MESSAGE, INVESTIGATION_ID_LEN,
-    INVESTIGATION_RUN_MILLIS, INVITATION_NOT_ACCEPTED_MESSAGE, MANDATORY_DATASOURCE_PACKAGE,
-    MAX_TAGS_PER_GRAPH, NO_SUCH_MEMBERSHIP_MESSAGE, RESERVED_TAG_KEY_MESSAGE,
-    TAGGED_RESOURCE_NOT_FOUND_MESSAGE,
+    INVESTIGATION_RUN_MILLIS, INVESTIGATION_STATE_ACTIVE, INVITATION_NOT_ACCEPTED_MESSAGE,
+    MANDATORY_DATASOURCE_PACKAGE, MAX_TAGS_PER_GRAPH, NO_SUCH_MEMBERSHIP_MESSAGE,
+    RESERVED_TAG_KEY_MESSAGE, TAGGED_RESOURCE_NOT_FOUND_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -1165,5 +1172,333 @@ async fn reject_invitation_reports_an_invitation_the_caller_does_not_hold() {
         stored, 2,
         "expected the graph's invited membership and the administrator's own to survive, \
          got {listed:?}"
+    );
+}
+
+/// One request that omits exactly ONE member the model marks `@required` on an
+/// operation's input, and otherwise satisfies every constraint that operation declares.
+struct MissingRequiredMember {
+    operation: &'static str,
+    method: &'static str,
+    uri: String,
+    body: Value,
+    /// The member left out, spelled as the model spells it.
+    member: &'static str,
+}
+
+/// The path the validating walk names `member` by: the model's spelling with its first
+/// character lowercased, which is how every clause of the framework's envelope reports a
+/// member (`graphArn`, `scopeStartTime`).
+fn member_path(member: &str) -> String {
+    let mut chars = member.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_ascii_lowercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+/// One complete request per operation of this service whose input declares a `@required`
+/// member a request can leave out: the operation's modelled method and URI, a body that
+/// satisfies every one of its constraints, and the members the model marks `@required`
+/// (`smithy_query(query="shape",shape="<Operation>Request")`).
+///
+/// `UntagResource` is absent because its omittable required member travels in the query
+/// string rather than the body; the case for it is pushed separately. Six operations are
+/// absent because no required member of theirs can be omitted at all: `CreateGraph`,
+/// `ListGraphs`, `ListInvitations` and `ListOrganizationAdminAccounts` declare no
+/// `@required` input member, `DisableOrganizationAdminAccount` has no input shape, and
+/// `ListTagsForResource`'s one required member is the `@httpLabel` its URI carries — a
+/// request that omits that names no operation to refuse.
+#[allow(clippy::type_complexity)]
+fn complete_requests(
+    graph_arn: &str,
+) -> Vec<(
+    &'static str,
+    &'static str,
+    String,
+    Value,
+    &'static [&'static str],
+)> {
+    let member = account_id(0);
+    let investigation_id = "1".repeat(INVESTIGATION_ID_LEN);
+    vec![
+        (
+            "AcceptInvitation",
+            "PUT",
+            "/invitation".to_string(),
+            json!({ "GraphArn": graph_arn }),
+            &["GraphArn"],
+        ),
+        (
+            "BatchGetGraphMemberDatasources",
+            "POST",
+            "/graph/datasources/get".to_string(),
+            json!({ "GraphArn": graph_arn, "AccountIds": [member] }),
+            &["GraphArn", "AccountIds"],
+        ),
+        (
+            "BatchGetMembershipDatasources",
+            "POST",
+            "/membership/datasources/get".to_string(),
+            json!({ "GraphArns": [graph_arn] }),
+            &["GraphArns"],
+        ),
+        (
+            "CreateMembers",
+            "POST",
+            "/graph/members".to_string(),
+            json!({ "GraphArn": graph_arn, "Accounts": [account(&member)] }),
+            &["GraphArn", "Accounts"],
+        ),
+        (
+            "DeleteGraph",
+            "POST",
+            "/graph/removal".to_string(),
+            json!({ "GraphArn": graph_arn }),
+            &["GraphArn"],
+        ),
+        (
+            "DeleteMembers",
+            "POST",
+            "/graph/members/removal".to_string(),
+            json!({ "GraphArn": graph_arn, "AccountIds": [member] }),
+            &["GraphArn", "AccountIds"],
+        ),
+        (
+            "DescribeOrganizationConfiguration",
+            "POST",
+            "/orgs/describeOrganizationConfiguration".to_string(),
+            json!({ "GraphArn": graph_arn }),
+            &["GraphArn"],
+        ),
+        (
+            "DisassociateMembership",
+            "POST",
+            "/membership/removal".to_string(),
+            json!({ "GraphArn": graph_arn }),
+            &["GraphArn"],
+        ),
+        (
+            "EnableOrganizationAdminAccount",
+            "POST",
+            "/orgs/enableAdminAccount".to_string(),
+            json!({ "AccountId": member }),
+            &["AccountId"],
+        ),
+        (
+            "GetInvestigation",
+            "POST",
+            "/investigations/getInvestigation".to_string(),
+            json!({ "GraphArn": graph_arn, "InvestigationId": investigation_id }),
+            &["GraphArn", "InvestigationId"],
+        ),
+        (
+            "GetMembers",
+            "POST",
+            "/graph/members/get".to_string(),
+            json!({ "GraphArn": graph_arn, "AccountIds": [member] }),
+            &["GraphArn", "AccountIds"],
+        ),
+        (
+            "ListDatasourcePackages",
+            "POST",
+            "/graph/datasources/list".to_string(),
+            json!({ "GraphArn": graph_arn }),
+            &["GraphArn"],
+        ),
+        (
+            "ListIndicators",
+            "POST",
+            "/investigations/listIndicators".to_string(),
+            json!({ "GraphArn": graph_arn, "InvestigationId": investigation_id }),
+            &["GraphArn", "InvestigationId"],
+        ),
+        (
+            "ListInvestigations",
+            "POST",
+            "/investigations/listInvestigations".to_string(),
+            json!({ "GraphArn": graph_arn }),
+            &["GraphArn"],
+        ),
+        (
+            "ListMembers",
+            "POST",
+            "/graph/members/list".to_string(),
+            json!({ "GraphArn": graph_arn }),
+            &["GraphArn"],
+        ),
+        (
+            "RejectInvitation",
+            "POST",
+            "/invitation/removal".to_string(),
+            json!({ "GraphArn": graph_arn }),
+            &["GraphArn"],
+        ),
+        (
+            "StartInvestigation",
+            "POST",
+            "/investigations/startInvestigation".to_string(),
+            json!({
+                "GraphArn": graph_arn,
+                "EntityArn": format!("arn:aws:iam::{ACCOUNT}:user/alice"),
+                "ScopeStartTime": "2021-08-18T16:35:56Z",
+                "ScopeEndTime": "2021-08-19T16:35:56Z",
+            }),
+            &["GraphArn", "EntityArn", "ScopeStartTime", "ScopeEndTime"],
+        ),
+        (
+            "StartMonitoringMember",
+            "POST",
+            "/graph/member/monitoringstate".to_string(),
+            json!({ "GraphArn": graph_arn, "AccountId": member }),
+            &["GraphArn", "AccountId"],
+        ),
+        (
+            "TagResource",
+            "POST",
+            format!("/tags/{graph_arn}"),
+            json!({ "Tags": { "Env": "test" } }),
+            &["Tags"],
+        ),
+        (
+            "UpdateDatasourcePackages",
+            "POST",
+            "/graph/datasources/update".to_string(),
+            json!({
+                "GraphArn": graph_arn,
+                "DatasourcePackages": [MANDATORY_DATASOURCE_PACKAGE],
+            }),
+            &["GraphArn", "DatasourcePackages"],
+        ),
+        (
+            "UpdateInvestigationState",
+            "POST",
+            "/investigations/updateInvestigationState".to_string(),
+            json!({
+                "GraphArn": graph_arn,
+                "InvestigationId": investigation_id,
+                "State": INVESTIGATION_STATE_ACTIVE,
+            }),
+            &["GraphArn", "InvestigationId", "State"],
+        ),
+        (
+            "UpdateOrganizationConfiguration",
+            "POST",
+            "/orgs/updateOrganizationConfiguration".to_string(),
+            json!({ "GraphArn": graph_arn }),
+            &["GraphArn"],
+        ),
+    ]
+}
+
+/// The table for rule 7: for every operation above, one case per `@required` member,
+/// each leaving out that one member and nothing else.
+fn missing_required_member_cases(graph_arn: &str) -> Vec<MissingRequiredMember> {
+    let mut cases: Vec<MissingRequiredMember> = Vec::new();
+    for (operation, method, uri, complete, required) in complete_requests(graph_arn) {
+        for member in required {
+            let mut body = complete.clone();
+            let removed = body
+                .as_object_mut()
+                .and_then(|members| members.remove(*member));
+            assert!(
+                removed.is_some(),
+                "case {operation}.{member}: the complete request must carry every \
+                 required member before one is taken out, got {complete}"
+            );
+            cases.push(MissingRequiredMember {
+                operation,
+                method,
+                uri: uri.clone(),
+                body,
+                member,
+            });
+        }
+    }
+    // `UntagResource` binds `TagKeys` to the repeated `tagKeys` query parameter, so the
+    // request that omits that member is the same URI with no such parameter on it.
+    cases.push(MissingRequiredMember {
+        operation: "UntagResource",
+        method: "DELETE",
+        uri: format!("/tags/{graph_arn}"),
+        body: Value::Null,
+        member: "TagKeys",
+    });
+    cases
+}
+
+#[tokio::test]
+async fn a_request_that_omits_a_required_member_is_refused_naming_that_member() {
+    let router = emulator();
+    // A graph that really exists, so nothing in the table can be refused for naming an
+    // absent one: every refusal below is earned by the ONE member the case leaves out.
+    let graph_arn = create_graph_ok(&router, REGION, &json!({})).await;
+
+    for case in missing_required_member_cases(&graph_arn) {
+        let name = format!("{}.{}", case.operation, case.member);
+        let (status, answered) =
+            call_with(&router, case.method, REGION, &case.uri, &case.body).await;
+        assert_eq!(
+            status, 400,
+            "case {name:?}: expected 400 for the omitted member, got {status} {answered:?}"
+        );
+        assert_eq!(
+            error_code(&answered),
+            "ValidationException",
+            "case {name:?}: expected ValidationException, got {answered:?}"
+        );
+        let message = error_message(&answered);
+        let path = member_path(case.member);
+        let expected = format!(
+            "1 validation error detected: Value null at '{path}' failed to satisfy \
+             constraint: Member must not be null"
+        );
+        assert_eq!(
+            message, expected,
+            "case {name:?}: expected the envelope to name the omitted member, got {message:?}"
+        );
+    }
+
+    // None of those requests reached a handler, so none of them wrote anything: the one
+    // graph is still the only one, it still holds no tag and no member but the
+    // administrator's own membership that `CreateGraph` created with it.
+    let (status, graphs) = call(&router, "/graphs/list", &json!({})).await;
+    assert_eq!(status, 200, "ListGraphs after the refusals: got {graphs:?}");
+    let listed: Vec<String> = graphs
+        .get("GraphList")
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| entry.get("Arn").and_then(Value::as_str))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(
+        listed,
+        vec![graph_arn.clone()],
+        "expected the refusals to have created and deleted no graph, got {graphs:?}"
+    );
+    assert!(
+        tags_of(&router, &graph_arn).await.is_empty(),
+        "expected the refused TagResource to have stored no tag"
+    );
+
+    let (status, members) = call(
+        &router,
+        "/graph/members/list",
+        &json!({ "GraphArn": graph_arn }),
+    )
+    .await;
+    assert_eq!(status, 200, "ListMembers after the refusals: got {members:?}");
+    let stored = members
+        .get("MemberDetails")
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .unwrap_or_default();
+    assert_eq!(
+        stored, 1,
+        "expected only the administrator's own membership, got {members:?}"
     );
 }

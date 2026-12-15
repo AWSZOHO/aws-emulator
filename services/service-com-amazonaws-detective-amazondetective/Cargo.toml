@@ -23,6 +23,9 @@ serde_json = { workspace = true }
 tracing = { workspace = true }
 # Encodes/decodes the opaque `NextToken` ListGraphs and ListMembers hand out.
 hex = { workspace = true }
+# Reads whether a request addresses the route an operation's `@http` trait binds, for the
+# one route the framework's own lookup withholds (see `service::EmulatedService`).
+service-common = { path = "../common" }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
