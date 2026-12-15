@@ -211,8 +211,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 ///
 /// The union arm is chosen by what the policy HOLDS — its own Cedar text, or the
 /// template it was instantiated from — so the detail always agrees with the
-/// `policyType` reported beside it. A template-linked policy's detail carries
-/// the `policyTemplateId` it follows and the entities it bound that template's
+/// `policyType` reported beside it. A static policy's detail carries, beside the
+/// statement, the LANGUAGE that statement is written in
+/// ([`crate::state::Policy::statement_language`]), which every read of a static
+/// definition reports. A template-linked policy's detail carries the
+/// `policyTemplateId` it follows and the entities it bound that template's
 /// placeholders to, and no statement: the Cedar text belongs to the template,
 /// which `GetPolicyTemplate` reports. Shared with `BatchGetPolicy`, which
 /// reports the same union for the same stored policies.
@@ -230,6 +233,7 @@ pub fn policy_definition_detail(policy: &crate::state::Policy) -> PolicyDefiniti
             // A static policy always holds its text; `unwrap_or_default` is the
             // non-panicking reading of that invariant, never a fabricated value.
             statement: policy.statement.clone().unwrap_or_default(),
+            language: policy.statement_language().map(str::to_string),
         }),
     }
 }

@@ -1005,6 +1005,21 @@ impl Policy {
             .as_ref()
             .map(|link| link.policy_template_id.as_str())
     }
+
+    /// The policy language this policy's OWN statement is written in, for a
+    /// policy that holds one.
+    ///
+    /// It is a property of the stored statement, so it is read off `statement`
+    /// here rather than spelled at each read path: a policy holds Cedar text only
+    /// because [`cedar::parse_static_policy`] accepted it, which is what makes
+    /// [`cedar::POLICY_LANGUAGE`] its language. `None` for a TEMPLATE_LINKED
+    /// policy, which holds no statement of its own — the text belongs to the
+    /// template it follows.
+    pub fn statement_language(&self) -> Option<&'static str> {
+        self.statement
+            .as_ref()
+            .map(|_statement| cedar::POLICY_LANGUAGE)
+    }
 }
 
 /// What a TEMPLATE_LINKED policy is: the template it instantiates, and the

@@ -283,7 +283,10 @@ fn matches_entity_reference(
 
 /// A persisted policy as the modeled `PolicyItem`. `PolicyDefinitionItem` carries
 /// the policy's description but not its statement, which is what the model says;
-/// for a template-linked policy it carries the template the policy follows and
+/// a static item carries the LANGUAGE that statement is written in
+/// ([`crate::state::Policy::statement_language`]), the same member and the same
+/// stored value the detail form reports ([`super::get_policy::policy_definition_detail`]).
+/// For a template-linked policy it carries the template the policy follows and
 /// the entities it bound that template's placeholders to.
 fn policy_item(policy: &crate::state::Policy) -> PolicyItem {
     PolicyItem {
@@ -321,6 +324,7 @@ fn policy_item(policy: &crate::state::Policy) -> PolicyItem {
             }
             None => PolicyDefinitionItem::Static(StaticPolicyDefinitionItem {
                 description: policy.description.clone(),
+                language: policy.statement_language().map(str::to_string),
             }),
         },
         created_date: policy.created_date,

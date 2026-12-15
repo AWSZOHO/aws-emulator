@@ -124,6 +124,16 @@ pub const MAX_ENTITIES_PER_BATCH: usize = 200;
 /// and adds to the slice itself, not entities a caller may send.
 pub const MAX_ENTITIES_PER_TOKEN_BATCH: usize = 100;
 
+/// The token that names this policy language on the wire.
+///
+/// Every statement this service stores was parsed by the Cedar parser below
+/// ([`parse_static_policy`] for a policy, [`parse_policy_template`] for a
+/// template) and nothing else can reach storage, so a stored statement is Cedar
+/// text by construction — this token is a fact about it, not a choice made per
+/// request. It is the value a read of a stored statement reports for the language
+/// that statement is written in.
+pub const POLICY_LANGUAGE: &str = "CEDAR";
+
 /// How many bytes of Cedar text one policy may carry. The published Verified
 /// Permissions quota for the size of a policy is 10,000 bytes; the model puts no
 /// upper `@length` on `PolicyStatement`, so the boundary validator cannot refuse

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end suite for the three response-fidelity rules this service answers a
+//! End-to-end suite for the response-fidelity rules this service answers a
 //! read and a refusal with:
 //!
 //! * the schema document a read reports — the submitted JSON minified, beside the
@@ -8,7 +8,8 @@
 //! * where a `ValidationException` anchors `path` for a policy TEMPLATE's
 //!   statement, and what the field message says when Cedar refuses the text;
 //! * what an AUTHORIZATION call's `ResourceNotFoundException` message names,
-//!   against what the control plane's own not-found answers.
+//!   against what the control plane's own not-found answers;
+//! * the policy LANGUAGE every read of a static policy's definition reports.
 //!
 //! Every assertion goes over the wire through the shared [`super::harness`], so a
 //! value is only visible here if it really reached this service's state.
@@ -607,5 +608,341 @@ async fn the_authorization_not_found_message_varies_only_with_the_reference() {
         fault_message(&other),
         fault_message(&first),
         "case \"a different reference\": the message names the id, so it must differ, got {other}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The policy language a read reports for a static definition
+// ---------------------------------------------------------------------------
+
+/// The token a read reports for the language a static policy's statement is
+/// written in. Written out here rather than read off the crate, so the assertions
+/// pin the value that goes on the WIRE.
+const STATIC_POLICY_LANGUAGE: &str = "CEDAR";
+
+/// A static policy whose scope and condition clause conform to [`SCHEMA_MINIFIED`]
+/// (`PhotoApp::User`, `PhotoApp::Action::"view"` over a `User` resource), so a
+/// `STRICT` store holding that schema accepts it.
+const SCHEMA_CONFORMANT_STATEMENT: &str = "permit(principal == PhotoApp::User::\"alice\", \
+                                           action == PhotoApp::Action::\"view\", \
+                                           resource == PhotoApp::User::\"bob\");";
+
+/// One policy a read reports a static definition for: what a failing assertion
+/// calls it, the store's validation mode, the Cedar text and the description it
+/// was created with.
+struct StaticRow {
+    case: &'static str,
+    mode: &'static str,
+    statement: &'static str,
+    description: Option<&'static str>,
+}
+
+/// The static policies the rules below are asserted over. They differ along the
+/// store's validation mode, whether a description was assigned, the effect, the
+/// shape of the scope (every slot named, none named, a type-only principal) and
+/// whether the text carries a condition clause — everything a static definition's
+/// projection could plausibly vary with.
+const STATIC_ROWS: &[StaticRow] = &[
+    StaticRow {
+        case: "a described policy naming every scope slot",
+        mode: "OFF",
+        statement: "permit(principal == PhotoApp::User::\"alice\", \
+                    action == PhotoApp::Action::\"view\", \
+                    resource == PhotoApp::Photo::\"vacation.jpg\");",
+        description: Some("reader may read the report"),
+    },
+    StaticRow {
+        case: "a policy created with no description",
+        mode: "OFF",
+        statement: "permit(principal == PhotoApp::User::\"bob\", \
+                    action in [PhotoApp::Action::\"view\", PhotoApp::Action::\"share\"], \
+                    resource == PhotoApp::Photo::\"beach.jpg\");",
+        description: None,
+    },
+    StaticRow {
+        case: "an unconstrained forbid carrying a condition clause",
+        mode: "OFF",
+        statement: "forbid(principal, action, resource) when { !context.authenticated };",
+        description: Some("deny every unauthenticated request"),
+    },
+    StaticRow {
+        case: "a policy whose principal is named by type only",
+        mode: "OFF",
+        statement: "permit(principal is PhotoApp::User, \
+                    action == PhotoApp::Action::\"view\", \
+                    resource == PhotoApp::Photo::\"beach.jpg\");",
+        description: Some("any user may view the beach photo"),
+    },
+    StaticRow {
+        case: "a policy a STRICT store's schema validated",
+        mode: "STRICT",
+        statement: SCHEMA_CONFORMANT_STATEMENT,
+        description: Some("alice may view bob"),
+    },
+];
+
+/// Create one row's policy in its own store and return `(policyStoreId, policyId)`.
+async fn stored_static_policy(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    row: &StaticRow,
+) -> (String, String) {
+    let store_id = store_with_mode(router, "OFF").await;
+    if row.mode == "STRICT" {
+        ok(
+            router,
+            "PutSchema",
+            &json!({
+                "policyStoreId": store_id,
+                "definition": { "cedarJson": SCHEMA_MINIFIED },
+            }),
+        )
+        .await;
+        ok(
+            router,
+            "UpdatePolicyStore",
+            &json!({
+                "policyStoreId": store_id,
+                "validationSettings": { "mode": "STRICT" },
+            }),
+        )
+        .await;
+    }
+    let mut definition = json!({ "statement": row.statement });
+    if let Some(description) = row.description {
+        definition["description"] = json!(description);
+    }
+    let created = ok(
+        router,
+        "CreatePolicy",
+        &json!({
+            "policyStoreId": store_id,
+            "definition": { "static": definition },
+        }),
+    )
+    .await;
+    let policy_id = created["policyId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {:?}: CreatePolicy returns a policyId", row.case))
+        .to_string();
+    (store_id, policy_id)
+}
+
+/// The `definition.static` object of one element of a `ListPolicies` page, found
+/// by the policy id it reports.
+fn listed_static_definition<'a>(page: &'a Value, policy_id: &str) -> &'a Value {
+    page["policies"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .find(|item| item["policyId"].as_str() == Some(policy_id))
+        .unwrap_or_else(|| panic!("ListPolicies must report the policy {policy_id}, got {page}"))
+        .get("definition")
+        .and_then(|definition| definition.get("static"))
+        .unwrap_or_else(|| panic!("the listed element carries a static definition, got {page}"))
+}
+
+/// Every read that reports a static policy's definition reports the LANGUAGE its
+/// statement is written in, beside the description, whatever the policy's text,
+/// description or store says: the detail form (`GetPolicy`, `BatchGetPolicy`) and
+/// the list-item form (`ListPolicies`) report the same stored language.
+#[tokio::test]
+async fn every_read_of_a_static_definition_reports_its_policy_language() {
+    let router = router();
+    for row in STATIC_ROWS {
+        let case = row.case;
+        let (store_id, policy_id) = stored_static_policy(&router, row).await;
+
+        let fetched = ok(
+            &router,
+            "GetPolicy",
+            &json!({ "policyStoreId": store_id, "policyId": policy_id }),
+        )
+        .await;
+        let detail = &fetched["definition"]["static"];
+        assert_eq!(
+            detail["language"].as_str(),
+            Some(STATIC_POLICY_LANGUAGE),
+            "case {case:?}: GetPolicy must report the statement's language, got {fetched}"
+        );
+        // The language is reported BESIDE the members the model declares, not
+        // instead of them.
+        assert_eq!(
+            detail["statement"].as_str(),
+            Some(row.statement),
+            "case {case:?}: GetPolicy must report the stored statement, got {fetched}"
+        );
+        assert_eq!(
+            detail["description"].as_str(),
+            row.description,
+            "case {case:?}: GetPolicy must report the stored description, got {fetched}"
+        );
+
+        let batch = ok(
+            &router,
+            "BatchGetPolicy",
+            &json!({
+                "requests": [{ "policyStoreId": store_id, "policyId": policy_id }],
+            }),
+        )
+        .await;
+        let batched = &batch["results"][0]["definition"]["static"];
+        assert_eq!(
+            batched["language"].as_str(),
+            Some(STATIC_POLICY_LANGUAGE),
+            "case {case:?}: BatchGetPolicy must report the statement's language, got {batch}"
+        );
+
+        let page = ok(
+            &router,
+            "ListPolicies",
+            &json!({ "policyStoreId": store_id }),
+        )
+        .await;
+        let listed = listed_static_definition(&page, &policy_id);
+        assert_eq!(
+            listed["language"].as_str(),
+            Some(STATIC_POLICY_LANGUAGE),
+            "case {case:?}: ListPolicies must report the statement's language, got {page}"
+        );
+        assert_eq!(
+            listed["description"].as_str(),
+            row.description,
+            "case {case:?}: ListPolicies must report the stored description, got {page}"
+        );
+    }
+}
+
+/// A statement that was REPLACED is still reported with its language: the language
+/// follows the stored statement, so an update that rewrites the definition leaves
+/// every read reporting it.
+#[tokio::test]
+async fn a_replaced_static_definition_still_reports_its_policy_language() {
+    let router = router();
+    let row = &STATIC_ROWS[0];
+    let (store_id, policy_id) = stored_static_policy(&router, row).await;
+    // The update replaces the definition wholesale: the same Cedar text (an
+    // update may not change the scope or the effect) with another description, so
+    // the stored definition really is a new one.
+    ok(
+        &router,
+        "UpdatePolicy",
+        &json!({
+            "policyStoreId": store_id,
+            "policyId": policy_id,
+            "definition": {
+                "static": { "statement": row.statement, "description": "rewritten" },
+            },
+        }),
+    )
+    .await;
+
+    let fetched = ok(
+        &router,
+        "GetPolicy",
+        &json!({ "policyStoreId": store_id, "policyId": policy_id }),
+    )
+    .await;
+    assert_eq!(
+        fetched["definition"]["static"]["language"].as_str(),
+        Some(STATIC_POLICY_LANGUAGE),
+        "case \"after an update\": GetPolicy must report the statement's language, got {fetched}"
+    );
+    assert_eq!(
+        fetched["definition"]["static"]["description"].as_str(),
+        Some("rewritten"),
+        "case \"after an update\": the replaced description must be reported, got {fetched}"
+    );
+
+    let page = ok(
+        &router,
+        "ListPolicies",
+        &json!({ "policyStoreId": store_id }),
+    )
+    .await;
+    let listed = listed_static_definition(&page, &policy_id);
+    assert_eq!(
+        listed["language"].as_str(),
+        Some(STATIC_POLICY_LANGUAGE),
+        "case \"after an update\": ListPolicies must report the statement's language, got {page}"
+    );
+}
+
+/// A TEMPLATE-LINKED policy holds no statement of its own, so neither read
+/// reports a language for it: the Cedar text belongs to the template it follows,
+/// and the definition carries the template reference instead of a static arm.
+#[tokio::test]
+async fn a_template_linked_definition_reports_no_policy_language() {
+    let router = router();
+    let store_id = store_with_validation_off(&router).await;
+    let template = ok(
+        &router,
+        "CreatePolicyTemplate",
+        &json!({ "policyStoreId": store_id, "statement": VALID_TEMPLATE }),
+    )
+    .await;
+    let template_id = template["policyTemplateId"]
+        .as_str()
+        .expect("CreatePolicyTemplate returns a policyTemplateId")
+        .to_string();
+    let created = ok(
+        &router,
+        "CreatePolicy",
+        &json!({
+            "policyStoreId": store_id,
+            "definition": {
+                "templateLinked": {
+                    "policyTemplateId": template_id,
+                    "principal": { "entityType": "PhotoApp::User", "entityId": "alice" },
+                },
+            },
+        }),
+    )
+    .await;
+    let policy_id = created["policyId"]
+        .as_str()
+        .expect("CreatePolicy returns a policyId")
+        .to_string();
+
+    let fetched = ok(
+        &router,
+        "GetPolicy",
+        &json!({ "policyStoreId": store_id, "policyId": policy_id }),
+    )
+    .await;
+    let definition = &fetched["definition"];
+    assert_eq!(
+        definition["templateLinked"]["policyTemplateId"].as_str(),
+        Some(template_id.as_str()),
+        "case \"a template-linked policy\": GetPolicy reports the template it follows, got \
+         {fetched}"
+    );
+    assert!(
+        definition.get("static").is_none(),
+        "case \"a template-linked policy\": the definition carries no static arm, got {fetched}"
+    );
+    assert!(
+        definition["templateLinked"].get("language").is_none(),
+        "case \"a template-linked policy\": no language is reported for a policy that holds no \
+         statement, got {fetched}"
+    );
+
+    let page = ok(
+        &router,
+        "ListPolicies",
+        &json!({ "policyStoreId": store_id }),
+    )
+    .await;
+    let listed = page["policies"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .find(|item| item["policyId"].as_str() == Some(policy_id.as_str()))
+        .unwrap_or_else(|| panic!("ListPolicies must report the policy, got {page}"))["definition"]
+        .clone();
+    assert!(
+        listed.get("static").is_none() && listed["templateLinked"].get("language").is_none(),
+        "case \"a template-linked policy\": the listed element reports no language, got {page}"
     );
 }

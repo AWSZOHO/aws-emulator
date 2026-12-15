@@ -91,11 +91,9 @@ pub enum PolicyDefinitionItem {
     templateLinked(TemplateLinkedPolicyDefinitionItem),
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.verifiedpermissions#StaticPolicyDefinitionItem")]
-#[derive(Debug, Clone, Default)]
-pub struct StaticPolicyDefinitionItem {
-    pub description: Option<String>,
-}
+// `StaticPolicyDefinitionItem` is declared in `super::static_policy_definition_wire` instead
+// of here: its wire carries a member the on-disk model does not declare, which the derive
+// cannot express, so its schema and codec are written out there.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.verifiedpermissions#TemplateLinkedPolicyDefinitionItem")]
 #[derive(Debug, Clone, Default)]

@@ -50,6 +50,9 @@ pub mod list_policy_templates_types;
 pub mod list_tags_for_resource_types;
 pub mod put_schema_types;
 pub mod shared_types;
+// The two read-side static-definition shapes, whose wire carries a member the on-disk model
+// does not declare, so the derive cannot express them; see the module's own note.
+pub mod static_policy_definition_wire;
 pub mod tag_resource_types;
 pub mod untag_resource_types;
 pub mod update_identity_source_types;
@@ -115,6 +118,8 @@ pub use list_tags_for_resource_types::*;
 pub use put_schema_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use shared_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use static_policy_definition_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use tag_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
