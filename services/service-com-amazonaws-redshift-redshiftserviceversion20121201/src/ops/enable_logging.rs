@@ -8,11 +8,12 @@
 //! `DescribeLoggingStatus` reports back, through one record
 //! ([`crate::state::ClusterLogging`]).
 //!
-//! Every precondition is checked BEFORE anything is stored: the cluster has to
-//! exist and be available, and an S3 delivery's `BucketName` has to be "the name
-//! of an EXISTING S3 bucket" that "the cluster must have read bucket and put
-//! object permissions" on — both of which are facts of the service that owns the
-//! bucket, so they are resolved against it
+//! Every precondition is checked BEFORE anything is stored: the log types the
+//! request asks to export have to be log types a delivery to that destination
+//! exports, the cluster has to exist and be available, and an S3 delivery's
+//! `BucketName` has to be "the name of an EXISTING S3 bucket" that "the cluster
+//! must have read bucket and put object permissions" on — both of which are facts
+//! of the service that owns the bucket, so they are resolved against it
 //! ([`crate::state::resolve_log_bucket`]) and never assumed here.
 //!
 //! Those bucket preconditions belong to the S3 destination, which is the one a
@@ -245,6 +246,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // documented character set, and the framework refuses a value outside a
         // modelled constraint before this handler runs, so there is no prefix
         // left here for `InvalidS3KeyPrefixFault` to report.
+        //
+        // `LogExports` does: the member is modelled as a list of bare strings, so
+        // the framework passes any value through, while the operation publishes
+        // the log types a delivery to this destination can export
+        // ([`st::unaccepted_log_export`]). A value outside them names no log
+        // stream, so it is refused rather than configured — a client that mistyped
+        // one must not be told a log stream was enabled that is not.
+        if let Some(unaccepted) =
+            st::unaccepted_log_export(&destination, input.log_exports.as_deref().unwrap_or(&[]))
+        {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                st::invalid_log_export_message(unaccepted),
+            ));
+        }
 
         // The cluster has to be there and available: logging is a configuration
         // OF a cluster, and one the service is still working on takes no
@@ -324,7 +339,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 bucket_name: input.bucket_name.clone(),
                 s3_key_prefix: input.s3_key_prefix.clone(),
                 log_destination_type: Some(destination.clone()),
-                log_exports: input.log_exports.clone().unwrap_or_default(),
+                log_exports: st::exported_log_types(
+                    input.log_exports.as_deref().unwrap_or(&[]),
+                ),
             };
             store.clusters[position].logging = logging.clone();
 

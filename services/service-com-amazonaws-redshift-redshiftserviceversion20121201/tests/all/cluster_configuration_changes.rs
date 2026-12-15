@@ -15,8 +15,9 @@
 //!   released from the one it has: the association is the cluster's own member, so
 //!   the cluster's read and the schedule's read cannot disagree about it;
 //! * `DisableLogging` stops exactly what the request named — the log types it
-//!   lists, or the delivery itself when it lists none — and the record it leaves
-//!   is the one `DescribeLoggingStatus` reports.
+//!   lists, or the delivery itself when it lists none — keeping the configuration
+//!   it stopped, and the record it leaves is the one `DescribeLoggingStatus`
+//!   reports.
 //!
 //! Every wait is a poll for the CONDITION through the shared harness, never a
 //! sleep. The harness is shared with [`crate::cluster_lifecycle`], which owns it.
@@ -487,7 +488,8 @@ async fn disabling_logging_stops_what_the_request_named() {
     );
 
     // A request that names no log type stops the delivery itself, and the cluster
-    // then reports exactly what a cluster nobody configured reports.
+    // then reports logging OFF while still naming the delivery it was stopped
+    // with: turning a delivery off does not forget where the logs went.
     let stopped = emulator
         .call("DisableLogging", &[("ClusterIdentifier", identifier)])
         .await;
@@ -508,12 +510,16 @@ async fn disabling_logging_stops_what_the_request_named() {
     assert_eq!(
         (
             read_back.text("LoggingEnabled").as_deref(),
-            read_back.text("LogDestinationType"),
+            read_back.text("LogDestinationType").as_deref(),
             read_back.text("BucketName"),
         ),
-        (Some("false"), None, None),
-        "case the delivery is stopped: expected logging off and nothing else reported, got \
-         body {}",
+        (
+            Some("false"),
+            Some(state::LOG_DESTINATION_CLOUDWATCH),
+            None
+        ),
+        "case the delivery is stopped: expected logging off against the destination it was \
+         stopped with, got body {}",
         read_back.body
     );
 

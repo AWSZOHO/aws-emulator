@@ -96,6 +96,47 @@
         "RevisionTargets": { "target": "com.amazonaws.redshift#RevisionTargetsList" }
       }
     },
+    "com.amazonaws.redshift#LoggingStatus": {
+      "type": "structure",
+      "members": {
+        "LoggingEnabled": { "target": "com.amazonaws.redshift#Boolean" },
+        "BucketName": { "target": "com.amazonaws.redshift#String" },
+        "S3KeyPrefix": { "target": "com.amazonaws.redshift#S3KeyPrefixValue" },
+        "LastSuccessfulDeliveryTime": { "target": "com.amazonaws.redshift#TStamp" },
+        "LastFailureTime": { "target": "com.amazonaws.redshift#TStamp" },
+        "LastFailureMessage": { "target": "com.amazonaws.redshift#String" },
+        "LogDestinationType": { "target": "com.amazonaws.redshift#LogDestinationType" },
+        "LogExports": { "target": "com.amazonaws.redshift#LogTypeList" },
+        "S3Tables": { "target": "com.amazonaws.redshift#S3TablePublishStatus" },
+        "DeprecatedBucketPolicy": { "target": "com.amazonaws.redshift#Boolean" }
+      }
+    },
+    "com.amazonaws.redshift#S3KeyPrefixValue": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 256 },
+        "smithy.api#pattern": "^[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*$"
+      }
+    },
+    "com.amazonaws.redshift#LogDestinationType": {
+      "type": "enum",
+      "members": {
+        "S3": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "s3" } },
+        "CLOUDWATCH": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "cloudwatch" }
+        },
+        "S3TABLE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "s3table" }
+        }
+      }
+    },
+    "com.amazonaws.redshift#LogTypeList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.redshift#String" }
+    },
+    "com.amazonaws.redshift#S3TablePublishStatus": { "type": "structure", "members": {} },
     "com.amazonaws.redshift#RevisionTargetsList": {
       "type": "list",
       "member": {

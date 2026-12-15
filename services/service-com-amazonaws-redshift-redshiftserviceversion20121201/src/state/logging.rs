@@ -99,6 +99,29 @@ impl ClusterLogging {
         (!self.log_exports.is_empty()).then(|| self.log_exports.clone())
     }
 
+    /// `LoggingStatus$DeprecatedBucketPolicy`: whether this cluster's audit-log
+    /// delivery still rests on an Amazon S3 BUCKET POLICY, which is the
+    /// superseded way to authorize the delivery of a cluster's audit logs.
+    ///
+    /// Reported on every logging status, enabled or not, because a client reads
+    /// it to decide whether it has a bucket policy to migrate and so has to tell
+    /// "nothing to migrate" from "not reported". A delivery to an Amazon S3
+    /// bucket is authorized by the policy ON that bucket — the two permissions
+    /// `InsufficientS3BucketPolicyFault` names, which `EnableLogging` resolves
+    /// against the bucket ([`resolve_log_bucket`]) — so it rests on one; a
+    /// delivery to a destination that is authorized without any bucket policy
+    /// ([`LOG_DESTINATION_CLOUDWATCH`], [`LOG_DESTINATION_S3_TABLE`]) rests on
+    /// none, and is the only thing that takes a cluster off the superseded
+    /// mechanism, so a cluster whose delivery was never moved to one of those
+    /// destinations — including a cluster carrying no delivery at all — is still
+    /// on it.
+    fn deprecated_bucket_policy(&self) -> bool {
+        !matches!(
+            self.log_destination_type.as_deref(),
+            Some(LOG_DESTINATION_CLOUDWATCH | LOG_DESTINATION_S3_TABLE)
+        )
+    }
+
     /// This record as the `LoggingStatus` `EnableLogging` answers with.
     ///
     /// The two builders below fill the SAME modelled shape (`LoggingStatus`),
@@ -116,6 +139,7 @@ impl ClusterLogging {
             log_destination_type: self.log_destination_type.clone(),
             log_exports: self.reported_log_exports(),
             s3_tables: None,
+            deprecated_bucket_policy: Some(self.deprecated_bucket_policy()),
         }
     }
 
@@ -132,6 +156,7 @@ impl ClusterLogging {
             log_destination_type: self.log_destination_type.clone(),
             log_exports: self.reported_log_exports(),
             s3_tables: None,
+            deprecated_bucket_policy: Some(self.deprecated_bucket_policy()),
         }
     }
 
@@ -148,6 +173,43 @@ impl ClusterLogging {
             log_destination_type: self.log_destination_type.clone(),
             log_exports: self.reported_log_exports(),
             s3_tables: None,
+            deprecated_bucket_policy: Some(self.deprecated_bucket_policy()),
+        }
+    }
+
+    /// Stop exporting what a `DisableLogging` request named, leaving the record
+    /// the cluster then carries.
+    ///
+    /// What is STOPPED is what the request named — "the collection of log types to
+    /// stop exporting", and the delivery itself when it names none — so a request
+    /// naming no log type turns the delivery off, and a request naming some stops
+    /// exactly those, the delivery staying on while any log type is still
+    /// exported.
+    ///
+    /// What is KEPT is the delivery's CONFIGURATION: the destination type, the
+    /// bucket and key prefix an S3 delivery writes under, and the log types still
+    /// exported. Turning the delivery off is a change of `LoggingEnabled`, not of
+    /// where the logs went: a cluster whose logging was stopped still reports the
+    /// delivery it was configured with, which is what a client that just stopped
+    /// one reads back to confirm WHICH delivery it stopped.
+    ///
+    /// The log types the request names are read into a SET first, so the work is
+    /// one pass over each of the two lists rather than one per pair of their
+    /// entries: both lengths are the caller's, and no request may make the stop
+    /// cost the product of them.
+    pub fn stop_exports(&mut self, stopped: &[String]) {
+        if stopped.is_empty() {
+            self.logging_enabled = false;
+            return;
+        }
+        let stopped: ::std::collections::BTreeSet<&str> =
+            stopped.iter().map(String::as_str).collect();
+        self.log_exports
+            .retain(|held| !stopped.contains(held.as_str()));
+        // A delivery with no log type left to export exports nothing, which is
+        // logging being off.
+        if self.log_exports.is_empty() {
+            self.logging_enabled = false;
         }
     }
 }
@@ -194,6 +256,64 @@ pub fn cloudwatch_log_group(cluster_identifier: &str, log_type: &str) -> String 
 /// many entries its `LogExports` carries.
 pub const CLOUDWATCH_EXPORTED_LOG_TYPES: [&str; 3] =
     ["connectionlog", "useractivitylog", "userlog"];
+
+/// The first entry of `log_exports` that is no log type a delivery to
+/// `destination` can export, or `None` where every entry is one.
+///
+/// The accepted set is the member's own published one: "when LogDestinationType
+/// is s3 or cloudwatch, possible values are connectionlog, useractivitylog, and
+/// userlog" ([`CLOUDWATCH_EXPORTED_LOG_TYPES`]). An `s3table` delivery publishes
+/// SYSTEM TABLES instead — "the values are the names of the system tables to
+/// publish" — which are named by the database rather than drawn from a published
+/// set, so no entry of such a request is outside one.
+///
+/// The entries are judged in the order the request listed them, so the value
+/// reported is the first one the caller has to fix.
+pub fn unaccepted_log_export<'a>(destination: &str, log_exports: &'a [String]) -> Option<&'a str> {
+    if destination == LOG_DESTINATION_S3_TABLE {
+        return None;
+    }
+    log_exports
+        .iter()
+        .find(|named| {
+            !CLOUDWATCH_EXPORTED_LOG_TYPES
+                .iter()
+                .any(|accepted| accepted == named)
+        })
+        .map(String::as_str)
+}
+
+/// Why a `LogExports` entry outside the accepted log types is refused, naming the
+/// entry the request carried.
+///
+/// Recorded Amazon Redshift wording for the `InvalidParameterValue` such a request
+/// is refused with: the fixed text is `Log export '` + the rejected entry + `' is
+/// not valid.` — the caller has to recognise WHICH of the values it sent is the
+/// one no delivery exports.
+pub fn invalid_log_export_message(log_export: &str) -> String {
+    format!("Log export '{log_export}' is not valid.")
+}
+
+/// The log types a delivery configured with `requested` EXPORTS: each distinct
+/// value once, in the order the request first named it.
+///
+/// A delivery exports a log type or it does not — "the collection of exported log
+/// types" is what the status reports back — so a request naming one twice
+/// configures the same delivery as one naming it once, and the record keeps the
+/// request's order with the repetition dropped. That is also what BOUNDS the
+/// record: for an `s3` or a `cloudwatch` delivery the stored list is at most the
+/// published catalogue's length ([`CLOUDWATCH_EXPORTED_LOG_TYPES`], the values
+/// [`unaccepted_log_export`] admits), however many entries one request carries.
+pub fn exported_log_types(requested: &[String]) -> Vec<String> {
+    let mut seen: ::std::collections::BTreeSet<&str> = ::std::collections::BTreeSet::new();
+    let mut exported: Vec<String> = Vec::with_capacity(requested.len());
+    for log_type in requested {
+        if seen.insert(log_type.as_str()) {
+            exported.push(log_type.clone());
+        }
+    }
+    exported
+}
 
 /// Bring into existence, in CloudWatch Logs, the log group that backs each log
 /// type a cluster's CloudWatch delivery exports.

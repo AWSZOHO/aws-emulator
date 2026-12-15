@@ -19,17 +19,15 @@ pub struct DisableLoggingInput {
     pub log_exports: Option<Vec<String>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.redshift#LoggingStatus")]
-#[derive(Debug, Clone, Default)]
-pub struct DisableLoggingOutput {
-    pub logging_enabled: Option<bool>,
-    pub bucket_name: Option<String>,
-    pub s3_key_prefix: Option<String>,
-    pub last_successful_delivery_time: Option<::aws_smithy_types::DateTime>,
-    pub last_failure_time: Option<::aws_smithy_types::DateTime>,
-    pub last_failure_message: Option<String>,
-    pub log_destination_type: Option<String>,
-    pub log_exports: Option<Vec<String>>,
-    pub s3_tables: Option<S3TablePublishStatus>,
-}
+// `DisableLoggingOutput` is NOT declared here: Amazon Redshift answers with a
+// `LoggingStatus` member the published model snapshot does not declare, so the
+// three types that bind that shape are generated from this crate's own overlay
+// model instead (`smithy-model/LOCAL-ADDITIONS.md`). The declaration lives in
+// `src/ops/types/logging_status_types.rs`, declared from
+// `src/ops/types_local/mod.rs`; it is re-exported here so every module rendered
+// against the snapshot — and `super::DISABLE_LOGGING_OUTPUT_SCHEMA` — resolves it
+// exactly as before.
+pub use crate::service::types_local::logging_status_types::{
+    DisableLoggingOutput, DISABLE_LOGGING_OUTPUT_SCHEMA,
+};
 

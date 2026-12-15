@@ -14,7 +14,10 @@
 //!   with a member the snapshot does not declare; and
 //! * `types/describe_storage_types.rs` — `DescribeStorage`'s shapes, which the
 //!   op-stub generator declined to emit because that operation binds Smithy's
-//!   `Unit` input (`src/ops/SKIPPED_STUBS.md`).
+//!   `Unit` input (`src/ops/SKIPPED_STUBS.md`); and
+//! * `types/logging_status_types.rs` — the three output types of this crate that
+//!   bind the `LoggingStatus` shape, declared from that same overlay because
+//!   Amazon Redshift answers with a member the snapshot does not declare.
 //!
 //! What cannot live in `types/mod.rs` is their DECLARATION. That file carries
 //! `@generated`: a model update rewrites it from the model and lists exactly the
@@ -46,9 +49,16 @@ pub mod cluster_db_revision_types;
 #[path = "../types/describe_storage_types.rs"]
 pub mod describe_storage_types;
 
+/// The `LoggingStatus` every audit-logging write and read answers with, declared
+/// from the overlay model so the member the snapshot omits reaches the wire.
+#[path = "../types/logging_status_types.rs"]
+pub mod logging_status_types;
+
 #[allow(unused_imports)]
 pub use cluster_db_revision_types::*;
 #[allow(unused_imports)]
 pub use cluster_types::*;
 #[allow(unused_imports)]
 pub use describe_storage_types::*;
+#[allow(unused_imports)]
+pub use logging_status_types::*;

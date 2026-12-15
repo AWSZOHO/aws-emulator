@@ -99,3 +99,43 @@ shape.
 
 `tests/all/cluster_db_revision_patch_revision.rs` pins the member on the wire and
 pins this overlay against the snapshot the same way.
+
+## `LoggingStatus$DeprecatedBucketPolicy`
+
+- **What AWS does**: every answer that carries a `LoggingStatus` —
+  `EnableLogging`, `DisableLogging`, `DescribeLoggingStatus` — reports a
+  `DeprecatedBucketPolicy` boolean beside the members the snapshot declares,
+  whether or not logging is on. Recorded in the `simparity-wire-aws-v1` wire
+  fixture `redshift-cluster-audit-logging-and-catalog-registration` (steps
+  `task#3`, `task#4`, `task#8` and `task#9`), where a cluster logging to an S3
+  bucket whose policy is the superseded form reports `true` and a cluster logging
+  to Amazon CloudWatch Logs reports `false`.
+  - It is whether the bucket policy admitting the delivery is the form the Amazon
+    Redshift Cluster Management Guide supersedes — the one granting to the
+    log-delivery IAM user of the service's own account rather than to the
+    log-delivery service principal — which is what a client reads to decide
+    whether it has to migrate a bucket policy.
+- **What the snapshot declares**: `com.amazonaws.redshift#LoggingStatus` with nine
+  members, none of them this one. It declares nothing of that name anywhere.
+- **Where it is declared**: `src/ops/types/logging_status_types.rs`, whose three
+  types are the ones this crate answers a logging status with
+  (`EnableLoggingOutput`, `DisableLoggingOutput`,
+  `DescribeLoggingStatusOutput`) — one modelled shape projected once per
+  operation, as the generated rendering projects it. It is generated from
+  `local-additions.json` the same way `Cluster` is and declared from
+  `src/ops/types_local/mod.rs`; the generated `enable_logging_types.rs`,
+  `disable_logging_types.rs` and `shared_types.rs` re-export each type and its
+  schema, so every module rendered against the snapshot resolves them as before.
+- **What else is in the overlay**: only the shapes those members target, and only
+  as much of each as codegen reads — `S3KeyPrefixValue` and `LogDestinationType`
+  with their own traits and values, `LogTypeList` with its item target, and
+  `S3TablePublishStatus` as a structure whose members are resolved through the
+  Rust field's type.
+- **Where the value comes from**: `crate::state::ClusterLogging`, the one record
+  every path that reports a logging status builds its answer from, which holds the
+  policy form Amazon S3's own answer established when the delivery was configured
+  (`crate::state::resolve_log_bucket`).
+
+`tests/all/logging_status_reported_members.rs` pins the member on the wire, over a
+table of bucket-policy forms and destinations, and pins this overlay against the
+snapshot the same way.

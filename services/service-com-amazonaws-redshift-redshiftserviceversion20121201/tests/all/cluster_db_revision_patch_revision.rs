@@ -160,7 +160,10 @@ async fn every_revision_record_carries_the_clusters_database_patch_revision() {
 }
 
 /// One shape declaration out of a model file, as JSON.
-fn shapes_of(path: &str) -> serde_json::Map<String, serde_json::Value> {
+///
+/// `pub(crate)` so a sibling suite pinning another overlay shape against the same
+/// snapshot reads it here rather than keeping a second copy.
+pub(crate) fn shapes_of(path: &str) -> serde_json::Map<String, serde_json::Value> {
     let text = std::fs::read_to_string(format!("{}/{path}", env!("CARGO_MANIFEST_DIR")))
         .unwrap_or_else(|error| panic!("case {path}: the model file reads back: {error}"));
     let parsed: serde_json::Value = serde_json::from_str(&text)

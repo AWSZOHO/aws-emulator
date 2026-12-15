@@ -780,11 +780,14 @@ const REPORTING_ROWS: &[Reporting] = &[
             ("LogExports.member.1", "connectionlog"),
         ]),
         then_disabled: true,
+        // Stopping the delivery turns logging OFF; it does not forget WHERE the
+        // logs went, so the record the cluster is left with still names the
+        // delivery that was stopped.
         logging_enabled: "false",
-        bucket_name: None,
-        s3_key_prefix: None,
-        log_destination_type: None,
-        log_exports: &[],
+        bucket_name: Some(DELIVERABLE_BUCKET),
+        s3_key_prefix: Some("stopped/"),
+        log_destination_type: Some(state::LOG_DESTINATION_S3),
+        log_exports: &["connectionlog"],
     },
 ];
 
@@ -804,7 +807,9 @@ fn reported_log_exports(body: &str) -> Vec<String> {
 /// the request NAMES carries — the one the last `EnableLogging` or
 /// `DisableLogging` on that cluster left, and the "logging off" record for a
 /// cluster nobody configured — and, being a report, it leaves every cluster's
-/// record exactly as it found it. The delivery report (`LastSuccessfulDelivery\
+/// record exactly as it found it. A cluster whose delivery was STOPPED keeps the
+/// configuration it was stopped with and reports `LoggingEnabled` false. The
+/// delivery report (`LastSuccessfulDelivery\
 /// Time`, `LastFailureTime`, `LastFailureMessage`) describes log files that were
 /// actually written, and this control plane writes none, so no row carries one.
 #[tokio::test]

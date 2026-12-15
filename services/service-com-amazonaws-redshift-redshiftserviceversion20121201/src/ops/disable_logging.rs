@@ -176,8 +176,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ///   log types to stop exporting", and the delivery stays on while any log
     ///   type is still exported;
     /// * a request naming none stops the delivery itself — "when omitted, the
-    ///   operation disables audit logging" — so the cluster is left with the
-    ///   record a cluster nobody ever enabled logging on carries.
+    ///   operation disables audit logging".
+    ///
+    /// What it does NOT stop is the delivery's CONFIGURATION: the destination
+    /// type, the bucket and key prefix an S3 delivery writes under and the log
+    /// types still exported are the cluster's, not this call's, so the status this
+    /// operation answers with — and the one a later `DescribeLoggingStatus`
+    /// reports — still names the delivery that was turned off, which is what a
+    /// client that just stopped one reads back to confirm WHICH delivery it
+    /// stopped ([`crate::state::ClusterLogging::stop_exports`]).
     ///
     /// The precondition is the same one `EnableLogging` enforces: logging is a
     /// configuration OF a cluster, so the cluster has to be there and has to be
@@ -230,20 +237,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let stopped: Vec<String> = input.log_exports.clone().unwrap_or_default();
-        let logging = &mut store.clusters[position].logging;
-        if stopped.is_empty() {
-            // The delivery itself stops, so the cluster carries the record a
-            // cluster nobody enabled logging on carries.
-            *logging = st::ClusterLogging::default();
-        } else {
-            logging.log_exports.retain(|held| !stopped.contains(held));
-            // A delivery with no log type left to export exports nothing, which
-            // is logging being off: the record then reports exactly what a
-            // cluster with no delivery reports.
-            if logging.log_exports.is_empty() {
-                *logging = st::ClusterLogging::default();
-            }
-        }
+        store.clusters[position].logging.stop_exports(&stopped);
 
         // Turning a cluster's audit logging off is the security-relevant event of
         // this operation, so it is attributable in the emulator's own log, exactly

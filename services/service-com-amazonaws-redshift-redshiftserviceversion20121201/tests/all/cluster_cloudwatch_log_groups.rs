@@ -280,15 +280,17 @@ async fn a_delivery_to_another_destination_is_backed_by_no_log_group() {
 }
 
 #[tokio::test]
-async fn a_value_that_is_no_exported_log_type_is_backed_by_no_log_group() {
-    let case = "a delivery naming one published log type and two values that are not log types";
+async fn a_value_that_is_no_exported_log_type_is_refused_and_backs_no_log_group() {
+    let case = "a delivery naming one published log type and a value that is not a log type";
     let emulator = Emulator::with_logs();
     let cluster = "cwlogs-unknown-type";
     serving_cluster(&emulator, case, cluster).await;
 
     // The published catalogue is the three types above; a value outside it is no
-    // log type Amazon Redshift exports, so it is backed by no group — only the
-    // one published type the same request names is.
+    // log type Amazon Redshift exports, so the request naming one is refused
+    // rather than configured — and nothing is backed by a group, not even the
+    // published type the same request names, because the delivery was never
+    // enabled.
     let answered = enable_logging(
         &emulator,
         cluster,
@@ -297,16 +299,20 @@ async fn a_value_that_is_no_exported_log_type_is_backed_by_no_log_group() {
     )
     .await;
     assert_eq!(
-        answered.status, 200,
-        "case {case:?}: expected HTTP 200 from EnableLogging, got {} with body {}",
-        answered.status, answered.body
+        (answered.status, answered.error_code().as_deref()),
+        (400, Some("InvalidParameterValue")),
+        "case {case:?}: expected 400 InvalidParameterValue from EnableLogging, got {} / {:?} \
+         with body {}",
+        answered.status,
+        answered.error_code(),
+        answered.body
     );
 
     let held = held_log_groups(&emulator, case, cluster).await;
-    let expected = expected_log_groups(cluster, &["userlog"]);
     assert_eq!(
-        held, expected,
-        "case {case:?}: expected the log groups {expected:?}, got {held:?}"
+        held,
+        Vec::<String>::new(),
+        "case {case:?}: expected no log group under the cluster's prefix, got {held:?}"
     );
 }
 

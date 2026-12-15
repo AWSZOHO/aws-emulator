@@ -47,17 +47,11 @@ pub struct InvalidS3KeyPrefixFault {
     pub message: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.redshift#LoggingStatus")]
-#[derive(Debug, Clone, Default)]
-pub struct EnableLoggingOutput {
-    pub logging_enabled: Option<bool>,
-    pub bucket_name: Option<String>,
-    pub s3_key_prefix: Option<String>,
-    pub last_successful_delivery_time: Option<::aws_smithy_types::DateTime>,
-    pub last_failure_time: Option<::aws_smithy_types::DateTime>,
-    pub last_failure_message: Option<String>,
-    pub log_destination_type: Option<String>,
-    pub log_exports: Option<Vec<String>>,
-    pub s3_tables: Option<S3TablePublishStatus>,
-}
+// `EnableLoggingOutput` is NOT declared here, for the reason stated in
+// `disable_logging_types.rs`: the three types binding `LoggingStatus` are
+// generated from this crate's overlay model, which declares the member AWS
+// answers with and the snapshot omits (`smithy-model/LOCAL-ADDITIONS.md`).
+pub use crate::service::types_local::logging_status_types::{
+    EnableLoggingOutput, ENABLE_LOGGING_OUTPUT_SCHEMA,
+};
 
