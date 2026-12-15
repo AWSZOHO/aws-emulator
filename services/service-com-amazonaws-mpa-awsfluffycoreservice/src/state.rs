@@ -3312,7 +3312,61 @@ impl Default for ComAmazonawsMpaAwsfluffycoreserviceState {
     }
 }
 
+/// What the approvers' answer the clock owes in a session amounts to, as
+/// [`ComAmazonawsMpaAwsfluffycoreserviceState::owed_session_answer`] decides it for every
+/// handshake a team's approvers are asked to answer in a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OwedSessionAnswer {
+    /// The team approved, at `at`, with the `ApproverId` of every approver whose approval
+    /// the session carries.
+    Approved { at: SystemTime, answered: Vec<String> },
+    /// Nothing is owed yet: the answer has not come due.
+    NothingYet,
+    /// The session ended before an answer was owed in it, or no longer exists: this is a
+    /// handshake the team never approved.
+    NeverApproved,
+}
+
 impl ComAmazonawsMpaAwsfluffycoreserviceState {
+    /// The approvers' answer the clock owes at `now` in the session at `session_arn`, whose
+    /// answer is owed at `due` — the ONE place that decision is made, so the handshakes a
+    /// team's approvers are asked to answer in a session (a requested change, a requested
+    /// deletion) cannot drift apart in which session statuses count as still-outstanding,
+    /// in the instant an answer is stamped with, or in what a session in any other state
+    /// means. Each caller is left with only its own side of the handshake to record.
+    ///
+    /// The answer is stamped with the instant it was DUE, never with `now`, so a
+    /// materialised value does not move between reads. A session that already carries the
+    /// team's approval is only ever stamped that way too, so it is read back under the
+    /// same `due <= now` gate rather than on trust, and keeps the completion instant it
+    /// was recorded with.
+    fn owed_session_answer(
+        &mut self,
+        session_arn: &str,
+        due: SystemTime,
+        now: SystemTime,
+    ) -> OwedSessionAnswer {
+        let Some((status, completed)) = self
+            .sessions
+            .get(session_arn)
+            .map(|session| (session.status, session.completion_time))
+            .filter(|(status, _)| status.is_outstanding() || *status == SessionStatus::Approved)
+        else {
+            return OwedSessionAnswer::NeverApproved;
+        };
+        if due > now {
+            return OwedSessionAnswer::NothingYet;
+        }
+        let at = completed
+            .filter(|_| status == SessionStatus::Approved)
+            .unwrap_or(due);
+        let answered = self
+            .sessions
+            .get_mut(session_arn)
+            .map_or_else(Vec::new, |session| session.approve(due));
+        OwedSessionAnswer::Approved { at, answered }
+    }
+
     /// Apply every change the clock already owes at `now`, so each handler reads a
     /// store that is current. Idempotent, and a no-op when nothing is due.
     ///
@@ -3474,42 +3528,16 @@ impl ComAmazonawsMpaAwsfluffycoreserviceState {
                 continue;
             };
             if let Some(due) = approval_due {
-                match self
-                    .sessions
-                    .get(&session_arn)
-                    .map(|session| (session.status, session.completion_time))
-                {
-                    // Still outstanding: the approvers' answer is owed at `due`, and the
-                    // answer is stamped with that instant rather than with `now`, so a
-                    // materialised value does not move between reads.
-                    Some((status, _)) if status.is_outstanding() => {
-                        if due <= now {
-                            let answered = self
-                                .sessions
-                                .get_mut(&session_arn)
-                                .map_or_else(Vec::new, |session| session.approve(due));
-                            if let Some(team) = self.approval_teams.get_mut(&team_arn) {
-                                team.record_update_approval(due, &answered);
-                            }
-                        }
-                    }
-                    // The session already carries the team's approval, which is only ever
-                    // recorded at the instant it was DUE, so it is read back under the
-                    // same gate rather than on trust.
-                    Some((SessionStatus::Approved, completed)) if due <= now => {
-                        let answered = self
-                            .sessions
-                            .get_mut(&session_arn)
-                            .map_or_else(Vec::new, |session| session.approve(due));
+                match self.owed_session_answer(&session_arn, due, now) {
+                    OwedSessionAnswer::Approved { at, answered } => {
                         if let Some(team) = self.approval_teams.get_mut(&team_arn) {
-                            team.record_update_approval(completed.unwrap_or(due), &answered);
+                            team.record_update_approval(at, &answered);
                         }
                     }
-                    // Nothing is owed yet: an approval that has not come due.
-                    Some((SessionStatus::Approved, _)) => {}
-                        // The session ended before an approval was owed in it, or no longer
+                    OwedSessionAnswer::NothingYet => {}
+                    // The session ended before an approval was owed in it, or no longer
                     // exists: the requested version is one this team will never move to.
-                    _ => {
+                    OwedSessionAnswer::NeverApproved => {
                         if let Some(team) = self.approval_teams.get_mut(&team_arn) {
                             team.record_update_failure();
                         }
@@ -3561,44 +3589,17 @@ impl ComAmazonawsMpaAwsfluffycoreserviceState {
             else {
                 continue;
             };
-            match self
-                .sessions
-                .get(&session_arn)
-                .map(|session| (session.status, session.completion_time))
-            {
-                // Still outstanding: the approvers' answer is owed at `due`, and the
-                // answer is stamped with that instant rather than with `now`, so a
-                // materialised value does not move between reads — which is also why the
-                // completion instant the request was answered with stays true.
-                Some((status, _)) if status.is_outstanding() => {
-                    if due <= now {
-                        let answered = self
-                            .sessions
-                            .get_mut(&session_arn)
-                            .map_or_else(Vec::new, |session| session.approve(due));
-                        if let Some(team) = self.approval_teams.get_mut(&team_arn) {
-                            team.record_deletion_approval(due, &answered);
-                        }
-                    }
-                }
-                // The session already carries the team's approval, which is only ever
-                // recorded at the instant it was DUE, so it is read back under the same
-                // gate rather than on trust.
-                Some((SessionStatus::Approved, completed)) if due <= now => {
-                    let answered = self
-                        .sessions
-                        .get_mut(&session_arn)
-                        .map_or_else(Vec::new, |session| session.approve(due));
+            match self.owed_session_answer(&session_arn, due, now) {
+                OwedSessionAnswer::Approved { at, answered } => {
                     if let Some(team) = self.approval_teams.get_mut(&team_arn) {
-                        team.record_deletion_approval(completed.unwrap_or(due), &answered);
+                        team.record_deletion_approval(at, &answered);
                     }
                 }
-                // Nothing is owed yet: an approval that has not come due.
-                Some((SessionStatus::Approved, _)) => {}
+                OwedSessionAnswer::NothingYet => {}
                 // The session ended before an approval was owed in it, or no longer
                 // exists: this is a deletion the team did not approve, and an unapproved
                 // deletion deletes nothing.
-                _ => {
+                OwedSessionAnswer::NeverApproved => {
                     if let Some(team) = self.approval_teams.get_mut(&team_arn) {
                         team.record_deletion_failure();
                     }
