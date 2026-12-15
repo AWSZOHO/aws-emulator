@@ -4,25 +4,23 @@
 //! another kind.
 //!
 //! THE RULE: "Log alarms cannot be batch deleted." (`DeleteAlarms`) — a request whose
-//! `AlarmNames` names a log alarm beside any other alarm is refused whole, in the
-//! request-validation class with HTTP 400, and the message is the FIXED sentence of the
-//! composition the request made: a log alarm named together with a metric or composite alarm is
-//! refused with `Cannot delete log alarms together with metric or composite alarms in the same
-//! request`, and a batch that names a log alarm beside no alarm of either kind — several log
-//! alarms, or a log alarm beside a name no alarm carries — with the rule the operation publishes,
-//! `Log alarms cannot be batch deleted.`. Neither carries a variable part — not how many names the
-//! request sent, not any of the names — because what is wrong is the COMPOSITION of the batch
-//! rather than any one value in it. A client (or an SDK error mapper) that matches the sentence
-//! AWS words for this class has to recognise it whatever batch produced it.
+//! `AlarmNames` names a log alarm TOGETHER WITH a metric or composite alarm is refused whole, in
+//! the request-validation class with HTTP 400, and the message is the FIXED sentence of that
+//! composition: `Cannot delete log alarms together with metric or composite alarms in the same
+//! request`. It carries no variable part — not how many names the request sent, not any of the
+//! names — because what is wrong is the COMPOSITION of the batch rather than any one value in it.
+//! A client (or an SDK error mapper) that matches the sentence AWS words for this class has to
+//! recognise it whatever batch produced it.
 //!
 //! The rows span what the rule generalises over: the KIND of alarm the log alarm is batched with
-//! (a metric alarm, a composite alarm, another log alarm, and a name no alarm carries), HOW MANY
-//! names the batch holds (two, three and four), the ORDER the names arrive in (the log alarm first
-//! and last), and whether the same log alarm is named twice. One row is the recorded case; the
-//! others are the same class.
+//! (a metric alarm, a composite alarm, and both at once), HOW MANY names the batch holds (two,
+//! three and four), the ORDER the names arrive in (the log alarm first and last), whether a name
+//! no alarm carries rides along, and whether the same log alarm is named twice. One row is the
+//! recorded case; the others are the same class.
 //!
-//! `tests/all/log_alarms.rs` asserts that such a request removes nothing and that a log alarm
-//! named ON ITS OWN is deleted; this suite is about the sentence.
+//! `tests/all/delete_alarms_log_alarm_count.rs` is about the OTHER refusal of the same rule — a
+//! batch naming more than one log alarm, whose sentence counts the log alarms — and
+//! `tests/all/log_alarms.rs` asserts that a log alarm named ON ITS OWN is deleted.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -48,10 +46,6 @@ const ABSENT: &str = "mixed-batch-absent";
 /// to end.
 const MIXED_REFUSAL: &str =
     "Cannot delete log alarms together with metric or composite alarms in the same request";
-
-/// The fixed sentence it refuses a batch that names a log alarm beside no alarm of either other
-/// kind with: the rule `DeleteAlarms` publishes, in its own words and punctuation.
-const NOT_BATCHED_REFUSAL: &str = "Log alarms cannot be batch deleted.";
 
 /// Write the alarms every row deletes from: two log alarms, a metric alarm and a composite alarm
 /// whose rule references the metric alarm.
@@ -126,16 +120,6 @@ async fn a_batch_naming_a_log_alarm_beside_another_is_refused_with_one_fixed_sen
             MIXED_REFUSAL,
         ),
         (
-            "two log alarms",
-            vec![LOG_ALARM, OTHER_LOG_ALARM],
-            NOT_BATCHED_REFUSAL,
-        ),
-        (
-            "a log alarm and a name no alarm carries",
-            vec![LOG_ALARM, ABSENT],
-            NOT_BATCHED_REFUSAL,
-        ),
-        (
             "a log alarm, a metric alarm and a composite alarm",
             vec![LOG_ALARM, METRIC_ALARM, COMPOSITE_ALARM],
             MIXED_REFUSAL,
@@ -146,9 +130,9 @@ async fn a_batch_naming_a_log_alarm_beside_another_is_refused_with_one_fixed_sen
             MIXED_REFUSAL,
         ),
         (
-            "three log alarm names and nothing else",
-            vec![OTHER_LOG_ALARM, LOG_ALARM, ABSENT],
-            NOT_BATCHED_REFUSAL,
+            "a log alarm, a name no alarm carries and a composite alarm",
+            vec![LOG_ALARM, ABSENT, COMPOSITE_ALARM],
+            MIXED_REFUSAL,
         ),
         (
             "the same log alarm twice beside a metric alarm",

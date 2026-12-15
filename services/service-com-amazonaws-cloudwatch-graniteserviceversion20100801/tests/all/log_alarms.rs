@@ -779,11 +779,13 @@ async fn delete_alarms_removes_a_log_alarm_but_never_in_a_batch() {
     .await;
 
     // "Log alarms cannot be batch deleted." — the rows differ along what the log alarm is
-    // batched with.
+    // batched with. (The sentence each refusal carries is asserted by
+    // `tests/all/delete_alarms_log_alarm_count.rs` and
+    // `tests/all/delete_alarms_mixed_alarm_kinds.rs`; what matters here is that the refused
+    // batch removed nothing.)
     for (case, names) in [
         ("two log alarms", vec!["deleted", "also-deleted"]),
         ("a log alarm and a metric alarm", vec!["deleted", "latency-high"]),
-        ("a log alarm and a name nothing holds", vec!["deleted", "absent"]),
     ] {
         let (status, body) = call(&router, "DeleteAlarms", &json!({"AlarmNames": names})).await;
         assert_eq!(
@@ -799,8 +801,14 @@ async fn delete_alarms_removes_a_log_alarm_but_never_in_a_batch() {
         );
     }
 
-    // Named on its own, the log alarm is deleted.
-    ok(&router, "DeleteAlarms", &json!({"AlarmNames": ["deleted"]})).await;
+    // Named on its own — beside a name this store holds no alarm under, which is an alarm of no
+    // kind and so batches nothing with it — the log alarm is deleted.
+    ok(
+        &router,
+        "DeleteAlarms",
+        &json!({"AlarmNames": ["deleted", "absent"]}),
+    )
+    .await;
     let alarms = described_log_alarms(&router, &json!({"AlarmTypes": ["LogAlarm"]})).await;
     let names: Vec<Option<&str>> = alarms
         .iter()
