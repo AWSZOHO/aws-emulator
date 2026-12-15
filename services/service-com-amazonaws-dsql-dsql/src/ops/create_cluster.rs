@@ -630,6 +630,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Nobody has deleted this cluster, so no recovery window of its own is
             // closing.
             deletion_time: None,
+            // The clock has yet to carry this cluster into `ACTIVE`, so its recovery
+            // window has not opened ([`crate::state::Cluster::has_been_active`]).
+            has_been_active: false,
             // Why the clock will leave this cluster in `FAILED`, when the restore
             // it was asked for could not be performed; `None` for every cluster
             // that is coming up.
@@ -880,11 +883,10 @@ fn created_cluster_output(
         deletion_protection_enabled: cluster.deletion_protection_enabled,
         endpoint: Some(endpoint.to_string()),
         // How far back the created cluster can be recovered to, read off the
-        // record it was just stored with: the window of a cluster created now
-        // reaches back to the instant it was created and closes nowhere
+        // record it was just stored with: a cluster the clock has yet to carry out
+        // of `CREATING` has no window open yet and closes none
         // (`crate::state::created_recovery_details`).
         recovery_details: Some(crate::state::created_recovery_details(
-            cluster.creation_time,
             cluster.recovery_period_in_days,
         )),
         // The cluster this one was created FROM, for a create that named a source
@@ -928,7 +930,6 @@ fn replayed_cluster_output(
         // since, and the window it opened is the one a cluster created at that
         // instant had (`crate::state::created_recovery_details`).
         recovery_details: Some(crate::state::created_recovery_details(
-            cluster.creation_time,
             answered.recovery_period_in_days,
         )),
         // The cluster this one was created from, which no later call rewrites, so

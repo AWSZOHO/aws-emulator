@@ -22,6 +22,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_dsql_dsql::ops::types::CLUSTER_STATUS_VALUES;
 use service_com_amazonaws_dsql_dsql::state::{
     new_vpc_endpoint_service_suffix, Cluster, ComAmazonawsDsqlDsqlState, PendingTransition,
     RecordedCall, TokenScope, MAX_CLUSTERS, MAX_CREATE_TOKENS, MAX_RETIRED_CLUSTERS,
@@ -33,21 +34,6 @@ use crate::harness::{
     absent_identifier, expected_arn, is_cluster_id, reported_endpoint_service_suffix,
     wait_for_the_clock, Dsql,
 };
-
-/// The values `ClusterStatus` accepts on the wire. Source: the service's own model,
-/// `smithy_query(query="shape", shape="ClusterStatus")`.
-const CLUSTER_STATUS_VALUES: &[&str] = &[
-    "CREATING",
-    "ACTIVE",
-    "IDLE",
-    "INACTIVE",
-    "UPDATING",
-    "DELETING",
-    "DELETED",
-    "FAILED",
-    "PENDING_SETUP",
-    "PENDING_DELETE",
-];
 
 /// `maxResults` published bounds. Source: `smithy_query(query="operation",
 /// operation="ListClusters")` — `@range(min: 1, max: 100)`, `@default: 20`.
@@ -1204,6 +1190,8 @@ pub fn retiring_cluster(identifier: &str, due_at: SystemTime) -> Cluster {
         recovery_period_in_days: 0,
         source_cluster_arn: None,
         deletion_time: Some(due_at),
+        // Seeded as a cluster that came up before it was deleted.
+        has_been_active: true,
         failure: None,
         database: None,
     }

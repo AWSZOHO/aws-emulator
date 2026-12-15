@@ -19,6 +19,7 @@
 use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_dsql_dsql::ops::types::STREAM_STATUS_VALUES;
 
 use crate::harness::{absent_identifier, is_cluster_id, wait_for_the_clock, Answer, Dsql};
 
@@ -30,17 +31,6 @@ const MAX_RESULTS_MIN: i64 = 1;
 const MAX_RESULTS_MAX: i64 = 100;
 /// See [`MAX_RESULTS_MIN`].
 const MAX_RESULTS_DEFAULT: usize = 10;
-
-/// The values `StreamStatus` accepts on the wire. Source:
-/// `smithy_query(query="shape", shape="StreamStatus")`.
-const STREAM_STATUS_VALUES: &[&str] = &[
-    "ACTIVE",
-    "CREATING",
-    "DELETED",
-    "DELETING",
-    "FAILED",
-    "IMPAIRED",
-];
 
 /// A `targetDefinition` naming a Kinesis destination in `region`, as
 /// `KinesisStreamArn`'s and `RoleArn`'s patterns require.

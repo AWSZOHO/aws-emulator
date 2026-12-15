@@ -471,6 +471,20 @@ pub struct Cluster {
     /// recovery window is measured from and closes a recovery period later
     /// ([`recovery_window_open`]). `None` for a cluster nobody has deleted.
     pub deletion_time: Option<SystemTime>,
+    /// Whether the clock has carried this cluster into [`STATUS_ACTIVE`] at least
+    /// once.
+    ///
+    /// A cluster's point-in-time recovery window opens when the cluster first
+    /// becomes usable, which is why `recoveryDetails.earliestRecoverableTime` is
+    /// "absent until the cluster first becomes `ACTIVE`"
+    /// (`smithy_query(query="doc", shape="RecoveryDetails",
+    /// member="earliestRecoverableTime")`) and why
+    /// [`earliest_recoverable_time`] answers none for a cluster still coming up,
+    /// waiting for its peering, or left in [`STATUS_FAILED`]. Written once, by the
+    /// clock that reaches that status ([`ComAmazonawsDsqlDsqlState::settle`]), and
+    /// never rewound: an update, a deletion or a restore does not take back a
+    /// window the cluster already had.
+    pub has_been_active: bool,
     /// Why this cluster is in [`STATUS_FAILED`], as `ClusterStatusReasonCode`
     /// spells it, or `None` for a cluster nothing failed. Written by the call
     /// that leaves the clock owing [`STATUS_FAILED`], and reported only once
@@ -540,6 +554,23 @@ impl Cluster {
     /// it.
     pub fn deletion_in_flight(&self) -> bool {
         self.status == STATUS_PENDING_DELETE || self.status == STATUS_DELETING
+    }
+
+    /// Whether this cluster's own REMOVAL has started: its status is
+    /// [`STATUS_DELETING`] or [`STATUS_DELETED`].
+    ///
+    /// The two statuses the model names for the members a read reports about a
+    /// cluster on its way out: `deletionTime` is "present only when the status is
+    /// `DELETING` or `DELETED`" (`smithy_query(query="doc",
+    /// shape="GetClusterOutput", member="deletionTime")`) and so, while the window
+    /// it bounds is still open, is `recoveryDetails.recoverableUntil`. The peering
+    /// tear-down a multi-Region deletion passes through first
+    /// ([`STATUS_PENDING_DELETE`]) is not one of them, so a cluster still unwinding
+    /// its peering reports neither; [`Self::deletion_in_flight`] is the other
+    /// question — whether a deletion is under way at all — and the two are
+    /// deliberately not the same set.
+    pub fn removal_started(&self) -> bool {
+        self.status == STATUS_DELETING || self.status == STATUS_DELETED
     }
 
     /// The modelled refusal a request that MUTATES this cluster answers with
@@ -1363,6 +1394,12 @@ impl ComAmazonawsDsqlDsqlState {
                 continue;
             };
             cluster.status = pending.next_status.to_string();
+            // The first time the clock reaches `ACTIVE` is when this cluster's
+            // recovery window opens, and it never closes again
+            // ([`Cluster::has_been_active`]).
+            if pending.next_status == STATUS_ACTIVE {
+                cluster.has_been_active = true;
+            }
             // A settled deletion retires the cluster: `GetCluster` answers
             // `ResourceNotFoundException` and `ListClusters` stops listing it.
             if pending.next_status == STATUS_DELETED {
@@ -3673,12 +3710,12 @@ pub struct RecordedClusterCreation {
     /// reported.
     ///
     /// The period is the whole of that answer this record has to keep: the rest
-    /// of the structure the call reported is decided by the period together with
-    /// the cluster's creation time, which is fixed for its whole life — a created
-    /// cluster is not deleted, so it reported no `recoverableUntil`, and its
-    /// window reached back no further than the instant it was created
-    /// ([`recovery_details`]). An `UpdateCluster` can rewrite the period
-    /// afterwards, which is why the one the create answered is kept here.
+    /// of the structure the call reported is decided by the period alone — a
+    /// created cluster is not deleted, so it reported no `recoverableUntil`, and
+    /// the clock has yet to carry it into [`STATUS_ACTIVE`], so it reported no
+    /// `earliestRecoverableTime` either ([`created_recovery_details`]). An
+    /// `UpdateCluster` can rewrite the period afterwards, which is why the one the
+    /// create answered is kept here.
     pub recovery_period_in_days: i32,
 }
 

@@ -221,12 +221,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status: cluster.status.clone(),
             creation_time: ::aws_smithy_types::DateTime::from(cluster.creation_time),
             deletion_protection_enabled: cluster.deletion_protection_enabled,
-            // "The time when you deleted the cluster. Present only when the status
-            // is `DELETED`": the instant the delete that retired it was made, which
-            // is also where its recovery window is measured from.
+            // "The last point in time that Aurora DSQL keeps data for the cluster.
+            // It's close to the time when you deleted the cluster. Present only when
+            // the status is `DELETING` or `DELETED`": the instant the delete that
+            // retired it was made, which is also where its recovery window is
+            // measured from ([`crate::state::Cluster::removal_started`]).
             deletion_time: cluster
                 .deletion_time
-                .filter(|_| cluster.status == crate::state::STATUS_DELETED)
+                .filter(|_| cluster.removal_started())
                 .map(::aws_smithy_types::DateTime::from),
             multi_region_properties: cluster.multi_region_properties.clone(),
             // The resource's own tag set, which a read always REPORTS — the empty

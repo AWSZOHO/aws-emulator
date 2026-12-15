@@ -14,11 +14,21 @@
 //!   fall in for a create to be made from that cluster
 //!   ([`is_within_the_recovery_window`]);
 //! * the window of a DELETED cluster stops at its deletion and closes a recovery
-//!   period after it — "the time when the recovery window of a deleted cluster
-//!   closes: its deletion time plus its recovery period. After this time, you can
-//!   no longer recover the cluster" — which is what [`recovery_window_open`]
+//!   period after it — "the time until which you can restore a deleted cluster: its
+//!   deletion time plus its recovery period. After this time, Aurora DSQL
+//!   permanently deletes the cluster" — which is what [`recovery_window_open`]
 //!   answers and what keeps such a cluster readable, and its data restorable,
 //!   until then.
+//!
+//! Each member of `recoveryDetails` is reported only while it applies, and the
+//! model states for which cluster each one does (`smithy_query(query="shape",
+//! shape="RecoveryDetails")`): `earliestRecoverableTime` is "absent when
+//! `recoveryPeriodInDays` is 0, and absent until the cluster first becomes
+//! `ACTIVE`" ([`Cluster::has_been_active`]), and `recoverableUntil` is "present only
+//! when the status is `DELETING` or `DELETED` and the cluster can still be
+//! recovered" ([`Cluster::removal_started`] and [`recovery_window_open`]). The
+//! `@required` `recoveryPeriodInDays` is the cluster's own setting, so it is
+//! reported for every cluster.
 //!
 //! The SOURCE is the other half: `CreateCluster`'s `source` names "the data to
 //! create the cluster from… The new cluster is `CREATING` until its data is
@@ -40,7 +50,7 @@ use crate::ops::types::{
     RecoveryDetails,
 };
 
-use super::{Cluster, PendingTransition, SETTLE_AFTER, STATUS_CREATING, STATUS_DELETED};
+use super::{Cluster, PendingTransition, SETTLE_AFTER, STATUS_CREATING};
 
 /// One day of a recovery period. `RecoveryPeriodInDays` counts the window in
 /// DAYS (`@range(min: 0, max: 35)`), so a period of `n` reaches back `n` of
@@ -86,17 +96,22 @@ pub fn created_recovery_period(requested: Option<i32>, source_period: Option<i32
 }
 
 /// The `recoveryDetails` a read of `cluster` reports at `now`: its recovery
-/// period, the earliest point it can be recovered to, and — for a deleted cluster
-/// — the instant its recovery window closes.
+/// period, the earliest point it can be recovered to while there is one, and — for
+/// a cluster whose removal has started — the instant its recovery window closes.
 ///
 /// * `recoveryPeriodInDays` is the cluster's own setting, which is `@required` in
 ///   the structure, so a cluster opted out of point-in-time recovery reports the
 ///   structure with a period of 0 rather than no structure at all.
 /// * `earliestRecoverableTime` is "the earliest point in time that you can recover
-///   the cluster to. Absent when `recoveryPeriodInDays` is 0": a recovery period
-///   back from where the window ENDS, and never before the cluster existed.
-/// * `recoverableUntil` is "present only when the status is `DELETED`", and is
-///   that cluster's deletion time plus its recovery period.
+///   the cluster to. Absent when `recoveryPeriodInDays` is 0, and absent until the
+///   cluster first becomes `ACTIVE`": a recovery period back from where the window
+///   ENDS, and never before the cluster existed ([`earliest_recoverable_time`]).
+/// * `recoverableUntil` is "the time until which you can restore a deleted cluster:
+///   its deletion time plus its recovery period… Present only when the status is
+///   `DELETING` or `DELETED` and the cluster can still be recovered" — so it is
+///   that cluster's deletion time plus its recovery period, reported from the
+///   moment the removal itself starts ([`Cluster::removal_started`]) and only while
+///   the window it names has not closed ([`recovery_window_open`]).
 #[must_use]
 pub fn recovery_details(cluster: &Cluster, now: SystemTime) -> RecoveryDetails {
     let period = recovery_period(cluster);
@@ -106,24 +121,25 @@ pub fn recovery_details(cluster: &Cluster, now: SystemTime) -> RecoveryDetails {
         recovery_period_in_days: cluster.recovery_period_in_days,
         recoverable_until: cluster
             .deletion_time
-            .filter(|_| cluster.status == STATUS_DELETED)
+            .filter(|_| cluster.removal_started() && recovery_window_open(cluster, now))
             .map(|deleted_at| ::aws_smithy_types::DateTime::from(deleted_at + period)),
     }
 }
 
 /// The `recoveryDetails` the create of a cluster answered: the period the cluster
-/// was created with, and the window that opens at the instant it was created.
+/// was created with, and no window yet.
 ///
-/// A cluster created NOW has no earlier point of itself to recover to, so its
-/// window reaches back exactly to its creation, and it is not deleted, so nothing
-/// is closing it ([`recovery_details`] is the same answer read off a cluster that
-/// has since lived on). Read by the create itself and by the retry of a create the
-/// ledger recognised, so the two cannot report one cluster's window differently.
+/// A create answers a cluster the clock has yet to carry out of `CREATING`, and
+/// `earliestRecoverableTime` is "absent until the cluster first becomes `ACTIVE`",
+/// so there is no earliest point for this reply to carry however long a period the
+/// cluster holds; the cluster is not deleted either, so nothing is closing a window
+/// of it ([`recovery_details`] is the same answer read off a cluster that has since
+/// lived on). Read by the create itself and by the retry of a create the ledger
+/// recognised, so the two cannot report one cluster's window differently.
 #[must_use]
-pub fn created_recovery_details(created_at: SystemTime, period_in_days: i32) -> RecoveryDetails {
+pub fn created_recovery_details(period_in_days: i32) -> RecoveryDetails {
     RecoveryDetails {
-        earliest_recoverable_time: (period_in_days > 0)
-            .then(|| ::aws_smithy_types::DateTime::from(created_at)),
+        earliest_recoverable_time: None,
         recovery_period_in_days: period_in_days,
         recoverable_until: None,
     }
@@ -160,15 +176,23 @@ pub fn recovery_window_open(cluster: &Cluster, now: SystemTime) -> bool {
 }
 
 /// The earliest point in time `cluster` can be recovered to at `now`, or `None`
-/// for a cluster opted out of point-in-time recovery.
+/// for a cluster that has no window: one opted out of point-in-time recovery, and
+/// one the clock has not yet carried into [`STATUS_ACTIVE`] for the first time.
 ///
 /// A recovery period back from where the cluster's window ends, and never further
 /// back than the cluster's own creation: there is no earlier point of a cluster to
 /// recover to.
+///
+/// The window OPENS when the cluster first becomes usable, which is what
+/// `earliestRecoverableTime` being "absent until the cluster first becomes
+/// `ACTIVE`" says (`smithy_query(query="doc", shape="RecoveryDetails",
+/// member="earliestRecoverableTime")`), and it stays open for the rest of the
+/// cluster's life ([`Cluster::has_been_active`]) — an update, a deletion or a
+/// restore does not close a window the cluster already had.
 #[must_use]
 pub fn earliest_recoverable_time(cluster: &Cluster, now: SystemTime) -> Option<SystemTime> {
     let period = recovery_period(cluster);
-    if period.is_zero() {
+    if period.is_zero() || !cluster.has_been_active {
         return None;
     }
     let reaches_back_to = window_end(cluster, now)
@@ -334,8 +358,8 @@ mod tests {
 
     use super::*;
 
-    /// A cluster created `age` ago, holding `period` days of recovery, deleted
-    /// `deleted_ago` ago when that is given.
+    /// A cluster created `age` ago that has been `ACTIVE` since, holding `period`
+    /// days of recovery, deleted `deleted_ago` ago when that is given.
     fn cluster(now: SystemTime, age: Duration, period: i32, deleted_ago: Option<Duration>) -> Cluster {
         Cluster {
             identifier: "aaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
@@ -343,7 +367,7 @@ mod tests {
             arn: "arn:aws:dsql:us-east-1:000000000000:cluster/aaaaaaaaaaaaaaaaaaaaaaaaaa"
                 .to_string(),
             status: deleted_ago
-                .map(|_| STATUS_DELETED.to_string())
+                .map(|_| super::super::STATUS_DELETED.to_string())
                 .unwrap_or_else(|| super::super::STATUS_ACTIVE.to_string()),
             creation_time: now - age,
             deletion_protection_enabled: false,
@@ -360,6 +384,9 @@ mod tests {
             recovery_period_in_days: period,
             source_cluster_arn: None,
             deletion_time: deleted_ago.map(|ago| now - ago),
+            // The clock carried this cluster into `ACTIVE` when it came up, so its
+            // recovery window is open and stays open for the rest of its life.
+            has_been_active: true,
             failure: None,
             database: None,
         }
@@ -429,8 +456,9 @@ mod tests {
     }
 
     /// A deleted cluster can be recovered until its deletion time plus its
-    /// recovery period, and reports that instant; one opted out of recovery
-    /// cannot be recovered at all.
+    /// recovery period, and reports that instant for as long as the window it
+    /// names is open; one opted out of recovery, and one whose window has closed,
+    /// cannot be recovered at all and report nothing.
     #[test]
     fn a_deleted_cluster_is_recoverable_until_its_window_closes() {
         let now = SystemTime::now();
@@ -450,12 +478,65 @@ mod tests {
                 "case period {period} deleted {deleted_ago:?} ago: expected open = {open}"
             );
             let details = recovery_details(&cluster, now);
-            let expected = cluster
-                .deletion_time
-                .map(|at| ::aws_smithy_types::DateTime::from(at + RECOVERY_DAY * u32::try_from(period).unwrap()));
+            // "Present only when the status is `DELETING` or `DELETED` and the
+            // cluster can still be recovered": a window that has already closed is
+            // nothing the member names.
+            let expected = open.then(|| {
+                let deleted_at = cluster.deletion_time.expect("the fixture deleted it");
+                ::aws_smithy_types::DateTime::from(
+                    deleted_at + RECOVERY_DAY * u32::try_from(period).unwrap(),
+                )
+            });
             assert_eq!(
                 details.recoverable_until, expected,
                 "case period {period}: expected recoverableUntil {expected:?}, got {details:?}"
+            );
+        }
+    }
+
+    /// A cluster the clock has not yet carried into `ACTIVE` has no window open,
+    /// whatever period it holds, and one that has been `ACTIVE` does — which is
+    /// also what decides whether a point of it can be restored.
+    #[test]
+    fn the_window_opens_when_the_cluster_first_becomes_active() {
+        let now = SystemTime::now();
+        let statuses = [
+            STATUS_CREATING,
+            super::super::STATUS_PENDING_SETUP,
+            super::super::STATUS_FAILED,
+        ];
+        for period in [1, 35] {
+            for status in statuses {
+                let mut coming_up = cluster(now, RECOVERY_DAY * 2, period, None);
+                coming_up.status = status.to_string();
+                coming_up.has_been_active = false;
+                let details = recovery_details(&coming_up, now);
+                assert!(
+                    details.earliest_recoverable_time.is_none(),
+                    "case period {period} status {status}: a cluster that has never been \
+                     ACTIVE has no earliest point, got {details:?}"
+                );
+                assert_eq!(
+                    details.recovery_period_in_days, period,
+                    "case period {period} status {status}: the @required period is still \
+                     reported, got {details:?}"
+                );
+                assert!(
+                    !is_within_the_recovery_window(&coming_up, now, now),
+                    "case period {period} status {status}: no point of a cluster without a \
+                     window is restorable"
+                );
+            }
+            let active = cluster(now, RECOVERY_DAY * 2, period, None);
+            let details = recovery_details(&active, now);
+            assert!(
+                details.earliest_recoverable_time.is_some(),
+                "case period {period}: a cluster that has been ACTIVE reports an earliest \
+                 point, got {details:?}"
+            );
+            assert!(
+                is_within_the_recovery_window(&active, now, now),
+                "case period {period}: the present is inside an open window"
             );
         }
     }

@@ -78,11 +78,19 @@ async fn recovery_details_report_the_window_the_period_opens() {
         let identifier = created.str("identifier");
         let creation_time = number(&created, "creationTime");
 
-        for (reader, answer) in [
-            ("CreateCluster", &created),
+        for (reader, answer, opens_a_window) in [
+            // "Absent when `recoveryPeriodInDays` is 0, and absent until the cluster
+            // first becomes `ACTIVE`" (`smithy_query(query="doc",
+            // shape="RecoveryDetails", member="earliestRecoverableTime")`): a create
+            // answers a cluster the clock has yet to carry out of `CREATING`, so its
+            // reply names no earliest point whatever period the cluster holds, and
+            // the read that waits for `ACTIVE` names one exactly when the period is
+            // not 0.
+            ("CreateCluster", &created, false),
             (
                 "GetCluster",
                 &waited_for(&dsql, &identifier, STATUS_ACTIVE).await,
+                expected > 0,
             ),
         ] {
             let details = answer.get("recoveryDetails");
@@ -94,15 +102,15 @@ async fn recovery_details_report_the_window_the_period_opens() {
             let earliest = details
                 .get("earliestRecoverableTime")
                 .and_then(Value::as_f64);
-            if expected == 0 {
+            if !opens_a_window {
                 assert!(
                     earliest.is_none(),
-                    "case {case} through {reader}: a cluster opted out of recovery has no \
-                     earliest point, got {earliest:?}"
+                    "case {case} through {reader}: a cluster opted out of recovery, or one \
+                     that has not yet become ACTIVE, has no earliest point, got {earliest:?}"
                 );
             } else {
-                // The window of a cluster created just now reaches back exactly to
-                // its creation: there is no earlier point of it to recover to.
+                // The window of a cluster that has just come up reaches back exactly
+                // to its creation: there is no earlier point of it to recover to.
                 let earliest = earliest.unwrap_or_else(|| {
                     panic!("case {case} through {reader}: expected an earliest point, got {details:?}")
                 });

@@ -445,6 +445,9 @@ fn seeded_cluster(region: &str, identifier: &str, status: &str, stream: Stream) 
         recovery_period_in_days: 0,
         source_cluster_arn: None,
         deletion_time: None,
+        // Seeded as a cluster that has already come up, so nothing about its
+        // recovery window depends on the status this seed sets.
+        has_been_active: true,
         failure: None,
         database: None,
     }

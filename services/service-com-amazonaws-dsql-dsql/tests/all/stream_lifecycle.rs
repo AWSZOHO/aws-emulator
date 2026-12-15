@@ -19,28 +19,12 @@
 //! identifiers; and the cluster-scoping of a stream.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_dsql_dsql::ops::types::{
+    STREAM_FORMAT_VALUES, STREAM_ORDERING_VALUES, STREAM_STATUS_VALUES,
+};
 use service_com_amazonaws_dsql_dsql::state::MAX_STREAMS_PER_CLUSTER;
 
 use crate::harness::{absent_identifier, is_cluster_id, wait_for_the_clock, Answer, Dsql};
-
-/// The values `StreamFormat` accepts on the wire. Source: the service's own
-/// model, `smithy_query(query="shape", shape="StreamFormat")`.
-const STREAM_FORMAT_VALUES: &[&str] = &["JSON"];
-
-/// The values `StreamOrdering` accepts on the wire. Source:
-/// `smithy_query(query="shape", shape="StreamOrdering")`.
-const STREAM_ORDERING_VALUES: &[&str] = &["UNORDERED"];
-
-/// The values `StreamStatus` accepts on the wire. Source:
-/// `smithy_query(query="shape", shape="StreamStatus")`.
-const STREAM_STATUS_VALUES: &[&str] = &[
-    "CREATING",
-    "ACTIVE",
-    "DELETING",
-    "DELETED",
-    "FAILED",
-    "IMPAIRED",
-];
 
 /// `CreateStream`: `POST /stream/{clusterIdentifier}`.
 async fn create_stream(dsql: &Dsql, cluster: &str, body: Value) -> Answer {
