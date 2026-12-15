@@ -80,11 +80,12 @@ const BEFORE_THE_QUEUE: [&str; 3] = [SUBMITTED, PENDING, RUNNABLE];
 /// them.
 ///
 /// This is the CLIENT's cadence, not this emulator's: a client that models a scarce resource as
-/// a consumable resource reads the quantity in use again every second or so and decides from
+/// a consumable resource reads the quantity in use again every couple of seconds — the resource,
+/// the claimant holding it and the claimant waiting for it, a call apiece — and decides from
 /// several of those reads, because one read cannot tell a hold from a coincidence. Their product
 /// is the window the rule above is about.
 const CLIENT_READS: usize = 6;
-const CLIENT_READ_GAP: Duration = Duration::from_secs(1);
+const CLIENT_READ_GAP: Duration = Duration::from_millis(2_500);
 
 /// How long every claimant of a row is given to settle, polled for the CONDITION rather than
 /// waited out: far above the runs the rows declare and the spans Batch, Amazon ECS and Amazon

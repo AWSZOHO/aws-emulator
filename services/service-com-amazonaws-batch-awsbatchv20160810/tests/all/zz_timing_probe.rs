@@ -7,10 +7,10 @@
 //! whose program names a WAIT is `RUNNING` until that work is over — but the seconds the wait
 //! names are the REQUEST's own words, so what they cost is this emulator's bounded reading of
 //! them and never the seconds themselves. The window `JobDetail$startedAt`/`$stoppedAt` report
-//! is therefore at least the span the service that runs the container spends on that wait and
-//! strictly SHORTER than the seconds the program named — and in an array ordered by a
-//! `SEQUENTIAL` dependency those windows do not overlap, so the whole chain costs this
-//! emulator's spans per child rather than the request's seconds.**
+//! is therefore at least the span the service that runs the container spends on that wait, and
+//! strictly SHORTER than the seconds the program named wherever that reading is shorter than
+//! them — and in an array ordered by a `SEQUENTIAL` dependency those windows do not overlap, so
+//! the whole chain costs one such window per child rather than the request's seconds.**
 //!
 //! `JobStatus$RUNNING` is where "the job is in the `RUNNING` state", `JobDetail$startedAt` is
 //! "the Unix timestamp … when the job was started (when the job transitioned from the
@@ -25,9 +25,10 @@
 //! container of that service's task.
 //!
 //! The rows differ along what the rule generalises over: HOW MANY seconds the program names (one
-//! inside the band where the window a watching client samples a hold over decides the reading,
-//! one well past it, where a fraction of the seconds named decides) — so neither row's verdict
-//! comes from one recorded number.
+//! under the window a watching client samples a hold over, where the wait costs exactly what it
+//! names, one just past that window, where the window decides the reading, and one past three
+//! times it, where a fraction of the seconds named decides) — so no row's verdict comes from one
+//! recorded number.
 //!
 //! Nothing here asserts on elapsed time or sleeps outside a poll loop: every wait looks again
 //! for the CONDITION under a generous deadline, and what the assertions read is the window the
@@ -63,15 +64,21 @@ struct Row {
 
 const ROWS: &[Row] = &[
     Row {
-        // Inside the band where the window a watching client samples a hold over decides the
-        // reading.
+        // Under the window a watching client samples a hold over, where the reading is never a
+        // stretch and never a compression: the wait costs exactly the seconds it names.
         case: "children whose program names fifteen seconds",
         names_seconds: 15,
     },
     Row {
-        // Well past that band, where a fraction of the seconds named decides instead.
+        // Past that window, where the window decides the reading, so the seconds named are no
+        // longer spent in full.
         case: "children whose program names half a minute",
         names_seconds: 30,
+    },
+    Row {
+        // Past three times that window, where a fraction of the seconds named decides instead.
+        case: "children whose program names a minute",
+        names_seconds: 60,
     },
 ];
 
@@ -159,12 +166,24 @@ async fn a_sequential_arrays_children_report_the_compressed_window_of_their_own_
                  {spends} ms of this emulator's clock, got {window} ms between {started} and \
                  {stopped}"
             );
-            assert!(
-                window < names,
-                "case {child_case}: the seconds a program names are never spent in full — they \
-                 are the request's own words — so the window must be under {names} ms, got \
-                 {window} ms"
-            );
+            if spends < names {
+                // A wait whose seconds this emulator reads as less than they name: those
+                // seconds are the request's own words, so they are never spent in full.
+                assert!(
+                    window < names,
+                    "case {child_case}: the seconds a program names are never spent in full once \
+                     this emulator reads them as {spends} ms — they are the request's own words \
+                     — so the window must be under {names} ms, got {window} ms"
+                );
+            } else {
+                // A wait the reading neither stretches nor compresses: the child is running for
+                // at least every second its program named.
+                assert!(
+                    window >= names,
+                    "case {child_case}: a wait this emulator spends in full leaves the child \
+                     running for every one of the {names} ms its program named, got {window} ms"
+                );
+            }
             windows.push((started, stopped));
         }
 
@@ -183,12 +202,23 @@ async fn a_sequential_arrays_children_report_the_compressed_window_of_their_own_
             .iter()
             .map(|(started, stopped)| stopped - started)
             .sum();
-        assert!(
-            chain < names.saturating_mul(i64::from(CHILDREN)),
-            "case {case:?}: the chain costs this emulator's spans per child rather than the \
-             seconds its programs named, so it must be under {} ms, got {chain} ms over \
-             {windows:?}",
-            names.saturating_mul(i64::from(CHILDREN))
-        );
+        if spends < names {
+            assert!(
+                chain < names.saturating_mul(i64::from(CHILDREN)),
+                "case {case:?}: the chain costs this emulator's spans per child rather than the \
+                 seconds its programs named, so it must be under {} ms, got {chain} ms over \
+                 {windows:?}",
+                names.saturating_mul(i64::from(CHILDREN))
+            );
+        } else {
+            // A wait this emulator spends in full: the chain is still one window per child, each
+            // of them the seconds that child's program named.
+            assert!(
+                chain >= names.saturating_mul(i64::from(CHILDREN)),
+                "case {case:?}: a chain of waits spent in full costs every child's named seconds, \
+                 so it must be at least {} ms, got {chain} ms over {windows:?}",
+                names.saturating_mul(i64::from(CHILDREN))
+            );
+        }
     }
 }

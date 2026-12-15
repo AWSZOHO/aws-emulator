@@ -42,17 +42,21 @@ use service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::{
 
 /// One budget a client holds itself to for the whole chain it is waiting behind.
 ///
-/// A minute, which is the order of a client's own patience for a workload it submitted and then
-/// polls — and the whole point of the reading under test: the chain's verdicts have to arrive
-/// inside a budget of the CLIENT's rather than inside one the request's own seconds decide.
-const CLIENT_BUDGET: Duration = Duration::from_secs(60);
+/// A minute and a half, which is the order of a client's own patience for a workload it submitted
+/// and then polls — and the whole point of the reading under test: the chain's verdicts have to
+/// arrive inside a budget of the CLIENT's rather than inside one the request's own seconds decide.
+/// One link costs at most the window a watching client judges its hold over ([`WATCHING_WINDOW`],
+/// the floor under the reading) plus its own control plane, so a chain of a handful of links fits
+/// inside it however many seconds each of their programs names.
+const CLIENT_BUDGET: Duration = Duration::from_secs(90);
 
-/// The window a client WATCHING one container's hold samples it over: half a dozen reads, about a
-/// second apart, which is the cadence such a client is driven at (the suites that read a held
-/// consumable unit sample it exactly so). The reading may never answer less than this for a wait
+/// The window a client WATCHING one container's hold samples it over: half a dozen reads, a
+/// couple of seconds apart, which is the cadence such a client is driven at (the suites that read
+/// a held consumable unit sample it exactly so, and so does the AWS Batch client that judges a
+/// consumable resource's single unit). The reading may never answer less than this for a wait
 /// that names at least this much, because a hold that ran out inside the window would read as
 /// released while the client was still watching it held.
-const WATCHING_WINDOW: Duration = Duration::from_secs(6);
+const WATCHING_WINDOW: Duration = Duration::from_secs(18);
 
 /// What ONE link of a chain costs beside the wait its program names: the spans its own control
 /// plane takes to place it, to start the task its container runs as and to report the verdict the
@@ -74,8 +78,8 @@ struct Chain {
 
 /// The rows differ along what the rule generalises over: HOW MANY links the chain has and HOW
 /// MANY seconds each link names — including a link that names exactly the watching window, where
-/// the floor under the reading decides, and one that names half a minute, where a third of the
-/// seconds named decides instead.
+/// the floor under the reading decides, one that names less than it, and ones that name the band
+/// a dwelling workload is written in, where the floor decides for them too.
 const CHAINS: &[Chain] = &[
     Chain {
         // The shape of an array whose children are ordered one at a time by a dependency.
@@ -89,16 +93,28 @@ const CHAINS: &[Chain] = &[
         names_seconds: 10,
     },
     Chain {
-        // Past three times the window, so the ordered reading rather than the floor decides.
         case: "two links each naming half a minute",
         links: 2,
         names_seconds: 30,
     },
     Chain {
+        // The shape of two claimants of one unit of a scarce resource, each naming the band such
+        // a workload is written in.
+        case: "two links each naming forty seconds",
+        links: 2,
+        names_seconds: 40,
+    },
+    Chain {
+        // Past three times the window, so the ordered reading rather than the floor decides.
+        case: "two links each naming two minutes",
+        links: 2,
+        names_seconds: 120,
+    },
+    Chain {
         // Exactly at the window, which is the shortest wait the reading never shortens.
-        case: "four links each naming the watching window",
-        links: 4,
-        names_seconds: 6,
+        case: "three links each naming the watching window",
+        links: 3,
+        names_seconds: 18,
     },
 ];
 

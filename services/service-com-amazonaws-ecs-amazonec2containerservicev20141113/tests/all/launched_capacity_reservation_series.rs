@@ -40,7 +40,7 @@ use service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::{
 /// Written out here rather than imported, so a change to either is a change this suite reports
 /// instead of one it follows.
 const CAP_PERIODS: u32 = 5;
-const FLOOR_WORK_SPANS: u32 = 2;
+const FLOOR_WORK_SPANS: u32 = 6;
 
 /// One row of the reading table: the seconds a wait names, and the wall clock one wait of it
 /// may spend in a container that is occupying a container instance's capacity.
@@ -52,7 +52,7 @@ struct Reading {
 
 /// The table. Its expectations are computed from the documented reading — a third of the
 /// seconds named, held between the window a watching client samples a hold over
-/// ([`FLOOR_WORK_SPANS`] spans of `state::CONTAINER_WORK_SPAN`, 6 s) and [`CAP_PERIODS`]
+/// ([`FLOOR_WORK_SPANS`] spans of `state::CONTAINER_WORK_SPAN`, 18 s) and [`CAP_PERIODS`]
 /// publish periods of the series the capacity is reported on (`state::PUBLISH_INTERVAL`, 60 s),
 /// and never above the wait itself — rather than read back off the implementation.
 const READINGS: &[Reading] = &[
@@ -76,14 +76,16 @@ const READINGS: &[Reading] = &[
     Reading {
         // Exactly at the floor, where the ordered reading and the window a watching client
         // samples the hold over meet.
-        case: "a wait of six seconds",
-        stated_millis: 6_000,
-        spends_millis: 6_000,
+        case: "a wait of eighteen seconds",
+        stated_millis: 18_000,
+        spends_millis: 18_000,
     },
     Reading {
+        // Inside three times the floor: the window a watching client samples the hold over is
+        // what decides, exactly as it does for a container holding no host's capacity.
         case: "a wait of thirty seconds",
         stated_millis: 30_000,
-        spends_millis: 10_000,
+        spends_millis: 18_000,
     },
     Reading {
         // Past the span a container holding no host's capacity is given: a client reading the

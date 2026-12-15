@@ -349,10 +349,10 @@ const EXIT_SUCCESS: i32 = 0;
 ///   such a container to hold a slot, a licence seat or a queue's turn depends on;
 /// * never less than the window a client WATCHING what the container holds samples it over
 ///   ([`wait_floor`]) — such a client judges the hold from SEVERAL reads at its own cadence,
-///   so a wait that ran out inside that window would report the container gone while the
-///   client was still watching it hold what it holds, which is the same reading the cap below
-///   is chosen against — and never more than the wait itself, because a wait of a second costs
-///   a second;
+///   which is a read every couple of seconds and half a dozen of them, so a wait that ran out
+///   inside that window would report the container gone while the client was still watching it
+///   hold what it holds, which is the same reading the cap below is chosen against — and never
+///   more than the wait itself, because a wait of a second costs a second;
 /// * never more than [`WAIT_CEILING_WORK_SPANS`] of a standalone task's work span, so a wait of
 ///   an hour cannot put a number in a request in charge of how long every client of this
 ///   emulator waits. A client whose own work is SERIALISED behind a handful of such containers
@@ -439,19 +439,25 @@ const WAIT_DIVISOR: u32 = 3;
 /// How many spans of a standalone task's work the window a watching client samples a hold over
 /// is ([`wait_floor`]).
 ///
-/// TWO, which is that window itself rather than a multiple of it: such a client reads the hold
-/// again about once a second and judges it from half a dozen of those reads, so the span the
-/// hold has to outlast is a handful of seconds, and two of this emulator's own
-/// ([`CONTAINER_WORK_SPAN`]) cover it with room over. It is not widened past that, because every
-/// span above the window is wall clock paid by the OTHER client the same reading serves: the one
-/// whose work is SERIALISED behind a chain of such containers — one per turn of a queue that
-/// admits one at a time, one per unit of a scarce resource — which pays the ceiling once per
-/// link. A floor several spans wide put every wait named in the band such a workload is written
-/// in back onto the REQUEST's own seconds, because the clamp answers the wait itself whenever the
-/// floor stands above it, so a chain of a few links spent the best part of a minute and the
-/// chain's verdict fell outside one client's budget ([`WAIT_CEILING_WORK_SPANS`] bounds the other
-/// end of the same reading).
-const WAIT_FLOOR_WORK_SPANS: u32 = 2;
+/// SIX: that window is what a client watching a hold really spends on it — such a client reads
+/// the hold AGAIN every couple of seconds (the described job, the other claimant of the quantity,
+/// and the quantity in use, a call apiece) and judges it from half a dozen of those reads,
+/// because one read cannot tell a hold from a coincidence. So the span the hold has to outlast is
+/// a quarter of a minute, which six spans clear with room over, and not the handful of seconds a
+/// client polling once a second would settle for: a hold that ran out inside the window reports
+/// an idle resource, and every claimant of it admitted, to a client that was still watching one
+/// of them hold the single unit.
+///
+/// It is not widened past that, because every span above the window is wall clock paid by the
+/// OTHER client the same reading serves: the one whose work is SERIALISED behind a chain of such
+/// containers — one per turn of a queue that admits one at a time, one per unit of a scarce
+/// resource — which pays the span once per link and has to reach the whole chain's verdict inside
+/// one budget of its own, which is the minute such a client allows a scenario of a couple of
+/// links. It is never a stretch of the wait itself either ([`wait_ceiling_capped`] answers the
+/// wait whenever the floor stands above it), so a program of brief waits is not held up by it,
+/// and it is held under the cap ([`WAIT_CEILING_WORK_SPANS`]), which bounds the other end of the
+/// same reading.
+const WAIT_FLOOR_WORK_SPANS: u32 = 6;
 
 /// How many spans of a standalone task's work the longest wait may spend ([`wait_ceiling`]).
 const WAIT_CEILING_WORK_SPANS: u32 = 10;
