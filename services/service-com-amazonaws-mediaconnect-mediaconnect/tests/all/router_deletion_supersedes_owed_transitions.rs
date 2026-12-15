@@ -338,13 +338,14 @@ fn reported_state(resource: &Value) -> Option<&str> {
 }
 
 /// The `UpdatedAt` the reader reported for a resource — the member an accepted delete has to
-/// move, read as the epoch seconds this emulator's restJson1 codec renders every timestamp
-/// in.
+/// move, read as the RFC 3339 date-time string the model declares every timestamp member in
+/// (see `date_time_timestamp_members`).
 fn reported_updated_at(case: &str, resource: &Value) -> f64 {
-    resource
-        .get("updatedAt")
-        .and_then(Value::as_f64)
-        .unwrap_or_else(|| panic!("case {case:?}: the reader reports UpdatedAt: {resource}"))
+    crate::date_time_timestamp_members::reported_date_time_seconds(
+        case,
+        "updatedAt",
+        resource.get("updatedAt").unwrap_or(&Value::Null),
+    )
 }
 
 /// An accepted delete supersedes the state change the clock still owed the record: the store

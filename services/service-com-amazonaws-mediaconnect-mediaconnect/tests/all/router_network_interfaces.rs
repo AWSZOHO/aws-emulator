@@ -137,15 +137,12 @@ fn assert_minted_interface_arn(case: &str, arn: &str, id: &str) {
 
 /// A timestamp the service reports, in seconds since the epoch.
 ///
-/// `RouterNetworkInterface$CreatedAt` / `$UpdatedAt` carry `@timestampFormat("date-time")` in
-/// the model, but this emulator's codec renders every timestamp in restJson1's DEFAULT
-/// epoch-seconds form — the framework's generated member schemas carry no
-/// `@timestampFormat`, for every service alike — so that is the form asserted here. The
-/// value is read from the clock either way, which is what these cases are about.
+/// `RouterNetworkInterface$CreatedAt` / `$UpdatedAt` carry `@timestampFormat("date-time")`
+/// in the model, so each is an RFC 3339 date-time STRING on the wire; the reading is the one
+/// `date_time_timestamp_members` owns, the suite that pins that form. What the cases here
+/// are about is the INSTANT, which is read from the clock.
 pub(crate) fn reported_timestamp(case: &str, member: &str, value: &Value) -> f64 {
-    value.as_f64().unwrap_or_else(|| {
-        panic!("case {case:?}: {member} must be reported as a timestamp, got {value}")
-    })
+    crate::date_time_timestamp_members::reported_date_time_seconds(case, member, value)
 }
 
 /// Now, in seconds since the epoch — what a reported timestamp is compared against.

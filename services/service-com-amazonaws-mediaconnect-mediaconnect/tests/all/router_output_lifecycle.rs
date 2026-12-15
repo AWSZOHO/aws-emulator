@@ -326,13 +326,14 @@ fn assert_reported_router_output(expected: &Case, router_output: &Value) {
         router_output.get("tags")
     );
     for member in ["createdAt", "updatedAt"] {
+        let reported = crate::date_time_timestamp_members::reported_date_time_seconds(
+            case,
+            member,
+            router_output.get(member).unwrap_or(&Value::Null),
+        );
         assert!(
-            router_output
-                .get(member)
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0)
-                > 0.0,
-            "case {case:?}: {member} is an epoch timestamp, got {:?}",
+            reported > 0.0,
+            "case {case:?}: {member} is an instant past the epoch, got {:?}",
             router_output.get(member)
         );
     }

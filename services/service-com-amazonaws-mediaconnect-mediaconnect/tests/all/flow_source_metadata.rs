@@ -743,9 +743,9 @@ async fn the_read_is_served_exactly_while_the_flow_is_running() {
     // transport-stream report carries no program — and the metadata timestamp is still
     // reported, because the clock settling the flow into its running status is itself a
     // change to the state this report is computed from.
+    let served_at = reported_timestamp(case, "timestamp", &served["timestamp"]);
     assert!(
-        served["transportMediaInfo"] == json!({ "programs": [] })
-            && served["timestamp"].as_f64().is_some_and(|at| at > 0.0),
+        served["transportMediaInfo"] == json!({ "programs": [] }) && served_at > 0.0,
         "case {case:?}: a transport media info with no program and a metadata timestamp, \
          got {served}"
     );

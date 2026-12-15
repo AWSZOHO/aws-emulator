@@ -43,6 +43,11 @@
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
+//!
+//! A sixth seam, `override_protocol`, is the one this service also takes: every timestamp
+//! member of this model declares `@timestampFormat("date-time")`, so each instant it
+//! reports is an RFC 3339 date-time STRING rather than the epoch-seconds number `restJson1`
+//! defaults to (see [`EmulatedService::protocol`]).
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service, Violation, ViolationKind,
@@ -307,6 +312,25 @@ fn with_query_parameters_supplied(
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// This service's wire protocol: the model's own `restJson1`, carrying the timestamp
+    /// form its model declares.
+    ///
+    /// EVERY timestamp member of this model declares `date-time` — the `CreatedAt` /
+    /// `UpdatedAt` of a source endpoint, a destination endpoint, a router input, a router
+    /// output and a router network interface (and of each one's list projection), the
+    /// `Start` / `End` / `ScheduledTime` of a maintenance window, and the `Timestamp` of a
+    /// source metadata report or a thumbnail — so each instant this service reports is an
+    /// RFC 3339 STRING. The JSON codec reads a timestamp's wire form off the MEMBER schema
+    /// and falls back to the protocol's epoch-seconds number when that schema reports no
+    /// format, which is what a schema built from the model reports, so the declared form is
+    /// supplied here instead. `tests/all/date_time_timestamp_members.rs` re-derives the
+    /// census above from this service's own model, so a model that later declares another
+    /// form on a timestamp member fails that suite rather than being silently restated
+    /// here.
+    ///
+    /// Built ONCE, at construction: [`Service::override_protocol`] hands back a borrow of
+    /// it.
+    protocol: ::service_common::date_time_json::DateTimeRestJson,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -316,6 +340,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
+            protocol: ::service_common::date_time_json::DateTimeRestJson::new(),
         }
     }
 
@@ -469,5 +494,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // consume it on `None`.
         let _ = error;
         None
+    }
+
+    fn override_protocol(&self) -> Option<&dyn smithy_server_runtime::ServerHttpProtocol> {
+        // The model's own `restJson1`, with the `date-time` form every timestamp member of
+        // this model declares supplied to the codec — see the field's own note.
+        Some(&self.protocol)
     }
 }

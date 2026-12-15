@@ -228,14 +228,19 @@ async fn tags_of(emulator: &Emulator, case: &str, kind: GlobalKind, arn: &str) -
     reported_tags(case, &resource)
 }
 
-/// A timestamp a reader reports, in seconds since the epoch (this emulator's codec renders
-/// every timestamp in restJson1's default epoch-seconds form).
+/// A timestamp a reader reports, in seconds since the epoch.
+///
+/// Every timestamp member of this model declares `@timestampFormat("date-time")`, so the
+/// value is an RFC 3339 date-time STRING, read through the one reader the suite that pins
+/// that form owns (`date_time_timestamp_members`).
 ///
 /// `pub(crate)` because the global UNTAGGING suite asserts the same `UpdatedAt` rule.
 pub(crate) fn timestamp(case: &str, member: &str, resource: &Value) -> f64 {
-    resource[member].as_f64().unwrap_or_else(|| {
-        panic!("case {case:?}: {member} must be reported as a timestamp, got {resource}")
-    })
+    crate::date_time_timestamp_members::reported_date_time_seconds(
+        case,
+        member,
+        &resource[member],
+    )
 }
 
 /// One subject of each kind, each created with its own starting tags, plus the starting

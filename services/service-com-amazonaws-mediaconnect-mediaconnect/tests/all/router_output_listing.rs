@@ -27,7 +27,7 @@
 //! helper are the ones `router_outputs` owns, so the router output suites cannot drift
 //! apart.
 
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use serde_json::{json, Value};
 
@@ -36,7 +36,8 @@ use service_com_amazonaws_mediaconnect_mediaconnect::state as mc;
 
 use crate::flow_lifecycle::{Emulator, REGION};
 use crate::router_input_restart::{
-    create_body as router_input_body, create_router_input, minted_configuration_rows,
+    create_body as router_input_body, create_router_input, make_owed_transitions_due,
+    minted_configuration_rows,
 };
 use crate::router_network_interfaces::{create_network_interface, public_configuration};
 use crate::router_outputs::{
@@ -48,12 +49,6 @@ use crate::router_outputs::{
 /// every other fixture lands in ([`REGION`]), so a `RegionNames` filter has something to
 /// separate.
 const OTHER_REGION: &str = "eu-west-1";
-
-/// Long enough for a transition the clock owes to be due: twice `mc::TRANSITION_SPAN`, so a
-/// settled state is never read early.
-fn past_transition_span() -> Duration {
-    mc::TRANSITION_SPAN * 2
-}
 
 /// Send one ListRouterOutputs request: `POST /v1/routerOutputs`, with `MaxResults` and
 /// `NextToken` bound to the query string and `Filters` carried in the body
@@ -434,9 +429,10 @@ async fn every_stored_router_output_is_listed_from_its_own_record() {
         .to_string();
     record_route_and_messages(&emulator, &fixtures[0].arn, &input_arn, 2);
 
-    // Past the span the clock owes a new output, so every record is settled and a listing is
-    // free of state the clock is still moving.
-    tokio::time::sleep(past_transition_span()).await;
+    // Every state change the clock owes a new output is made DUE in the store rather than
+    // waited out, so the listing below is free of state the clock is still moving whatever
+    // speed the host runs at.
+    make_owed_transitions_due(&emulator);
 
     let body = page(&emulator, "every kind at once", "?maxResults=100", None).await;
     // Snapshotted AFTER that first listing: materialising a state change the clock had
@@ -554,13 +550,15 @@ async fn every_stored_router_output_is_listed_from_its_own_record() {
                 "case {case:?}: a summary does not carry {member}, got {summary}"
             );
         }
-        // The timestamps are the record's own, reported in the form this emulator's codec
-        // renders every timestamp in (epoch seconds), so they are compared as instants.
+        // The timestamps are the record's own, reported as the date-time strings the model
+        // declares (see `date_time_timestamp_members`), so they are compared as instants.
         for (member, instant) in [("createdAt", stored.created_at), ("updatedAt", stored.updated_at)]
         {
-            let reported = summary[member]
-                .as_f64()
-                .unwrap_or_else(|| panic!("case {case:?}: {member} is a timestamp: {summary}"));
+            let reported = crate::date_time_timestamp_members::reported_date_time_seconds(
+                case,
+                member,
+                &summary[member],
+            );
             let expected = instant
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .map(|since| since.as_secs_f64())
