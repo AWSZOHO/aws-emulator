@@ -132,8 +132,17 @@ pub(super) const ON_DEMAND: &[&str] = &["ON_DEMAND"];
 pub(super) const INFERENCE_PROFILE_ONLY: &[&str] = &[INFERENCE_TYPE_INFERENCE_PROFILE];
 /// `inferenceTypesSupported` — the model is reached through a cross-region inference profile.
 pub(super) const INFERENCE_TYPE_INFERENCE_PROFILE: &str = "INFERENCE_PROFILE";
-/// `InferenceType` — a model offered both on demand and with Provisioned Throughput.
-pub(super) const ON_DEMAND_AND_PROVISIONED: &[&str] = &["ON_DEMAND", "PROVISIONED"];
+/// `InferenceType` — the offering of a model id AWS sells RESERVED CAPACITY over.
+///
+/// Amazon Bedrock publishes a model's throughput offerings under SEPARATE model ids: the
+/// base id is the one it serves on demand ("Amazon Bedrock base model IDs (on-demand
+/// throughput)") and the version-and-context qualified id of the same model is the one a
+/// Provisioned Throughput is bought over ("base model IDs (provisioned throughput)"). So a
+/// row names the ONE offering its own id is published under — on demand, reserved capacity
+/// or a cross-region inference profile ([`INFERENCE_PROFILE_ONLY`]) — and never two, and
+/// `featuresSupported.provisionedThroughput` is published for the qualified row alone
+/// ([`supports_provisioned_throughput`]).
+pub(super) const PROVISIONED_CAPACITY: &[&str] = &[INFERENCE_TYPE_PROVISIONED];
 /// `ModelCustomizationList` — a model no customization job accepts.
 pub(super) const NO_CUSTOMIZATION: &[&str] = &[];
 /// `ModelCustomization` — a model that can be fine-tuned on labelled data.
@@ -231,8 +240,8 @@ pub(super) const LIFECYCLE_LEGACY: &str = "LEGACY";
 /// A catalog row for a model that GENERATES TEXT: it answers with a turn of a conversation
 /// and streams that answer, it is available, no customization job accepts it, and it is
 /// offered on demand — which is what the catalog publishes for most of the models a client
-/// converses with. A row AWS also sells reserved capacity for is wrapped in
-/// [`also_provisioned`].
+/// converses with. The row of the qualified id AWS sells reserved capacity over is wrapped in
+/// [`provisioned_capacity`].
 pub(super) const fn text_model(
     model_id: &'static str,
     model_name: &'static str,
@@ -375,12 +384,16 @@ pub(super) const fn video_model(
     }
 }
 
-/// The same row, offered WITH PROVISIONED THROUGHPUT beside on demand: a model AWS also
-/// sells reserved capacity for ("Supported Regions and models for Provisioned Throughput"),
-/// which is what `byInferenceType=PROVISIONED` narrows a listing to.
-pub(super) const fn also_provisioned(model: FoundationModel) -> FoundationModel {
+/// The same row offered with PROVISIONED THROUGHPUT: the row of the id AWS sells reserved
+/// capacity over ("Supported Regions and models for Provisioned Throughput"), which is what
+/// `byInferenceType=PROVISIONED` narrows a listing to.
+///
+/// It REPLACES the on-demand offering rather than joining it ([`PROVISIONED_CAPACITY`]): the
+/// two offerings of one model are published under two ids, so the row of an id names the one
+/// its own id is sold under.
+pub(super) const fn provisioned_capacity(model: FoundationModel) -> FoundationModel {
     FoundationModel {
-        inference_types_supported: ON_DEMAND_AND_PROVISIONED,
+        inference_types_supported: PROVISIONED_CAPACITY,
         ..model
     }
 }
@@ -423,15 +436,17 @@ pub(super) const fn customizable(
 ///
 /// One published model addressed by two ids, so every published fact of the model — its
 /// brand, what it takes and answers, the features published for it and the point of its
-/// lifecycle it has reached — is the same on both rows, and only the id differs. A
-/// deprecated model keeps its qualified row for as long as the catalog offers it under that
-/// id: the id is how a client reaches reserved capacity it already bought, which outlives
-/// the model's move into legacy state.
+/// lifecycle it has reached — is the same on both rows. What differs is the id and the
+/// OFFERING that id is published under: the qualified id is the one a Provisioned Throughput
+/// is bought over ([`provisioned_capacity`]), which is why the base row it is derived from
+/// goes on naming the on-demand offering alone. A deprecated model keeps its qualified row
+/// for as long as the catalog offers it under that id: the id is how a client reaches
+/// reserved capacity it already bought, which outlives the model's move into legacy state.
 pub(super) const fn under_qualified_id(
     model: FoundationModel,
     model_id: &'static str,
 ) -> FoundationModel {
-    FoundationModel { model_id, ..model }
+    provisioned_capacity(FoundationModel { model_id, ..model })
 }
 
 /// The published row of the deprecated Cohere Command model, named so the catalog can
@@ -446,7 +461,7 @@ const COHERE_COMMAND: FoundationModel = FoundationModel {
     output_modalities: OUT_TEXT,
     response_streaming_supported: true,
     customizations_supported: NO_CUSTOMIZATION,
-    inference_types_supported: ON_DEMAND_AND_PROVISIONED,
+    inference_types_supported: ON_DEMAND,
     features_supported: BATCH_ONLY,
     lifecycle_status: LIFECYCLE_LEGACY,
     start_of_life_time: "2023-09-28T00:00:00Z",
@@ -464,10 +479,11 @@ const COHERE_COMMAND_LIGHT: FoundationModel = FoundationModel {
     ..COHERE_COMMAND
 };
 
-/// The published row of the Cohere Embed English model under the version-qualified id, named
-/// so the catalog can publish it under the context-qualified id of the same model too
+/// The published row of the Cohere Embed English model under the version-qualified id — the
+/// id reserved capacity over the model is bought under ([`provisioned_capacity`]) — named so
+/// the catalog can publish it under the context-qualified id of the same model too
 /// ([`under_qualified_id`]).
-const COHERE_EMBED_ENGLISH_V3_0: FoundationModel = also_provisioned(embedding_model(
+const COHERE_EMBED_ENGLISH_V3_0: FoundationModel = provisioned_capacity(embedding_model(
     "cohere.embed-english-v3:0",
     "Embed English",
     "Cohere",
@@ -480,7 +496,7 @@ const COHERE_EMBED_ENGLISH_V3_0: FoundationModel = also_provisioned(embedding_mo
 /// The published row of the Cohere Embed Multilingual model, named for the reason
 /// [`COHERE_EMBED_ENGLISH_V3_0`] is: the catalog publishes it under its base id and under two
 /// qualified ids of the same model.
-const COHERE_EMBED_MULTILINGUAL_V3: FoundationModel = also_provisioned(embedding_model(
+const COHERE_EMBED_MULTILINGUAL_V3: FoundationModel = embedding_model(
     "cohere.embed-multilingual-v3",
     "Embed Multilingual",
     "Cohere",
@@ -488,7 +504,49 @@ const COHERE_EMBED_MULTILINGUAL_V3: FoundationModel = also_provisioned(embedding
     IN_TEXT,
     NO_FEATURES,
     "2023-11-29T00:00:00Z",
+);
+
+/// The published row of Meta's Llama 3.1 70B Instruct model, named so the catalog can publish
+/// it under the CONTEXT-QUALIFIED id of the same model too ([`under_qualified_id`]), which is
+/// the id reserved capacity over it is bought under.
+const LLAMA_3_1_70B: FoundationModel = text_model(
+    "meta.llama3-1-70b-instruct-v1:0",
+    "Llama 3.1 70B",
+    "Meta",
+    "Llama 3.1",
+    IN_TEXT,
+    BATCH_ONLY,
+    "2024-07-23T00:00:00Z",
+);
+
+/// The published row of Meta's Llama 3.1 8B Instruct model, named for the reason
+/// [`LLAMA_3_1_70B`] is. The model itself is reached through a cross-region inference profile
+/// ([`inference_profile_only`]), while reserved capacity over it is bought under its
+/// context-qualified id — two ids of one model, each published under its own offering.
+const LLAMA_3_1_8B: FoundationModel = inference_profile_only(customizable(
+    text_model(
+        "meta.llama3-1-8b-instruct-v1:0",
+        "Llama 3.1 8B",
+        "Meta",
+        "Llama 3.1",
+        IN_TEXT,
+        BATCH_ONLY,
+        "2024-07-23T00:00:00Z",
+    ),
+    FINE_TUNING,
 ));
+
+/// The published row of Meta's Llama 3.3 70B Instruct model, named for the reason
+/// [`LLAMA_3_1_70B`] is.
+const LLAMA_3_3_70B: FoundationModel = text_model(
+    "meta.llama3-3-70b-instruct-v1:0",
+    "Llama 3.3 70B",
+    "Meta",
+    "Llama 3.3",
+    IN_TEXT,
+    BATCH_ONLY,
+    "2024-12-06T00:00:00Z",
+);
 
 /// Every foundation model this emulator's Amazon Bedrock offers, in `modelId` order.
 ///
@@ -532,8 +590,10 @@ const COHERE_EMBED_MULTILINGUAL_V3: FoundationModel = also_provisioned(embedding
 /// A row whose published attributes differ from the three kinds below — a model a
 /// customization job accepts, or a deprecated one — is written out member by member; every
 /// other row is built by [`text_model`], [`embedding_model`] or [`image_model`], which are
-/// those three kinds, wrapped in [`also_provisioned`] where AWS sells reserved capacity for
-/// the model too.
+/// those three kinds, wrapped in [`provisioned_capacity`] where the row is the qualified id
+/// AWS sells reserved capacity over and in [`inference_profile_only`] where the model is
+/// reached by naming a cross-region profile instead of the id itself. A row names the ONE
+/// offering its own id is published under, so no row carries two.
 pub const FOUNDATION_MODELS: &[FoundationModel] = &[
     // Amazon Nova — the Nova 2 generation, offered on demand.
     speech_model(
@@ -544,7 +604,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         CACHING_ONLY,
         "2026-03-10T00:00:00Z",
     ),
-    text_model(
+    inference_profile_only(text_model(
         "amazon.nova-2-lite-v1:0",
         "Nova 2 Lite",
         "Amazon",
@@ -552,7 +612,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT_IMAGE_AND_VIDEO,
         BATCH_AND_CACHING,
         "2025-12-03T00:00:00Z",
-    ),
+    )),
     speech_model(
         "amazon.nova-2-sonic-v1:0",
         "Nova 2 Sonic",
@@ -561,6 +621,8 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         CACHING_ONLY,
         "2025-12-03T00:00:00Z",
     ),
+    // The Nova text models are served ON DEMAND over their own ids, while the reserved
+    // capacity AWS sells over the line is bought under no id this catalogue publishes.
     FoundationModel {
         model_id: "amazon.nova-lite-v1:0",
         model_name: "Nova Lite",
@@ -570,7 +632,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         output_modalities: OUT_TEXT,
         response_streaming_supported: true,
         customizations_supported: FINE_TUNING_AND_DISTILLATION,
-        inference_types_supported: ON_DEMAND_AND_PROVISIONED,
+        inference_types_supported: ON_DEMAND,
         features_supported: BATCH_ROUTING_CACHING_AND_LATENCY,
         lifecycle_status: LIFECYCLE_ACTIVE,
         start_of_life_time: "2024-12-03T00:00:00Z",
@@ -585,7 +647,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         output_modalities: OUT_TEXT,
         response_streaming_supported: true,
         customizations_supported: FINE_TUNING_AND_DISTILLATION,
-        inference_types_supported: ON_DEMAND_AND_PROVISIONED,
+        inference_types_supported: ON_DEMAND,
         features_supported: BATCH_ROUTING_CACHING_AND_LATENCY,
         lifecycle_status: LIFECYCLE_ACTIVE,
         start_of_life_time: "2024-12-03T00:00:00Z",
@@ -600,7 +662,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         output_modalities: OUT_TEXT,
         response_streaming_supported: true,
         customizations_supported: FINE_TUNING_AND_DISTILLATION,
-        inference_types_supported: ON_DEMAND_AND_PROVISIONED,
+        inference_types_supported: ON_DEMAND,
         features_supported: BATCH_ROUTING_CACHING_AND_LATENCY,
         lifecycle_status: LIFECYCLE_ACTIVE,
         start_of_life_time: "2024-12-03T00:00:00Z",
@@ -621,7 +683,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
     // each scope's own supported-models table lists them: a row listed in neither publishes
     // no batch inference at all, and one listed for the region it is offered in alone
     // publishes IN_REGION_BATCH_ONLY.
-    also_provisioned(embedding_model(
+    embedding_model(
         "amazon.titan-embed-g1-text-02",
         "Titan Embed G1 Text",
         "Amazon",
@@ -629,7 +691,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT,
         NO_FEATURES,
         "2023-09-28T00:00:00Z",
-    )),
+    ),
     FoundationModel {
         model_id: "amazon.titan-embed-image-v1",
         model_name: "Titan Embed Image",
@@ -639,18 +701,19 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         output_modalities: OUT_EMBEDDING,
         response_streaming_supported: false,
         customizations_supported: NO_CUSTOMIZATION,
-        inference_types_supported: ON_DEMAND_AND_PROVISIONED,
+        inference_types_supported: ON_DEMAND,
         features_supported: NO_FEATURES,
         lifecycle_status: LIFECYCLE_ACTIVE,
         start_of_life_time: "2023-11-29T00:00:00Z",
         legacy_window: None,
     },
     // The same two Titan embedding models under the VERSION-QUALIFIED ids the catalog also
-    // publishes them under: one published model, two ids a client may address it by. The
-    // qualified id is the one a customization names, so it is the row that publishes the
-    // customizations the model accepts ([`customizable`]).
+    // publishes them under: one published model, two ids a client may address it by, the
+    // qualified one being the id reserved capacity is bought over. It is also the id a
+    // customization names, so it is the row that publishes the customizations the model
+    // accepts ([`customizable`]).
     customizable(
-        also_provisioned(embedding_model(
+        provisioned_capacity(embedding_model(
             "amazon.titan-embed-image-v1:0",
             "Titan Embed Image",
             "Amazon",
@@ -661,7 +724,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         )),
         FINE_TUNING,
     ),
-    also_provisioned(embedding_model(
+    embedding_model(
         "amazon.titan-embed-text-v1",
         "Titan Embed Text",
         "Amazon",
@@ -669,8 +732,8 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT,
         NO_FEATURES,
         "2023-09-28T00:00:00Z",
-    )),
-    also_provisioned(embedding_model(
+    ),
+    provisioned_capacity(embedding_model(
         "amazon.titan-embed-text-v1:2:8k",
         "Titan Embed Text",
         "Amazon",
@@ -692,15 +755,18 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         output_modalities: OUT_EMBEDDING,
         response_streaming_supported: false,
         customizations_supported: NO_CUSTOMIZATION,
-        inference_types_supported: ON_DEMAND_AND_PROVISIONED,
+        inference_types_supported: ON_DEMAND,
         features_supported: IN_REGION_BATCH_ONLY,
         lifecycle_status: LIFECYCLE_ACTIVE,
         start_of_life_time: "2024-04-30T00:00:00Z",
         legacy_window: None,
     },
     // Anthropic Claude — the Claude 4 and Claude 5 generations, each row under the line
-    // ("family") its provider publishes it in.
-    text_model(
+    // ("family") its provider publishes it in. Every one of them is offered through a
+    // CROSS-REGION INFERENCE PROFILE alone ([`inference_profile_only`]): the generations from
+    // Claude 4 on are invoked by naming such a profile rather than the model id, so no row of
+    // the line publishes an on-demand or a reserved-capacity offering over the id itself.
+    inference_profile_only(text_model(
         "anthropic.claude-fable-5",
         "Claude Fable 5",
         "Anthropic",
@@ -708,8 +774,8 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT_AND_IMAGE,
         CACHING_ONLY,
         "2026-05-05T00:00:00Z",
-    ),
-    text_model(
+    )),
+    inference_profile_only(text_model(
         "anthropic.claude-fable-5-1",
         "Claude Fable 5.1",
         "Anthropic",
@@ -717,8 +783,8 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT_AND_IMAGE,
         CACHING_ONLY,
         "2026-08-11T00:00:00Z",
-    ),
-    text_model(
+    )),
+    inference_profile_only(text_model(
         "anthropic.claude-haiku-4-5-20251001-v1:0",
         "Claude Haiku 4.5",
         "Anthropic",
@@ -726,8 +792,8 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT_AND_IMAGE,
         BATCH_ROUTING_CACHING_AND_LATENCY,
         "2025-10-01T00:00:00Z",
-    ),
-    text_model(
+    )),
+    inference_profile_only(text_model(
         "anthropic.claude-opus-4-1-20250805-v1:0",
         "Claude Opus 4.1",
         "Anthropic",
@@ -735,8 +801,8 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT_AND_IMAGE,
         BATCH_AND_CACHING,
         "2025-08-05T00:00:00Z",
-    ),
-    text_model(
+    )),
+    inference_profile_only(text_model(
         "anthropic.claude-opus-4-5-20251101-v1:0",
         "Claude Opus 4.5",
         "Anthropic",
@@ -744,8 +810,8 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT_AND_IMAGE,
         BATCH_AND_CACHING,
         "2025-11-01T00:00:00Z",
-    ),
-    text_model(
+    )),
+    inference_profile_only(text_model(
         "anthropic.claude-opus-4-6-v1",
         "Claude Opus 4.6",
         "Anthropic",
@@ -753,8 +819,8 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT_AND_IMAGE,
         CROSS_REGION_BATCH_AND_CACHING,
         "2026-02-05T00:00:00Z",
-    ),
-    text_model(
+    )),
+    inference_profile_only(text_model(
         "anthropic.claude-opus-4-7",
         "Claude Opus 4.7",
         "Anthropic",
@@ -762,8 +828,8 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT_AND_IMAGE,
         CACHING_ONLY,
         "2026-04-14T00:00:00Z",
-    ),
-    text_model(
+    )),
+    inference_profile_only(text_model(
         "anthropic.claude-opus-4-8",
         "Claude Opus 4.8",
         "Anthropic",
@@ -771,8 +837,8 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT_AND_IMAGE,
         CACHING_ONLY,
         "2026-06-16T00:00:00Z",
-    ),
-    text_model(
+    )),
+    inference_profile_only(text_model(
         "anthropic.claude-opus-5",
         "Claude Opus 5",
         "Anthropic",
@@ -780,8 +846,8 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT_AND_IMAGE,
         CROSS_REGION_BATCH_AND_CACHING,
         "2026-08-25T00:00:00Z",
-    ),
-    text_model(
+    )),
+    inference_profile_only(text_model(
         "anthropic.claude-opus-5-5",
         "Claude Opus 5.5",
         "Anthropic",
@@ -789,8 +855,8 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT_AND_IMAGE,
         CACHING_ONLY,
         "2026-10-20T00:00:00Z",
-    ),
-    text_model(
+    )),
+    inference_profile_only(text_model(
         "anthropic.claude-sonnet-4-20250514-v1:0",
         "Claude Sonnet 4",
         "Anthropic",
@@ -798,8 +864,8 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT_AND_IMAGE,
         CROSS_REGION_BATCH_AND_CACHING,
         "2025-05-14T00:00:00Z",
-    ),
-    text_model(
+    )),
+    inference_profile_only(text_model(
         "anthropic.claude-sonnet-4-5-20250929-v1:0",
         "Claude Sonnet 4.5",
         "Anthropic",
@@ -807,8 +873,8 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT_AND_IMAGE,
         BATCH_AND_CACHING,
         "2025-09-29T00:00:00Z",
-    ),
-    text_model(
+    )),
+    inference_profile_only(text_model(
         "anthropic.claude-sonnet-4-6",
         "Claude Sonnet 4.6",
         "Anthropic",
@@ -816,8 +882,8 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT_AND_IMAGE,
         CROSS_REGION_BATCH_AND_CACHING,
         "2026-02-24T00:00:00Z",
-    ),
-    text_model(
+    )),
+    inference_profile_only(text_model(
         "anthropic.claude-sonnet-5",
         "Claude Sonnet 5",
         "Anthropic",
@@ -825,8 +891,8 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT_AND_IMAGE,
         CACHING_ONLY,
         "2026-07-14T00:00:00Z",
-    ),
-    text_model(
+    )),
+    inference_profile_only(text_model(
         "anthropic.claude-sonnet-5-5",
         "Claude Sonnet 5.5",
         "Anthropic",
@@ -834,7 +900,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT_AND_IMAGE,
         CACHING_ONLY,
         "2026-09-29T00:00:00Z",
-    ),
+    )),
     COHERE_COMMAND_LIGHT,
     // The same Command Light model under the VERSION-AND-CONTEXT-QUALIFIED id the catalog
     // also publishes it under — the id a Provisioned Throughput over the model names. One
@@ -852,7 +918,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         output_modalities: OUT_EMBEDDING,
         response_streaming_supported: false,
         customizations_supported: NO_CUSTOMIZATION,
-        inference_types_supported: ON_DEMAND_AND_PROVISIONED,
+        inference_types_supported: ON_DEMAND,
         features_supported: NO_FEATURES,
         lifecycle_status: LIFECYCLE_ACTIVE,
         start_of_life_time: "2023-11-29T00:00:00Z",
@@ -954,49 +1020,23 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         NO_FEATURES,
         "2025-02-20T00:00:00Z",
     ),
-    // Meta Llama. A model whose published name is longer than `BrandedName` admits (@length
-    // 1..20) is named here by the SHORTENED form the catalogue reports; the resources
-    // published over it name it at length
-    // (`state/foundation_models/published_routing.rs`).
-    also_provisioned(text_model(
-        "meta.llama3-1-70b-instruct-v1:0",
-        "Llama 3.1 70B",
-        "Meta",
-        "Llama 3.1",
-        IN_TEXT,
-        BATCH_ONLY,
-        "2024-07-23T00:00:00Z",
-    )),
-    FoundationModel {
-        model_id: "meta.llama3-1-8b-instruct-v1:0",
-        model_name: "Llama 3.1 8B",
-        provider_name: "Meta",
-        model_family: "Llama 3.1",
-        input_modalities: IN_TEXT,
-        output_modalities: OUT_TEXT,
-        response_streaming_supported: true,
-        customizations_supported: FINE_TUNING,
-        inference_types_supported: ON_DEMAND,
-        features_supported: BATCH_ONLY,
-        lifecycle_status: LIFECYCLE_ACTIVE,
-        start_of_life_time: "2024-07-23T00:00:00Z",
-        legacy_window: None,
-    },
-    text_model(
-        "meta.llama3-3-70b-instruct-v1:0",
-        "Llama 3.3 70B",
-        "Meta",
-        "Llama 3.3",
-        IN_TEXT,
-        BATCH_ONLY,
-        "2024-12-06T00:00:00Z",
-    ),
+    // Meta Llama. A model whose entry is published under the SHORTENED form of its name is
+    // named here by that form; the resources published over it name it at length
+    // (`state/foundation_models/published_routing.rs`). Each of the Llama 3.1 and 3.3 models
+    // is published under TWO ids — the one it is served under and the context-qualified one
+    // reserved capacity over it is bought under ([`under_qualified_id`]).
+    LLAMA_3_1_70B,
+    under_qualified_id(LLAMA_3_1_70B, "meta.llama3-1-70b-instruct-v1:0:128k"),
+    LLAMA_3_1_8B,
+    under_qualified_id(LLAMA_3_1_8B, "meta.llama3-1-8b-instruct-v1:0:128k"),
+    LLAMA_3_3_70B,
+    under_qualified_id(LLAMA_3_3_70B, "meta.llama3-3-70b-instruct-v1:0:128k"),
     // The Llama 3 generation is offered ON DEMAND ONLY: AWS sells no reserved capacity for
-    // either of its models, so neither backs a Provisioned Throughput — a purchase over one
-    // is refused as a model no such throughput is offered over
-    // ([`supports_provisioned_throughput`]) rather than classified against the account's
-    // model units. The Llama 3.1 and 3.3 rows above are the Meta rows AWS does sell reserved
-    // capacity for, and they carry it.
+    // either of its models, so neither is published under a context-qualified id and neither
+    // backs a Provisioned Throughput — a purchase over one is refused as a model no such
+    // throughput is offered over ([`supports_provisioned_throughput`]) rather than classified
+    // against the account's model units. The Llama 3.1 and 3.3 models above are the Meta ones
+    // AWS does sell reserved capacity for, and their qualified rows carry it.
     FoundationModel {
         model_id: "meta.llama3-70b-instruct-v1:0",
         model_name: "Llama 3 70B Instruct",
@@ -1021,7 +1061,9 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         BATCH_ONLY,
         "2024-04-18T00:00:00Z",
     ),
-    text_model(
+    // The Llama 4 generation is reached through a cross-region inference profile alone
+    // ([`inference_profile_only`]).
+    inference_profile_only(text_model(
         "meta.llama4-maverick-17b-instruct-v1:0",
         "Llama 4 Maverick",
         "Meta",
@@ -1029,8 +1071,8 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT_AND_IMAGE,
         BATCH_ONLY,
         "2025-04-29T00:00:00Z",
-    ),
-    text_model(
+    )),
+    inference_profile_only(text_model(
         "meta.llama4-scout-17b-instruct-v1:0",
         "Llama 4 Scout",
         "Meta",
@@ -1038,7 +1080,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT_AND_IMAGE,
         BATCH_ONLY,
         "2025-04-29T00:00:00Z",
-    ),
+    )),
     // MiniMax.
     text_model(
         "minimax.minimax-m2",
@@ -1113,7 +1155,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_REGION_BATCH_ONLY,
         "2025-10-16T00:00:00Z",
     ),
-    also_provisioned(text_model(
+    text_model(
         "mistral.mistral-7b-instruct-v0:2",
         "Mistral 7B Instruct",
         "Mistral AI",
@@ -1121,7 +1163,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT,
         BATCH_ONLY,
         "2023-11-29T00:00:00Z",
-    )),
+    ),
     FoundationModel {
         model_id: "mistral.mistral-large-2402-v1:0",
         model_name: "Mistral Large",
@@ -1131,7 +1173,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         output_modalities: OUT_TEXT,
         response_streaming_supported: true,
         customizations_supported: NO_CUSTOMIZATION,
-        inference_types_supported: ON_DEMAND_AND_PROVISIONED,
+        inference_types_supported: ON_DEMAND,
         features_supported: BATCH_ONLY,
         lifecycle_status: LIFECYCLE_ACTIVE,
         start_of_life_time: "2024-04-02T00:00:00Z",
@@ -1164,13 +1206,13 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         output_modalities: OUT_TEXT,
         response_streaming_supported: true,
         customizations_supported: NO_CUSTOMIZATION,
-        inference_types_supported: ON_DEMAND_AND_PROVISIONED,
+        inference_types_supported: ON_DEMAND,
         features_supported: BATCH_ONLY,
         lifecycle_status: LIFECYCLE_ACTIVE,
         start_of_life_time: "2024-03-01T00:00:00Z",
         legacy_window: None,
     },
-    text_model(
+    inference_profile_only(text_model(
         "mistral.pixtral-large-2502-v1:0",
         "Pixtral Large",
         "Mistral AI",
@@ -1178,7 +1220,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT_AND_IMAGE,
         BATCH_ONLY,
         "2025-02-24T00:00:00Z",
-    ),
+    )),
     text_model(
         "mistral.voxtral-mini-3b-2507",
         "Voxtral Mini 3B",
@@ -1222,7 +1264,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         start_of_life_time: "2025-12-09T17:00:00Z",
         legacy_window: None,
     },
-    text_model(
+    inference_profile_only(text_model(
         "moonshotai.kimi-k3",
         "Kimi K3",
         "Moonshot AI",
@@ -1230,12 +1272,16 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT_AND_IMAGE,
         CACHING_ONLY,
         "2026-04-21T00:00:00Z",
-    ),
+    )),
     // NVIDIA Nemotron. The Nano V2 VL line takes an image beside the text it is prompted
-    // with, which is what its published family says it is.
+    // with, which is what its published family says it is. Which FORM of a model's name the
+    // catalogue reports is published with the model, as the Titan row above notes and the
+    // Meta rows below show: these two rows carry the name NVIDIA publishes the checkpoint
+    // under, at the length the catalogue reports it, while a Meta row carries the shortened
+    // form its own entry is published with.
     text_model(
         "nvidia.nemotron-nano-12b-v2",
-        "Nemotron Nano 12B",
+        "NVIDIA Nemotron Nano 12B v2 VL BF16",
         "NVIDIA",
         "Nemotron Nano V2 VL",
         IN_TEXT_AND_IMAGE,
@@ -1253,7 +1299,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
     ),
     text_model(
         "nvidia.nemotron-nano-9b-v2",
-        "Nemotron Nano 9B",
+        "NVIDIA Nemotron Nano 9B v2",
         "NVIDIA",
         "Nemotron Nano",
         IN_TEXT,
@@ -1484,7 +1530,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         output_modalities: OUT_IMAGE,
         response_streaming_supported: false,
         customizations_supported: NO_CUSTOMIZATION,
-        inference_types_supported: ON_DEMAND_AND_PROVISIONED,
+        inference_types_supported: ON_DEMAND,
         features_supported: NO_FEATURES,
         lifecycle_status: LIFECYCLE_ACTIVE,
         start_of_life_time: "2023-11-29T00:00:00Z",
@@ -1607,8 +1653,9 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         NO_FEATURES,
         "2025-07-15T00:00:00Z",
     ),
-    // TwelveLabs reads a clip and answers about it in text.
-    text_model(
+    // TwelveLabs reads a clip and answers about it in text, and is reached through a
+    // cross-region inference profile alone.
+    inference_profile_only(text_model(
         "twelvelabs.pegasus-1-2-v1:0",
         "Pegasus 1.2",
         "TwelveLabs",
@@ -1616,7 +1663,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT_AND_IMAGE,
         NO_FEATURES,
         "2025-06-17T00:00:00Z",
-    ),
+    )),
     // Writer.
     text_model(
         "writer.palmyra-vision-7b",
@@ -1627,7 +1674,8 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_REGION_BATCH_ONLY,
         "2026-02-17T00:00:00Z",
     ),
-    text_model(
+    // The Palmyra X line is reached through a cross-region inference profile alone.
+    inference_profile_only(text_model(
         "writer.palmyra-x4-v1:0",
         "Palmyra X4",
         "Writer",
@@ -1635,8 +1683,8 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT,
         NO_FEATURES,
         "2025-04-30T00:00:00Z",
-    ),
-    text_model(
+    )),
+    inference_profile_only(text_model(
         "writer.palmyra-x5-v1:0",
         "Palmyra X5",
         "Writer",
@@ -1644,9 +1692,9 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT,
         NO_FEATURES,
         "2025-04-30T00:00:00Z",
-    ),
-    // xAI.
-    text_model(
+    )),
+    // xAI, whose Grok 4 line is reached the same way.
+    inference_profile_only(text_model(
         "xai.grok-4.6",
         "Grok 4.6",
         "xAI",
@@ -1654,8 +1702,8 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT_AND_IMAGE,
         NO_FEATURES,
         "2026-01-08T00:00:00Z",
-    ),
-    text_model(
+    )),
+    inference_profile_only(text_model(
         "xai.grok-4.7",
         "Grok 4.7",
         "xAI",
@@ -1663,7 +1711,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT_AND_IMAGE,
         NO_FEATURES,
         "2026-03-24T00:00:00Z",
-    ),
+    )),
     // Z AI.
     text_model(
         "zai.glm-4.7",
@@ -1692,7 +1740,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_REGION_BATCH_ONLY,
         "2026-05-12T00:00:00Z",
     ),
-    text_model(
+    inference_profile_only(text_model(
         "zai.glm-5.3",
         "GLM-5.3",
         "Z AI",
@@ -1700,7 +1748,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT,
         CACHING_ONLY,
         "2026-09-22T00:00:00Z",
-    ),
+    )),
 ];
 
 /// The catalog as the per-service store holds it: one entry per `modelId`, keyed by it, so
@@ -1973,7 +2021,7 @@ pub const PAST_END_OF_LIFE_MODELS: &[FoundationModel] = &[
         output_modalities: OUT_TEXT,
         response_streaming_supported: true,
         customizations_supported: NO_CUSTOMIZATION,
-        inference_types_supported: ON_DEMAND_AND_PROVISIONED,
+        inference_types_supported: ON_DEMAND,
         features_supported: BATCH_AND_ROUTING,
         lifecycle_status: LIFECYCLE_LEGACY,
         start_of_life_time: "2024-06-20T00:00:00Z",
@@ -1988,7 +2036,7 @@ pub const PAST_END_OF_LIFE_MODELS: &[FoundationModel] = &[
         output_modalities: OUT_TEXT,
         response_streaming_supported: true,
         customizations_supported: NO_CUSTOMIZATION,
-        inference_types_supported: ON_DEMAND_AND_PROVISIONED,
+        inference_types_supported: ON_DEMAND,
         features_supported: BATCH_AND_ROUTING,
         lifecycle_status: LIFECYCLE_LEGACY,
         start_of_life_time: "2024-10-22T00:00:00Z",
@@ -2003,7 +2051,7 @@ pub const PAST_END_OF_LIFE_MODELS: &[FoundationModel] = &[
         output_modalities: OUT_TEXT,
         response_streaming_supported: true,
         customizations_supported: FINE_TUNING,
-        inference_types_supported: ON_DEMAND_AND_PROVISIONED,
+        inference_types_supported: ON_DEMAND,
         features_supported: BATCH_AND_ROUTING,
         lifecycle_status: LIFECYCLE_LEGACY,
         start_of_life_time: "2024-03-13T00:00:00Z",
@@ -2018,7 +2066,7 @@ pub const PAST_END_OF_LIFE_MODELS: &[FoundationModel] = &[
         output_modalities: OUT_TEXT,
         response_streaming_supported: true,
         customizations_supported: NO_CUSTOMIZATION,
-        inference_types_supported: ON_DEMAND_AND_PROVISIONED,
+        inference_types_supported: ON_DEMAND,
         features_supported: BATCH_ONLY,
         lifecycle_status: LIFECYCLE_LEGACY,
         start_of_life_time: "2024-03-04T00:00:00Z",
@@ -2035,7 +2083,7 @@ pub const PAST_END_OF_LIFE_MODELS: &[FoundationModel] = &[
         output_modalities: OUT_TEXT,
         response_streaming_supported: true,
         customizations_supported: FINE_TUNING,
-        inference_types_supported: ON_DEMAND_AND_PROVISIONED,
+        inference_types_supported: ON_DEMAND,
         features_supported: BATCH_ONLY,
         lifecycle_status: LIFECYCLE_LEGACY,
         start_of_life_time: "2024-09-25T00:00:00Z",
@@ -2050,7 +2098,7 @@ pub const PAST_END_OF_LIFE_MODELS: &[FoundationModel] = &[
         output_modalities: OUT_TEXT,
         response_streaming_supported: true,
         customizations_supported: FINE_TUNING,
-        inference_types_supported: ON_DEMAND_AND_PROVISIONED,
+        inference_types_supported: ON_DEMAND,
         features_supported: BATCH_ONLY,
         lifecycle_status: LIFECYCLE_LEGACY,
         start_of_life_time: "2024-09-25T00:00:00Z",
@@ -2065,7 +2113,7 @@ pub const PAST_END_OF_LIFE_MODELS: &[FoundationModel] = &[
         output_modalities: OUT_TEXT,
         response_streaming_supported: true,
         customizations_supported: FINE_TUNING,
-        inference_types_supported: ON_DEMAND_AND_PROVISIONED,
+        inference_types_supported: ON_DEMAND,
         features_supported: BATCH_ONLY,
         lifecycle_status: LIFECYCLE_LEGACY,
         start_of_life_time: "2024-09-25T00:00:00Z",
@@ -2080,7 +2128,7 @@ pub const PAST_END_OF_LIFE_MODELS: &[FoundationModel] = &[
         output_modalities: OUT_TEXT,
         response_streaming_supported: true,
         customizations_supported: FINE_TUNING,
-        inference_types_supported: ON_DEMAND_AND_PROVISIONED,
+        inference_types_supported: ON_DEMAND,
         features_supported: BATCH_ONLY,
         lifecycle_status: LIFECYCLE_LEGACY,
         start_of_life_time: "2024-09-25T00:00:00Z",
@@ -2618,7 +2666,9 @@ pub const BATCH_INFERENCE_FEATURE_IN_REGION: &[&str] = &[
     "google.gemma-3-27b-it",
     "google.gemma-3-4b-it",
     "meta.llama3-1-70b-instruct-v1:0",
+    "meta.llama3-1-70b-instruct-v1:0:128k",
     "meta.llama3-1-8b-instruct-v1:0",
+    "meta.llama3-1-8b-instruct-v1:0:128k",
     "meta.llama3-2-11b-instruct-v1:0",
     "meta.llama3-2-1b-instruct-v1:0",
     "meta.llama3-2-3b-instruct-v1:0",
@@ -2686,12 +2736,15 @@ pub const BATCH_INFERENCE_FEATURE_CROSS_REGION: &[&str] = &[
     "cohere.command-text-v14:7:4k",
     "deepseek.r1-v1:0",
     "meta.llama3-1-70b-instruct-v1:0",
+    "meta.llama3-1-70b-instruct-v1:0:128k",
     "meta.llama3-1-8b-instruct-v1:0",
+    "meta.llama3-1-8b-instruct-v1:0:128k",
     "meta.llama3-2-11b-instruct-v1:0",
     "meta.llama3-2-1b-instruct-v1:0",
     "meta.llama3-2-3b-instruct-v1:0",
     "meta.llama3-2-90b-instruct-v1:0",
     "meta.llama3-3-70b-instruct-v1:0",
+    "meta.llama3-3-70b-instruct-v1:0:128k",
     "meta.llama3-70b-instruct-v1:0",
     "meta.llama3-8b-instruct-v1:0",
     "meta.llama4-maverick-17b-instruct-v1:0",
@@ -2780,8 +2833,11 @@ pub const PROMPT_OPTIMIZATION_MODELS: &[&str] = &[
     "deepseek.r1-v1:0",
     "luma.ray-v2:0",
     "meta.llama3-1-70b-instruct-v1:0",
+    "meta.llama3-1-70b-instruct-v1:0:128k",
     "meta.llama3-1-8b-instruct-v1:0",
+    "meta.llama3-1-8b-instruct-v1:0:128k",
     "meta.llama3-3-70b-instruct-v1:0",
+    "meta.llama3-3-70b-instruct-v1:0:128k",
     "meta.llama3-70b-instruct-v1:0",
     "meta.llama3-8b-instruct-v1:0",
     "meta.llama4-maverick-17b-instruct-v1:0",
@@ -3257,8 +3313,11 @@ pub(super) const CONVERSE_MAX_OUTPUT_TOKENS: &[(&str, i32)] = &[
     ("cohere.command-light-text-v14", 4096),
     ("cohere.command-text-v14", 4096),
     ("meta.llama3-1-70b-instruct-v1:0", 2048),
+    ("meta.llama3-1-70b-instruct-v1:0:128k", 2048),
     ("meta.llama3-1-8b-instruct-v1:0", 2048),
+    ("meta.llama3-1-8b-instruct-v1:0:128k", 2048),
     ("meta.llama3-3-70b-instruct-v1:0", 2048),
+    ("meta.llama3-3-70b-instruct-v1:0:128k", 2048),
     ("meta.llama3-70b-instruct-v1:0", 2048),
     ("meta.llama3-8b-instruct-v1:0", 2048),
     ("mistral.mistral-7b-instruct-v0:2", 8192),

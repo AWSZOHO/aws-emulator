@@ -446,8 +446,8 @@ async fn a_model_offered_through_an_inference_profile_alone_publishes_that() {
     let listed = summaries("the whole catalogue", &list(&emu, "").await);
 
     // The rows span the three offerings the catalogue publishes: a model reached through a
-    // cross-region inference profile alone, one offered on demand, and one offered on demand
-    // with reserved capacity beside it.
+    // cross-region inference profile alone, one served on demand, and the qualified id of a
+    // model the reserved capacity sold over it is published under.
     let spanned = [
         (
             "openai.gpt-6-astra",
@@ -463,8 +463,14 @@ async fn a_model_offered_through_an_inference_profile_alone_publishes_that() {
         ),
         (
             "meta.llama3-1-70b-instruct-v1:0",
-            "offered on demand and with reserved capacity",
-            vec!["ON_DEMAND", "PROVISIONED"],
+            "the base id of a model reserved capacity is sold over, served on demand",
+            vec!["ON_DEMAND"],
+            false,
+        ),
+        (
+            "meta.llama3-1-70b-instruct-v1:0:128k",
+            "the qualified id of that same model: the reserved-capacity offering",
+            vec!["PROVISIONED"],
             true,
         ),
     ];

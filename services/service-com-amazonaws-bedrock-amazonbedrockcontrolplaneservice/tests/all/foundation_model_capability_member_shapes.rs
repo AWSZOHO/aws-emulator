@@ -158,11 +158,11 @@ const CASES: &[Case] = &[
     Case {
         model_id: "amazon.nova-pro-v1:0",
         note: "another model of that provider published with full document understanding, \
-               reserved capacity sold over it and no published reasoning; the batch-inference \
+               served on demand and with no published reasoning; the batch-inference \
                feature's CROSS-REGION table lists it and its in-region table does not",
         batch_inference: false,
         cross_region_batch_inference: true,
-        provisioned_throughput: true,
+        provisioned_throughput: false,
         reasoning: None,
         documents: PUBLISHED_EVERY_DOCUMENT_FORMAT,
         images: PUBLISHED_IMAGE_FORMATS,
@@ -222,8 +222,9 @@ const CASES: &[Case] = &[
         images: PUBLISHED_IMAGE_FORMATS_PNG_FIRST,
     },
     Case {
-        model_id: "meta.llama3-1-70b-instruct-v1:0",
-        note: "batch inference published in both scopes and reserved capacity sold, text only",
+        model_id: "meta.llama3-1-70b-instruct-v1:0:128k",
+        note: "the qualified id reserved capacity is sold over, batch inference published in \
+               both scopes, text only",
         batch_inference: true,
         cross_region_batch_inference: true,
         provisioned_throughput: true,
@@ -234,7 +235,7 @@ const CASES: &[Case] = &[
     Case {
         model_id: "meta.llama3-3-70b-instruct-v1:0",
         note: "a model a job accepts in both scopes whose batch-inference feature table \
-               lists it for another region alone, on demand only, text only",
+               lists it for another region alone, served on demand, text only",
         batch_inference: false,
         cross_region_batch_inference: true,
         provisioned_throughput: false,

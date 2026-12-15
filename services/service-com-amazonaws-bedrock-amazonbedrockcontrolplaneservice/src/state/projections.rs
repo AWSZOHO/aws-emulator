@@ -828,8 +828,11 @@ pub fn unversioned_model_id(model_id: &str) -> &str {
 /// a Provisioned Throughput can be created over it.
 ///
 /// `InferenceType` is `[ON_DEMAND, PROVISIONED]` and
-/// [`FoundationModel::inference_types_supported`] reports the ones that model is offered
-/// under, so this reads the catalog rather than any property of the request.
+/// [`FoundationModel::inference_types_supported`] reports the one offering that model id is
+/// published under, so this reads the catalog rather than any property of the request. The
+/// offerings of one model are published under separate ids — reserved capacity over the
+/// version-and-context-qualified id, on-demand inference over the base id
+/// ([`PROVISIONED_CAPACITY`]) — so it is the qualified id a purchase names.
 ///
 /// This is the WHOLE eligibility question a purchase asks of the model, with a commitment
 /// term and without one alike: the catalog this service publishes is what says which models

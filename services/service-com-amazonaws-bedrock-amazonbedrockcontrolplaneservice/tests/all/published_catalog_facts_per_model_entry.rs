@@ -73,8 +73,8 @@ const NO_REQUEST_FIELD: &str = "{}";
 
 /// `InferenceType` as the catalogue publishes it for a model offered on demand.
 const ON_DEMAND: &[&str] = &["ON_DEMAND"];
-/// The same beside the reserved capacity AWS sells over the model.
-const ON_DEMAND_AND_PROVISIONED: &[&str] = &["ON_DEMAND", "PROVISIONED"];
+/// What the catalogue publishes for the qualified id AWS sells reserved capacity over.
+const PROVISIONED: &[&str] = &["PROVISIONED"];
 /// What the catalogue publishes for a model reached through a cross-region inference profile
 /// alone, which is neither an on-demand nor a reserved-capacity offering.
 const INFERENCE_PROFILE: &[&str] = &["INFERENCE_PROFILE"];
@@ -116,7 +116,7 @@ const CASES: &[Case] = &[
         note: "a token count is answered for it, prompt caching is published for it, and only \
                the CROSS-REGION batch tables list it",
         model_family: "Claude Opus 4",
-        inference_types: ON_DEMAND,
+        inference_types: INFERENCE_PROFILE,
         feature_in_region: false,
         feature_cross_region: true,
         job_in_region: false,
@@ -132,7 +132,7 @@ const CASES: &[Case] = &[
         note: "a model of the SAME provider and line no token count is answered for, which \
                no batch table lists",
         model_family: "Claude Opus 4",
-        inference_types: ON_DEMAND,
+        inference_types: INFERENCE_PROFILE,
         feature_in_region: false,
         feature_cross_region: false,
         job_in_region: false,
@@ -164,7 +164,7 @@ const CASES: &[Case] = &[
         note: "a model of the SAME provider and line prompt caching IS published for, whose \
                reasoning arrives inside the answer text",
         model_family: "GLM-5",
-        inference_types: ON_DEMAND,
+        inference_types: INFERENCE_PROFILE,
         feature_in_region: false,
         feature_cross_region: false,
         job_in_region: false,
@@ -242,10 +242,26 @@ const CASES: &[Case] = &[
     },
     Case {
         model_id: "meta.llama3-1-70b-instruct-v1:0",
-        note: "a model BOTH batch tables list, offered on demand with reserved capacity \
-               beside it",
+        note: "a model BOTH batch tables list, served on demand while the qualified id below \
+               carries the reserved capacity sold over it",
         model_family: "Llama 3.1",
-        inference_types: ON_DEMAND_AND_PROVISIONED,
+        inference_types: ON_DEMAND,
+        feature_in_region: true,
+        feature_cross_region: true,
+        job_in_region: true,
+        job_cross_region: true,
+        count_tokens: false,
+        prompt_caching: false,
+        reasoning_embedded: None,
+        request_fields_schema: None,
+        takes_an_image: false,
+    },
+    Case {
+        model_id: "meta.llama3-1-70b-instruct-v1:0:128k",
+        note: "the CONTEXT-QUALIFIED id of that same model: the reserved-capacity offering, \
+               publishing every other fact of the model it names",
+        model_family: "Llama 3.1",
+        inference_types: PROVISIONED,
         feature_in_region: true,
         feature_cross_region: true,
         job_in_region: true,

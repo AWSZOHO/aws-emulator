@@ -300,11 +300,12 @@ async fn a_stale_concurrency_token_on_a_policy_test_is_refused_in_the_services_o
 // 2. The Provisioned Throughput that is not there.
 // ---------------------------------------------------------------------------------------
 
-/// A base model this account's catalog offers WITH Provisioned Throughput, bought with a
+/// A model id this account's catalog offers WITH Provisioned Throughput, bought with a
 /// commitment (the quota a no-commitment create draws on is not granted):
-/// `service_...::state::FOUNDATION_MODELS` carries `PROVISIONED` for it, and
+/// `service_...::state::FOUNDATION_MODELS` carries `PROVISIONED` for it — the qualified id
+/// the reserved-capacity offering of the model is published under — and
 /// `CommitmentDuration` is `[OneMonth, SixMonths]`.
-const PROVISIONABLE_MODEL: &str = "meta.llama3-1-70b-instruct-v1:0";
+const PROVISIONABLE_MODEL: &str = "meta.llama3-1-70b-instruct-v1:0:128k";
 const COMMITMENT: &str = "OneMonth";
 
 /// The `ProvisionedModelArn` of `resource`:

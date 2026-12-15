@@ -55,35 +55,36 @@ use crate::support::{date_time_seconds, emulator, label, Emulator, Reply, ACCOUN
 // Values the model and the published catalog admit for the members these rows carry.
 // ---------------------------------------------------------------------------------------
 
-/// Base models this account's catalog offers WITH Provisioned Throughput: rows of
+/// Model ids this account's catalog offers WITH Provisioned Throughput: rows of
 /// `crate::support`'s service whose `inferenceTypesSupported` carries `PROVISIONED`
 /// (`service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice::state::FOUNDATION_MODELS`,
-/// which `ListFoundationModels` reports).
+/// which `ListFoundationModels` reports) — the version-and-context qualified ids AWS
+/// publishes the reserved-capacity offering of a model under.
 const PROVISIONABLE_MODELS: &[&str] = &[
-    "amazon.nova-pro-v1:0",
-    "amazon.titan-embed-text-v2:0",
-    "cohere.command-text-v14",
-    "meta.llama3-1-70b-instruct-v1:0",
+    "amazon.titan-embed-image-v1:0",
+    "amazon.titan-embed-text-v1:2:8k",
+    "cohere.command-text-v14:7:4k",
+    "meta.llama3-1-70b-instruct-v1:0:128k",
 ];
 
-/// Base models the same catalog offers with Provisioned Throughput, used by the rows that
+/// Model ids the same catalog offers with Provisioned Throughput, used by the rows that
 /// buy one with NO commitment term: such a purchase draws on the account's no-commitment
 /// model-unit quota, which is granted at zero, so it is refused for want of model units
 /// whichever of these models it names.
 const NO_COMMITMENT_MODELS: &[&str] = &[
-    "amazon.nova-micro-v1:0",
-    "cohere.command-text-v14",
-    "cohere.command-light-text-v14",
-    "stability.stable-diffusion-xl-v1",
+    "cohere.command-light-text-v14:7:4k",
+    "cohere.command-text-v14:7:4k",
+    "cohere.embed-english-v3:0",
+    "meta.llama3-3-70b-instruct-v1:0:128k",
 ];
 
-/// Base models the same catalog offers ON DEMAND ONLY, so no Provisioned Throughput can be
-/// bought over them.
+/// Base models the same catalog offers WITHOUT reserved capacity over the id itself, so no
+/// Provisioned Throughput can be bought over them.
 const ON_DEMAND_ONLY_MODELS: &[&str] = &[
     "luma.ray-v2:0",
-    "amazon.nova-2-lite-v1:0",
+    "amazon.nova-pro-v1:0",
     "amazon.rerank-v1:0",
-    "meta.llama3-1-8b-instruct-v1:0",
+    "amazon.titan-embed-text-v2:0",
 ];
 
 /// `CommitmentDuration` is `[OneMonth, SixMonths]`
@@ -691,7 +692,7 @@ async fn a_model_the_catalog_does_not_offer_for_provisioning_is_refused() {
         ),
         (
             "a live model id with a suffix",
-            format!("{}-2", PROVISIONABLE_MODELS[0]),
+            format!("{}-2", ON_DEMAND_ONLY_MODELS[1]),
             400,
             "ValidationException",
             INVALID_MODEL_IDENTIFIER.to_string(),

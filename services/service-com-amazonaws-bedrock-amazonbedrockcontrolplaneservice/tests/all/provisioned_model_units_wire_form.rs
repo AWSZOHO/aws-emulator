@@ -23,15 +23,16 @@ use serde_json::{json, Value};
 
 use crate::support::{emulator, foundation_model_arn, label, Emulator, Reply, REGION};
 
-/// Base models this account's published catalog offers WITH Provisioned Throughput (rows of
+/// Model ids this account's published catalog offers WITH Provisioned Throughput (rows of
 /// `service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice::state::FOUNDATION_MODELS`
 /// whose `inferenceTypesSupported` carries `PROVISIONED`, which `ListFoundationModels`
-/// reports).
+/// reports) — the qualified ids the reserved-capacity offering of a model is published
+/// under.
 const PROVISIONABLE_MODELS: &[&str] = &[
-    "amazon.nova-pro-v1:0",
-    "amazon.titan-embed-text-v2:0",
-    "cohere.command-text-v14",
-    "meta.llama3-1-70b-instruct-v1:0",
+    "amazon.titan-embed-image-v1:0",
+    "amazon.titan-embed-text-v1:2:8k",
+    "cohere.command-text-v14:7:4k",
+    "meta.llama3-1-70b-instruct-v1:0:128k",
 ];
 
 /// `CommitmentDuration` is `[OneMonth, SixMonths]`
