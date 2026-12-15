@@ -19197,6 +19197,7 @@ dependencies = [
  "md-5 0.10.6",
  "pkcs1",
  "pkcs8 0.10.2",
+ "psl",
  "quick-xml",
  "rcgen",
  "rustls",

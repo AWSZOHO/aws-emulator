@@ -256,6 +256,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let deployment = match input.deployment.as_ref() {
             None => None,
             Some(request) => {
+                // The NAME of every container the deployment describes has to
+                // match the pattern Lightsail publishes for it, which the
+                // modelled `@pattern` — an unanchored alternation — lets through:
+                // the same rule `CreateContainerServiceDeployment` applies to the
+                // same map (`crate::state::container_name_refusal`).
+                if let Some(message) = crate::state::container_name_refusal(request) {
+                    return Err(invalid_container_name(message));
+                }
                 let output = crate::state::requested_deployment_output_off_worker(request)
                     .await
                     .ok_or_else(not_read)?;
@@ -398,6 +406,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 fn name_exists(names: &[&str]) -> CreateContainerServiceError {
     CreateContainerServiceErrorModeled::InvalidInputException(
         crate::scaffolded::names_already_in_use(names),
+    )
+    .into()
+}
+
+/// The refusal of a deployment naming a container the service cannot launch
+/// under that name: the modelled `InvalidInputException` carrying the published
+/// pattern and the name the request carried
+/// (`crate::state::container_name_pattern_message`), answered with no class in
+/// the body at all, exactly as `CreateContainerServiceDeployment` answers the
+/// same rule.
+fn invalid_container_name(message: String) -> CreateContainerServiceError {
+    CreateContainerServiceErrorModeled::InvalidInputException(
+        crate::scaffolded::invalid_input_without_class(message),
     )
     .into()
 }

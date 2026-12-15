@@ -176,12 +176,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let name = input.instance_name;
         // `forceDeleteAddOns` is "a Boolean value to indicate whether to delete
-        // all add-ons for the instance". The add-on's own record lives on the
-        // instance record, so it goes with it whatever the flag says; what the
-        // flag decides is the fate of what the add-on PRODUCED — the automatic
-        // snapshots its schedule took of the instance, which this account holds
-        // and `GetAutoSnapshots` reports. A request that does not ask for the
-        // add-ons to be deleted keeps those copies.
+        // all add-ons for the instance". An instance that still runs one is not
+        // deleted without it (see the guard below), and what the flag decides
+        // besides the add-on itself is the fate of what the add-on PRODUCED — the
+        // automatic snapshots its schedule took of the instance, which this
+        // account holds and `GetAutoSnapshots` reports. An instance whose add-ons
+        // are all turned off is deleted without the flag, and then those copies
+        // are kept.
         let delete_add_ons = input.force_delete_add_ons.unwrap_or(false);
         let now = crate::state::now_ms();
 
@@ -197,6 +198,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             else {
                 return Err(not_found(&name));
             };
+            // The add-ons CONFIGURED on this instance would go down with it, and
+            // `forceDeleteAddOns` is the member that asks for exactly that — the
+            // optional flag exists because the delete is refused without it. So an
+            // instance carrying one is refused unless the request set it, and
+            // every record is left exactly as it was: a client that relies on the
+            // guard keeps its automatic snapshot schedule. An add-on the account
+            // has turned off is still one the instance carries. The same rule, and
+            // the same sentence, as `DeleteDisk`'s.
+            let configured_add_ons = store
+                .instance(&name)
+                .map(|instance| crate::state::configured_add_on_types(&instance.add_ons))
+                .unwrap_or_default();
+            if !delete_add_ons && !configured_add_ons.is_empty() {
+                return Err(add_ons_not_asked_for(&name));
+            }
             // A distribution of this account pulls its content from ONE origin
             // resource and both distribution write paths refuse an origin that
             // addresses nothing, so an instance a distribution names is in use
@@ -228,6 +244,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let Some(deleted) = store.remove_instance(&name, delete_add_ons) else {
                 return Err(not_found(&name));
             };
+            // The forced delete takes the add-ons down FIRST: each add-on the
+            // instance carries is turned off, which is a change of that add-on's
+            // own and so is logged as the `DisableAddOn` it is, detailing the
+            // add-on it acted on exactly as the `DisableAddOn` call does. Those
+            // entries are NOT terminal — the disable is work the call started,
+            // which the clock settles — while the delete's own entry below is,
+            // because the record is gone as this call returns. The disable sits
+            // where the ADD-ON's own work is rather than in the instance's zone
+            // (`crate::state::add_on_operation_location`).
+            let add_on_location = crate::state::add_on_operation_location(&deleted.instance.location);
+            let mut operations: Vec<crate::ops::types::Operation> = configured_add_ons
+                .iter()
+                .map(|add_on_type| {
+                    store
+                        .start_detailed_operation(
+                            now,
+                            crate::state::OPERATION_TYPE_DISABLE_ADD_ON,
+                            crate::state::OperationSubject {
+                                resource_type: crate::state::RESOURCE_TYPE_INSTANCE,
+                                resource_name: &name,
+                                location: &add_on_location,
+                            },
+                            &crate::state::add_on_operation_details(
+                                crate::state::OPERATION_TYPE_DISABLE_ADD_ON,
+                                add_on_type,
+                            ),
+                            Some(now.saturating_add(crate::state::STATE_TRANSITION_MILLIS)),
+                        )
+                        .view()
+                })
+                .collect();
             // The record is gone as this call returns, so the work this operation
             // describes is already done and the operation is terminal.
             let operation = store.start_operation(
@@ -245,7 +292,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // attachment, the access-setting call for a bucket's grant, the
             // delete for an alarm whose monitored resource has gone —
             // already done when this call returns, and so terminal too.
-            let mut operations = vec![operation.view()];
+            operations.push(operation.view());
             for released in &deleted.released_attachments {
                 let entry = store.start_operation(
                     now,
@@ -263,6 +310,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
         .ok_or_else(unavailable)?
     }
+}
+
+/// The instance the request names still carries an add-on and the request did not
+/// ask for the add-ons to be deleted: the modelled `InvalidInputException` —
+/// HTTP 400, "user input does not conform to the validation rules of an input
+/// field" — carrying the input class a client branches on and the service's own
+/// sentence naming the kind of resource, its name and the member to set
+/// (`crate::state::cannot_delete_with_add_ons_message`, shared with
+/// `DeleteDisk`).
+fn add_ons_not_asked_for(name: &str) -> DeleteInstanceError {
+    DeleteInstanceErrorModeled::InvalidInputException(crate::scaffolded::invalid_input(
+        crate::state::cannot_delete_with_add_ons_message(
+            crate::state::RESOURCE_TYPE_INSTANCE,
+            name,
+        ),
+    ))
+    .into()
 }
 
 /// This operation's 400 refusal for a request the model admits but the service

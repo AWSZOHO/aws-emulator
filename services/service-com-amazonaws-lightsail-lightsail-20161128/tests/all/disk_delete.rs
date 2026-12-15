@@ -120,20 +120,36 @@ async fn create_running_instance(emulator: &Emulator, name: &str, zone: &str) {
     wait_for_instance_state(emulator, name, "running").await;
 }
 
-/// The one operation entry a `DeleteDisk` answer carries, asserted to be a
+/// The `DeleteDisk` entry a `DeleteDisk` answer carries, asserted to be a
 /// terminal `DeleteDisk` entry for `disk_name` in `zone`, and answered so the
 /// caller can check its id.
-fn single_delete_operation(case: &str, answered: &Value, disk_name: &str, zone: &str) -> Value {
+///
+/// `with_add_on` says the deleted disk still ran an add-on the forced delete had
+/// to turn off, which the same answer reports beside the delete's own entry (the
+/// pair is pinned by `add_on_delete_guard.rs`), so the number of entries follows
+/// from the disk rather than being one for every disk.
+fn single_delete_operation(
+    case: &str,
+    answered: &Value,
+    disk_name: &str,
+    zone: &str,
+    with_add_on: bool,
+) -> Value {
     let operations = answered["operations"]
         .as_array()
         .unwrap_or_else(|| panic!("case {case}: expected an operations array, got {answered:?}"))
         .clone();
     assert_eq!(
         operations.len(),
-        1,
-        "case {case}: expected exactly one operation, got {operations:?}"
+        if with_add_on { 2 } else { 1 },
+        "case {case}: expected the delete's entry, and the disabled add-on's where there was \
+         one, got {operations:?}"
     );
-    let operation = operations[0].clone();
+    let operation = operations
+        .iter()
+        .find(|entry| entry["operationType"].as_str() == Some("DeleteDisk"))
+        .cloned()
+        .unwrap_or_else(|| panic!("case {case}: expected a DeleteDisk entry, got {operations:?}"));
     assert_eq!(
         (
             operation["operationType"].as_str(),
@@ -256,6 +272,7 @@ async fn deleting_an_available_disk_removes_it_and_frees_its_name() {
             &answered,
             row.disk_name,
             row.availability_zone,
+            row.with_add_on,
         );
         let operation_id = operation["id"].as_str().unwrap_or_default().to_string();
         assert!(
@@ -550,7 +567,7 @@ async fn deleting_a_disk_that_is_not_available_is_refused_as_an_operation_failur
         let answered = emulator
             .ok("DeleteDisk", json!({"diskName": row.disk_name}))
             .await;
-        single_delete_operation(case, &answered, row.disk_name, row.availability_zone);
+        single_delete_operation(case, &answered, row.disk_name, row.availability_zone, false);
         let (status, body) = emulator
             .call("GetDisk", json!({"diskName": row.disk_name}))
             .await;

@@ -1652,6 +1652,80 @@ impl StoredContainerService {
     }
 }
 
+/// The pattern a container's name must match, as Lightsail states it in the
+/// refusal of a name that does not.
+///
+/// The modelled `ContainerName` shape — which the `ContainerMap` key and
+/// `ContainerServiceName` carry too — states the same alternation as
+/// `^[a-z0-9]{1,2}|[a-z0-9][a-z0-9-]+[a-z0-9]$`, whose anchors bind to the
+/// branches on either side of the `|` rather than to the alternation as a whole:
+/// read with the "matches somewhere in the value" semantics a Smithy `@pattern`
+/// has, that expression matches the first one or two characters of ANY name
+/// beginning with a lowercase letter or digit, which is why the
+/// modelled-constraint walk admits names the service refuses. The service
+/// enforces the GROUPED, fully anchored form and quotes that form in the
+/// refusal, so this constant is the text of the rule as well as the text in the
+/// message.
+pub const CONTAINER_NAME_PATTERN: &str = "^(?:[a-z0-9]{1,2}|[a-z0-9][a-z0-9-]+[a-z0-9])$";
+
+/// Whether `name` matches [`CONTAINER_NAME_PATTERN`] as a whole: one or two
+/// lowercase alphanumerics, or a name that begins and ends with a lowercase
+/// alphanumeric and carries only lowercase alphanumerics and hyphens between
+/// them.
+///
+/// Written out rather than run through a regular-expression engine, because the
+/// expression is a two-branch alternation over single characters — the pattern
+/// itself is the constant above, and this is the one reading of it.
+pub fn is_container_name(name: &str) -> bool {
+    let lowercase_alphanumeric =
+        |character: char| character.is_ascii_lowercase() || character.is_ascii_digit();
+    let characters: Vec<char> = name.chars().collect();
+    match characters.as_slice() {
+        [] => false,
+        [one] => lowercase_alphanumeric(*one),
+        [first, inner @ .., last] => {
+            lowercase_alphanumeric(*first)
+                && lowercase_alphanumeric(*last)
+                && inner
+                    .iter()
+                    .all(|character| lowercase_alphanumeric(*character) || *character == '-')
+        }
+    }
+}
+
+/// How Lightsail refuses a container name that does not match
+/// [`CONTAINER_NAME_PATTERN`]: fixed text around the name the request carried,
+/// quoted, and the pattern the name has to match.
+///
+/// The ONE owner of that wording, shared by both operations that describe a
+/// deployment's containers.
+pub fn container_name_pattern_message(name: &str) -> String {
+    format!("Container name \"{name}\" does not match pattern: {CONTAINER_NAME_PATTERN}")
+}
+
+/// The refusal `requested` earns for the NAME of one of its containers, and
+/// `None` when every container it describes is named the way Lightsail requires.
+///
+/// A deployment's containers are a map keyed BY the container's name, and that
+/// key is the name the container is launched and logged under, so it is checked
+/// before the deployment is built from the request. Both operations that
+/// describe a deployment — `CreateContainerService`, which nests it, and
+/// `CreateContainerServiceDeployment`, which carries its members at the top
+/// level — ask this, so one rule refuses a container name wherever it arrives.
+/// The names are examined in key order, so which one a request carrying several
+/// bad names is refused for does not depend on how it was serialized.
+pub fn container_name_refusal(requested: &ContainerServiceDeploymentRequest) -> Option<String> {
+    let names: BTreeSet<&String> = requested
+        .containers
+        .as_ref()
+        .map(|containers| containers.keys().collect())
+        .unwrap_or_default();
+    names
+        .into_iter()
+        .find(|name| !is_container_name(name))
+        .map(|name| container_name_pattern_message(name))
+}
+
 /// The deployment `request` describes, at `version`, or a refusal naming the
 /// member that is wrong.
 ///

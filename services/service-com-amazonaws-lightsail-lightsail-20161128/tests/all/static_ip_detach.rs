@@ -20,12 +20,13 @@
 //! modelled `StartInstance` documentation). It answers ONE terminal
 //! `DetachStaticIp` operation-log entry naming the static IP, because the modelled
 //! `StaticIp` carries no lifecycle state for the clock to settle. A static IP
-//! attached to nothing is already in the state the request asks for, so the call
-//! releases nothing and is not refused — this operation's documentation states no
-//! precondition on the attachment, and the modelled `StaticIp` carries no state a
-//! precondition could be about, unlike `DetachDisk`, whose documentation states
-//! one — while a name the account does not hold detaches nothing and is refused
-//! with the service's `DoesNotExist` envelope.
+//! attached to nothing has no attachment for the call to release, so the call
+//! cannot execute: it is refused with the modelled `OperationFailureException`
+//! carrying the class Lightsail reports for a resource whose state does not allow
+//! the call, and the reservation is left exactly as it was — the same rule
+//! `DetachDisk` refuses a disk nothing holds by, so a detach is not idempotent.
+//! A name the account does not hold detaches nothing and is refused with the
+//! service's `DoesNotExist` envelope instead.
 //!
 //! The rows span what the rule generalises over: the form and length of the name
 //! the modelled `ResourceName` pattern `^\w[\w\-]*\w$` admits, the Region the
@@ -60,6 +61,12 @@ const BUNDLE_ID: &str = "nano_3_0";
 const NOT_FOUND: &str = "NotFoundException";
 /// See [`NOT_FOUND`].
 const DOES_NOT_EXIST: &str = "DoesNotExist";
+
+/// The wire error a Lightsail request a resource's own state does not allow is
+/// refused with, and the `code` its body carries.
+const OPERATION_FAILURE: &str = "OperationFailureException";
+/// See [`OPERATION_FAILURE`].
+const INVALID_RESOURCE_STATE: &str = "InvalidResourceState";
 
 /// A static IP no case ever detaches, allocated beside the one under test so every
 /// assertion is about the name the request carried rather than about an account
@@ -380,6 +387,28 @@ fn assert_does_not_exist(case: &str, name: &str, status: u16, body: &Value) {
     );
 }
 
+/// Assert `status`/`body` is the refusal of a detach of a reservation that holds
+/// no attachment: the modelled `OperationFailureException`, the class Lightsail
+/// reports for a resource whose state does not allow the call, and AWS's own
+/// sentence naming the reservation.
+fn assert_not_attached(case: &str, name: &str, status: u16, body: &Value) {
+    assert_eq!(
+        (
+            status,
+            error_code(body).as_str(),
+            body["code"].as_str(),
+            body["message"].as_str(),
+        ),
+        (
+            400,
+            OPERATION_FAILURE,
+            Some(INVALID_RESOURCE_STATE),
+            Some(format!("{name} is not attached to an instance.").as_str()),
+        ),
+        "case {case}: expected the not-attached refusal for {name}, got {status} {body:?}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // The detach
 // ---------------------------------------------------------------------------
@@ -502,12 +531,12 @@ async fn detaching_a_static_ip_releases_the_attachment_and_keeps_the_reservation
     }
 }
 
-/// RULE (the same one, applied twice): a static IP attached to nothing is already
-/// in the state the request asks for, so detaching it again releases nothing and
-/// is not refused — the reservation, the instance it came off and every other
-/// record read back exactly as the first detach left them.
+/// RULE (the same one, applied twice): the attachment a detach releases is gone
+/// after the first one, so the SECOND detach has nothing to release and is
+/// refused — the reservation, the instance it came off and every other record
+/// read back exactly as the first detach left them.
 #[tokio::test]
-async fn detaching_a_static_ip_twice_releases_nothing_the_second_time() {
+async fn detaching_a_static_ip_twice_is_refused_the_second_time() {
     for row in ROWS {
         let case = row.case;
         let emulator = Emulator::new();
@@ -519,78 +548,85 @@ async fn detaching_a_static_ip_twice_releases_nothing_the_second_time() {
         let once_ip = static_ip(&emulator, row.static_ip_name).await;
         let once_instance = instance(&emulator, row.instance_name).await;
 
-        let entries = detach(&emulator, case, row.region, row.static_ip_name).await;
-        assert_one_terminal_entry(
-            case,
-            &entries,
-            row.static_ip_name,
-            None,
-            row.reported_region,
-        );
+        let (status, body) = emulator
+            .call_in(
+                row.region,
+                "DetachStaticIp",
+                json!({"staticIpName": row.static_ip_name}),
+            )
+            .await;
+        assert_not_attached(case, row.static_ip_name, status, &body);
 
         let twice_ip = static_ip(&emulator, row.static_ip_name).await;
         let twice_instance = instance(&emulator, row.instance_name).await;
         assert_eq!(
             twice_ip, once_ip,
-            "case {case}: a second detach releases nothing, expected {once_ip:?}, got \
+            "case {case}: a refused second detach releases nothing, expected {once_ip:?}, got \
              {twice_ip:?}"
         );
         assert_eq!(
             twice_instance, once_instance,
-            "case {case}: a second detach must leave the instance alone, expected \
+            "case {case}: a refused second detach must leave the instance alone, expected \
              {once_instance:?}, got {twice_instance:?}"
         );
     }
 }
 
 /// RULE (the same one, on a reservation that never held an instance): a static IP
-/// attached to nothing at all is detached without a refusal and without a change —
-/// the operation's documentation states no precondition on the attachment, and the
-/// modelled `StaticIp` carries no lifecycle state a precondition could be about.
+/// attached to nothing has no attachment for a detach to release, so the call
+/// cannot execute — it is refused with the modelled `OperationFailureException`,
+/// which the model declares for exactly that, and changes nothing.
 #[tokio::test]
-async fn detaching_a_static_ip_that_was_never_attached_changes_nothing() {
+async fn detaching_a_static_ip_that_was_never_attached_is_refused() {
     // The rows differ along what the rule generalises over: the form of the name
     // and the Region the reservation was made in.
-    let cases: &[(&str, &str, Option<&str>, &str)] = &[
+    let cases: &[(&str, &str, Option<&str>)] = &[
         (
             "a never attached reservation in no named region",
             "never-attached",
             None,
-            "us-east-1",
         ),
         (
             "a never attached reservation in another region",
             "never_attached_2",
             Some("eu-central-1"),
-            "eu-central-1",
         ),
         (
             "the shortest name the modelled pattern admits",
             "zz",
             Some("ap-northeast-1"),
-            "ap-northeast-1",
         ),
     ];
-    for (case, name, region, reported_region) in cases {
+    for (case, name, region) in cases {
         let emulator = Emulator::new();
         allocate(&emulator, None, KEPT).await;
         allocate(&emulator, *region, name).await;
         let before = static_ip(&emulator, name).await;
         let before_kept = static_ip(&emulator, KEPT).await;
 
-        let entries = detach(&emulator, case, *region, name).await;
-        assert_one_terminal_entry(case, &entries, name, None, reported_region);
+        let (status, body) = emulator
+            .call_in(*region, "DetachStaticIp", json!({"staticIpName": name}))
+            .await;
+        assert_not_attached(case, name, status, &body);
 
         let after = static_ip(&emulator, name).await;
         assert_eq!(
             after, before,
-            "case {case}: a detach of an unattached reservation changes nothing, expected \
-             {before:?}, got {after:?}"
+            "case {case}: a refused detach changes nothing, expected {before:?}, got {after:?}"
         );
         assert_eq!(
             static_ip(&emulator, KEPT).await,
             before_kept,
             "case {case}: every other reservation must be untouched"
+        );
+        // Nothing was logged for it either: the refusal is not a detach that
+        // happened.
+        let logged = logged_operations(&emulator, case, name).await;
+        assert!(
+            logged
+                .iter()
+                .all(|entry| entry["operationType"].as_str() != Some("DetachStaticIp")),
+            "case {case}: a refused detach appends no entry, got {logged:?}"
         );
     }
 }

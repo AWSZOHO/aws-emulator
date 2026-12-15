@@ -114,8 +114,9 @@ fn is_uuid_shaped(value: &str) -> bool {
 /// A domain name of exactly `total` characters, built from `label` repeated as
 /// often as it fits plus one short trailing label.
 ///
-/// Used to sit a case on a published bound (253 characters for the whole name,
-/// 63 for one label — RFC 1035 §2.3.4) and one character past it.
+/// Used to sit a case on a published bound (63 characters for one label — RFC
+/// 1035 §2.3.4 — and 127 for the longest name two such labels can spell, which is
+/// the longest a registered domain name can be) and one character past it.
 fn name_of_length(total: usize) -> String {
     let mut name = String::new();
     while name.len() + 64 <= total {
@@ -171,14 +172,14 @@ const ROWS: &[Row] = &[
         tags: &[],
     },
     Row {
-        case: "four labels under a multi-part suffix, two tags",
-        domain_name: Some("dns.zone.example.co.uk"),
+        case: "one label under a two-part public suffix, two tags",
+        domain_name: Some("zone-example.co.uk"),
         computed_length: 0,
         tags: &[("stack", "prod"), ("owner", "dns-team")],
     },
     Row {
         case: "digits and hyphens in every label, one tag",
-        domain_name: Some("3rd-zone-7.my-example-9.net"),
+        domain_name: Some("3rd-zone-7.my-example-9"),
         computed_length: 0,
         tags: &[("tier", "edge")],
     },
@@ -190,9 +191,12 @@ const ROWS: &[Row] = &[
         tags: &[],
     },
     Row {
-        case: "a 253-character name, the longest the presentation form allows",
+        case: "a 127-character name, the longest a registered domain name can be",
         domain_name: None,
-        computed_length: 253,
+        // Two labels, each the 63 characters RFC 1035 allows one, and the dot
+        // between them: a zone name is one label under its public suffix, so no
+        // longer name is a zone name (`domain_zone_registered_name.rs`).
+        computed_length: 127,
         tags: &[],
     },
 ];
@@ -433,26 +437,30 @@ async fn each_domain_is_stored_independently() {
 // Refusals
 // ---------------------------------------------------------------------------
 
-/// RULE: a `domainName` that is not a DNS domain name is refused with the
-/// modelled `InvalidInputException` (400) and stores nothing.
+/// RULE: a `domainName` that is no registered domain name is refused with the
+/// modelled `InvalidInputException` (400) and stores nothing. WHICH names those
+/// are — the syntax faults below and the sub-domain forms — is the table in
+/// `domain_zone_registered_name.rs`.
 #[tokio::test]
 async fn a_name_that_is_not_a_domain_name_is_refused_and_stores_nothing() {
-    // Each case is one way the name is not a domain name: too few labels, an
-    // empty label (including the trailing dot of a fully qualified name), a
-    // character DNS labels do not carry, a hyphen at either edge of a label, and
-    // one character past each published length bound (RFC 1035 §2.3.4: 63 per
-    // label, 253 for the whole presentation form).
+    // Each case is one way the name is not a registered domain name: too few
+    // labels, an empty label (including the trailing dot of a fully qualified
+    // name), a character DNS labels do not carry, a hyphen at either edge of a
+    // label, one character past each published length bound (RFC 1035 §2.3.4: 63
+    // per label, 127 for the longest two-label name), and a name INSIDE a
+    // registered domain rather than one of its own.
     let cases: Vec<(&str, String)> = vec![
         ("one label only", "localhost".to_string()),
         ("an empty leading label", ".example.com".to_string()),
         ("an empty inner label", "example..com".to_string()),
         ("a trailing dot", "example.com.".to_string()),
-        ("an underscore in a label", "my_zone.example.com".to_string()),
+        ("an underscore in a label", "my_zone.example".to_string()),
         ("a space in a label", "exa mple.com".to_string()),
         ("a leading hyphen", "-example.com".to_string()),
         ("a trailing hyphen", "example-.com".to_string()),
         ("a 64-character label", format!("{}.com", "a".repeat(64))),
-        ("a 254-character name", name_of_length(254)),
+        ("a 128-character name", name_of_length(128)),
+        ("a sub-domain of a registered name", "www.example.com".to_string()),
         ("the empty name", String::new()),
     ];
 
@@ -470,12 +478,18 @@ async fn a_name_that_is_not_a_domain_name_is_refused_and_stores_nothing() {
             "InvalidInputException",
             "case {case}: expected the modelled InvalidInputException, got {body:?}"
         );
+        assert_eq!(
+            body["code"].as_str(),
+            Some("InvalidDomainName"),
+            "case {case}: expected the invalid-domain-name class, got {body:?}"
+        );
         assert!(
             body["message"]
                 .as_str()
                 .unwrap_or_default()
-                .contains("domainName"),
-            "case {case}: expected the refusal to name the member, got {body:?}"
+                .ends_with(&format!("Domain Name: {name}.")),
+            "case {case}: expected the refusal to name the name the request carried, got \
+             {body:?}"
         );
 
         let (read_status, read_body) = emulator

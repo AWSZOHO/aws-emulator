@@ -5,9 +5,13 @@
 //! holds it, and appends the operation that records the removal.
 //!
 //! `forceDeleteAddOns` is what decides whether the disk's add-ons go with it: a
-//! delete asked for them takes the automatic snapshots the disk's add-on had
-//! taken with the record, and a delete that was not asked leaves those copies in
-//! the account, reportable and deletable under the name they were taken under.
+//! disk that still carries one — in any status, since an add-on the account
+//! turned off is still configured on the disk — is not deleted without the flag
+//! at all, and a delete asked for them turns each configured add-on off,
+//! reporting that as its own operation beside the delete's, and takes the
+//! automatic snapshots the disk's add-on had taken with the record. A disk that
+//! carries no add-on is deleted without the flag, and the flag changes nothing
+//! for it.
 //!
 //! ## Shape of an operation
 //!
@@ -172,19 +176,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let name = input.disk_name;
         // `forceDeleteAddOns` is "a Boolean value to indicate whether to delete
-        // all add-ons for the disk". The add-on's own record lives on the disk
-        // record, so it goes with it whatever the flag says; what the flag
-        // decides is the fate of what the add-on PRODUCED — the automatic
+        // all add-ons for the disk". A disk that still has one is not deleted
+        // without it (see the guard below), and what the flag decides besides the
+        // add-on itself is the fate of what the add-on PRODUCED — the automatic
         // snapshots its schedule took of the disk, which this account holds and
-        // `GetAutoSnapshots` reports. A request that does not ask for the
-        // add-ons to be deleted keeps those copies.
+        // `GetAutoSnapshots` reports. A disk whose add-ons are all turned off is
+        // deleted without the flag, and then those copies are kept.
         let delete_add_ons = input.force_delete_add_ons.unwrap_or(false);
         let now = crate::state::now_ms();
 
         crate::state::with_state(&*self.engine, |store| {
             // READ what the request addresses first, so a refused delete removes
-            // nothing: the disk must exist, and nothing may be holding it.
-            let (location, state, attached_to) = {
+            // nothing: the disk must exist, nothing may be holding it, and the
+            // add-ons it still runs must be ones this call was asked to delete.
+            let (location, state, attached_to, configured_add_ons) = {
                 let Some(disk) = store.disk(&name) else {
                     return Err(not_found(&name));
                 };
@@ -192,6 +197,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     disk.location.clone(),
                     disk.state,
                     disk.attached_to.clone(),
+                    crate::state::configured_add_on_types(&disk.add_ons),
                 )
             };
 
@@ -215,32 +221,93 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if state != crate::state::DISK_STATE_AVAILABLE {
                 return Err(not_deletable(state));
             }
+            // An add-on CONFIGURED on the disk would go down with the disk, and
+            // `forceDeleteAddOns` is the member that asks for exactly that — the
+            // optional flag exists because the delete is refused without it. So a
+            // disk carrying one is refused unless the request set it, and the
+            // record is left exactly as it was: a client that relies on the guard
+            // keeps its automatic snapshot schedule. An add-on the account has
+            // turned off is still one the disk carries, which is why the status it
+            // is in does not enter into this.
+            if !delete_add_ons && !configured_add_ons.is_empty() {
+                return Err(add_ons_not_asked_for(&name));
+            }
 
+            // The disk goes first, so nothing is written to the account's
+            // operation log until the removal this call records has actually
+            // happened — and then the entries are appended in the order the call
+            // performed them.
             let removed = store
                 .remove_disk(&name, delete_add_ons)
                 .expect("the disk was resolved from this same store above");
+
+            // The forced delete took the add-ons down WITH the disk: each add-on
+            // the disk carried is turned off, which is a change of that add-on's
+            // own and so is logged as the `DisableAddOn` it is, detailing the
+            // add-on it acted on exactly as the `DisableAddOn` call does —
+            // including where that entry sits, which is the ADD-ON's own location
+            // rather than the disk's zone
+            // (`crate::state::add_on_operation_location`). Those entries are NOT
+            // terminal — the disable is work the call started, which the clock
+            // settles — while the delete's own entry below is, because the disk is
+            // gone as this call returns.
+            let add_on_location = crate::state::add_on_operation_location(&location);
+            let mut operations: Vec<crate::state::StoredOperation> = configured_add_ons
+                .iter()
+                .map(|add_on_type| {
+                    store.start_detailed_operation(
+                        now,
+                        crate::state::OPERATION_TYPE_DISABLE_ADD_ON,
+                        crate::state::OperationSubject {
+                            resource_type: crate::state::RESOURCE_TYPE_DISK,
+                            resource_name: &name,
+                            location: &add_on_location,
+                        },
+                        &crate::state::add_on_operation_details(
+                            crate::state::OPERATION_TYPE_DISABLE_ADD_ON,
+                            add_on_type,
+                        ),
+                        Some(now.saturating_add(crate::state::STATE_TRANSITION_MILLIS)),
+                    )
+                })
+                .collect();
+
             // The record is gone as this call returns — the modelled `DiskState`
             // carries no value for a disk being deleted, so there is no state left
             // for a read to report — which is why the operation this call logs is
             // answered terminal.
-            let operation = store.start_operation(
+            operations.push(store.start_operation(
                 now,
                 crate::state::OPERATION_TYPE_DELETE_DISK,
                 crate::state::RESOURCE_TYPE_DISK,
                 &removed.name,
                 &location,
                 None,
-            );
+            ));
             // `operations` is a list because a Lightsail call can act on several
-            // resources at once; this one acts on exactly one disk, and a disk
-            // that is `available` holds no attachment whose release would be
-            // another record's own mutation, so it answers exactly one entry.
+            // resources at once; this one acts on exactly one disk, so it answers
+            // the delete's own entry — preceded by one entry per add-on a forced
+            // delete took down with it, each of which is a change of that add-on.
             Ok(DeleteDiskOutput {
-                operations: Some(vec![operation.view()]),
+                operations: Some(operations.iter().map(|entry| entry.view()).collect()),
             })
         })
         .ok_or_else(unavailable)?
     }
+}
+
+/// The disk the request names still carries an add-on and the request did not ask
+/// for the add-ons to be deleted: the modelled `InvalidInputException` — HTTP
+/// 400, "user input does not conform to the validation rules of an input field"
+/// — carrying the input class a client branches on and the service's own
+/// sentence naming the kind of resource, its name and the member to set
+/// (`crate::state::cannot_delete_with_add_ons_message`, shared with
+/// `DeleteInstance`).
+fn add_ons_not_asked_for(name: &str) -> DeleteDiskError {
+    DeleteDiskErrorModeled::InvalidInputException(crate::scaffolded::invalid_input(
+        crate::state::cannot_delete_with_add_ons_message(crate::state::RESOURCE_TYPE_DISK, name),
+    ))
+    .into()
 }
 
 /// The disk the request names is not `available` and nothing holds it, so it is

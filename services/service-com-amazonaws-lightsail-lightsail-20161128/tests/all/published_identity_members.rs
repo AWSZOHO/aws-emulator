@@ -319,7 +319,7 @@ const ROWS: &[Row] = &[
         // A DNS zone is a domain name, and Lightsail holds it globally: its ARN
         // carries `global` where a zonal resource's carries a Region, and the
         // domain APIs are served from one Region alone.
-        name: "support-code-zone.example.com",
+        name: "support-code-zone.example",
         arn_resource_type: "Domain",
         arn_region: "global",
         call_region: "us-east-1",

@@ -196,6 +196,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             containers,
             public_endpoint,
         };
+        // The NAME of every container the deployment describes has to match the
+        // pattern Lightsail publishes for it: the map's key is the name the
+        // container is launched and logged under, and the modelled `@pattern` is
+        // an unanchored alternation the constraint walk lets through (see
+        // `crate::state::CONTAINER_NAME_PATTERN`), so the rule is enforced here —
+        // BEFORE the store is reached, so a refused request deploys nothing.
+        if let Some(message) = crate::state::container_name_refusal(&requested) {
+            return Err(invalid_container_name(message));
+        }
         let now = crate::state::now_ms();
         // What the containers this deployment declares WRITE when the service
         // launches them. Their `command` is caller-supplied TEXT and it is READ,
@@ -285,6 +294,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
         .ok_or_else(unavailable)?
     }
+}
+
+/// The refusal of a deployment naming a container the service cannot launch
+/// under that name: the modelled `InvalidInputException` carrying the published
+/// pattern and the name the request carried
+/// (`crate::state::container_name_pattern_message`). Lightsail answers this one
+/// with no class in the body at all, so it is built by the owner of that form
+/// ([`crate::scaffolded::invalid_input_without_class`]) rather than by the
+/// classed builder every other refusal of this operation uses.
+fn invalid_container_name(message: String) -> CreateContainerServiceDeploymentError {
+    CreateContainerServiceDeploymentErrorModeled::InvalidInputException(
+        crate::scaffolded::invalid_input_without_class(message),
+    )
+    .into()
 }
 
 /// This operation's 400 refusal for a request the model admits but the service

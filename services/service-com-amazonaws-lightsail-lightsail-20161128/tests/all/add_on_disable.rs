@@ -312,15 +312,16 @@ async fn disabling_an_add_on_moves_it_to_disabled_and_keeps_its_parameters() {
             "case {case}: expected a minted operation id, got {id:?}"
         );
 
-        // The add-on is disabled by the time the call returns, so its entry is
-        // terminal.
+        // Turning an add-on off is work the call STARTS, which the clock settles,
+        // so its entry is not terminal when the call answers.
         assert_eq!(
             (
                 operation["status"].as_str(),
                 operation["isTerminal"].as_bool()
             ),
-            (Some("Succeeded"), Some(true)),
-            "case {case}: a finished change is terminal, got {operation:?}"
+            (Some("Started"), Some(false)),
+            "case {case}: a change the clock still owes its finish is not terminal, got \
+             {operation:?}"
         );
 
         // The entry is PERSISTED in the account's operation log, not just

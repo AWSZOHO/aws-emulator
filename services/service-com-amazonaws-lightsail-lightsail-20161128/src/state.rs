@@ -3459,7 +3459,8 @@ add_on_records!(StoredInstance, StoredDisk);
 /// `crate::state::…` exactly like the rest of this module.
 pub mod add_ons;
 pub use add_ons::{
-    add_on_resource_not_found, AddOnMember, ADD_ONS_LIST_MEMBER, ADD_ON_REQUEST_MEMBER,
+    add_on_resource_not_found, cannot_delete_with_add_ons_message, configured_add_on_types,
+    AddOnMember, ADD_ONS_LIST_MEMBER, ADD_ON_REQUEST_MEMBER,
 };
 
 /// The add-ons of `record` with the one of type `add_on_type` removed.
@@ -4003,6 +4004,13 @@ pub fn validate_domain_name(domain_name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Which domain names a DNS ZONE can be created under — the registrability half
+/// of the rule, which [`validate_domain_name`]'s syntax half says nothing about —
+/// in a module of its own. Re-exported here, so every caller reaches it as
+/// `crate::state::…` exactly like the rest of this module.
+pub mod zone_names;
+pub use zone_names::{invalid_domain_name_message, is_zone_domain_name};
+
 /// The domain entry types a zone may hold, from the modelled `DomainEntry$type`
 /// documentation: "address for IPv4 (A), address for IPv6 (AAAA), canonical name
 /// (CNAME), mail exchanger (MX), name server (NS), start of authority (SOA),
@@ -4505,6 +4513,32 @@ pub fn disk_still_attached_message(instance_name: &str) -> String {
         "You can't perform this operation because the disk is still attached to a Lightsail \
          instance: {instance_name}."
     )
+}
+
+/// Where the operation-log entry of an ADD-ON change sits: the Region of
+/// `resource_location`, named in both members, rather than the one Availability
+/// Zone the resource it is configured on occupies.
+///
+/// An add-on is a SCHEDULE the account holds for a resource — "the status of the
+/// add-on" and the daily time it runs at — and the work an enable or a disable
+/// records is that schedule's, which is the REGION's own work and belongs to no
+/// one zone of it ([`StoredLocation::region_scoped`], the same location every
+/// other entry recording work of the Region carries). The recorded entries of
+/// `EnableAddOn` and `DisableAddOn` carry that location, and a forced delete's
+/// own disable entry carries it too, so every door that turns an add-on on or
+/// off writes the entry in one place.
+pub fn add_on_operation_location(resource_location: &StoredLocation) -> StoredLocation {
+    StoredLocation::region_scoped(&resource_location.region_name)
+}
+
+/// How a refusal words the condition "the static IP is attached to no instance",
+/// naming the reservation the request addressed — the only variable part.
+///
+/// The ONE owner of that wording. The fixed text is AWS's own, and the name is
+/// copied verbatim from the request: a caller repairs the call by attaching the
+/// address first, or by not detaching an address that holds nothing.
+pub fn static_ip_not_attached_message(static_ip_name: &str) -> String {
+    format!("{static_ip_name} is not attached to an instance.")
 }
 
 /// The region a request is scoped to: the one its SigV4 credential scope names,

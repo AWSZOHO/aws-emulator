@@ -156,9 +156,6 @@ enum Call {
     /// own configuration and binds the watched resource to nothing new, so only
     /// the alarm changes.
     PutExistingAlarm,
-    /// A detach of a reservation attached to nothing: only the reservation is
-    /// addressed, and nothing else changes.
-    DetachUnattachedStaticIp,
     /// An instance stopped: one resource changes.
     StopInstance,
 }
@@ -171,7 +168,7 @@ impl Call {
             Self::AttachDisk => "AttachDisk",
             Self::DetachDisk => "DetachDisk",
             Self::AttachStaticIp => "AttachStaticIp",
-            Self::DetachStaticIp | Self::DetachUnattachedStaticIp => "DetachStaticIp",
+            Self::DetachStaticIp => "DetachStaticIp",
             Self::SnapshotOfDisk | Self::SnapshotOfInstance => "CreateDiskSnapshot",
             Self::PutNewAlarm | Self::PutExistingAlarm => "PutAlarm",
             Self::GrantBucketAccess | Self::RevokeBucketAccess => "SetResourceAccessForBucket",
@@ -239,10 +236,6 @@ const ROWS: &[Row] = &[
     Row {
         case: "a second put of an alarm that already exists",
         call: Call::PutExistingAlarm,
-    },
-    Row {
-        case: "a detach of a reservation attached to nothing",
-        call: Call::DetachUnattachedStaticIp,
     },
     Row {
         case: "an instance stopped",
@@ -427,14 +420,6 @@ async fn run(emulator: &Emulator, row: &Row) -> (Value, Vec<Expected>) {
                     Expected::regional("LoadBalancer", BALANCER, INSTANCE, false),
                     Expected::regional("Instance", INSTANCE, BALANCER, false),
                 ],
-            )
-        }
-        Call::DetachUnattachedStaticIp => {
-            allocate(emulator).await;
-            let answered = detach_static_ip(emulator).await;
-            (
-                answered,
-                vec![Expected::regional("StaticIp", ADDRESS, NO_DETAIL, true)],
             )
         }
         Call::StopInstance => {

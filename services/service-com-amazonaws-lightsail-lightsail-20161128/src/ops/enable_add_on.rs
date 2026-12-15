@@ -211,24 +211,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let (resource_type, location) = written?;
             // `operations` is a list because other Lightsail calls act on
             // several resources at once; `EnableAddOn` acts on exactly one, so
-            // it answers exactly one entry, located where that resource is. The
-            // entry is terminal because the add-on is enabled by the time this
-            // call answers — there is no later instant at which the service
-            // still owes the caller the change — and it details the ADD-ON this
-            // call turned on, beside the resource it names.
+            // it answers exactly one entry. The entry is NOT terminal: turning an
+            // add-on on is work the call STARTS — the schedule begins running —
+            // which the clock settles, and it is located where the ADD-ON's own
+            // work is rather than in the resource's zone
+            // (`crate::state::add_on_operation_location`). It details the ADD-ON
+            // this call turned on, beside the resource it names.
             let operation = store.start_detailed_operation(
                 now,
                 crate::state::OPERATION_TYPE_ENABLE_ADD_ON,
                 crate::state::OperationSubject {
                     resource_type,
                     resource_name: &name,
-                    location: &location,
+                    location: &crate::state::add_on_operation_location(&location),
                 },
                 &crate::state::add_on_operation_details(
                     crate::state::OPERATION_TYPE_ENABLE_ADD_ON,
                     &request.add_on_type,
                 ),
-                None,
+                Some(now.saturating_add(crate::state::STATE_TRANSITION_MILLIS)),
             );
             Ok(EnableAddOnOutput {
                 operations: Some(vec![operation.view()]),

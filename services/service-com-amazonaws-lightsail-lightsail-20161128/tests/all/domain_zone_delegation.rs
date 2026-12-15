@@ -21,9 +21,9 @@
 //!   delegated a registered domain to a zone this call created.
 //!
 //! The rows differ along what the rules generalise over: how many labels the
-//! zone name carries, how long it is, which characters are in it, and the
-//! Region's endpoint the call is made at — none of which the answer depends on,
-//! which is exactly what the rows prove.
+//! zone name's public suffix carries, how long the name is, which characters are
+//! in it, and the Region's endpoint the call is made at — none of which the
+//! answer depends on, which is exactly what the rows prove.
 //!
 //! The HTTP harness is the one `instance_lifecycle.rs` already has.
 
@@ -49,12 +49,15 @@ const ZONE_SCOPE: &str = "global";
 const NAME_SERVER_TLDS: &[&str] = &["com", "net", "org", "co.uk"];
 
 /// The zones every case here creates: a short two-label name, a long one, a name
-/// of several labels under a two-part public suffix, and one carrying digits and
-/// hyphens.
+/// under a two-part public suffix, and one carrying digits and hyphens.
+///
+/// Every one of them is a REGISTERED domain name — one label under its public
+/// suffix — because that is the only name a zone is created under
+/// (`domain_zone_registered_name.rs`).
 const ZONES: &[&str] = &[
     "a.io",
-    "delegated-zone.example.com",
-    "sub.team.delegated.example.co.uk",
+    "delegated-zone-with-a-long-name.com",
+    "delegated-example.co.uk",
     "zone-0123456789-with-hyphens.example",
 ];
 

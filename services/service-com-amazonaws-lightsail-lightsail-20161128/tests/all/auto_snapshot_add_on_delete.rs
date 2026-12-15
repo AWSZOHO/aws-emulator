@@ -15,18 +15,16 @@
 //! The rule under test: the member is "a Boolean value to indicate whether to
 //! delete all add-ons" for the resource the call deletes (the modelled
 //! `DeleteInstanceRequest$forceDeleteAddOns` and
-//! `DeleteDiskRequest$forceDeleteAddOns`), so it is what decides the fate of what
-//! that resource's add-on produced: the automatic snapshots its schedule took of
-//! the resource. A delete ASKED to delete the add-ons takes those copies with the
-//! record, after which the name addresses nothing. A delete that was NOT asked —
-//! the member absent, or `false` — keeps them: they stay reportable under the
-//! name they were taken under, with the resource's own `ResourceType`, and
-//! deletable one date at a time, located where the resource was; no further copy
-//! is taken of a resource the account no longer holds; and a resource created
-//! under that name afterwards takes the name over and starts with none —
+//! `DeleteDiskRequest$forceDeleteAddOns`), and a resource that carries an add-on
+//! is deleted ONLY by a delete that asks for the add-ons (the guard
+//! `add_on_delete_guard.rs` pins). Such a delete takes what that resource's
+//! add-on produced with it: the automatic snapshots its schedule took.
+//! Afterwards the name addresses nothing — from either door that addresses a
+//! resource's copies — no further copy is taken of a resource the account no
+//! longer holds, and a resource created under that name starts with none,
 //! whichever of the two kinds that resource is, since a Lightsail name is unique
-//! per resource type. The flag decides nothing else: the delete is served either
-//! way, answers the same one terminal entry, and removes the resource.
+//! per resource type. A delete that does NOT ask is refused and changes nothing,
+//! the copies included.
 //!
 //! The rows differ along what the rule generalises over: the KIND of resource the
 //! add-on was enabled on, the value of the flag (absent, `false`, `true`), the
@@ -75,10 +73,10 @@ struct Row {
 }
 
 impl Row {
-    /// Whether this row's delete keeps the copies the add-on took: it keeps them
-    /// unless it was asked to delete the resource's add-ons.
-    fn keeps_the_copies(&self) -> bool {
-        !self.force_delete_add_ons.unwrap_or(false)
+    /// Whether this row's delete ASKS for the resource's add-ons to be deleted,
+    /// which is the only delete a resource carrying one is served at all.
+    fn asks_for_the_add_ons(&self) -> bool {
+        self.force_delete_add_ons.unwrap_or(false)
     }
 
     /// The delete operation and the member it names the resource by.
@@ -226,9 +224,11 @@ async fn wait_for_disk_state(emulator: &Emulator, row: &Row, want: &str) {
     }
 }
 
-/// Assert that `answered` carries exactly one terminal entry of
-/// `operation_type` against `name`, located in `zone`.
-fn assert_one_terminal_operation(
+/// Assert that the DELETE's own entry in `answered` is a terminal
+/// `operation_type` entry against `name`, located in `zone` — whatever else the
+/// call reported beside it (a forced delete reports the add-on it turned off
+/// too).
+fn assert_the_delete_operation(
     case: &str,
     answered: &Value,
     operation_type: &str,
@@ -240,15 +240,14 @@ fn assert_one_terminal_operation(
         .as_array()
         .cloned()
         .unwrap_or_default();
-    assert_eq!(
-        logged.len(),
-        1,
-        "case {case:?}: expected the one entry this call appends, got {answered:?}"
-    );
-    let entry = &logged[0];
+    let entry = logged
+        .iter()
+        .find(|entry| entry["operationType"].as_str() == Some(operation_type))
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected a {operation_type} entry, got {answered:?}")
+        });
     assert_eq!(
         (
-            entry["operationType"].as_str(),
             entry["resourceType"].as_str(),
             entry["resourceName"].as_str(),
             entry["status"].as_str(),
@@ -256,7 +255,6 @@ fn assert_one_terminal_operation(
             entry["location"]["availabilityZone"].as_str(),
         ),
         (
-            Some(operation_type),
             Some(resource_type),
             Some(name),
             Some(SUCCEEDED),
@@ -290,14 +288,17 @@ async fn assert_no_copies_are_addressed(emulator: &Emulator, case: &str, name: &
     }
 }
 
-/// RULE: `forceDeleteAddOns` decides whether the copies the deleted resource's
-/// add-on took go with it. A delete asked for the add-ons leaves nothing the name
-/// addresses; a delete that was not asked keeps the copies — reportable with the
-/// resource's own type, unchanged by the clock now that no resource is there to
-/// copy, and deletable by date, located where the resource was. Either way the
-/// delete is served, answers one terminal entry and removes the resource.
+/// RULE: a resource carrying an add-on is deleted only by a delete that ASKS for
+/// the add-ons (`forceDeleteAddOns`, the guard `add_on_delete_guard.rs` pins), and
+/// such a delete takes the copies the add-on took with it: the resource is gone,
+/// the delete answers its own terminal entry, and the name addresses no automatic
+/// snapshot afterwards — from either door that addresses a resource's copies.
+///
+/// A delete that does NOT ask is refused and changes nothing, the copies
+/// included, which is what each such row asserts before repeating the call with
+/// the member set.
 #[tokio::test]
-async fn a_delete_keeps_the_add_ons_copies_unless_it_is_asked_to_delete_the_add_ons() {
+async fn a_delete_takes_the_add_ons_copies_with_it() {
     let emulator = Emulator::new();
 
     for row in ROWS {
@@ -315,8 +316,27 @@ async fn a_delete_keeps_the_add_ons_copies_unless_it_is_asked_to_delete_the_add_
         if let Some(force) = row.force_delete_add_ons {
             request["forceDeleteAddOns"] = json!(force);
         }
+        if !row.asks_for_the_add_ons() {
+            // The guard: without the member the delete does not happen, and the
+            // copies the add-on took are still addressed afterwards.
+            let (status, body) = emulator.call(delete, request.clone()).await;
+            assert_eq!(
+                (status, body["code"].as_str()),
+                (400, Some("InvalidParams")),
+                "case {case:?}: expected the add-on guard to refuse the delete, got {status} \
+                 {body:?}"
+            );
+            let still = copies(&emulator, row.name).await;
+            assert_eq!(
+                still,
+                vec![taken.clone()],
+                "case {case:?}: a refused delete keeps the copies, expected {taken:?}, got \
+                 {still:?}"
+            );
+            request["forceDeleteAddOns"] = json!(true);
+        }
         let answered = emulator.ok(delete, request).await;
-        assert_one_terminal_operation(
+        assert_the_delete_operation(
             case,
             &answered,
             delete,
@@ -325,8 +345,8 @@ async fn a_delete_keeps_the_add_ons_copies_unless_it_is_asked_to_delete_the_add_
             row.zone,
         );
 
-        // The resource is gone whatever the flag said: the member is about the
-        // add-ons, not about whether the delete is served.
+        // The resource is gone, and so are the copies its add-on took: the delete
+        // that happened is the one that asked for the add-ons.
         let (read, read_member) = row.read();
         let (status, body) = emulator.call(read, json!({read_member: row.name})).await;
         assert_eq!(
@@ -334,70 +354,21 @@ async fn a_delete_keeps_the_add_ons_copies_unless_it_is_asked_to_delete_the_add_
             (400, "NotFoundException"),
             "case {case:?}: expected the deleted resource to be gone, got {body:?}"
         );
+        assert_no_copies_are_addressed(&emulator, case, row.name, &date).await;
 
-        if !row.keeps_the_copies() {
-            assert_no_copies_are_addressed(&emulator, case, row.name, &date).await;
-            continue;
-        }
-
-        // KEPT: the same copies, under the same name, with the resource's own
-        // `ResourceType`.
-        let reported = emulator
-            .ok("GetAutoSnapshots", json!({"resourceName": row.name}))
-            .await;
-        assert_eq!(
-            (
-                reported["resourceName"].as_str(),
-                reported["resourceType"].as_str(),
-                reported["autoSnapshots"].clone(),
-            ),
-            (
-                Some(row.name),
-                Some(row.kind.resource_type()),
-                json!([taken.clone()]),
-            ),
-            "case {case:?}: expected the add-on's copy kept under its own name, got {reported:?}"
-        );
-
-        // And no further copy is taken: the schedule stopped with the resource,
-        // so what the clock owes a resource the account no longer holds is
-        // nothing.
+        // And no further copy is taken: the schedule went with the resource, so
+        // what the clock owes a resource the account no longer holds is nothing.
         tokio::time::sleep(NO_COPY_WAIT).await;
-        let after = copies(&emulator, row.name).await;
-        assert_eq!(
-            after,
-            vec![taken.clone()],
-            "case {case:?}: expected the kept copies to stay exactly {taken:?}, got {after:?}"
-        );
-
-        // A kept copy is deletable by its date, and the entry that records it is
-        // located where the resource was.
-        let deleted = emulator
-            .ok(
-                "DeleteAutoSnapshot",
-                json!({"resourceName": row.name, "date": date}),
-            )
-            .await;
-        assert_one_terminal_operation(
-            case,
-            &deleted,
-            "DeleteAutoSnapshot",
-            row.kind.resource_type(),
-            row.name,
-            row.zone,
-        );
-
-        // That was the resource's last copy, so the name now addresses nothing.
         assert_no_copies_are_addressed(&emulator, case, row.name, &date).await;
     }
 }
 
 /// RULE: a copy is addressed by the name of the resource it was taken of, so a
-/// resource created under a name whose copies a delete kept takes that name over:
-/// it starts with the copies its OWN add-on has taken — none — and the kept
-/// copies are not reported as its.
+/// resource created under the name of a deleted one takes that name over: it
+/// starts with the copies its OWN add-on has taken — none — and nothing the
+/// deleted resource held is reported as its.
 #[tokio::test]
-async fn a_resource_created_under_a_kept_name_starts_with_no_copies() {
+async fn a_resource_created_under_a_deleted_name_starts_with_no_copies() {
     let emulator = Emulator::new();
 
     let rows: &[&Row] = &[&ROWS[0], &ROWS[3]];
@@ -405,16 +376,16 @@ async fn a_resource_created_under_a_kept_name_starts_with_no_copies() {
         let case = row.case;
         create_with_the_add_on(&emulator, row).await;
         let taken = wait_for_success(&emulator, case, row.name).await;
+        let date = taken["date"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: expected the copy to carry a date"))
+            .to_string();
 
         let (delete, member) = row.delete();
-        emulator.ok(delete, json!({member: row.name})).await;
-        let kept = copies(&emulator, row.name).await;
-        assert_eq!(
-            kept,
-            vec![taken],
-            "case {case:?}: expected the copy kept by a delete that was not asked to delete the \
-             add-ons, got {kept:?}"
-        );
+        emulator
+            .ok(delete, json!({member: row.name, "forceDeleteAddOns": true}))
+            .await;
+        assert_no_copies_are_addressed(&emulator, case, row.name, &date).await;
 
         // The same name again, this time with NO add-on: the new resource holds
         // no copy, and none is owed it.
@@ -457,27 +428,24 @@ async fn a_resource_created_under_a_kept_name_starts_with_no_copies() {
 
 /// RULE (the same takeover, across the two kinds a copy can be taken of): a
 /// Lightsail name is unique per resource TYPE, so a disk may be created under the
-/// name an instance held. That create takes the name over too: the copies kept of
-/// the instance are not the disk's, and deleting the disk — asked for its add-ons
-/// or not — brings none of them back.
+/// name an instance held — and the copies are reported for the resource that
+/// holds the name now, with ITS type, rather than for the instance that is gone.
 #[tokio::test]
-async fn a_name_taken_over_by_the_other_kind_discards_the_kept_copies() {
+async fn a_name_taken_over_by_the_other_kind_reports_that_kinds_copies() {
     let emulator = Emulator::new();
-    let case = "an instance's kept copies, under a name a disk then takes over";
+    let case = "an instance's name, taken over by a disk";
     let instance = &ROWS[0];
 
     create_with_the_add_on(&emulator, instance).await;
     let taken = wait_for_success(&emulator, case, instance.name).await;
+    let date = taken["date"].as_str().unwrap_or_default().to_string();
     emulator
-        .ok("DeleteInstance", json!({"instanceName": instance.name}))
+        .ok(
+            "DeleteInstance",
+            json!({"instanceName": instance.name, "forceDeleteAddOns": true}),
+        )
         .await;
-    let kept = copies(&emulator, instance.name).await;
-    assert_eq!(
-        kept,
-        vec![taken],
-        "case {case:?}: expected the instance's copy kept by a delete that was not asked to \
-         delete the add-ons, got {kept:?}"
-    );
+    assert_no_copies_are_addressed(&emulator, case, instance.name, &date).await;
 
     // A DISK under the same name, with no add-on of its own.
     emulator
@@ -510,6 +478,5 @@ async fn a_name_taken_over_by_the_other_kind_discards_the_kept_copies() {
             json!({"diskName": instance.name, "forceDeleteAddOns": true}),
         )
         .await;
-    let date = kept[0]["date"].as_str().unwrap_or_default().to_string();
     assert_no_copies_are_addressed(&emulator, case, instance.name, &date).await;
 }

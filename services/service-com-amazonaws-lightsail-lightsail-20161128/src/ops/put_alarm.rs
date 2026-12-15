@@ -271,11 +271,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )));
             }
         }
-        let notification_triggers = input.notification_triggers.clone().unwrap_or_default();
-        if !notification_triggers.is_empty()
-            && !notification_triggers
-                .iter()
-                .any(|trigger| trigger == crate::state::ALARM_STATE_ALARM)
+        // "The notification trigger defaults to `ALARM` if you don't specify this
+        // parameter" — the modelled `PutAlarm$notificationTriggers`
+        // documentation. So a request that names none is stored with that one
+        // trigger rather than with an empty list: what the alarm notifies on is a
+        // fact about the alarm, and a caller reading it back has to see the
+        // trigger the service applied.
+        let notification_triggers = input
+            .notification_triggers
+            .clone()
+            .filter(|triggers| !triggers.is_empty())
+            .unwrap_or_else(|| vec![crate::state::ALARM_STATE_ALARM.to_string()]);
+        if !notification_triggers
+            .iter()
+            .any(|trigger| trigger == crate::state::ALARM_STATE_ALARM)
         {
             return Err(invalid(format!(
                 "notificationTriggers must include the {} state when it names any trigger, \
@@ -286,8 +295,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // The request's list BECOMES the tags this alarm carries, so it is
         // bounded AND collapsed by key here: the tags of a resource obey one
-        // rule whether a put or a later tag change put them there.
-        let tags = crate::state::tags_created_from(input.tags.as_deref()).map_err(invalid)?;
+        // rule whether a put or a later tag change put them there. A request
+        // that carries NO list says nothing about the tags — see where the
+        // record is written below.
+        let requested_tags = match input.tags.as_deref() {
+            Some(tags) => Some(crate::state::tags_created_from(Some(tags)).map_err(invalid)?),
+            None => None,
+        };
 
         let contact_protocols = input.contact_protocols.clone().unwrap_or_default();
         let treat_missing_data = input
@@ -361,6 +375,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             };
             let location = monitored.location.clone();
+            // A resource's TAGS are not part of the configuration a re-put
+            // overwrites: they are what `TagResource` and `UntagResource` manage,
+            // and the member says nothing when the request carries no list — so an
+            // update that names no tags leaves the alarm's own tags where they
+            // are, exactly as its identity and its state survive. A request that
+            // DOES carry a list states what the alarm's tags are, here as
+            // anywhere else.
+            let tags = requested_tags.clone().unwrap_or_else(|| {
+                existing
+                    .as_ref()
+                    .map(|alarm| alarm.tags.clone())
+                    .unwrap_or_default()
+            });
             // The resource this alarm watches is the counterpart the log entries
             // below detail, so its name, kind and own location are kept before
             // the record takes it over.

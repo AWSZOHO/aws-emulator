@@ -151,8 +151,10 @@ async fn read_domain(emulator: &Emulator, name: &str) -> Value {
 #[derive(Debug, Clone, Copy)]
 struct Row {
     case: &'static str,
-    /// The parent zone every name of this row sits under, so the rows differ in
-    /// the number of labels, their characters and their length.
+    /// The public suffix every name of this row sits under, so the rows differ in
+    /// how many labels the suffix carries, in its characters and in its length.
+    /// A zone's name is one label under it (`domain_zone_registered_name.rs`), and
+    /// [`name_of`] is what puts this row's index in that label.
     suffix: &'static str,
     count: usize,
 }
@@ -161,27 +163,27 @@ struct Row {
 const ROWS: &[Row] = &[
     Row {
         case: "an account holding nothing",
-        suffix: "empty.example",
+        suffix: "empty-example",
         count: 0,
     },
     Row {
         case: "an account holding one",
-        suffix: "solo.test",
+        suffix: "test",
         count: 1,
     },
     Row {
         case: "exactly one page",
-        suffix: "full.example.com",
+        suffix: "com",
         count: PAGE_SIZE,
     },
     Row {
         case: "one past a page",
-        suffix: "spill-9.example.co.uk",
+        suffix: "co.uk",
         count: PAGE_SIZE + 1,
     },
     Row {
         case: "several pages and a remainder",
-        suffix: "wide-zone-3.my-example-7.net",
+        suffix: "my-example-7",
         count: 2 * PAGE_SIZE + 3,
     },
 ];
@@ -367,7 +369,7 @@ async fn listing_twice_reports_the_same_records() {
     let emulator = Emulator::new();
     let row = Row {
         case: "repeated listing",
-        suffix: "repeat.example",
+        suffix: "repeat-example",
         count: PAGE_SIZE + 2,
     };
     let created = create_row(&emulator, &row).await;
@@ -437,7 +439,7 @@ async fn resuming_from_a_stored_name_reports_that_name_onward() {
     let emulator = Emulator::new();
     let row = Row {
         case: "resuming",
-        suffix: "resume.example",
+        suffix: "resume-example",
         count: PAGE_SIZE + 4,
     };
     let all = create_row(&emulator, &row).await;
@@ -471,14 +473,14 @@ async fn a_token_naming_no_stored_record_is_refused() {
     let emulator = Emulator::new();
     let row = Row {
         case: "an unstored token",
-        suffix: "gap.example",
+        suffix: "gap-example",
         count: PAGE_SIZE + 2,
     };
     let all = create_row(&emulator, &row).await;
 
-    // One token per gap in the stored order: `z07.gap.example` is stored, so
-    // `z07a.gap.example` names nothing and sits strictly between it and
-    // `z08.gap.example`.
+    // One token per gap in the stored order: `z07.gap-example` is stored, so
+    // `z07a.gap-example` names nothing and sits strictly between it and
+    // `z08.gap-example`.
     let mut tokens: Vec<String> = (0..all.len())
         .map(|index| format!("z{index:02}a.{}", row.suffix))
         .collect();
@@ -528,7 +530,7 @@ async fn the_listing_follows_creates_edits_and_deletes() {
     let emulator = Emulator::new();
     let row = Row {
         case: "mutating the account",
-        suffix: "mutate.example",
+        suffix: "mutate-example",
         count: PAGE_SIZE + 1,
     };
     let mut expected = create_row(&emulator, &row).await;

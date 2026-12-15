@@ -245,7 +245,7 @@ const ROWS: &[Row] = &[
     },
     Row {
         case: "a zone holding one apex A record, one tag",
-        domain_name: "single.example.net",
+        domain_name: "single.net",
         tags: &[("tier", "edge")],
         entries: &[Entry {
             label: "",
@@ -254,8 +254,9 @@ const ROWS: &[Row] = &[
         }],
     },
     Row {
-        case: "a four-label zone holding five records of five types, two tags",
-        domain_name: "dns.zone.example.co.uk",
+        case: "a zone under a two-part public suffix holding five records of five types, two \
+               tags",
+        domain_name: "zone-example.co.uk",
         tags: &[("stack", "prod"), ("owner", "dns-team")],
         entries: &[
             Entry {
@@ -287,7 +288,7 @@ const ROWS: &[Row] = &[
     },
     Row {
         case: "digits and hyphens in every label, one record, no tags",
-        domain_name: "3rd-zone-7.my-example-9.net",
+        domain_name: "3rd-zone-7.my-example-9",
         tags: &[],
         entries: &[Entry {
             label: "ns1",

@@ -189,20 +189,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // are the store's own one step, the same one a release gives up the
             // attachment through.
             //
-            // A static IP attached to NOTHING is already in the state this
-            // request asks for, so there is nothing to release for it and
-            // nothing to refuse: this operation's modelled documentation states
-            // no precondition on the attachment, and the modelled `StaticIp`
-            // carries no lifecycle state a precondition could be about — unlike
-            // `DetachDisk`, whose modelled documentation states one ("detaches a
-            // STOPPED block storage disk") and whose `DiskState` says which
-            // disks are detachable.
+            // A static IP attached to NOTHING has no attachment for this call to
+            // release, so the operation cannot execute: it is refused with the
+            // modelled `OperationFailureException` the model declares for exactly
+            // that ([`not_attached`]) and the reservation is left as it was —
+            // the same rule `DetachDisk` refuses a disk nothing holds by. A
+            // detach is therefore not idempotent: the SECOND one is refused.
             //
-            // What comes back is the instance the address came off, when one
-            // held it, and that instance is what the entry below details beside
-            // the STATIC IP it is written against — the resource this operation
-            // acts on.
-            let detached_from = store.detach_static_ip(&name);
+            // What comes back is the instance the address came off, and that
+            // instance is what the entry below details beside the STATIC IP it is
+            // written against — the resource this operation acts on.
+            let Some(instance_name) = store.detach_static_ip(&name) else {
+                return Err(not_attached(&name));
+            };
 
             // The attachment is released as this call returns — a `StaticIp`
             // carries no status member, so there is nothing left for the clock
@@ -210,58 +209,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // answered terminal, exactly as an allocation and a release are.
             //
             // `operations` is a list because a Lightsail call can act on several
-            // resources at once, and this one does whenever an instance held the
-            // address: a detach separates the STATIC IP the request names from
-            // that INSTANCE, so the call answers one entry PER affected resource
-            // — the reservation's own first, then the mirror entry keyed to the
+            // resources at once, and this one does: a detach separates the
+            // STATIC IP the request names from the INSTANCE that held the
+            // address, so the call answers one entry PER affected resource —
+            // the reservation's own first, then the mirror entry keyed to the
             // instance — each located where its resource is and each detailing
             // the counterpart by name (`crate::state::start_operation_pair`).
             // The mirror entry is what lets a caller watching the INSTANCE see
-            // the detach at all. A reservation that held no instance affected
-            // only itself, so it answers that one entry, detailing nothing.
-            let operations = match detached_from {
-                Some(instance_name) => {
-                    // The instance-side entry is located where that instance is;
-                    // an instance whose record is already gone leaves the
-                    // reservation's own location, which names the same Region an
-                    // attachment admits.
-                    let instance_location = store
-                        .instance(&instance_name)
-                        .map_or_else(|| location.clone(), |instance| instance.location.clone());
-                    store.start_operation_pair(
-                        now,
-                        crate::state::OPERATION_TYPE_DETACH_STATIC_IP,
-                        crate::state::OperationSubject {
-                            resource_type: crate::state::RESOURCE_TYPE_STATIC_IP,
-                            resource_name: &name,
-                            location: &location,
-                        },
-                        crate::state::OperationSubject {
-                            resource_type: crate::state::RESOURCE_TYPE_INSTANCE,
-                            resource_name: &instance_name,
-                            location: &instance_location,
-                        },
-                        None,
-                    )
-                }
-                None => vec![store.start_detailed_operation(
-                    now,
-                    crate::state::OPERATION_TYPE_DETACH_STATIC_IP,
-                    crate::state::OperationSubject {
-                        resource_type: crate::state::RESOURCE_TYPE_STATIC_IP,
-                        resource_name: &name,
-                        location: &location,
-                    },
-                    crate::state::OPERATION_DETAILS_NONE,
-                    None,
-                )],
-            };
+            // the detach at all.
+            //
+            // The instance-side entry is located where that instance is; an
+            // instance whose record is already gone leaves the reservation's own
+            // location, which names the same Region an attachment admits.
+            let instance_location = store
+                .instance(&instance_name)
+                .map_or_else(|| location.clone(), |instance| instance.location.clone());
+            let operations = store.start_operation_pair(
+                now,
+                crate::state::OPERATION_TYPE_DETACH_STATIC_IP,
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_STATIC_IP,
+                    resource_name: &name,
+                    location: &location,
+                },
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_INSTANCE,
+                    resource_name: &instance_name,
+                    location: &instance_location,
+                },
+                None,
+            );
             Ok(DetachStaticIpOutput {
                 operations: Some(operations.iter().map(|entry| entry.view()).collect()),
             })
         })
         .ok_or_else(unavailable)?
     }
+}
+
+/// The static IP the request names is attached to no instance, so this detach
+/// has no attachment to release: the modelled `OperationFailureException` — HTTP
+/// 400, "Lightsail throws this exception when an operation fails to execute" —
+/// carrying the class Lightsail reports for a resource whose state does not
+/// allow the call and AWS's own sentence about it, the reservation's name from
+/// the request plus fixed text
+/// (`crate::state::static_ip_not_attached_message`).
+fn not_attached(name: &str) -> DetachStaticIpError {
+    DetachStaticIpErrorModeled::OperationFailureException(
+        crate::scaffolded::invalid_resource_state(crate::state::static_ip_not_attached_message(
+            name,
+        )),
+    )
+    .into()
 }
 
 /// No static IP of that name is stored, so this detach has no reservation to take

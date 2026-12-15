@@ -460,6 +460,69 @@ pub fn unsupported_operation(
     }
 }
 
+/// The value Lightsail puts in the `code` member of a refusal whose cause is that the
+/// `domainName` the request carried is no name a DNS zone is created under.
+///
+/// A sixth discriminator beside the five above, and a class of its own for the same
+/// reason [`NAME_EXISTS_CODE`] is: the repair is to send the REGISTERED domain name
+/// instead of the name that was sent, which a client branches on without parsing the
+/// message.
+pub const INVALID_DOMAIN_NAME_CODE: &str = "InvalidDomainName";
+
+/// The modelled `InvalidInputException` for a `domainName` that is no zone name:
+/// `message` — the sentence `crate::state::invalid_domain_name_message` owns — and
+/// [`INVALID_DOMAIN_NAME_CODE`] in `code`.
+///
+/// The ONE owner of that pair, for the same reason the other refusal builders are the
+/// owners of theirs.
+pub fn invalid_domain_name(domain_name: &str) -> crate::ops::types::InvalidInputException {
+    crate::ops::types::InvalidInputException {
+        code: Some(INVALID_DOMAIN_NAME_CODE.to_string()),
+        message: Some(crate::state::invalid_domain_name_message(domain_name)),
+        ..Default::default()
+    }
+}
+
+/// The modelled `InvalidInputException` for a refusal Lightsail answers with NO class at
+/// all: `message` alone.
+///
+/// Not every Lightsail refusal carries a discriminator — the recorded refusal of a
+/// container deployment naming a container whose name does not match the published
+/// pattern carries the message and nothing else — and a body is served as the service
+/// serves it, so this builder exists for exactly the refusals whose recorded form has no
+/// `code` member. Prefer a classed builder ([`invalid_input`] and its siblings) wherever
+/// the service is recorded reporting a class.
+pub fn invalid_input_without_class(
+    message: impl Into<String>,
+) -> crate::ops::types::InvalidInputException {
+    crate::ops::types::InvalidInputException {
+        message: Some(message.into()),
+        ..Default::default()
+    }
+}
+
+/// The value Lightsail puts in the `code` member of an operation failure whose cause is
+/// that the resource the call addresses is not in a state the call can act on.
+///
+/// `OperationFailureException` is "thrown when an operation fails to execute", which is
+/// about the STATE of a resource rather than about a value the request carried — so its
+/// discriminator is its own rather than one of the input classes above, and a client
+/// branches on it to wait for, or to repair, the resource instead of the request.
+/// Recorded carrying it: a detach of a static IP that is attached to nothing.
+pub const INVALID_RESOURCE_STATE_CODE: &str = "InvalidResourceState";
+
+/// The modelled `OperationFailureException` for a call the addressed resource's state
+/// does not allow: `message`, and [`INVALID_RESOURCE_STATE_CODE`] in `code`.
+pub fn invalid_resource_state(
+    message: impl Into<String>,
+) -> crate::ops::types::OperationFailureException {
+    crate::ops::types::OperationFailureException {
+        code: Some(INVALID_RESOURCE_STATE_CODE.to_string()),
+        message: Some(message.into()),
+        ..Default::default()
+    }
+}
+
 /// The message Lightsail refuses a request that named a resource by BOTH its own
 /// identifier and its kind with: fixed text naming the resource type, then the
 /// identifier the request carried.

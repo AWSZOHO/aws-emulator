@@ -238,6 +238,11 @@ struct Row {
     effective_treat_missing_data: &'static str,
     contact_protocols: &'static [&'static str],
     notification_triggers: &'static [&'static str],
+    /// What `notificationTriggers` reads back as: the member when it names any
+    /// trigger, and the documented default `["ALARM"]` when it does not ("the
+    /// notification trigger defaults to `ALARM` if you don't specify this
+    /// parameter").
+    effective_notification_triggers: &'static [&'static str],
     notification_enabled: Option<bool>,
     /// What `notificationEnabled` reads back as: the member when it is named,
     /// and the documented default `true` when it is not.
@@ -265,6 +270,7 @@ const ROWS: &[Row] = &[
         effective_treat_missing_data: "missing",
         contact_protocols: &[],
         notification_triggers: &[],
+        effective_notification_triggers: &["ALARM"],
         notification_enabled: None,
         effective_notification_enabled: true,
         tags: &[],
@@ -287,6 +293,7 @@ const ROWS: &[Row] = &[
         effective_treat_missing_data: "breaching",
         contact_protocols: &["Email"],
         notification_triggers: &["ALARM"],
+        effective_notification_triggers: &["ALARM"],
         notification_enabled: Some(true),
         effective_notification_enabled: true,
         tags: &[("stage", "prod")],
@@ -308,6 +315,7 @@ const ROWS: &[Row] = &[
         effective_treat_missing_data: "ignore",
         contact_protocols: &["Email", "SMS"],
         notification_triggers: &["ALARM", "OK", "INSUFFICIENT_DATA"],
+        effective_notification_triggers: &["ALARM", "OK", "INSUFFICIENT_DATA"],
         notification_enabled: Some(false),
         effective_notification_enabled: false,
         tags: &[("owner", "platform"), ("app", "reports")],
@@ -329,6 +337,7 @@ const ROWS: &[Row] = &[
         effective_treat_missing_data: "notBreaching",
         contact_protocols: &["SMS"],
         notification_triggers: &["ALARM", "INSUFFICIENT_DATA"],
+        effective_notification_triggers: &["ALARM", "INSUFFICIENT_DATA"],
         notification_enabled: None,
         effective_notification_enabled: true,
         tags: &[],
@@ -350,6 +359,7 @@ const ROWS: &[Row] = &[
         effective_treat_missing_data: "missing",
         contact_protocols: &[],
         notification_triggers: &["ALARM"],
+        effective_notification_triggers: &["ALARM"],
         notification_enabled: Some(true),
         effective_notification_enabled: true,
         tags: &[("team", "data")],
@@ -371,6 +381,7 @@ const ROWS: &[Row] = &[
         effective_treat_missing_data: "missing",
         contact_protocols: &["Email"],
         notification_triggers: &["ALARM", "OK"],
+        effective_notification_triggers: &["ALARM", "OK"],
         notification_enabled: Some(false),
         effective_notification_enabled: false,
         tags: &[],
@@ -392,6 +403,7 @@ const ROWS: &[Row] = &[
         effective_treat_missing_data: "missing",
         contact_protocols: &["Email", "SMS"],
         notification_triggers: &["ALARM"],
+        effective_notification_triggers: &["ALARM"],
         notification_enabled: None,
         effective_notification_enabled: true,
         tags: &[("key", "value")],
@@ -570,8 +582,9 @@ async fn an_alarm_reads_back_as_it_was_put() {
         );
         assert_eq!(
             stored["notificationTriggers"],
-            json!(row.notification_triggers),
-            "case {case}: expected the requested notification triggers, got {stored:?}"
+            json!(row.effective_notification_triggers),
+            "case {case}: expected the notification triggers the request asked for, or the \
+             documented default, got {stored:?}"
         );
         assert_eq!(
             stored["notificationEnabled"].as_bool(),
@@ -680,9 +693,10 @@ async fn an_alarm_reads_back_as_it_was_put() {
 
 /// RULE: putting a name this account already holds UPDATES that one alarm — the
 /// configuration is overwritten whole, so a member the second request omits
-/// reverts to its default, while the alarm's identity and its state survive
-/// ("the update completely overwrites the previous configuration of the alarm";
-/// "when you update an existing alarm, its state is left unchanged").
+/// reverts to its default, while the alarm's identity, its state and its tags
+/// survive ("the update completely overwrites the previous configuration of the
+/// alarm"; "when you update an existing alarm, its state is left unchanged"; and
+/// the modelled `tags` member is the one "to add to the alarm during create").
 #[tokio::test]
 async fn re_putting_an_alarm_overwrites_its_configuration_and_keeps_its_identity() {
     let case = "re-put with a smaller configuration";
@@ -725,8 +739,11 @@ async fn re_putting_an_alarm_overwrites_its_configuration_and_keeps_its_identity
         .await;
     let second = alarm(&emulator, "one-alarm", case).await;
 
-    // Identity and state are not configuration.
-    for member in ["arn", "supportCode", "createdAt", "state"] {
+    // Identity, state and TAGS are not configuration: the modelled `tags` member
+    // is "the tag keys and optional values to add to the alarm during create",
+    // and tagging is `TagResource`'s, so an update that names no tags leaves the
+    // alarm's own where they are.
+    for member in ["arn", "supportCode", "createdAt", "state", "tags"] {
         assert_eq!(
             first[member], second[member],
             "case {case}: expected {member} to survive the update, \
@@ -734,6 +751,11 @@ async fn re_putting_an_alarm_overwrites_its_configuration_and_keeps_its_identity
             first[member], second[member]
         );
     }
+    assert_eq!(
+        second["tags"],
+        json!([{"key": "stage", "value": "dev"}]),
+        "case {case}: expected the tags the create gave the alarm, got {second:?}"
+    );
     assert_eq!(
         second["state"].as_str(),
         Some(INSUFFICIENT_DATA),
@@ -751,8 +773,7 @@ async fn re_putting_an_alarm_overwrites_its_configuration_and_keeps_its_identity
         ("treatMissingData", json!("missing")),
         ("notificationEnabled", json!(true)),
         ("contactProtocols", json!([])),
-        ("notificationTriggers", json!([])),
-        ("tags", json!([])),
+        ("notificationTriggers", json!(["ALARM"])),
         ("datapointsToAlarm", Value::Null),
     ] {
         assert_eq!(
@@ -917,10 +938,21 @@ async fn deleting_an_alarm_removes_it_from_every_read() {
         vec!["net".to_string()],
         "case {case}: expected only the other alarm to remain, got {remaining:?}"
     );
-    let (gone, _) = alarms(&emulator, json!({"alarmName": "cpu"})).await;
+    let (gone, _) = alarms(&emulator, json!({})).await;
     assert!(
-        gone.is_empty(),
-        "case {case}: expected the deleted name to match no alarm, got {gone:?}"
+        names(&gone).iter().all(|held| held != "cpu"),
+        "case {case}: expected the deleted alarm to be gone from the listing, got {gone:?}"
+    );
+    // And the deleted NAME addresses nothing: `alarmName` addresses one alarm, so
+    // a read of a name a delete has removed is refused rather than answered with
+    // an empty listing.
+    let (status, body) = emulator
+        .call("GetAlarms", json!({"alarmName": "cpu"}))
+        .await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (400, Some("NotFoundException")),
+        "case {case}: expected the deleted name to address no alarm, got {status} {body:?}"
     );
 
     for name in ["cpu", "never-existed"] {
@@ -948,10 +980,12 @@ async fn deleting_an_alarm_removes_it_from_every_read() {
 // Filters and paging
 // ---------------------------------------------------------------------------
 
-/// RULE: `alarmName` and `monitoredResourceName` are FILTERS over the stored
-/// alarms — an alarm is reported when it satisfies every filter the request
-/// names, a filter that matches nothing reports an empty list, and the walk pages
-/// through the store's own total order without skipping or repeating an alarm.
+/// RULE: `alarmName` ADDRESSES one stored alarm and `monitoredResourceName`
+/// FILTERS over the stored alarms — an alarm is reported when it satisfies every
+/// member the request names, a resource filter that matches nothing reports an
+/// empty list, an alarm name the account holds nothing under is refused, and the
+/// walk pages through the store's own total order without skipping or repeating
+/// an alarm.
 #[tokio::test]
 async fn alarms_are_filtered_and_paged() {
     let case = "twelve alarms on an instance and three on a database";
@@ -1055,7 +1089,7 @@ async fn alarms_are_filtered_and_paged() {
         "case {case}: expected the one named alarm, got {one:?}"
     );
 
-    // Both filters apply: this alarm exists, but not on that resource.
+    // Both members apply: this alarm exists, but not on that resource.
     let (neither, _) = alarms(
         &emulator,
         json!({"alarmName": "db-DiskQueueDepth", "monitoredResourceName": "box"}),
@@ -1063,19 +1097,27 @@ async fn alarms_are_filtered_and_paged() {
     .await;
     assert!(
         neither.is_empty(),
-        "case {case}: expected both filters to apply, got {neither:?}"
+        "case {case}: expected both members to apply, got {neither:?}"
     );
 
-    for filters in [
-        json!({"alarmName": "no-such-alarm"}),
-        json!({"monitoredResourceName": "no-such-resource"}),
-    ] {
-        let (empty, pages) = alarms(&emulator, filters.clone()).await;
-        assert!(
-            empty.is_empty() && pages == vec![0],
-            "case {case}: expected {filters:?} to report an empty list, got {empty:?}"
-        );
-    }
+    // The resource FILTER selects among the alarms the account holds, so one
+    // that matches nothing reports an empty list.
+    let (empty, pages) = alarms(&emulator, json!({"monitoredResourceName": "no-such-resource"}))
+        .await;
+    assert!(
+        empty.is_empty() && pages == vec![0],
+        "case {case}: expected a resource with no alarm to report an empty list, got {empty:?}"
+    );
+    // The alarm NAME addresses one record, so a name the account holds no alarm
+    // under is refused instead.
+    let (status, body) = emulator
+        .call("GetAlarms", json!({"alarmName": "no-such-alarm"}))
+        .await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (400, Some("NotFoundException")),
+        "case {case}: expected an unheld alarm name to be refused, got {status} {body:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------

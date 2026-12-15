@@ -34,6 +34,10 @@ use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
 /// regional, so one zone serves every case.
 const ZONE: &str = "us-east-1a";
 
+/// The Region that zone belongs to, which is what the operation-log entry of an
+/// add-on change names: the work is the Region's own, not one zone's.
+const REGION: &str = "us-east-1";
+
 /// A Linux/Unix blueprint and the smallest plan: neither selects anything about
 /// an add-on.
 const BLUEPRINT: &str = "amazon_linux_2023";
@@ -146,13 +150,15 @@ fn assert_operation(case: &str, operation: &Value, kind: Kind, name: &str) {
     );
     assert_eq!(
         operation["status"].as_str(),
-        Some("Succeeded"),
-        "case {case:?}: the add-on is enabled when the call answers, got {operation:?}"
+        Some("Started"),
+        "case {case:?}: turning an add-on on is work the call starts, which the clock settles, \
+         got {operation:?}"
     );
     assert_eq!(
         operation["isTerminal"].as_bool(),
-        Some(true),
-        "case {case:?}: a finished operation is terminal, got {operation:?}"
+        Some(false),
+        "case {case:?}: an operation the clock still owes its finish is not terminal, got \
+         {operation:?}"
     );
     assert!(
         is_uuid_shaped(operation["id"].as_str().unwrap_or_default()),
@@ -164,8 +170,9 @@ fn assert_operation(case: &str, operation: &Value, kind: Kind, name: &str) {
     );
     assert_eq!(
         operation["location"]["availabilityZone"].as_str(),
-        Some(ZONE),
-        "case {case:?}: expected the resource's own location, got {operation:?}"
+        Some(REGION),
+        "case {case:?}: an add-on change is the Region's own work, so its entry names the \
+         Region rather than one zone of it, got {operation:?}"
     );
 }
 

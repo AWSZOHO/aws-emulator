@@ -172,13 +172,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // credential scope.
         let _ = ctx;
 
-        // `alarmName` and `monitoredResourceName` are FILTERS, not lookups:
+        // `alarmName` ADDRESSES one alarm and `monitoredResourceName` FILTERS:
         // "specify an alarm name in your request to return information about a
         // specific alarm, or specify a monitored resource name to return
         // information about all alarms for a specific resource". Neither is
-        // required, this service models no singular `GetAlarm`, and the answer is
-        // a LIST — so a filter that matches nothing reports an empty list rather
-        // than refusing, and naming both narrows to the alarms satisfying both.
+        // required, and the answer is a list either way — but a name that
+        // addresses one record addresses a record this account has to hold, so an
+        // `alarmName` naming no stored alarm is refused rather than reported as an
+        // empty listing, exactly as every other door onto one named alarm
+        // (`DeleteAlarm`, `TestAlarm`) refuses it. The resource FILTER is the
+        // other half of the sentence and selects among the alarms the account
+        // holds, so a resource with no alarm on it reports none.
         let alarm_name = input.alarm_name;
         let monitored_resource_name = input.monitored_resource_name;
 
@@ -195,6 +199,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page_token = input.page_token.filter(|token| !token.is_empty());
 
         crate::state::with_state(&*self.engine, |store| {
+            // The addressed alarm has to be one this account holds, READ before
+            // anything is reported, so a request naming an alarm the account does
+            // not hold — one `DeleteAlarm` has already removed, say — is refused
+            // rather than answered with an empty listing a caller cannot tell from
+            // "this alarm is in no state worth reporting".
+            if let Some(wanted) = alarm_name.as_deref() {
+                if store.alarm(wanted).is_none() {
+                    return Err(not_found(wanted));
+                }
+            }
             let (alarms, next_page_token) = crate::state::resource_page(
                 crate::state::records_from(&store.alarms, page_token.as_deref()).filter(
                     |(name, alarm)| {
@@ -221,6 +235,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
         .ok_or_else(unavailable)?
     }
+}
+
+/// `alarmName` names no alarm this account holds, so there is no alarm to
+/// report: the not-found envelope the ALARM operations answer — HTTP 400, wire
+/// error `NotFoundException`, the modelled exception's own name in the body's
+/// `code`, and the searched-types sentence naming the identifier the request
+/// carried and the one type it was looked for among
+/// (`crate::scaffolded::Scaffolded::alarm_resource_not_found`), exactly as
+/// `DeleteAlarm` and `TestAlarm` refuse the same name.
+fn not_found(name: &str) -> GetAlarmsError {
+    crate::scaffolded::Scaffolded::alarm_resource_not_found(crate::state::RESOURCE_TYPE_ALARM, name)
 }
 
 /// `pageToken` names no alarm this listing reports, so there is no page to answer:

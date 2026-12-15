@@ -172,10 +172,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `domainName` is a modelled `@required` member, so the centralized walk
         // refused an absent one before this body ran. The modelled `DomainName`
-        // shape carries no pattern, so the DNS form of the name is checked here,
+        // shape carries no pattern and no length, so the name is checked here,
         // BEFORE the first write — a refused request creates nothing.
+        //
+        // A zone is created for the domain the account REGISTERED — "the domain
+        // name to manage (example.com)" — so the name has to be a registrable
+        // one: a name further down that tree is a name INSIDE a zone, which is
+        // what `CreateDomainEntry` adds, and not a zone of its own
+        // (`crate::state::is_zone_domain_name`, which carries both halves of the
+        // rule: the DNS syntax every member of this service shares, and the
+        // registration boundary).
         let name = input.domain_name;
-        crate::state::validate_domain_name(&name).map_err(invalid)?;
+        if !crate::state::is_zone_domain_name(&name) {
+            return Err(not_a_domain_name(&name));
+        }
         // The request's list BECOMES the tags this resource carries, so it is
         // bounded AND collapsed by key here: the tags of a resource obey one
         // rule whether a create or a later tag change put them there.
@@ -243,6 +253,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 fn name_exists(names: &[&str]) -> CreateDomainError {
     CreateDomainErrorModeled::InvalidInputException(crate::scaffolded::names_already_in_use(
         names,
+    ))
+    .into()
+}
+
+/// The refusal of a `domainName` that is no name a zone is created under: the
+/// modelled `InvalidInputException` carrying the class Lightsail reports for a
+/// domain name it does not accept and AWS's own sentence around the name the
+/// request carried, built by the one owner of that pair
+/// ([`crate::scaffolded::invalid_domain_name`]).
+fn not_a_domain_name(domain_name: &str) -> CreateDomainError {
+    CreateDomainErrorModeled::InvalidInputException(crate::scaffolded::invalid_domain_name(
+        domain_name,
     ))
     .into()
 }

@@ -75,3 +75,43 @@ pub fn add_on_resource_not_found(name: &str) -> String {
         crate::scaffolded::INVALID_INPUT_EXCEPTION_CODE,
     )
 }
+
+/// The modelled `AddOnType` of every add-on CONFIGURED on `add_ons`, in the
+/// order the record holds them.
+///
+/// Every add-on the resource carries counts, whatever status it is in:
+/// `DisableAddOn` moves an add-on to [`super::ADD_ON_STATUS_DISABLED`] rather
+/// than dropping the entry ([`super::add_ons_disabled`]), so a resource whose
+/// add-on was turned off still CARRIES that add-on — it keeps the schedule it was
+/// configured with, and a later `EnableAddOn` moves it back. That is what a
+/// delete has to know: the add-ons it would take down with the resource are the
+/// ones configured on it, which is also what the forced delete turns off and
+/// reports.
+pub fn configured_add_on_types(add_ons: &[super::AddOn]) -> Vec<String> {
+    add_ons
+        .iter()
+        .filter_map(|add_on| add_on.name.clone())
+        .collect()
+}
+
+/// How a delete refuses a resource that still carries a running add-on, naming
+/// the kind of resource and the name the request carried.
+///
+/// The fixed text is AWS's own and the variable parts are the modelled
+/// `ResourceType` the refusing delete addresses (one of the
+/// `super::RESOURCE_TYPE_*` constants) and the identifier copied verbatim from
+/// the request. The ONE owner of that wording, shared by every delete that takes
+/// a force member for the add-ons — `DeleteDisk` and `DeleteInstance`, whose
+/// `forceDeleteAddOns` members are documented identically ("a Boolean value to
+/// indicate whether to delete all add-ons for the disk" / "for the instance") —
+/// so the guard those two enforce cannot be worded two ways.
+///
+/// The member the sentence tells the caller to specify is spelled as AWS spells
+/// it in this sentence, which is not the casing the model gives the member; the
+/// recorded refusal is what governs the text.
+pub fn cannot_delete_with_add_ons_message(resource_type: &str, name: &str) -> String {
+    format!(
+        "You cannot delete the {resource_type} {name} with addons. Specify the \
+         forceDeleteAddons parameter to delete the {resource_type} and its associated addons."
+    )
+}

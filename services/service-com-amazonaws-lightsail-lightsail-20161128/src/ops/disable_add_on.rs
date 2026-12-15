@@ -199,23 +199,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let Some((resource_type, location)) = resolved else {
                 return Err(not_found(&name));
             };
-            // The add-on is disabled by the time this call answers, so its
-            // operation is terminal rather than one the clock still owes. The
-            // entry details the ADD-ON this call turned off, beside the resource
-            // it names.
+            // The add-on's schedule is being stopped as this call answers, so
+            // its operation is NOT terminal: the disable is work the call STARTS,
+            // which the clock settles. The entry details the ADD-ON this call
+            // turned off, beside the resource it names, and sits where the
+            // ADD-ON's own work is rather than in the resource's zone
+            // (`crate::state::add_on_operation_location`).
             let operation = store.start_detailed_operation(
                 now,
                 crate::state::OPERATION_TYPE_DISABLE_ADD_ON,
                 crate::state::OperationSubject {
                     resource_type,
                     resource_name: &name,
-                    location: &location,
+                    location: &crate::state::add_on_operation_location(&location),
                 },
                 &crate::state::add_on_operation_details(
                     crate::state::OPERATION_TYPE_DISABLE_ADD_ON,
                     &add_on_type,
                 ),
-                None,
+                Some(now.saturating_add(crate::state::STATE_TRANSITION_MILLIS)),
             );
             // `operations` is a list because other Lightsail calls act on
             // several resources at once; this one changes exactly the one
