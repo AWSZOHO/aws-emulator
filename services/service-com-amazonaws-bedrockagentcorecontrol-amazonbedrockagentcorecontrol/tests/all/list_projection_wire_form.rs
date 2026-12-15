@@ -3,7 +3,7 @@
 //! The wire form of what this service's LIST projections and the reads beside them report,
 //! and the guardrail providers a policy engine carries.
 //!
-//! Three rules are under test, each read off the Smithy model or the documented semantics
+//! Four rules are under test, each read off the Smithy model or the documented semantics
 //! rather than off any one recorded value:
 //!
 //! 1. Every read of a policy engine reports its guardrail providers, and that map always
@@ -25,10 +25,16 @@
 //! 3. A member targeting a plain `smithy.api#Timestamp` keeps restJson1's default form, an
 //!    epoch-seconds NUMBER, and AWS reports at most millisecond precision in it, so a value
 //!    carrying more fractional digits than three is a number no client could round-trip.
+//! 4. A list entry is the stored resource projected through the ELEMENT SHAPE the model
+//!    declares, so it carries every member that shape declares for the resource, each equal
+//!    to the member of the same name on the single-resource read, and no member the element
+//!    shape does not declare — rules 2 and 3 pin the FORM of a projected member, this one
+//!    pins that the projection loses none.
 //!
 //! The rows differ along what each rule generalises over: the providers an engine was
 //! created with and the Region it was created in, the operation and shape a timestamp member
-//! is reported on, and how many resources the listing pages over.
+//! is reported on, the optional members a resource carries, and how many resources the
+//! listing pages over.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -790,6 +796,348 @@ async fn an_epoch_seconds_timestamp_carries_at_most_millisecond_precision() {
                      {read}"
                 );
             }
+        }
+    }
+}
+
+/// Every member `PolicyEngine` declares, in the model's order.
+///
+/// Source: `smithy_query(query="shape",shape="PolicyEngine")`. `encryptionKeyArn` and
+/// `description` are the only optional ones; the rest are `@required` apart from the provider
+/// map, which the engine always carries because the built-in provider is always registered.
+const POLICY_ENGINE_MEMBERS: &[&str] = &[
+    "policyEngineId",
+    "name",
+    "createdAt",
+    "updatedAt",
+    "policyEngineArn",
+    "status",
+    "encryptionKeyArn",
+    "description",
+    "statusReasons",
+    "policyInformationProviderConfiguration",
+];
+
+/// Every member `Policy` declares, in the model's order.
+///
+/// Source: `smithy_query(query="shape",shape="Policy")`. `description` is the only optional
+/// one; `enforcementMode` carries the model's own `ACTIVE` default.
+const POLICY_MEMBERS: &[&str] = &[
+    "policyId",
+    "name",
+    "policyEngineId",
+    "createdAt",
+    "updatedAt",
+    "policyArn",
+    "status",
+    "enforcementMode",
+    "definition",
+    "description",
+    "statusReasons",
+];
+
+/// One row: a list entry beside the single-resource read of the very same resource.
+struct MirrorRow {
+    case: &'static str,
+    /// Every member the ELEMENT shape declares. An entry carries no member outside this set.
+    declared: &'static [&'static str],
+    /// The members this row's resource holds: the entry must carry each one, and the read of
+    /// the same resource must report the very same value.
+    reported: &'static [&'static str],
+    entry: Value,
+    read: Value,
+}
+
+/// The entry of `collection` whose `key` member is `id`.
+fn entry_of(listed: &Value, collection: &str, key: &str, id: &str) -> Value {
+    at(listed, &format!("/{collection}"))
+        .as_array()
+        .and_then(|entries| {
+            entries
+                .iter()
+                .find(|entry| text(entry, &format!("/{key}")) == id)
+                .cloned()
+        })
+        .unwrap_or_else(|| panic!("the page must carry {id:?}, got {listed}"))
+}
+
+/// Wait until the resource at `uri` reports `ACTIVE`, the transition its create owes.
+async fn await_active(router: &MultiServiceRouter, case: &str, uri: &str) {
+    poll_until(case, "the resource to leave its transient status", || async {
+        let read = ok(router, "GET", uri, REGION, None).await;
+        (text(&read, "/status") == "ACTIVE", read.to_string())
+    })
+    .await;
+}
+
+/// RULE 4, the COMPLETENESS half of rules 2 and 3: a list entry is the stored resource
+/// projected through the element shape the model declares, so it carries every member that
+/// shape declares for the resource — the guardrail-provider map and both instants included —
+/// each equal to the member of the same name on the single-resource read, and no member the
+/// element shape does not declare. A listing is never a reduced projection of its own
+/// invention.
+///
+/// Rules 2 and 3 pin the FORM a projected member takes; this one pins that the projection
+/// loses none of them. The memory plane's own summary — a metadata subset the model declares
+/// as such — is pinned the same way in `tests/all/memory_listing.rs`.
+///
+/// The rows differ along what the rule generalises over: the element shape, whether the
+/// resource carries the optional members a create can set, whether a third-party guardrail
+/// provider is registered beside the built-in one, and which member of the `definition` union
+/// a policy carries. Both pages hold more than one element, so nothing here is a projection of
+/// a single-element page.
+#[tokio::test]
+async fn every_member_a_list_element_shape_declares_is_the_single_reads() {
+    let router = router();
+
+    // One engine carrying every optional member a create can set beside a registered
+    // third-party provider, and one carrying none of them.
+    let described_id = text(
+        &ok(
+            &router,
+            "POST",
+            "/policy-engines",
+            REGION,
+            Some(&json!({
+                "name": "MirroredEngine",
+                "description": "the engine this row reads back",
+                "policyInformationProviderConfiguration": {
+                    "CheckPoint": {"credentialProvider": api_key_credential_provider(REGION)},
+                },
+            })),
+        )
+        .await,
+        "/policyEngineId",
+    );
+    let bare_id = text(
+        &ok(
+            &router,
+            "POST",
+            "/policy-engines",
+            REGION,
+            Some(&json!({"name": "BareMirroredEngine"})),
+        )
+        .await,
+        "/policyEngineId",
+    );
+
+    // Two policies under the first engine, differing in the member of the `definition` union
+    // they carry and in whether they carry a description.
+    let described_policy = text(
+        &ok(
+            &router,
+            "POST",
+            &format!("/policy-engines/{described_id}/policies"),
+            REGION,
+            Some(&json!({
+                "name": "MirroredCedarPolicy",
+                "description": "the policy this row reads back",
+                "definition": cedar_definition("invokeTool"),
+            })),
+        )
+        .await,
+        "/policyId",
+    );
+    let bare_policy = text(
+        &ok(
+            &router,
+            "POST",
+            &format!("/policy-engines/{described_id}/policies"),
+            REGION,
+            Some(&json!({
+                "name": "BareMirroredPolicy",
+                "definition": {"policy": {"statement":
+                    "forbid(principal, action, resource) when { tool == \"search\" };"}},
+            })),
+        )
+        .await,
+        "/policyId",
+    );
+
+    // Both planes settle before anything is compared, so the status and the status reasons a
+    // listing reports and the ones the read reports cannot straddle the transition the create
+    // owes: what is under test is the projection, not the clock.
+    for engine_id in [&described_id, &bare_id] {
+        await_active(
+            &router,
+            "a settled policy engine",
+            &format!("/policy-engines/{engine_id}"),
+        )
+        .await;
+    }
+    for policy_id in [&described_policy, &bare_policy] {
+        await_active(
+            &router,
+            "a settled policy",
+            &format!("/policy-engines/{described_id}/policies/{policy_id}"),
+        )
+        .await;
+    }
+
+    let listed_engines = ok(&router, "GET", "/policy-engines?maxResults=100", REGION, None).await;
+    let listed_policies = ok(
+        &router,
+        "GET",
+        &format!("/policy-engines/{described_id}/policies?maxResults=100"),
+        REGION,
+        None,
+    )
+    .await;
+
+    let rows = vec![
+        MirrorRow {
+            case: "a policy engine carrying a description and a registered provider",
+            declared: POLICY_ENGINE_MEMBERS,
+            reported: &[
+                "policyEngineId",
+                "name",
+                "createdAt",
+                "updatedAt",
+                "policyEngineArn",
+                "status",
+                "description",
+                "statusReasons",
+                "policyInformationProviderConfiguration",
+            ],
+            entry: entry_of(
+                &listed_engines,
+                "policyEngines",
+                "policyEngineId",
+                &described_id,
+            ),
+            read: ok(
+                &router,
+                "GET",
+                &format!("/policy-engines/{described_id}"),
+                REGION,
+                None,
+            )
+            .await,
+        },
+        MirrorRow {
+            case: "a policy engine carrying neither a description nor a registered provider",
+            declared: POLICY_ENGINE_MEMBERS,
+            reported: &[
+                "policyEngineId",
+                "name",
+                "createdAt",
+                "updatedAt",
+                "policyEngineArn",
+                "status",
+                "statusReasons",
+                "policyInformationProviderConfiguration",
+            ],
+            entry: entry_of(&listed_engines, "policyEngines", "policyEngineId", &bare_id),
+            read: ok(
+                &router,
+                "GET",
+                &format!("/policy-engines/{bare_id}"),
+                REGION,
+                None,
+            )
+            .await,
+        },
+        MirrorRow {
+            case: "a policy carrying a description and a Cedar definition",
+            declared: POLICY_MEMBERS,
+            reported: &[
+                "policyId",
+                "name",
+                "policyEngineId",
+                "createdAt",
+                "updatedAt",
+                "policyArn",
+                "status",
+                "enforcementMode",
+                "definition",
+                "description",
+                "statusReasons",
+            ],
+            entry: entry_of(&listed_policies, "policies", "policyId", &described_policy),
+            read: ok(
+                &router,
+                "GET",
+                &format!("/policy-engines/{described_id}/policies/{described_policy}"),
+                REGION,
+                None,
+            )
+            .await,
+        },
+        MirrorRow {
+            case: "a policy carrying no description and the other definition member",
+            declared: POLICY_MEMBERS,
+            reported: &[
+                "policyId",
+                "name",
+                "policyEngineId",
+                "createdAt",
+                "updatedAt",
+                "policyArn",
+                "status",
+                "enforcementMode",
+                "definition",
+                "statusReasons",
+            ],
+            entry: entry_of(&listed_policies, "policies", "policyId", &bare_policy),
+            read: ok(
+                &router,
+                "GET",
+                &format!("/policy-engines/{described_id}/policies/{bare_policy}"),
+                REGION,
+                None,
+            )
+            .await,
+        },
+    ];
+
+    for row in rows {
+        let MirrorRow {
+            case,
+            declared,
+            reported,
+            entry,
+            read,
+        } = row;
+        let keys: BTreeSet<String> = entry
+            .as_object()
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: a listing reports one object per element, got {entry}")
+            })
+            .keys()
+            .cloned()
+            .collect();
+        let declared: BTreeSet<String> = declared.iter().map(|m| (*m).to_string()).collect();
+        let undeclared: Vec<&String> = keys.difference(&declared).collect();
+        assert!(
+            undeclared.is_empty(),
+            "case {case:?}: the entry carries only members the element shape declares, got \
+             {undeclared:?} beyond them in {entry}"
+        );
+
+        for member in reported {
+            let listed = at(&entry, &format!("/{member}"));
+            assert!(
+                !listed.is_null(),
+                "case {case:?}: the element shape declares {member} and the resource holds it, \
+                 so the entry must carry it, got {entry}"
+            );
+            assert_eq!(
+                listed,
+                at(&read, &format!("/{member}")),
+                "case {case:?}: expected the entry's {member} to be the read's, got {entry} \
+                 beside {read}"
+            );
+        }
+
+        // An optional member the resource does not hold is reported by neither, so the two
+        // agree about its absence as well.
+        for member in declared.difference(&reported.iter().map(|m| (*m).to_string()).collect()) {
+            assert!(
+                at(&entry, &format!("/{member}")).is_null()
+                    && at(&read, &format!("/{member}")).is_null(),
+                "case {case:?}: neither the entry nor the read reports {member} for this \
+                 resource, got {entry} beside {read}"
+            );
         }
     }
 }
