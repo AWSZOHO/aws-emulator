@@ -24,7 +24,7 @@
 //! * a member the request omitted — `Required parameter <member> must not be null.`
 //! * an ARN at a parameter that identifies a resource — `Invalid <resource> ARN
 //!   <value>.`, the sentence that parameter's resource is named by
-//!   ([`crate::state::arn_parameter_resource`])
+//!   ([`crate::state::arn_parameter_message`])
 //! * any other parameter of the request — `Invalid parameter value <value> for
 //!   <member>`
 //! * a member INSIDE a nested structure, which is no parameter of the request and so
@@ -167,8 +167,8 @@ fn stated_violation(violation: &Violation, scope: RefusalScope) -> Option<String
     // An ARN at a parameter that identifies a resource: the sentence the handlers
     // state for one that resolves to nothing, because both say the ARN names no such
     // resource.
-    if let Some(resource) = crate::state::arn_parameter_resource(&violation.path) {
-        return Some(crate::state::invalid_arn_message(resource, value));
+    if let Some(sentence) = crate::state::arn_parameter_message(&violation.path, value) {
+        return Some(sentence);
     }
     // A member of a structure the request holds is no parameter of the request, so
     // this service has no per-parameter sentence for it and the model's own report is

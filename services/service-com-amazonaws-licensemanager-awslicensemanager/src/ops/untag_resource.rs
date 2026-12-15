@@ -143,19 +143,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // `ResourceArn` and `TagKeys` are `@required`, so the centralized walk has
         // already refused a request that omits either. `TagKeyList` carries no
-        // modelled length, so its bound is checked here.
+        // modelled length, so its bound is checked here — with the keys a caller
+        // may not drop, because dropping a tag is mutating it.
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UntagResourceErrorModeled::ServerInternalException(ServerInternalException {
                 message: Some("the license configuration store is unavailable".to_string()),
             })
         })?;
 
-        if input.tag_keys.len() > crate::state::MAX_TAGS {
-            return Err(invalid_parameter(format!(
-                "TagKeys carries {} entries, more than the {} this service accepts",
-                input.tag_keys.len(),
-                crate::state::MAX_TAGS
-            )));
+        if let Some(why) = crate::state::tag_key_list_rejection(&input.tag_keys) {
+            return Err(invalid_parameter(why));
         }
 
         let mut store = state.lock();

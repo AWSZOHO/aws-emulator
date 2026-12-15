@@ -1382,6 +1382,10 @@ impl ComAmazonawsLicensemanagerAwslicensemanagerState {
 
     /// The tags stored for `arn`, as the modelled `TagList`. Empty when none were
     /// ever set.
+    ///
+    /// Never a system tag: [`Self::merge_tags`] is the only write site and it
+    /// refuses one, so no key of the reserved namespace can be reported for a
+    /// resource.
     pub fn tags_of(&self, arn: &str) -> Vec<Tag> {
         self.tags
             .get(arn)
@@ -1431,12 +1435,21 @@ impl ComAmazonawsLicensemanagerAwslicensemanagerState {
     ///   key can be arbitrarily large.
     /// * the merge may not leave `arn` carrying more than [`MAX_TAGS`] distinct
     ///   keys.
+    /// * no key may be a system tag ([`is_system_tag_key`]): the reserved namespace
+    ///   describes what the platform set, so a caller cannot write into it.
     pub fn merge_tags(&mut self, arn: &str, tags: &[Tag]) -> Result<(), String> {
         if let Some(why) = text_rejection("ResourceArn", Some(arn)) {
             return Err(why);
         }
         if !self.is_taggable(arn) {
             return Err(invalid_resource_arn_message(arn));
+        }
+        if tags
+            .iter()
+            .filter_map(|tag| tag.key.as_deref())
+            .any(is_system_tag_key)
+        {
+            return Err(SYSTEM_TAG_MESSAGE.to_string());
         }
         let after = self.tag_count_after_merge(arn, tags);
         if after > MAX_TAGS {
@@ -1662,7 +1675,57 @@ fn minutes_rejection(member: &str, minutes: i32) -> Option<String> {
     (minutes < 0).then(|| negative_value_message(member))
 }
 
+/// The most fractional-second digits an `ISO8601DateTime` value may carry.
+///
+/// The member's modelled pattern leaves the fractional group unbounded
+/// (`(\.[0-9]+)?`), but an instant is resolved to nanoseconds, so a fraction finer
+/// than nine digits names a moment no instant can hold. Nine is therefore the
+/// precision this service accepts, and a value past it is refused
+/// ([`iso8601_datetime_rejection`]) rather than stored rounded.
+pub const MAX_ISO8601_FRACTION_DIGITS: usize = 9;
+
+/// How this service refuses an `ISO8601DateTime` whose value it cannot represent:
+/// fixed text around the value the request supplied, verbatim.
+///
+/// The sentence names the SHAPE rather than the member, so every member that targets
+/// `ISO8601DateTime` is refused in the same words whichever request carried it.
+fn invalid_iso8601_message(value: &str) -> String {
+    format!("Invalid value for ISO8601DateTime: {value}.")
+}
+
+/// Why an `ISO8601DateTime` value is unacceptable, or `None` when this service can
+/// represent the instant it names.
+///
+/// The modelled length and pattern are checked before any handler runs, and this is
+/// the check BEYOND them: the fractional-second part may carry no more than
+/// [`MAX_ISO8601_FRACTION_DIGITS`] digits, so a value whose precision is finer than
+/// an instant can hold is refused instead of being stored as a timestamp that can
+/// never be reported back unchanged.
+///
+/// Every `ISO8601DateTime` member a request of this service carries is a bound of a
+/// `DatetimeRange` (`smithy_query(query="shape",shape="DatetimeRange")`), so
+/// [`validity_rejection`] is where this is applied.
+pub fn iso8601_datetime_rejection(value: &str) -> Option<String> {
+    (fraction_digits(value) > MAX_ISO8601_FRACTION_DIGITS)
+        .then(|| invalid_iso8601_message(value))
+}
+
+/// How many fractional-second digits `value` carries: the digits after the `.` of
+/// its time part, and none when it has no fractional part. The time part is what the
+/// date part cannot be confused with, so the count is taken after the date-time
+/// separator, in either case, rather than at the first `.` of the whole value.
+fn fraction_digits(value: &str) -> usize {
+    value
+        .split_once(['T', 't'])
+        .and_then(|(_, time)| time.split_once('.'))
+        .map(|(_, fraction)| fraction.bytes().take_while(u8::is_ascii_digit).count())
+        .unwrap_or_default()
+}
+
 /// Why a `Validity` range is unacceptable, or `None` when it fits the store.
+///
+/// Each bound is an `ISO8601DateTime`, so each is held to the precision this service
+/// can represent ([`iso8601_datetime_rejection`]).
 ///
 /// A range runs forwards: `End`, when the request carries one, may not precede
 /// `Begin`. The ordering is decided on the PARSED instants, so a zone offset is
@@ -1671,6 +1734,8 @@ fn minutes_rejection(member: &str, minutes: i32) -> Option<String> {
 fn validity_rejection(validity: &DatetimeRange) -> Option<String> {
     text_rejection("Validity.Begin", Some(&validity.begin))
         .or_else(|| text_rejection("Validity.End", validity.end.as_deref()))
+        .or_else(|| iso8601_datetime_rejection(&validity.begin))
+        .or_else(|| validity.end.as_deref().and_then(iso8601_datetime_rejection))
         .or_else(|| {
             let begin = parse_instant(&validity.begin)?;
             let end = parse_instant(validity.end.as_deref()?)?;
@@ -1970,30 +2035,41 @@ const ASSET_GROUP_RESOURCE: &str = "license asset group";
 /// and what this names is the sentence.
 const ASSET_RULESET_RESOURCE: &str = "license asset rule set";
 
+/// How this service refuses an ARN at one parameter: fixed text around the ARN the
+/// request supplied.
+type ArnSentence = fn(&str) -> String;
+
 /// The resource each ARN-bearing request parameter identifies, keyed by that
-/// parameter's own lowerCamel wire name.
+/// parameter's own lowerCamel wire name, with the sentence that parameter's refusal
+/// is stated in.
 ///
-/// The resource belongs to the PARAMETER rather than to the operation: every
+/// The sentence belongs to the PARAMETER rather than to the operation: every
 /// operation that reaches a resource through the same parameter refuses an
-/// unacceptable ARN in the same words. The parameter names are the model's own —
-/// each targets `Arn`
+/// unacceptable ARN in the same words, whether the grammar admits no such ARN or the
+/// store resolves it to nothing. The parameter names are the model's own
 /// (`smithy_query(query="operation",operation="DeleteLicenseAssetGroup")` and the
-/// operations beside it) — and a parameter absent from the catalog is one this
-/// service states no resource sentence for.
-const ARN_PARAMETER_RESOURCES: &[(&str, &str)] = &[
-    ("licenseAssetGroupArn", ASSET_GROUP_RESOURCE),
-    ("licenseAssetRulesetArn", ASSET_RULESET_RESOURCE),
-    ("licenseConfigurationArn", CONFIGURATION_RESOURCE),
-    ("resourceArn", GENERIC_RESOURCE),
+/// operations beside it); a parameter absent from the catalog is one this service
+/// states no sentence for.
+const ARN_PARAMETER_SENTENCES: &[(&str, ArnSentence)] = &[
+    ("licenseAssetGroupArn", invalid_asset_group_arn_message),
+    ("licenseAssetRulesetArn", invalid_asset_ruleset_arn_message),
+    ("licenseConfigurationArn", invalid_configuration_arn_message),
+    ("resourceArn", invalid_resource_arn_message),
 ];
 
-/// The resource `parameter` identifies by ARN, or `None` when it is not a parameter
-/// this service names a resource for.
-pub fn arn_parameter_resource(parameter: &str) -> Option<&'static str> {
-    ARN_PARAMETER_RESOURCES
+/// How this service refuses `arn` at `parameter`, or `None` when it is not a
+/// parameter this service states an ARN sentence for.
+pub fn arn_parameter_message(parameter: &str, arn: &str) -> Option<String> {
+    ARN_PARAMETER_SENTENCES
         .iter()
         .find(|(name, _)| *name == parameter)
-        .map(|(_, resource)| *resource)
+        .map(|(_, sentence)| sentence(arn))
+}
+
+/// How this service refuses a license-asset-group ARN it resolves to no stored
+/// group.
+pub fn invalid_asset_group_arn_message(arn: &str) -> String {
+    invalid_arn_message(ASSET_GROUP_RESOURCE, arn)
 }
 
 /// How this service refuses a license-configuration ARN it resolves to no stored
@@ -2017,8 +2093,12 @@ pub fn invalid_asset_ruleset_arn_message(arn: &str) -> String {
 }
 
 /// How this service refuses a resource ARN it resolves to no stored resource.
+///
+/// The tagging operations are modelled against a generic `ResourceArn` rather than
+/// against one resource kind, so their sentence names the resource generically and
+/// states separately that nothing is stored under it, with the ARN last.
 pub fn invalid_resource_arn_message(arn: &str) -> String {
-    invalid_arn_message(GENERIC_RESOURCE, arn)
+    format!("Invalid {GENERIC_RESOURCE} ARN. Resource does not exist. ARN: {arn}")
 }
 
 /// How `UpdateLicenseConfiguration` refuses a configuration it cannot resolve for
@@ -2325,12 +2405,63 @@ fn product_information_rejection(product_information: &ProductInformation) -> Op
 /// Shared by `CreateLicenseConfiguration` and `TagResource`: both store the same
 /// list against the same ARN-keyed map.
 pub fn tag_list_rejection(tags: &[Tag]) -> Option<String> {
-    list_rejection("Tags", tags.len(), MAX_TAGS).or_else(|| {
-        tags.iter().find_map(|tag| {
-            text_rejection("a tag Key", tag.key.as_deref())
-                .or_else(|| text_rejection("a tag Value", tag.value.as_deref()))
+    list_rejection("Tags", tags.len(), MAX_TAGS)
+        .or_else(|| {
+            tags.iter().find_map(|tag| {
+                text_rejection("a tag Key", tag.key.as_deref())
+                    .or_else(|| text_rejection("a tag Value", tag.value.as_deref()))
+            })
         })
+        .or_else(|| {
+            tags.iter()
+                .filter_map(|tag| tag.key.as_deref())
+                .any(is_system_tag_key)
+                .then(|| SYSTEM_TAG_MESSAGE.to_string())
+        })
+}
+
+/// The key prefix the system tags of a resource are namespaced under. A tag key
+/// carrying it describes something the platform itself set, so no caller writes or
+/// removes one.
+pub const SYSTEM_TAG_KEY_PREFIX: &str = "aws:";
+
+/// Whether `key` names a system tag — one in the reserved
+/// [`SYSTEM_TAG_KEY_PREFIX`] namespace.
+///
+/// The namespace is matched WITHOUT regard to case, so no spelling of the prefix
+/// reaches the store: what is reserved is the namespace, not one casing of it.
+pub fn is_system_tag_key(key: &str) -> bool {
+    key.get(..SYSTEM_TAG_KEY_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(SYSTEM_TAG_KEY_PREFIX))
+}
+
+/// How this service refuses a caller's attempt to change a system tag: fully fixed
+/// text, naming no key and no resource, and carrying no trailing period.
+///
+/// One sentence for every operation that writes or drops a tag key, so the reserved
+/// namespace is closed in the same words whichever of them was called.
+pub const SYSTEM_TAG_MESSAGE: &str =
+    "Caller is an end user and not allowed to mutate system tags";
+
+/// Why a `TagKeyList` is unacceptable, or `None` when every key in it is one a
+/// caller may drop: removing a tag is mutating it, so the reserved namespace is
+/// closed to an untag exactly as it is to a tag.
+pub fn tag_key_list_rejection(keys: &[String]) -> Option<String> {
+    list_rejection("TagKeys", keys.len(), MAX_TAGS).or_else(|| {
+        keys.iter()
+            .any(|key| is_system_tag_key(key))
+            .then(|| SYSTEM_TAG_MESSAGE.to_string())
     })
+}
+
+/// How this service refuses a selection list whose elements are ARNs when one of
+/// them is no ARN of the resource that member selects on: fixed text around the
+/// member's own wire name, with NO value interpolated.
+///
+/// The whole call is refused rather than served the subset that did resolve, so a
+/// caller is never handed a short list it reads as "the rest are absent".
+pub fn invalid_arn_list_message(member: &str) -> String {
+    format!("{member} contains an invalid ARN.")
 }
 
 /// Record that a request changed stored state, as this service's attribution trail.

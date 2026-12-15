@@ -2,8 +2,13 @@
 
 //! @op DeleteLicenseConfiguration
 //! Removes the one license configuration [`crate::state`] holds under the requested
-//! ARN, with its tags, so a later Get or List no longer reports it. An ARN the store
-//! does not hold is a modelled 400, never a silent success.
+//! ARN, with its tags, so a later Get or List no longer reports it. The delete is
+//! idempotent: an ARN the store no longer holds is the state the request asked for,
+//! so it answers the modelled empty success too, and only an ARN that is no
+//! license-configuration ARN at all is a modelled 400. That holds for a
+//! well-formed ARN naming another account, Region or partition as well: this service
+//! holds no configuration under it, which is the end state the delete asks for, so it
+//! is deliberately answered as already gone rather than refused.
 //!
 //! ## Shape of an operation
 //!
@@ -145,11 +150,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        let mut store = state.lock();
-        if store
-            .remove_configuration(&input.license_configuration_arn)
-            .is_none()
-        {
+        // A delete is reached through the ARN of a license configuration, so an ARN
+        // that is no license-configuration ARN at all is the one this operation
+        // refuses — the same spelling the mint and the read paths use.
+        if !crate::state::is_configuration_arn(&input.license_configuration_arn) {
             return Err(
                 DeleteLicenseConfigurationErrorModeled::InvalidParameterValueException(
                     InvalidParameterValueException {
@@ -162,7 +166,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        crate::state::record_mutation(Self::NAME, &input.license_configuration_arn, ctx.parts());
+        // Deleting is idempotent: the request asks for the configuration to be gone,
+        // and once it is, asking again is answered the same way. Only a request that
+        // actually removed a record is recorded as a mutation, because a repeat
+        // changed nothing.
+        let mut store = state.lock();
+        if store
+            .remove_configuration(&input.license_configuration_arn)
+            .is_some()
+        {
+            crate::state::record_mutation(Self::NAME, &input.license_configuration_arn, ctx.parts());
+        }
         Ok(DeleteLicenseConfigurationOutput {})
     }
 }

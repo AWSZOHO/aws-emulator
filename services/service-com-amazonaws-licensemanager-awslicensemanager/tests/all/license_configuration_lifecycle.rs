@@ -737,12 +737,9 @@ async fn list_scopes_to_the_requested_arns() {
         );
     }
 
-    // The rule generalises over how many ARNs are named, and over an ARN that names
-    // nothing.
-    let unknown = format!(
-        "arn:aws:license-manager:{DEFAULT_REGION}:{ACCOUNT_ID}:license-configuration:lic-{}",
-        "f".repeat(32)
-    );
+    // The rule generalises over how many ARNs are named. An ARN that identifies no
+    // stored configuration is not a scope but a refusal
+    // ([`a_selection_carrying_an_arn_that_identifies_no_configuration_refuses_the_whole_list`]).
     let rows = vec![
         ListCase {
             case: "one ARN",
@@ -758,16 +755,6 @@ async fn list_scopes_to_the_requested_arns() {
             case: "every ARN",
             scope: arns.clone(),
             expected: arns.iter().cloned().collect::<BTreeSet<String>>(),
-        },
-        ListCase {
-            case: "an ARN that names nothing",
-            scope: vec![unknown.clone()],
-            expected: BTreeSet::new(),
-        },
-        ListCase {
-            case: "a known and an unknown ARN",
-            scope: vec![arns[2].clone(), unknown.clone()],
-            expected: [arns[2].clone()].into(),
         },
     ];
 
@@ -1334,15 +1321,12 @@ async fn delete_removes_the_configuration_from_every_later_read() {
         "case {case:?}: the deleted configuration is still listed"
     );
 
-    // Every operation that reaches the record now refuses the ARN, including a
-    // second delete — the tags went with it.
+    // Every operation that reaches the record now refuses the ARN — the tags went
+    // with it. A second delete is NOT one of them: it asks for a state the store is
+    // already in, and is answered below.
     for (operation, body) in [
         (
             "GetLicenseConfiguration",
-            json!({"LicenseConfigurationArn": doomed}),
-        ),
-        (
-            "DeleteLicenseConfiguration",
             json!({"LicenseConfigurationArn": doomed}),
         ),
         (
@@ -1362,6 +1346,24 @@ async fn delete_removes_the_configuration_from_every_later_read() {
             "case {case:?}: expected InvalidParameterValueException from {operation}, got {response}"
         );
     }
+
+    // The repeat of the delete asks for what the store already holds — nothing — so
+    // it is answered exactly as the first one was.
+    let (status, response) = call(
+        &router,
+        "DeleteLicenseConfiguration",
+        &json!({"LicenseConfigurationArn": doomed}),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the repeat of the delete to succeed, got {status} {response}"
+    );
+    assert_eq!(
+        list_all_arns(&router, case, Some(1), &json!({})).await,
+        vec![kept],
+        "case {case:?}: the repeat of the delete changed what is listed"
+    );
 }
 
 #[tokio::test]
@@ -1397,10 +1399,6 @@ async fn an_arn_the_store_does_not_hold_is_a_modelled_400() {
             (
                 "UpdateLicenseConfiguration",
                 json!({"LicenseConfigurationArn": arn, "LicenseCount": 1}),
-            ),
-            (
-                "DeleteLicenseConfiguration",
-                json!({"LicenseConfigurationArn": arn}),
             ),
             (
                 "TagResource",
@@ -2378,11 +2376,6 @@ async fn an_unresolvable_arn_is_refused_in_the_sentence_its_operation_states() {
                 format!("Invalid license configuration ARN {arn}."),
             ),
             (
-                "DeleteLicenseConfiguration",
-                json!({"LicenseConfigurationArn": arn}),
-                format!("Invalid license configuration ARN {arn}."),
-            ),
-            (
                 "UpdateLicenseConfiguration",
                 json!({"LicenseConfigurationArn": arn, "LicenseCount": 1}),
                 "Please check license configurations for ownership and status.".to_string(),
@@ -2390,17 +2383,17 @@ async fn an_unresolvable_arn_is_refused_in_the_sentence_its_operation_states() {
             (
                 "ListTagsForResource",
                 json!({"ResourceArn": arn}),
-                format!("Invalid resource ARN {arn}."),
+                format!("Invalid resource ARN. Resource does not exist. ARN: {arn}"),
             ),
             (
                 "TagResource",
                 json!({"ResourceArn": arn, "Tags": tag_list(&[("k", "v")])}),
-                format!("Invalid resource ARN {arn}."),
+                format!("Invalid resource ARN. Resource does not exist. ARN: {arn}"),
             ),
             (
                 "UntagResource",
                 json!({"ResourceArn": arn, "TagKeys": ["k"]}),
-                format!("Invalid resource ARN {arn}."),
+                format!("Invalid resource ARN. Resource does not exist. ARN: {arn}"),
             ),
         ];
         for (operation, body, expected) in rows {
@@ -2578,15 +2571,24 @@ async fn list_refuses_an_arn_selection_outside_the_size_it_accepts() {
     }
 
     // One entry and a selection at the ceiling are both served, and the page
-    // reports exactly the stored configuration the selection names.
-    for (case, selection) in [
-        ("one entry", vec![arn.clone()]),
-        (
-            "a selection at the ceiling",
-            std::iter::once(arn.clone())
-                .chain((0..99).map(|n| unstored_configuration_arn(&n.to_string())))
-                .collect(),
-        ),
+    // reports exactly the stored configurations the selection names. Every element
+    // has to identify a stored configuration, so the ceiling case stores 100.
+    let mut ceiling = vec![arn.clone()];
+    for n in 0..99 {
+        ceiling.push(
+            create_ok(
+                &router,
+                "selection sizes",
+                &json!({"Name": format!("ceiling-{n}"), "LicenseCountingType": "Core"}),
+            )
+            .await,
+        );
+    }
+    let mut at_the_ceiling = ceiling.clone();
+    at_the_ceiling.sort();
+    for (case, selection, expected) in [
+        ("one entry", vec![arn.clone()], vec![arn.clone()]),
+        ("a selection at the ceiling", ceiling, at_the_ceiling),
     ] {
         let walked = list_all_arns(
             &router,
@@ -2596,8 +2598,7 @@ async fn list_refuses_an_arn_selection_outside_the_size_it_accepts() {
         )
         .await;
         assert_eq!(
-            walked,
-            vec![arn.clone()],
+            walked, expected,
             "case {case:?}: the selection reported {walked:?}"
         );
     }
@@ -3092,4 +3093,338 @@ async fn list_refuses_a_page_token_it_did_not_issue() {
         status, 200,
         "expected the issued token to resume the walk, got {status} {response}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The gates a MUTATION passes: which requests this surface refuses, and which
+// it answers although they change nothing.
+// ---------------------------------------------------------------------------
+
+/// Text that is no license-configuration ARN, whatever the store holds: another
+/// resource of this service, another service's resource, a bare id, and the empty
+/// string.
+fn texts_that_are_no_configuration_arn() -> Vec<String> {
+    vec![
+        format!(
+            "arn:aws:license-manager::{ACCOUNT_ID}:license:l-{}",
+            "c".repeat(32)
+        ),
+        format!("arn:aws:s3:::a-bucket/{ACCOUNT_ID}"),
+        format!(
+            "arn:aws:license-manager:{DEFAULT_REGION}:{ACCOUNT_ID}:license-configuration:lic-{}",
+            "z".repeat(32)
+        ),
+        format!("lic-{}", "0".repeat(32)),
+        "arn:aws:license-manager:::::".to_string(),
+        String::new(),
+    ]
+}
+
+/// Whether a response body carries nothing — the empty output
+/// `DeleteLicenseConfiguration` declares.
+fn is_empty_body(body: &Value) -> bool {
+    body.is_null() || body.as_object().is_some_and(|members| members.is_empty())
+}
+
+#[tokio::test]
+async fn a_delete_answers_the_state_it_asks_for_however_often_it_is_asked() {
+    let router = emulator();
+    let case = "idempotent delete";
+    let stored = create_ok(
+        &router,
+        case,
+        &json!({"Name": "deleted-twice", "LicenseCountingType": "Core", "Tags": tag_list(&[("a", "b")])}),
+    )
+    .await;
+
+    // The rule generalises over which configuration ARN is named: one the store
+    // holds, the same one after it is gone, and well-formed ones the store never
+    // held — another id, another Region, another account. Each asks for the same
+    // end state, so each is answered with the modelled empty success.
+    let accepted = vec![
+        ("a stored configuration".to_string(), stored.clone()),
+        ("the same ARN again".to_string(), stored.clone()),
+        (
+            "an id never minted".to_string(),
+            unstored_configuration_arn("1"),
+        ),
+        (
+            "another Region".to_string(),
+            format!(
+                "arn:aws:license-manager:eu-west-1:{ACCOUNT_ID}:license-configuration:lic-{}",
+                "a".repeat(32)
+            ),
+        ),
+        (
+            "another account".to_string(),
+            format!(
+                "arn:aws:license-manager:{DEFAULT_REGION}:123456789012:license-configuration:lic-{}",
+                "b".repeat(32)
+            ),
+        ),
+    ];
+    for (row, arn) in accepted {
+        let (status, response) = call(
+            &router,
+            "DeleteLicenseConfiguration",
+            &json!({"LicenseConfigurationArn": arn}),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {row:?}: expected the delete of {arn} to succeed, got {status} {response}"
+        );
+        assert!(
+            is_empty_body(&response),
+            "case {row:?}: expected an empty body, got {response}"
+        );
+    }
+
+    // The configuration really went: nothing lists it, and its tags went with it.
+    assert!(
+        list_all_arns(&router, case, Some(10), &json!({}))
+            .await
+            .is_empty(),
+        "case {case:?}: a deleted configuration is still listed"
+    );
+    let (status, response) = call(
+        &router,
+        "ListTagsForResource",
+        &json!({"ResourceArn": stored}),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected the tags of a deleted configuration to be gone, got {status} {response}"
+    );
+
+    // Text that names no license configuration at all is still refused, in the
+    // sentence this parameter states.
+    for arn in texts_that_are_no_configuration_arn() {
+        let row = format!("no configuration ARN: {arn:?}");
+        let (status, response) = call(
+            &router,
+            "DeleteLicenseConfiguration",
+            &json!({"LicenseConfigurationArn": arn}),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {row:?}: expected a 400, got {status} {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "InvalidParameterValueException",
+            "case {row:?}: expected InvalidParameterValueException, got {response}"
+        );
+        assert_eq!(
+            message(&row, &response),
+            format!("Invalid license configuration ARN {arn}."),
+            "case {row:?}: unexpected refusal sentence in {response}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_selection_carrying_an_arn_that_identifies_no_configuration_refuses_the_whole_list() {
+    let router = emulator();
+    let case = "selection ARNs";
+    let stored = create_ok(
+        &router,
+        case,
+        &json!({"Name": "selected", "LicenseCountingType": "Core"}),
+    )
+    .await;
+
+    // Any element that identifies no license configuration refuses the call,
+    // wherever it sits in the list and whatever else the list names.
+    let mut unselectable = texts_that_are_no_configuration_arn();
+    // A well-formed ARN the store does not hold identifies no configuration either:
+    // one never minted, and one in another Region.
+    unselectable.push(unstored_configuration_arn("2"));
+    unselectable.push(format!(
+        "arn:aws:license-manager:eu-west-1:{ACCOUNT_ID}:license-configuration:lic-{}",
+        "a".repeat(32)
+    ));
+    for bad in unselectable {
+        let selections = vec![
+            ("the only element", json!([bad])),
+            ("ahead of a stored ARN", json!([bad, stored])),
+            ("behind a stored ARN", json!([stored, bad])),
+        ];
+        for (position, arns) in selections {
+            let row = format!("{position} with {bad:?}");
+            let (status, response) = call(
+                &router,
+                "ListLicenseConfigurations",
+                &json!({"LicenseConfigurationArns": arns}),
+            )
+            .await;
+            assert_eq!(
+                status, 400,
+                "case {row:?}: expected a 400, got {status} {response}"
+            );
+            assert_eq!(
+                error_code(&response),
+                "InvalidParameterValueException",
+                "case {row:?}: expected InvalidParameterValueException, got {response}"
+            );
+            assert_eq!(
+                message(&row, &response),
+                "LicenseConfigurationArns contains an invalid ARN.",
+                "case {row:?}: unexpected refusal sentence in {response}"
+            );
+        }
+    }
+
+    // A selection whose every element identifies a stored configuration is served.
+    let second = create_ok(
+        &router,
+        case,
+        &json!({"Name": "also-selected", "LicenseCountingType": "Socket"}),
+    )
+    .await;
+    let mut expected = vec![stored.clone(), second.clone()];
+    expected.sort();
+    assert_eq!(
+        list_all_arns(
+            &router,
+            case,
+            Some(1),
+            &json!({"LicenseConfigurationArns": [stored, second]})
+        )
+        .await,
+        expected,
+        "case {case:?}: a selection of stored ARNs must report exactly those configurations"
+    );
+}
+
+#[tokio::test]
+async fn a_system_tag_key_is_refused_on_every_tag_mutation_and_never_listed() {
+    let router = emulator();
+    let case = "system tags";
+    let arn = create_ok(
+        &router,
+        case,
+        &json!({"Name": "tagged", "LicenseCountingType": "Core", "Tags": tag_list(&[("owner", "team")])}),
+    )
+    .await;
+
+    // The reserved namespace is the `aws:` key prefix, whatever follows it and
+    // whatever case it is written in; a key that merely mentions it elsewhere is the
+    // caller's own.
+    let reserved = [
+        "aws:reserved",
+        "aws:cloudformation:stack-name",
+        "aws:",
+        "AWS:reserved",
+        "Aws:CloudFormation:stack-name",
+    ];
+    let callers_own = ["aws-owned", "not-aws:reserved", "owner:aws"];
+
+    for key in reserved {
+        for (operation, body) in [
+            (
+                "TagResource",
+                json!({"ResourceArn": arn, "Tags": tag_list(&[(key, "x")])}),
+            ),
+            (
+                "UntagResource",
+                json!({"ResourceArn": arn, "TagKeys": [key]}),
+            ),
+        ] {
+            let row = format!("{operation} with {key:?}");
+            let (status, response) = call(&router, operation, &body).await;
+            assert_eq!(
+                status, 400,
+                "case {row:?}: expected a 400, got {status} {response}"
+            );
+            assert_eq!(
+                error_code(&response),
+                "InvalidParameterValueException",
+                "case {row:?}: expected InvalidParameterValueException, got {response}"
+            );
+            assert_eq!(
+                message(&row, &response),
+                "Caller is an end user and not allowed to mutate system tags",
+                "case {row:?}: unexpected refusal sentence in {response}"
+            );
+        }
+
+        // A create cannot seed one either, and it stores NOTHING when it tries.
+        let row = format!("CreateLicenseConfiguration with {key:?}");
+        let (status, response) = call(
+            &router,
+            "CreateLicenseConfiguration",
+            &json!({
+                "Name": "system-tagged",
+                "LicenseCountingType": "Core",
+                "Tags": tag_list(&[(key, "x")]),
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {row:?}: expected a 400, got {status} {response}"
+        );
+        assert_eq!(
+            message(&row, &response),
+            "Caller is an end user and not allowed to mutate system tags",
+            "case {row:?}: unexpected refusal sentence in {response}"
+        );
+        assert_eq!(
+            list_all_arns(&router, &row, Some(10), &json!({})).await,
+            vec![arn.clone()],
+            "case {row:?}: a refused create left a configuration behind"
+        );
+    }
+
+    // Nothing a caller wrote into the reserved namespace is ever reported, and the
+    // tag the create DID accept is still there.
+    let (status, response) = call(&router, "ListTagsForResource", &json!({"ResourceArn": arn})).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected ListTagsForResource to succeed, got {status} {response}"
+    );
+    assert_eq!(
+        tag_map(case, &response["Tags"]),
+        [("owner".to_string(), "team".to_string())].into(),
+        "case {case:?}: ListTagsForResource reported other tags: {response}"
+    );
+
+    // A key outside the reserved namespace is still the caller's to write and drop.
+    for key in callers_own {
+        let row = format!("TagResource with {key:?}");
+        let (status, response) = call(
+            &router,
+            "TagResource",
+            &json!({"ResourceArn": arn, "Tags": tag_list(&[(key, "x")])}),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {row:?}: expected the tag to be written, got {status} {response}"
+        );
+        let (status, response) =
+            call(&router, "ListTagsForResource", &json!({"ResourceArn": arn})).await;
+        assert_eq!(
+            status, 200,
+            "case {row:?}: expected ListTagsForResource to succeed, got {status} {response}"
+        );
+        assert_eq!(
+            tag_map(&row, &response["Tags"]).get(key).map(String::as_str),
+            Some("x"),
+            "case {row:?}: the written tag is not reported: {response}"
+        );
+        let (status, response) = call(
+            &router,
+            "UntagResource",
+            &json!({"ResourceArn": arn, "TagKeys": [key]}),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {row:?}: expected the tag to be dropped, got {status} {response}"
+        );
+    }
 }

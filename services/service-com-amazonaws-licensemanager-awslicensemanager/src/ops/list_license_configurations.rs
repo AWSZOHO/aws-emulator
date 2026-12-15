@@ -415,6 +415,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .transpose()?;
 
         let store = state.lock();
+        // The selection names the configurations to report, so every ARN in it has
+        // to identify one this service holds: an element that identifies none is
+        // refused before any selection is made, rather than quietly leaving the
+        // caller a short page it would read as "that one is absent".
+        if let Some(wanted) = requested.as_ref() {
+            if !wanted
+                .iter()
+                .all(|arn| store.configuration(arn.as_str()).is_some())
+            {
+                return Err(invalid_parameter(crate::state::invalid_arn_list_message(
+                    LICENSE_CONFIGURATION_ARNS_MEMBER,
+                )));
+            }
+        }
         // One stable, total order on every call: the store is keyed by ARN, so a
         // token naming the ARN the next page starts at resumes exactly where the
         // page ended.

@@ -1683,6 +1683,76 @@ async fn a_license_body_the_store_will_not_hold_is_refused_and_stores_nothing() 
     }
 }
 
+/// `digits` fractional-second digits on an instant, as a caller writes one: the
+/// modelled `ISO8601DateTime` pattern leaves the fractional group unbounded, and its
+/// 50-character length is what caps how many digits can be written at all.
+fn instant_with_fraction(digits: usize) -> String {
+    match digits {
+        0 => "2099-12-31T00:00:00Z".to_string(),
+        n => format!("2099-12-31T00:00:00.{}Z", "0".repeat(n)),
+    }
+}
+
+#[tokio::test]
+async fn a_validity_bound_finer_than_an_instant_is_refused() {
+    let router = emulator();
+
+    // An instant is resolved to nanoseconds, so nine fractional digits is the
+    // finest an ISO8601DateTime can name: the published precision, one digit past
+    // it, and every longer fraction the modelled 50-character length still admits.
+    for digits in [10, 11, 15, 29] {
+        let value = instant_with_fraction(digits);
+        for member in ["Begin", "End"] {
+            let case = format!("{digits} fractional digits at Validity.{member}");
+            let mut body = base_body(&format!("token-fraction-{digits}-{member}"));
+            body["Validity"] = match member {
+                "Begin" => json!({"Begin": value}),
+                _ => json!({"Begin": "2026-01-01T00:00:00Z", "End": value}),
+            };
+            let (status, response) = call(&router, "CreateLicense", &body).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected CreateLicense to answer 400, got {status} {response}"
+            );
+            assert_eq!(
+                error_code(&response),
+                "InvalidParameterValueException",
+                "case {case:?}: expected InvalidParameterValueException, got {response}"
+            );
+            assert_eq!(
+                refusal_message(&case, &response),
+                format!("Invalid value for ISO8601DateTime: {value}."),
+                "case {case:?}: unexpected refusal sentence in {response}"
+            );
+        }
+    }
+
+    // A fraction at or inside that precision is accepted, and the bound the read
+    // reports names the instant the create carried — rendered in the one form this
+    // service reports a range in, millisecond precision truncated rather than
+    // rounded (`crate::state::license_validity`), so a finer fraction still names
+    // the same instant to the millisecond.
+    for (fraction, reported) in [
+        ("", "2099-12-31T00:00:00.000Z"),
+        (".5", "2099-12-31T00:00:00.500Z"),
+        (".250", "2099-12-31T00:00:00.250Z"),
+        (".123456789", "2099-12-31T00:00:00.123Z"),
+    ] {
+        let value = format!("2099-12-31T00:00:00{fraction}Z");
+        let digits = fraction.len().saturating_sub(1);
+        let case = format!("{digits} fractional digits accepted");
+        let mut body = base_body(&format!("token-fraction-ok-{digits}"));
+        body["Validity"] = json!({"Begin": "2026-01-01T00:00:00Z", "End": value});
+        let arn = create_ok(&router, &case, &body).await;
+        let stored = get_ok(&router, &case, &arn).await;
+        assert_eq!(
+            stored["Validity"]["End"].as_str(),
+            Some(reported),
+            "case {case:?}: GetLicense reported another validity end: {stored}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn an_entitlement_unit_outside_the_modelled_catalog_is_refused() {
     let router = emulator();
