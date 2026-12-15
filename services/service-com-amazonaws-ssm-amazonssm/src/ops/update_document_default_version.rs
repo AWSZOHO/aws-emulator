@@ -228,6 +228,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             .into());
         };
+        // The default version of a document in the FROZEN schema generation does not move:
+        // the generation its body declares is one Systems Manager no longer updates, so this
+        // call is refused for the document's own type and schema version
+        // ([`crate::state::frozen_schema_refusal`]) and the default stays where it is. Taken
+        // against the version the request named, which is the body this call would make the
+        // one every read of the document resolves to.
+        if let Some(why) = crate::state::frozen_schema_refusal(
+            &record.document_type,
+            selected.parsed.schema_version.as_deref(),
+        ) {
+            return Err(
+                UpdateDocumentDefaultVersionErrorModeled::InvalidDocumentSchemaVersion(
+                    InvalidDocumentSchemaVersion { message: Some(why) },
+                )
+                .into(),
+            );
+        }
         // "The default version of the artifact associated with the document"
         // (`DocumentDefaultVersionDescription$DefaultVersionName`): the `VersionName` the
         // version this call makes the default carries, which a version created without one

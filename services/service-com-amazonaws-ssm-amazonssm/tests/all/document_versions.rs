@@ -888,14 +888,20 @@ async fn content_an_update_cannot_persist_is_refused() {
         "{{\"schemaVersion\": \"2.2\", \"description\": \"{}\"}}",
         "p".repeat(64 * 1024)
     );
-    // A schema version no Command document supports, and content that is not a document
-    // at all in the declared format.
+    // A schema version no document schema is published for, one that IS published but not
+    // for a Command document, and content that is not a document at all in the declared
+    // format.
     for (case, content, expected) in [
         ("content past the size limit", oversize.as_str(), "MaxDocumentSizeExceeded"),
         ("content that is not a JSON document", "not a document", "InvalidDocumentContent"),
         (
-            "a schema version the document type does not support",
+            "a schema version no document schema is published for",
             r#"{"schemaVersion": "9.9", "description": "unsupported"}"#,
+            "InvalidDocumentContent",
+        ),
+        (
+            "a published schema version the document type does not support",
+            r#"{"schemaVersion": "0.3", "description": "another type's schema"}"#,
             "InvalidDocumentSchemaVersion",
         ),
     ] {

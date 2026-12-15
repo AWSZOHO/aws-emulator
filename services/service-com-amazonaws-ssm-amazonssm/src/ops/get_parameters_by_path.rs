@@ -312,18 +312,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     filter.key
                 )));
             }
-            // An attribute whose modelled target is an enum holds only a value of that
-            // enum, so a filter value outside it asks for an attribute value no parameter
-            // can carry — whatever comparison the filter names, a closed enum holding no
-            // value that merely begins with one of its members either.
-            if let Some(unknown) = crate::state::filter_enum_values(&filter.key).and_then(|allowed| {
-                values
-                    .iter()
-                    .find(|value| !allowed.contains(&value.as_str()))
-                    .map(|value| {
-                        crate::state::invalid_filter_value_message(value, allowed)
-                    })
-            }) {
+            // An attribute whose value set is CLOSED holds no value outside it, so a filter
+            // value outside that set asks for an attribute value no parameter can carry —
+            // whatever comparison the filter names, since such a set holds no value that
+            // merely begins with one of its members either. The one reading of that rule
+            // both filter-taking reads apply ([`crate::state::filter_value_refusal`]).
+            if let Some(unknown) = values
+                .iter()
+                .find_map(|value| crate::state::filter_value_refusal(&filter.key, value))
+            {
                 return Err(invalid_filter_value(unknown));
             }
         }

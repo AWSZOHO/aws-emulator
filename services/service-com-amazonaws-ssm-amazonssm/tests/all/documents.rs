@@ -757,24 +757,30 @@ async fn content_that_isnt_a_document_is_refused() {
     }
 }
 
-/// A schema version the document type does not support is refused with
-/// `InvalidDocumentSchemaVersion`; every supported one is accepted and reported back.
+/// A schema version the document type does not support is refused — with
+/// `InvalidDocumentSchemaVersion` for a version some other type IS written in, and with
+/// `InvalidDocumentContent` for a value no document schema is published for at all; every
+/// supported one is accepted and reported back.
 #[tokio::test]
 async fn an_unsupported_schema_version_is_refused() {
     let router = router();
     // The schema versions Systems Manager publishes per document type (the
     // "schemaVersion" rules in Systems Manager Documents; `supported_schema_versions`
-    // in `src/state.rs` carries the same table).
-    let cases: &[(&str, &[&str], &[&str])] = &[
-        ("Command", &["1.2", "2.0", "2.2"], &["0.3", "1.0", "3.0"]),
-        ("Policy", &["1.0", "2.0"], &["2.2", "0.3"]),
-        ("Session", &["1.0"], &["2.2"]),
-        ("Package", &["2.0"], &["1.0"]),
-        ("Automation", &["0.3"], &["2.2", "0.4"]),
-        ("Automation.ChangeTemplate", &["0.3"], &["2.2"]),
+    // in `src/state.rs` carries the same table), and the values that name no published
+    // schema at all (`DOCUMENT_SCHEMA_VERSIONS` carries the published ones).
+    // One row: the document type, the versions it is written in, the published versions of
+    // another type, and the values no published schema answers to.
+    type SchemaRow<'a> = (&'a str, &'a [&'a str], &'a [&'a str], &'a [&'a str]);
+    let cases: &[SchemaRow<'_>] = &[
+        ("Command", &["1.2", "2.0", "2.2"], &["0.3", "1.0"], &["3.0"]),
+        ("Policy", &["1.0", "2.0"], &["2.2", "0.3"], &["9.9"]),
+        ("Session", &["1.0"], &["2.2"], &[]),
+        ("Package", &["2.0"], &["1.0"], &[]),
+        ("Automation", &["0.3"], &["2.2"], &["0.4"]),
+        ("Automation.ChangeTemplate", &["0.3"], &["2.2"], &[]),
     ];
     let mut minted = 0;
-    for (document_type, supported, unsupported) in cases {
+    for (document_type, supported, other_schema, no_schema) in cases {
         for version in *supported {
             minted += 1;
             let name = format!("SchemaDocument{minted}");
@@ -792,21 +798,27 @@ async fn an_unsupported_schema_version_is_refused() {
                 "case {case}: a supported schema version is reported back, got {created}"
             );
         }
-        for version in *unsupported {
-            minted += 1;
-            let name = format!("SchemaDocument{minted}");
-            let content = minimal_body(document_type, version);
-            let case = format!("{document_type} {version}");
-            let (status, response) = create(
-                &router,
-                &json!({ "Name": name, "Content": content, "DocumentType": document_type }),
-            )
-            .await;
-            assert_eq!(
-                (status, error_code(&response).as_str()),
-                (400, "InvalidDocumentSchemaVersion"),
-                "case {case}: an unsupported schema version is refused, got {status} {response}"
-            );
+        for (versions, expected) in [
+            (*other_schema, "InvalidDocumentSchemaVersion"),
+            (*no_schema, "InvalidDocumentContent"),
+        ] {
+            for version in versions {
+                minted += 1;
+                let name = format!("SchemaDocument{minted}");
+                let content = minimal_body(document_type, version);
+                let case = format!("{document_type} {version}");
+                let (status, response) = create(
+                    &router,
+                    &json!({ "Name": name, "Content": content, "DocumentType": document_type }),
+                )
+                .await;
+                assert_eq!(
+                    (status, error_code(&response).as_str()),
+                    (400, expected),
+                    "case {case}: an unsupported schema version is refused, got {status} \
+                     {response}"
+                );
+            }
         }
     }
     // A document type whose content carries no Systems Manager schema version is not

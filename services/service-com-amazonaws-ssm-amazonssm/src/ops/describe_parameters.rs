@@ -21,7 +21,8 @@
 //! `InvalidFilterKey`. An option outside `Equals` / `BeginsWith` (plus `Contains` for
 //! `Name`, and `Recursive` / `OneLevel` for `Path`) is `InvalidFilterOption`, and a
 //! filter carrying no value, a `Path` value that names no hierarchy, or a value outside
-//! the closed enum its key names, is `InvalidFilterValue`. A `tag:<key>` filter compares
+//! the closed value set its key names ([`crate::state::filter_value_refusal`]), is
+//! `InvalidFilterValue`. A `tag:<key>` filter compares
 //! the whole tag value whichever of its options it names, so `BeginsWith` on one narrows
 //! exactly as `Equals` does ([`crate::state::describe_parameter_matches`]). The deprecated
 //! `Filters` member narrows on the attribute the key it names names, under the comparison
@@ -252,8 +253,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             canonical_name, describe_parameter_matches,
             describe_parameters_default_filter_option, describe_parameters_filter_options,
-            describe_parameters_page_size, filter_enum_values, invalid_filter_key_message,
-            invalid_filter_option_message, invalid_filter_value_message,
+            describe_parameters_page_size, filter_value_refusal, invalid_filter_key_message,
+            invalid_filter_option_message,
             is_describe_parameters_filter_key,
             legacy_parameters_filter_option, parameter_path, request_region, tag_filter_key,
             DESCRIBE_PARAMETERS_FILTER_KEYS, FILTER_KEY_PATH, LEGACY_PARAMETERS_FILTER_KEYS,
@@ -386,16 +387,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         for (key, _, values) in &filters {
-            // An attribute whose modelled target is an enum can hold only a value of
-            // that enum, so a filter value outside it asks for an attribute value no
-            // parameter can carry — whatever comparison the filter names, a closed enum
-            // holding no value that merely begins with one of its members either.
-            if let Some(unknown) = filter_enum_values(key).and_then(|allowed| {
-                values
-                    .iter()
-                    .find(|value| !allowed.contains(&value.as_str()))
-                    .map(|value| invalid_filter_value_message(value, allowed))
-            }) {
+            // An attribute whose value set is CLOSED holds no value outside it, so a filter
+            // value outside that set asks for an attribute value no parameter can carry —
+            // whatever comparison the filter names, since such a set holds no value that
+            // merely begins with one of its members either
+            // ([`crate::state::filter_value_refusal`]).
+            if let Some(unknown) = values
+                .iter()
+                .find_map(|value| filter_value_refusal(key, value))
+            {
                 return Err(invalid_filter_value(unknown));
             }
             // A `Path` filter value names a hierarchy, which carries the parameter-name

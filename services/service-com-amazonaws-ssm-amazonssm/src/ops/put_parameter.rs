@@ -80,7 +80,11 @@
 //! nothing, which is what "optional metadata" supplies — leaves the set exactly as it was.
 //! A put that supplies tags beside `Overwrite` is refused outright
 //! ([`TAGS_WITH_OVERWRITE_REJECTION`]), before anything is read or written, so neither an
-//! existing parameter's value, versions and tags nor a new parameter come of it.
+//! existing parameter's value, versions and tags nor a new parameter come of it. A put that
+//! supplies more tags than a parameter may hold is refused the same way
+//! ([`crate::state::tagging::created_tag_count_refusal`]): the ceiling is the one the tag
+//! plane holds a merge to, so a parameter carries at most that many tags whether a create or
+//! `AddTagsToResource` put them there.
 //!
 //! ## A write is announced on the account's event bus
 //!
@@ -748,6 +752,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(
                 TAGS_WITH_OVERWRITE_REJECTION.to_string(),
             ));
+        }
+        // A resource carries at most the tags its type publishes, however they got there:
+        // "most resources can have a maximum of 50 tags" (`AddTagsToResource`'s own doc), the
+        // same ceiling the tag plane holds a merge to
+        // ([`crate::state::tagging::max_tags_for`]). The modelled `TagList` admits far more
+        // (0..1000), so a create carrying more than the parameter may hold is refused here —
+        // before anything is read or written, so no parameter comes of it and the name stays
+        // free for a create that fits.
+        if let Some(why) = supplied_tags.as_deref().and_then(|tags| {
+            crate::state::tagging::created_tag_count_refusal(
+                crate::state::tagging::TAGGED_PARAMETER,
+                tags,
+                crate::state::tagging::max_tags_for(
+                    crate::state::tagging::TAGGING_TYPE_PARAMETER,
+                ),
+            )
+        }) {
+            return Err(crate::scaffolded::Scaffolded::validation(why));
         }
         let requested_policies = match policy_count(input.policies.as_deref()) {
             Ok(count) => count,

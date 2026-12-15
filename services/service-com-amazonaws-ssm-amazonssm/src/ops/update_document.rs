@@ -274,6 +274,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // A document in the FROZEN schema generation gains no further version: the
+        // generation its body declares is one Systems Manager no longer updates, so the
+        // update is refused for the document's own type and schema version
+        // ([`crate::state::frozen_schema_refusal`]) and nothing is appended. Taken against
+        // the LATEST version, which is the only version an update appends to, and before the
+        // request's own content is read, because the precondition belongs to the document
+        // rather than to what this call carries.
+        if let Some(why) = crate::state::frozen_schema_refusal(
+            &record.document_type,
+            record
+                .latest()
+                .and_then(|latest| latest.parsed.schema_version.as_deref()),
+        ) {
+            return Err(UpdateDocumentErrorModeled::InvalidDocumentSchemaVersion(
+                InvalidDocumentSchemaVersion { message: Some(why) },
+            )
+            .into());
+        }
+
         // "Currently, Systems Manager supports updating only the latest version of the
         // document. You can specify the version number of the latest version or use the
         // $LATEST variable": a selector naming no version of this document names nothing
@@ -317,8 +336,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The content is parsed in the format this version declares, against the type the
         // document was created as: `UpdateDocument` carries no `DocumentType`, so a
-        // version never changes which schema versions the content may declare.
-        let parsed = crate::state::parse_supplied_document_content(
+        // version never changes which schema versions the content may declare. A body in the
+        // FROZEN generation mints no version either way, so that is refused here from what
+        // the body declares ([`crate::state::parse_updated_document_content`]), as it is
+        // above from the generation the document is already written in.
+        let parsed = crate::state::parse_updated_document_content(
             &input.content,
             &document_format,
             &record.document_type,

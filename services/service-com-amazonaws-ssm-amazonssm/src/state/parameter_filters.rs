@@ -159,6 +159,21 @@ pub fn invalid_filter_value_message(value: &str, valid: &[&str]) -> String {
     )
 }
 
+/// What a `ParameterFilters` entry carrying a value the attribute its key names cannot
+/// hold is refused with where the service publishes no vocabulary to quote: the offending
+/// value and nothing else.
+///
+/// A filter on an attribute whose value set the service CLOSES without publishing it — a
+/// `DataType`, whose `ParameterDataType` target carries neither an enum nor a pattern
+/// (`smithy_query(query="shape",shape="ParameterDataType")`), so the names the service
+/// serves are the ones it serves rather than a modelled list — states the value it cannot
+/// search for and leaves the listing out, because there is no modelled vocabulary to list.
+/// Where the attribute IS a modelled enum the sentence quotes that enum beside the value
+/// ([`invalid_filter_value_message`]).
+pub fn unlisted_invalid_filter_value_message(value: &str) -> String {
+    format!("The following filter value is not valid: {value}.")
+}
+
 // ---------------------------------------------------------------------------
 // The filters a parameter describe accepts
 // ---------------------------------------------------------------------------
@@ -357,6 +372,31 @@ pub fn filter_enum_values(key: &str) -> Option<&'static [&'static str]> {
         FILTER_KEY_TIER => Some(PARAMETER_TIERS_AS_MODELLED),
         _ => None,
     }
+}
+
+/// Why `value` is no value a filter on `key` could ever be satisfied by, or `None` when the
+/// attribute that key names can hold it.
+///
+/// An attribute whose value set is CLOSED holds no value outside it — and no value that
+/// merely begins with one of its members either, whatever comparison the filter names — so a
+/// filter carrying one asks for an attribute value no parameter can carry and is
+/// `InvalidFilterValue` rather than a narrowing that matches nothing. Two kinds of attribute
+/// are closed, and the sentence differs because what the service publishes differs: a
+/// modelled enum (`Type`, `Tier`) is quoted beside the value
+/// ([`invalid_filter_value_message`]), while a `DataType` — a plain string member whose
+/// served names are the ones this service serves ([`parameter_data_types::name_rejection`])
+/// rather than a modelled list — states the value alone
+/// ([`unlisted_invalid_filter_value_message`]). Every other key names a free-form attribute
+/// (a name, a hierarchy, a KMS key id, a tag value), which closes nothing.
+pub fn filter_value_refusal(key: &str, value: &str) -> Option<String> {
+    if let Some(allowed) = filter_enum_values(key) {
+        return (!allowed.contains(&value)).then(|| invalid_filter_value_message(value, allowed));
+    }
+    if key == FILTER_KEY_DATA_TYPE {
+        return parameter_data_types::name_rejection(value)
+            .map(|_| unlisted_invalid_filter_value_message(value));
+    }
+    None
 }
 
 /// The values of `key` the stored parameter `record` carries at `version`, for a

@@ -41,7 +41,7 @@
 //! resolved against the records the Region holds, where a well-formed id naming nothing is
 //! the messageless `InvalidResourceId`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ops::types::Tag;
 
@@ -287,6 +287,46 @@ pub fn max_tags_for(resource_type: &str) -> usize {
         _ => MAX_TAGS_PER_RESOURCE,
     }
 }
+
+/// How this service states that the tags a request would leave on `resource` are more than
+/// one resource of that kind may hold: fixed text naming the resource and the maximum it
+/// publishes ([`max_tags_for`]), with nothing of the request in it.
+///
+/// `resource` is the resource the tags would sit on, worded as the service words it in this
+/// sentence (`parameter`), because the claim is about what THAT resource may hold rather
+/// than about the request that carried the tags.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-put-parameter-create-tags-50-boundary`): a `PutParameter` carrying one tag more than
+/// a parameter may hold is refused HTTP 400 `ValidationException` carrying this sentence, and
+/// creates no parameter.
+#[must_use]
+pub fn too_many_tags_message(resource: &str, maximum: usize) -> String {
+    format!(
+        "The {resource} includes too many tags. A {resource} can have a maximum of {maximum} \
+         tags."
+    )
+}
+
+/// Why the tags a CREATE carries are more than the resource it would mint may hold, or
+/// `None` when they fit.
+///
+/// The same ceiling the tag plane holds a merge to ([`merge_tags`], [`max_tags_for`]) — a
+/// resource carries at most the tags its type publishes however they got there, so a create
+/// that carries them and an `AddTagsToResource` that adds them cannot disagree. Counted as
+/// the SET the create would attach: the tags reach the store as a map from key to value, so
+/// one key submitted twice is one tag, exactly as a merge counts it.
+///
+/// Taken BEFORE anything is written, so a refused create mints no resource at all and its
+/// name stays free.
+#[must_use]
+pub fn created_tag_count_refusal(resource: &str, tags: &[Tag], maximum: usize) -> Option<String> {
+    let distinct: BTreeSet<&str> = tags.iter().map(|tag| tag.key.as_str()).collect();
+    (distinct.len() > maximum).then(|| too_many_tags_message(resource, maximum))
+}
+
+/// The word this service's refusals name a PARAMETER with ([`too_many_tags_message`]).
+pub const TAGGED_PARAMETER: &str = "parameter";
 
 /// A tag set as the modelled `TagList` reports it, in key order — the order the store
 /// holds it in, so two reads of one resource report its tags alike.

@@ -15,6 +15,12 @@ use super::*;
 mod published_catalogue;
 pub use published_catalogue::*;
 
+/// What one STEP of a caller-supplied body has to declare, and the sentence a step that
+/// declares less is refused with. Re-exported, so every name stays reachable as
+/// `crate::state::<name>`.
+mod step_details;
+pub use step_details::*;
+
 /// The `CloudProvider` a document version runs against when the call that minted it named
 /// none: "If you don't specify a value, the default is `AWS`"
 /// (`CreateDocumentRequest$CloudProviders`) — a value of the modelled `CloudProvider` enum
@@ -430,6 +436,38 @@ pub fn missing_document_member_message(member: &str) -> String {
     format!("Missing \"{member}\" in the document.")
 }
 
+/// Every schema version Systems Manager publishes a document schema for, across every
+/// document type ([`crate::state::supported_schema_versions`]).
+///
+/// A value OUTSIDE this set names no document schema at all, so there is nothing to read
+/// such a body against; a value inside it that the body's own document type is not written
+/// in is a supported schema used for the wrong type. The two are refused differently
+/// ([`parse_document_content`]), so this set is held beside the per-type one rather than
+/// derived from any one type.
+pub const DOCUMENT_SCHEMA_VERSIONS: &[&str] = &["0.3", "1.0", "1.2", "2.0", "2.2"];
+
+/// How this service states that the schema version a body declares is no document schema at
+/// all: fixed text around the VALUE the body declared and the position its reading had
+/// reached when that value was judged ([`step_details::schema_version_position`]).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-update-document-content-refusals`): an `UpdateDocument` whose content declares a
+/// schema version no schema is published for is refused `InvalidDocumentContent` carrying
+/// this sentence with that position, and appends no version.
+///
+/// A body the walk reports no position for — one declaring its schema version in a way the
+/// event walk does not reach — states the value alone, because a position that was not read
+/// off the parser would be a guess.
+pub fn invalid_schema_version_message(declared: &str, position: Option<(usize, usize)>) -> String {
+    match position {
+        Some((line, column)) => format!(
+            "Document schema version is invalid. Value: {declared} at Line: {line}, \
+             Column: {column}"
+        ),
+        None => format!("Document schema version is invalid. Value: {declared}"),
+    }
+}
+
 /// The names of the steps `content` declares, in its own order.
 ///
 /// A schema 2.x document declares its steps as `mainSteps`, each with its own `name`
@@ -461,14 +499,19 @@ pub(super) fn declared_step_names(map: &::yaml_rust2::yaml::Hash) -> Vec<String>
 /// well-formed JSON: the parser's own POSITION in the submitted bytes.
 ///
 /// The position is the diagnostic — without it a caller cannot locate the fault in a document
-/// body of any size — so the sentence is fixed text around the line and the column the parser
-/// stopped at, both 1-based and both read off the failure rather than guessed:
-/// `JSON not well-formed. at Line: <line>, Column: <column>`.
+/// body of any size — so the sentence is fixed text around the line and the column the
+/// reading had REACHED when it could not continue, both 1-based and both read off the
+/// failure rather than guessed: `JSON not well-formed. at Line: <line>, Column: <column>`.
+///
+/// The column is one past the last character the reading consumed, which is the character it
+/// could not read: the reader reports the position of that last character, and the position
+/// the reading reached is the next one — for content that simply ends, the position after its
+/// last character.
 ///
 /// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
 /// `ssm-update-document-content-refusals` step `task#6`): an `UpdateDocument` whose `JSON`
 /// content is truncated is refused `InvalidDocumentContent` carrying this sentence with the
-/// position of the fault.
+/// position one past the content's own last character.
 ///
 /// Nothing of the content itself is repeated back: the sentence states WHERE the fault is and
 /// not what the caller sent.
@@ -476,7 +519,7 @@ fn malformed_json_message(why: &::serde_json::Error) -> String {
     format!(
         "JSON not well-formed. at Line: {}, Column: {}",
         why.line(),
-        why.column()
+        why.column().saturating_add(1)
     )
 }
 
@@ -557,11 +600,27 @@ pub fn parse_document_content(
                 )))
             }
             Some(declared) if !supported.contains(&declared) => {
+                // WHICH miss it is decides the class. A value that is no Systems Manager
+                // document schema at all ([`DOCUMENT_SCHEMA_VERSIONS`]) is a body this
+                // service cannot read as a document — there is no such schema to read it
+                // against — so it is `InvalidDocumentContent` stating the value and where
+                // the body's reading had reached when it judged it
+                // ([`invalid_schema_version_message`]). A value that IS a published schema
+                // version, but not one this document TYPE is written in, is the body of a
+                // schema version this type does not support, which is the class
+                // `InvalidDocumentSchemaVersion` carries ("the version of the document schema
+                // isn't supported").
+                if !DOCUMENT_SCHEMA_VERSIONS.contains(&declared) {
+                    return Err(ContentRejection::Content(invalid_schema_version_message(
+                        declared,
+                        step_details::schema_version_position(content),
+                    )));
+                }
                 return Err(ContentRejection::SchemaVersion(format!(
                     "Document schema version '{declared}' isn't supported for a {document_type} \
                      document; the supported schema versions are {}",
                     supported.join(", ")
-                )))
+                )));
             }
             Some(_) => {}
         }
@@ -601,10 +660,64 @@ pub fn parse_supplied_document_content(
     document_type: &str,
 ) -> Result<ParsedDocumentContent, ContentRejection> {
     let parsed = parse_document_content(content, format, document_type)?;
+    supplied_body_structure(content, document_type, &parsed)?;
+    Ok(parsed)
+}
+
+/// What the content an UPDATE supplies declares, or why it is no body this service appends a
+/// version from.
+///
+/// Everything [`parse_supplied_document_content`] holds a caller-supplied body to, and the
+/// one rule an update has beyond a create: a body in the FROZEN schema generation
+/// ([`frozen_schema_refusal`]) mints no version, so an update carrying one is refused
+/// `InvalidDocumentSchemaVersion` for the document's type and that schema version. A CREATE
+/// takes such a body — the generation is one Systems Manager still serves and runs
+/// ([`crate::state::supported_schema_versions`]); it is only versioning it further that is
+/// not allowed.
+///
+/// Taken on what the body DECLARES and before the body is held to the structure that schema
+/// requires, because the update is refused for the generation rather than for anything in
+/// the body: a caller sending a frozen-generation body is told the generation is closed, not
+/// which member of it is missing.
+pub fn parse_updated_document_content(
+    content: &str,
+    format: &str,
+    document_type: &str,
+) -> Result<ParsedDocumentContent, ContentRejection> {
+    let parsed = parse_document_content(content, format, document_type)?;
+    if let Some(why) = frozen_schema_refusal(document_type, parsed.schema_version.as_deref()) {
+        return Err(ContentRejection::SchemaVersion(why));
+    }
+    supplied_body_structure(content, document_type, &parsed)?;
+    Ok(parsed)
+}
+
+/// Why `content`, already read as `parsed`, is no body a CALL may supply for a
+/// `document_type` document, or `Ok(())` when its structure is one a caller may supply.
+///
+/// The structural rules a create and an update hold a body to alike, so neither can take a
+/// body the other refuses.
+fn supplied_body_structure(
+    content: &str,
+    document_type: &str,
+    parsed: &ParsedDocumentContent,
+) -> Result<(), ContentRejection> {
     if let Some(member) = parsed.missing_steps_member(document_type) {
         return Err(ContentRejection::Content(missing_document_member_message(
             member,
         )));
+    }
+    // A step document whose schema declares its steps as [`DOCUMENT_MAIN_STEPS`] carries
+    // step DECLARATIONS, and a declaration is read by the members a step is addressed and
+    // run by: a body carrying one that declares less is refused with the member and the
+    // position of that step ([`step_details::step_detail_rejection`]) rather than stored as
+    // a version nothing could run.
+    if required_steps_member(document_type, parsed.schema_version.as_deref().unwrap_or_default())
+        == Some(DOCUMENT_MAIN_STEPS)
+    {
+        if let Some(why) = step_details::step_detail_rejection(content) {
+            return Err(ContentRejection::Content(why));
+        }
     }
     // A runbook's own steps are validated against the actions they declare: a loop asking
     // for more iterations than the `aws:loop` action runs is a step the service would never
@@ -615,7 +728,7 @@ pub fn parse_supplied_document_content(
             return Err(ContentRejection::Content(why));
         }
     }
-    Ok(parsed)
+    Ok(())
 }
 
 impl ParsedDocumentContent {
@@ -1597,6 +1710,43 @@ pub fn duplicate_version_name_message(version_name: &str) -> String {
         "Document version name {version_name} has already been used for another version \
          of this document"
     )
+}
+
+/// The schema generation Systems Manager FREEZES: a document whose body declares it is
+/// served and run, and nothing about it may be updated any more.
+///
+/// `1.2` is the legacy generation — the one whose steps are `runtimeConfig` plugin entries
+/// ([`DOCUMENT_RUNTIME_CONFIG`]) rather than [`DOCUMENT_MAIN_STEPS`] — and Systems Manager
+/// has published the later schemas for every document type that ever carried it, so a
+/// document still written in it is kept as it is rather than versioned further.
+pub const FROZEN_DOCUMENT_SCHEMA_VERSION: &str = "1.2";
+
+/// How this service states that the document a call asked to update may not be updated at
+/// all: fixed text around the document's own TYPE and the schema version its body declares,
+/// both read off the stored document rather than out of the request.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-update-document-default-version-schema-1-2-refusals`): an update aimed at a document
+/// whose body declares the frozen generation is refused HTTP 400
+/// `InvalidDocumentSchemaVersion` carrying this sentence, and the document is left as it was.
+pub fn update_not_allowed_message(document_type: &str, schema_version: &str) -> String {
+    format!(
+        "Update is not allowed for documentType: {document_type}, schemaVersion: \
+         {schema_version}"
+    )
+}
+
+/// Why a document of `document_type` whose body declares `schema_version` may not be
+/// updated, or `None` when its schema generation admits an update.
+///
+/// A precondition of the DOCUMENT rather than of any one request: it is the generation the
+/// stored body declares that is frozen ([`FROZEN_DOCUMENT_SCHEMA_VERSION`]), so every
+/// operation that updates the document — the one that appends a version and the one that
+/// moves which version is the default — is refused alike, and every read of it still serves
+/// it.
+pub fn frozen_schema_refusal(document_type: &str, schema_version: Option<&str>) -> Option<String> {
+    let declared = schema_version.filter(|declared| *declared == FROZEN_DOCUMENT_SCHEMA_VERSION)?;
+    Some(update_not_allowed_message(document_type, declared))
 }
 
 impl DocumentRecord {

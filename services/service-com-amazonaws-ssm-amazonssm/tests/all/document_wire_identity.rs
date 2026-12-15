@@ -43,6 +43,10 @@ struct Document<'a> {
     format: &'a str,
     content: &'a str,
     platforms: &'a [&'a str],
+    /// Whether a body in this schema generation may be versioned further: a document in
+    /// the FROZEN generation is served and read like any other and gains no version, so
+    /// its update is the refusal rather than a further description to read.
+    updatable: bool,
 }
 
 /// A document Systems Manager publishes (`crate::state::PUBLISHED_DOCUMENTS`), which is
@@ -64,6 +68,7 @@ async fn every_document_read_reports_its_id_and_its_declared_platforms() {
                 "mainSteps":[{"name":"run","action":"aws:runShellScript",
                 "inputs":{"runCommand":["echo hi"]}}]}"#,
             platforms: &["Linux", "MacOS"],
+            updatable: true,
         },
         Document {
             case: "a command document narrowed to Windows by its plugin",
@@ -74,6 +79,7 @@ async fn every_document_read_reports_its_id_and_its_declared_platforms() {
                 "mainSteps":[{"name":"run","action":"aws:runPowerShellScript",
                 "inputs":{"runCommand":["Write-Host hi"]}}]}"#,
             platforms: &["Windows"],
+            updatable: true,
         },
         Document {
             case: "a command document narrowed further by a platform precondition",
@@ -85,6 +91,7 @@ async fn every_document_read_reports_its_id_and_its_declared_platforms() {
                       StringEquals: [platformType, MacOS]\n    inputs:\n      \
                       runCommand: ['echo hi']\n",
             platforms: &["MacOS"],
+            updatable: true,
         },
         Document {
             case: "a schema 1.2 document, whose steps are its runtimeConfig plugins",
@@ -94,6 +101,7 @@ async fn every_document_read_reports_its_id_and_its_declared_platforms() {
             content: r#"{"schemaVersion":"1.2","description":"legacy",
                 "runtimeConfig":{"aws:runShellScript":{"properties":[]}}}"#,
             platforms: &["Linux", "MacOS"],
+            updatable: false,
         },
         Document {
             case: "an Automation runbook, whose actions run in the service",
@@ -104,6 +112,7 @@ async fn every_document_read_reports_its_id_and_its_declared_platforms() {
                 "mainSteps":[{"name":"sleep","action":"aws:sleep",
                 "inputs":{"Duration":"PT0S"}}]}"#,
             platforms: &["Windows", "Linux", "MacOS"],
+            updatable: true,
         },
         Document {
             case: "a session document, whose content declares no step",
@@ -113,6 +122,7 @@ async fn every_document_read_reports_its_id_and_its_declared_platforms() {
             content: r#"{"schemaVersion":"1.0","description":"session",
                 "sessionType":"Standard_Stream"}"#,
             platforms: &[],
+            updatable: true,
         },
         Document {
             case: "an AppConfig configuration, which declares no step and no schema version",
@@ -121,6 +131,7 @@ async fn every_document_read_reports_its_id_and_its_declared_platforms() {
             format: "JSON",
             content: r#"{"flags":{"newCheckout":{"enabled":true}}}"#,
             platforms: &[],
+            updatable: true,
         },
         Document {
             case: "a change calendar entry, which carries no document tree at all",
@@ -129,6 +140,7 @@ async fn every_document_read_reports_its_id_and_its_declared_platforms() {
             format: "TEXT",
             content: "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nSUMMARY:window\r\nEND:VCALENDAR",
             platforms: &[],
+            updatable: true,
         },
     ];
 
@@ -175,18 +187,34 @@ async fn every_document_read_reports_its_id_and_its_declared_platforms() {
             }),
         )
         .await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: UpdateDocument must succeed, got {status} {response}"
-        );
-        let updated = response["DocumentDescription"].clone();
+        // A document whose body is in the frozen schema generation gains no version at all,
+        // so that row's update is the refusal and its reads are the create and the
+        // describes; every other row reads the description the update reports too.
+        let updated = if row.updatable {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: UpdateDocument must succeed, got {status} {response}"
+            );
+            Some(response["DocumentDescription"].clone())
+        } else {
+            assert_eq!(
+                (status, response["__type"].as_str()),
+                (400, Some("InvalidDocumentSchemaVersion")),
+                "case {case:?}: a body in the frozen generation gains no version, got {status} \
+                 {response}"
+            );
+            None
+        };
 
-        for (read, reported) in [
-            ("the create", &created),
-            ("a describe", &described),
-            ("a describe of version 1", &by_version),
-            ("the update", &updated),
-        ] {
+        let mut reads: Vec<(&str, Value)> = vec![
+            ("the create", created.clone()),
+            ("a describe", described.clone()),
+            ("a describe of version 1", by_version.clone()),
+        ];
+        if let Some(updated) = updated {
+            reads.push(("the update", updated));
+        }
+        for (read, reported) in &reads {
             assert_eq!(
                 document_id(case, read, reported),
                 id,
