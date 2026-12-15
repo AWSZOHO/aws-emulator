@@ -102,15 +102,6 @@ pub const MAX_LIVE_INTERACTIONS: usize = 10_000;
 /// full one would report.
 pub const MAX_LIVE_CATALOG_ENTRIES: usize = 1_000;
 
-/// The ARN resource type of a dataset group, whose resource field is
-/// `dataset-group/<name>`.
-const DATASET_GROUP_RESOURCE_TYPE: &str = "dataset-group";
-
-/// The ARN resource type of a dataset, whose resource field is
-/// `dataset/<dataset group name>/<DATASET_TYPE>` — a dataset's identity inside its group
-/// is its type, which is what ties a dataset ARN to its group's.
-const DATASET_RESOURCE_TYPE: &str = "dataset";
-
 /// One recorded interaction, as the popularity term and a filter clause over an
 /// interaction dataset read it.
 #[derive(Debug, Clone)]
@@ -324,35 +315,11 @@ pub fn read(
 
 /// Whether `dataset_arn` names a dataset of the dataset group `group_arn`.
 ///
-/// A Personalize dataset ARN's resource is `dataset/<dataset group name>/<DATASET_TYPE>`
-/// and a dataset group's is `dataset-group/<name>`, so a dataset belongs to the group
-/// whose name its own resource names, in the same partition, vendor, region and account.
-/// Read through this tree's one ARN parse (`service_common::arn`).
+/// The linkage is the ingestion store's own rule — a dataset ARN's resource names the
+/// group it belongs to — so it is asked of the crate that owns that registry rather than
+/// derived a second time here.
 fn in_dataset_group(dataset_arn: &str, group_arn: &str) -> bool {
-    let Some(group) = ::service_common::arn::parse(group_arn) else {
-        return false;
-    };
-    let Some(dataset) = ::service_common::arn::parse(dataset_arn) else {
-        return false;
-    };
-    if (group.partition, group.vendor, group.region, group.account)
-        != (
-            dataset.partition,
-            dataset.vendor,
-            dataset.region,
-            dataset.account,
-        )
-    {
-        return false;
-    }
-    let Some(name) =
-        ::service_common::arn::resource_id_of_type(group_arn, DATASET_GROUP_RESOURCE_TYPE)
-    else {
-        return false;
-    };
-    ::service_common::arn::resource_id_of_type(dataset_arn, DATASET_RESOURCE_TYPE)
-        .and_then(|resource| resource.strip_prefix(name))
-        .is_some_and(|rest| rest.starts_with('/'))
+    ingestion::in_dataset_group(dataset_arn, group_arn)
 }
 
 /// Copy the `kind` records of `dataset` into `into`, as metadata columns keyed by entity

@@ -6,11 +6,14 @@
 //! the tracker the request names. The response body is empty (the modelled output is
 //! `Unit`), so the stored stream in [`crate::state`] is the whole result of the call.
 //!
-//! Same two documented rules as `PutEvents` — an omitted `eventId` is generated, and an
+//! Same documented rules as `PutEvents` — an omitted `eventId` is generated, and an
 //! id the tracker has already seen still ingests its interaction, which model training
 //! then does not use (`ActionInteraction$eventId`) — and `properties` is a JSON string
-//! map that may not use one of the six reserved key names
-//! (case insensitive) — both refused with `InvalidInputException` (400).
+//! map that may not use one of the six reserved key names (case insensitive) and whose
+//! remaining keys are the fields of the Action interactions schema in another spelling
+//! ("The keys use camel case names that match the fields in the Action interactions
+//! schema"), so they are checked against that dataset's columns — each refused with
+//! `InvalidInputException` (400).
 //!
 //! A `trackingId` whose action-interaction stream this service cannot ingest into is
 //! refused with `InvalidInputException` (400) and
@@ -189,6 +192,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the store, and one pass needs both at once.
         let crate::state::ComAmazonawsPersonalizeeventsAmazonpersonalizeeventsState {
             event_trackers,
+            datasets,
             generated_event_ids,
             ..
         } = &mut *state;
@@ -215,10 +219,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The same pass `PutEvents` ingests its batch by, over this tracker's
         // action-interaction stream: `crate::state` holds the one implementation of the
-        // validate-whole-batch, generate-or-reuse-the-id and training-eligibility rules,
-        // and this operation states only what its own stream holds.
+        // validate-whole-batch, schema-column, generate-or-reuse-the-id and
+        // training-eligibility rules, and this operation states only what its own stream
+        // holds.
         crate::state::ingest_event_stream_records(
             tracker,
+            datasets,
             generated_event_ids,
             &input.action_interactions,
             |interaction| crate::state::SubmittedEventStreamRecord {

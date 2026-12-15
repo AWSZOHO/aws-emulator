@@ -460,6 +460,84 @@ pub fn dataset_type_segment(dataset_arn: &str) -> &str {
     dataset_arn.split('/').next_back().unwrap_or(dataset_arn)
 }
 
+/// The ARN resource type of a dataset group, whose resource field is
+/// `dataset-group/<name>`.
+const DATASET_GROUP_RESOURCE_TYPE: &str = "dataset-group";
+
+/// The ARN resource type of a dataset, whose resource field is
+/// `dataset/<dataset group name>/<DATASET_TYPE>` — a dataset's identity inside its group
+/// is its type, which is what ties a dataset ARN to its group's.
+const DATASET_RESOURCE_TYPE: &str = "dataset";
+
+/// Whether `dataset_arn` names a dataset of the dataset group `group_arn`.
+///
+/// A Personalize dataset ARN's resource is `dataset/<dataset group name>/<DATASET_TYPE>`
+/// and a dataset group's is `dataset-group/<name>`, so a dataset belongs to the group
+/// whose name its own resource names, in the same partition, vendor, region and account.
+/// Read through this tree's one ARN parse (`service_common::arn`).
+///
+/// Public because the linkage is the same question wherever it is asked — this store
+/// resolves the dataset an event stream's records belong to by it, and the inference plane
+/// resolves the datasets of the group a campaign was fitted to — so it is stated once here
+/// beside the registry that holds both sides of it.
+pub fn in_dataset_group(dataset_arn: &str, group_arn: &str) -> bool {
+    let Some(group) = ::service_common::arn::parse(group_arn) else {
+        return false;
+    };
+    let Some(dataset) = ::service_common::arn::parse(dataset_arn) else {
+        return false;
+    };
+    if (group.partition, group.vendor, group.region, group.account)
+        != (
+            dataset.partition,
+            dataset.vendor,
+            dataset.region,
+            dataset.account,
+        )
+    {
+        return false;
+    }
+    let Some(name) =
+        ::service_common::arn::resource_id_of_type(group_arn, DATASET_GROUP_RESOURCE_TYPE)
+    else {
+        return false;
+    };
+    ::service_common::arn::resource_id_of_type(dataset_arn, DATASET_RESOURCE_TYPE)
+        .and_then(|resource| resource.strip_prefix(name))
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// The columns of the `dataset_type` dataset of the dataset group `dataset_group_arn`, as
+/// the control plane recorded that dataset's schema ([`Dataset::schema`]).
+///
+/// What a record put into a dataset this service never sees addressed directly — the
+/// interaction dataset an event stream feeds — is validated against: the stream is reached
+/// through a tracking id, the tracker records which dataset GROUP it belongs to, and a
+/// dataset's own ARN names both its group and its type ([`in_dataset_group`]), so the
+/// dataset behind a stream is the group's dataset of that type.
+///
+/// NO columns — so nothing is constrained — when the tracker records no dataset group,
+/// when the group holds no dataset of that type, and when the dataset it holds was
+/// registered without a schema: this service never mints a schema, so a column it was not
+/// told about constrains nothing.
+pub fn dataset_group_schema_columns(
+    datasets: &BTreeMap<String, Dataset>,
+    dataset_group_arn: Option<&str>,
+    dataset_type: DatasetType,
+) -> Vec<SchemaColumn> {
+    let Some(group_arn) = dataset_group_arn else {
+        return Vec::new();
+    };
+    datasets
+        .values()
+        .find(|dataset| {
+            dataset.dataset_type == Some(dataset_type) && in_dataset_group(&dataset.arn, group_arn)
+        })
+        .and_then(|dataset| dataset.schema.as_deref())
+        .map(schema::schema_columns)
+        .unwrap_or_default()
+}
+
 /// A registered dataset and the metadata records put into it. `BTreeMap` so a reader
 /// walks the records in a deterministic order.
 ///
@@ -681,7 +759,7 @@ pub fn put_metadata_records(
                 ),
                 None => None,
             };
-            schema::validate_properties(&columns, kind.record_id_member(), properties.as_ref())
+            schema::validate_properties(&columns, &[kind.record_id_member()], properties.as_ref())
                 .map_err(MetadataPutError::InvalidInput)?;
             parsed.push(((*id).to_string(), properties));
         }

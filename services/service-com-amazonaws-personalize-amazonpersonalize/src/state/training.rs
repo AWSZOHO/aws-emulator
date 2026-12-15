@@ -311,11 +311,23 @@ mod tests {
         let mut store =
             ingestion::ComAmazonawsPersonalizeeventsAmazonpersonalizeeventsState::default();
         let mut minted = 0_u64;
-        let tracker = store
+        store
             .register_event_tracker("tracker-1", Some(GROUP.to_string()))
             .expect("the store accepts the tracker");
+        // The pass reads the tracker's stream and the store's dataset registry at once (a
+        // record is validated against the columns of the dataset its stream feeds), so the
+        // borrow is split by field, exactly as `PutEvents` splits it.
+        let ingestion::ComAmazonawsPersonalizeeventsAmazonpersonalizeeventsState {
+            event_trackers,
+            datasets,
+            ..
+        } = &mut store;
+        let tracker = event_trackers
+            .get_mut("tracker-1")
+            .expect("the tracker just registered");
         ingestion::ingest_event_stream_records(
             tracker,
+            datasets,
             &mut minted,
             batch,
             |submitted: &Submitted| ingestion::SubmittedEventStreamRecord {

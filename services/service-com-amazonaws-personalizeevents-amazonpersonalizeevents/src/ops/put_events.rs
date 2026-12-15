@@ -17,7 +17,10 @@
 //!   repeated id to model training, so the stored record carries that and nothing is
 //!   dropped from the stream.
 //! * `properties` — a JSON string map whose keys may not be one of the six names the
-//!   member's documentation reserves (case insensitive). Both are refused with
+//!   member's documentation reserves (case insensitive), and whose remaining keys are the
+//!   fields of the Item interactions dataset's schema in another spelling ("The keys use
+//!   camel case names that match the fields in the Item interactions dataset's schema"),
+//!   so they are checked against that dataset's columns. All are refused with
 //!   `InvalidInputException` (400), the only error this operation models.
 //!
 //! Like its four siblings this operation serves only a tracker this emulator knows: a
@@ -199,6 +202,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the tracker and mint an id without a second lookup per event.
         let crate::state::ComAmazonawsPersonalizeeventsAmazonpersonalizeeventsState {
             event_trackers,
+            datasets,
             generated_event_ids,
             ..
         } = &mut *state;
@@ -212,12 +216,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get_mut(&input.tracking_id)
             .ok_or_else(|| invalid_input(crate::state::invalid_tracking_id_message()))?;
 
-        // Both event streams ingest a batch by one pass — validate it whole, stamp a
-        // generated id onto a record that omitted one, record whether model training uses
-        // it, push all of them — so this operation states only what its own stream holds
-        // and `crate::state` holds that pass.
+        // Both event streams ingest a batch by one pass — validate it whole against the
+        // columns of the interaction dataset the stream feeds, stamp a generated id onto a
+        // record that omitted one, record whether model training uses it, push all of them
+        // — so this operation states only what its own stream holds and `crate::state`
+        // holds that pass.
         crate::state::ingest_event_stream_records(
             tracker,
+            datasets,
             generated_event_ids,
             &input.event_list,
             |event| crate::state::SubmittedEventStreamRecord {

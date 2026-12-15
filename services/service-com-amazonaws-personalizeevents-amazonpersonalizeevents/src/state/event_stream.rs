@@ -10,6 +10,13 @@
 //!
 //! * every record of the batch is validated BEFORE any of it is stored, so a batch
 //!   carrying one unusable record stores none of it — the call has one status;
+//! * a record's `properties` are the columns of the interaction dataset the stream feeds,
+//!   written in another spelling ("The keys use camel case names that match the fields in
+//!   the Item interactions dataset's schema" on `Event$properties`, and the same sentence
+//!   about the Action interactions schema on `ActionInteraction$properties`), so every
+//!   record is checked against those columns ([`validate_properties`]) exactly as a
+//!   metadata record is checked against its own dataset's
+//!   ([`super::put_metadata_records`]);
 //! * a record whose caller omitted `eventId` is stamped with a generated one
 //!   ([`super::generate_event_id`]);
 //! * every record the call carried is INGESTED, and an id the stream has already seen
@@ -23,9 +30,11 @@
 //!   plane's recorded interactions — still sees what the caller sent.
 //!
 //! A stream differs from the other only in which record it holds, which `properties`
-//! member a refusal names, and which lookup/push pair of [`EventTracker`] it is reached
-//! through — all three carried by [`EventStreamRecord`], so the pass itself exists once
-//! here rather than once per operation file.
+//! member a refusal names, which dataset of the tracker's group its records are records
+//! OF, which columns of that dataset the record states outside its properties, and which
+//! lookup/push pair of [`EventTracker`] it is reached through — all of them carried by
+//! [`EventStreamRecord`], so the pass itself exists once here rather than once per
+//! operation file.
 //!
 //! The RETENTION a push happens under is the same rule for either stream, so it lives
 //! here once too ([`push_retaining_most_recent`]): a stream states only its records, the
@@ -36,7 +45,8 @@ use std::collections::{BTreeMap, VecDeque};
 use serde_json::Value;
 
 use super::{
-    generate_event_id, parse_properties, EventTracker, StoredActionInteraction, StoredEvent,
+    dataset_group_schema_columns, generate_event_id, parse_properties, validate_properties, Dataset,
+    DatasetType, EventTracker, StoredActionInteraction, StoredEvent,
 };
 
 /// How many records of one stream are held under each `eventId` it has ingested.
@@ -152,6 +162,25 @@ pub trait EventStreamRecord: Sized {
     /// model spells the shape and the member (`<Shape>.properties`).
     const PROPERTIES_MEMBER: &'static str;
 
+    /// The type of dataset this stream's records are records OF: the Item interactions
+    /// dataset for the item-interaction stream, the Action interactions dataset for the
+    /// action-interaction stream. A record's `properties` are that dataset's columns in
+    /// another spelling, so it is that dataset's schema a record is validated against.
+    const INTERACTION_DATASET_TYPE: DatasetType;
+
+    /// The columns of that dataset this stream's records state OUTSIDE their `properties`
+    /// map — each written as a properties key would spell the column, which is the form
+    /// [`super::names_same_field`] matches a schema field by.
+    ///
+    /// Amazon Personalize fills these from the members the record and the call that
+    /// carried it write them in, so no properties map is asked for them
+    /// ([`validate_properties`]); every other column of the dataset can only come from the
+    /// properties map. They are the six keywords `Event$properties` /
+    /// `ActionInteraction$properties` reserve ([`super::RESERVED_PROPERTY_KEYS`], reserved
+    /// precisely because the record carries those fields as its own members) plus the
+    /// remaining members of the record's own shape.
+    const COLUMNS_FILLED_OUTSIDE_PROPERTIES: &'static [&'static str];
+
     /// Whether this stream already holds a record under `event_id`, which is what makes
     /// the next record sent under it a subsequent event rather than the first.
     fn holds_event_id(tracker: &EventTracker, event_id: &str) -> bool;
@@ -162,6 +191,26 @@ pub trait EventStreamRecord: Sized {
 
 impl EventStreamRecord for StoredEvent {
     const PROPERTIES_MEMBER: &'static str = "Event.properties";
+
+    const INTERACTION_DATASET_TYPE: DatasetType = DatasetType::Interactions;
+
+    /// `Event` carries the interaction's kind, instant, item and value as its own members
+    /// (`eventType`, `sentAt` — "the timestamp (in Unix time) on the client side when the
+    /// event occurred", the `TIMESTAMP` column — `itemId`, "the item ID key that
+    /// corresponds to the `ITEM_ID` field of the Item interactions dataset's schema",
+    /// `eventValue`, "the event value that corresponds to the `EVENT_VALUE` field of the
+    /// Item interactions schema", `recommendationId` and `impression`), and `PutEvents`
+    /// carries the user and the session of the whole call (`userId`, `sessionId`).
+    const COLUMNS_FILLED_OUTSIDE_PROPERTIES: &'static [&'static str] = &[
+        "userId",
+        "sessionId",
+        "eventType",
+        "timestamp",
+        "itemId",
+        "eventValue",
+        "recommendationId",
+        "impression",
+    ];
 
     fn holds_event_id(tracker: &EventTracker, event_id: &str) -> bool {
         tracker.holds_event_id(event_id)
@@ -175,6 +224,23 @@ impl EventStreamRecord for StoredEvent {
 impl EventStreamRecord for StoredActionInteraction {
     const PROPERTIES_MEMBER: &'static str = "ActionInteraction.properties";
 
+    const INTERACTION_DATASET_TYPE: DatasetType = DatasetType::ActionInteractions;
+
+    /// `ActionInteraction` carries every one of these as a member of its own: `actionId`
+    /// ("this corresponds to the `ACTION_ID` field of the Action interaction schema"),
+    /// `userId` ("this corresponds to the `USER_ID` field"), `sessionId`, `eventType`,
+    /// `timestamp`, `recommendationId` and `impression`. It has no event value, so an
+    /// `EVENT_VALUE` column of its dataset could only be filled from its properties.
+    const COLUMNS_FILLED_OUTSIDE_PROPERTIES: &'static [&'static str] = &[
+        "actionId",
+        "userId",
+        "sessionId",
+        "eventType",
+        "timestamp",
+        "recommendationId",
+        "impression",
+    ];
+
     fn holds_event_id(tracker: &EventTracker, event_id: &str) -> bool {
         tracker.holds_action_interaction_event_id(event_id)
     }
@@ -185,12 +251,20 @@ impl EventStreamRecord for StoredActionInteraction {
 }
 
 /// Ingest one batch of `submitted` records into the stream of `tracker` that holds
-/// `Stored` records, under the three rules this module documents.
+/// `Stored` records, under the rules this module documents.
 ///
 /// `shared_members` reads the two members the pass itself needs off a submitted record,
 /// and `store` builds the stored record from it once the record is validated and its
 /// `eventId` is settled ([`IngestedEventId`]) — so each operation states only what its
 /// own stream holds.
+///
+/// `datasets` is the store's dataset registry, which the pass reads the SCHEMA of the
+/// interaction dataset this stream feeds out of: a record's `properties` are that
+/// dataset's columns in another spelling, so the batch is checked against them
+/// ([`dataset_group_schema_columns`] resolves the dataset from the tracker's dataset group
+/// and [`EventStreamRecord::INTERACTION_DATASET_TYPE`]). A tracker whose dataset group,
+/// whose interaction dataset or whose schema this store was never told about is checked
+/// against no columns, the same bound the metadata puts keep.
 ///
 /// `generated_event_ids` is the store's counter of minted ids, which an omitted `eventId`
 /// advances; it is passed in rather than reached from here because the counter is a field
@@ -200,6 +274,7 @@ impl EventStreamRecord for StoredActionInteraction {
 /// stores nothing: the batch is validated whole before any of it is pushed.
 pub fn ingest_event_stream_records<Submitted, Stored>(
     tracker: &mut EventTracker,
+    datasets: &BTreeMap<String, Dataset>,
     generated_event_ids: &mut u64,
     submitted: &[Submitted],
     shared_members: impl for<'a> Fn(&'a Submitted) -> SubmittedEventStreamRecord<'a>,
@@ -208,6 +283,14 @@ pub fn ingest_event_stream_records<Submitted, Stored>(
 where
     Stored: EventStreamRecord,
 {
+    // The columns of the dataset this stream's records are records OF, read once for the
+    // batch: every record's `properties` are those columns written in another spelling.
+    let columns = dataset_group_schema_columns(
+        datasets,
+        tracker.dataset_group_arn.as_deref(),
+        Stored::INTERACTION_DATASET_TYPE,
+    );
+
     // Validate every record BEFORE storing any of it: the call has one status, so a
     // batch carrying one unusable record ingests none of the batch.
     let mut validated = Vec::with_capacity(submitted.len());
@@ -217,6 +300,11 @@ where
             Some(raw) => Some(parse_properties(Stored::PROPERTIES_MEMBER, raw, true)?),
             None => None,
         };
+        validate_properties(
+            &columns,
+            Stored::COLUMNS_FILLED_OUTSIDE_PROPERTIES,
+            properties.as_ref(),
+        )?;
         validated.push((record, members.event_id.map(str::to_string), properties));
     }
 
@@ -234,3 +322,8 @@ where
     }
     Ok(())
 }
+
+/// What either stream's `properties` are judged against, driven through the router.
+#[cfg(test)]
+#[path = "event_stream/properties_follow_the_schema.rs"]
+mod properties_follow_the_schema;

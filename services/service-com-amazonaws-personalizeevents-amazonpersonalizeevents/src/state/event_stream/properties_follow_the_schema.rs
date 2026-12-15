@@ -1,0 +1,713 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! What an event stream's `properties` are judged against, over the wire.
+//!
+//! RULE: a `properties` map put into Amazon Personalize is the schema columns of the
+//! dataset the call writes into, written in another spelling, so every record of the batch
+//! is checked against those columns before any of it is stored — a column whose declared
+//! Avro type admits no `null` and which the record states nowhere outside its properties
+//! must carry a value, and a value the record does carry must be one the column's declared
+//! type holds. The dataset an event-stream record is a record of is the interaction
+//! dataset of the tracker's dataset group: the Item interactions dataset for `PutEvents`,
+//! the Action interactions dataset for `PutActionInteractions`.
+//!
+//! The suite drives both streams through the production router, so what it asserts is the
+//! status a client sees and the stream the store retains — this service answers an empty
+//! body, so the stored stream is the whole observable result.
+
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+use smithy_server_runtime::MultiServiceRouter;
+
+use crate::state::{service_state, ComAmazonawsPersonalizeeventsAmazonpersonalizeeventsState};
+
+/// The region the request's SigV4 credential scope names, and the account the ARNs below
+/// are written for. Nothing in this service is regional; the scope is what routes.
+const REGION: &str = "us-east-1";
+
+/// The dataset group every tracker of this suite belongs to, as `CreateEventTracker` would
+/// record it: a Personalize dataset group's ARN resource is `dataset-group/<name>`.
+const GROUP: &str = "arn:aws:personalize:us-east-1:123456789012:dataset-group/demo";
+
+/// The tracking id the control plane would have minted for the group's tracker.
+const TRACKING_ID: &str = "tracker-1";
+
+/// An Item interactions schema: the three fields Amazon Personalize requires of an
+/// interactions schema (user, item, time) and the reserved `EVENT_TYPE`, which an event
+/// states in its own members, plus one required column and one optional column that only a
+/// `properties` map can fill. `NUMBER_OF_RATINGS` is the column
+/// `smithy_query(query="doc", shape="Event", member="properties")` names as the one
+/// `{"numberOfRatings": "12"}` writes.
+const INTERACTIONS_SCHEMA: &str = r#"{"type":"record","name":"Interactions",
+    "namespace":"com.amazonaws.personalize.schema","fields":[
+    {"name":"USER_ID","type":"string"},
+    {"name":"ITEM_ID","type":"string"},
+    {"name":"TIMESTAMP","type":"long"},
+    {"name":"EVENT_TYPE","type":"string"},
+    {"name":"NUMBER_OF_RATINGS","type":"int"},
+    {"name":"DISCOUNT","type":["null","string"]}],"version":"1.0"}"#;
+
+/// The same for an Action interactions schema, whose documented example column is
+/// `NUMBER_OF_ACTIONS` (`smithy_query(query="doc", shape="ActionInteraction",
+/// member="properties")`).
+const ACTION_INTERACTIONS_SCHEMA: &str = r#"{"type":"record","name":"ActionInteractions",
+    "namespace":"com.amazonaws.personalize.schema","fields":[
+    {"name":"USER_ID","type":"string"},
+    {"name":"ACTION_ID","type":"string"},
+    {"name":"TIMESTAMP","type":"long"},
+    {"name":"EVENT_TYPE","type":"string"},
+    {"name":"NUMBER_OF_ACTIONS","type":"int"},
+    {"name":"CHANNEL","type":["null","string"]}],"version":"1.0"}"#;
+
+/// One wire answer, reduced to what a client can branch on.
+#[derive(Debug)]
+struct Reply {
+    status: u16,
+    error_type: String,
+    body: String,
+}
+
+impl Reply {
+    /// The `message` of a refusal, or the empty string for an answer carrying none.
+    fn message(&self) -> String {
+        serde_json::from_str::<Value>(&self.body)
+            .ok()
+            .and_then(|body| {
+                body.get("message")
+                    .or_else(|| body.get("Message"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// This service alone on a fresh engine, driven in-process through the production router.
+/// The engine is kept so the suite can seed the registry the control plane fills
+/// (`CreateDataset` / `CreateEventTracker` live in the `personalize` service) and read back
+/// what ingestion persisted.
+struct Emulator {
+    router: MultiServiceRouter,
+    engine: Arc<::engine::InMemoryEngine>,
+}
+
+impl Emulator {
+    fn new() -> Self {
+        let engine: Arc<::engine::InMemoryEngine> = Arc::new(::engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        // Signatures are verified by the emulator, never by a service; this suite is about
+        // behaviour, so nothing is verified. The header is still what routes the request.
+        router.set_request_authentication(false);
+        router.register_service(crate::EmulatedService::new(Arc::clone(&engine)));
+        Self { router, engine }
+    }
+
+    async fn post(&self, uri: &str, body: &Value) -> Reply {
+        let authorization = format!(
+            "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/personalize/aws4_request, \
+             SignedHeaders=host, Signature=deadbeef"
+        );
+        let request = ::http::Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("host", format!("personalize-events.{REGION}.amazonaws.com"))
+            .header("authorization", authorization)
+            .header("content-type", "application/json")
+            .body(::bytes::Bytes::from(
+                serde_json::to_vec(body).expect("the request body serializes"),
+            ))
+            .expect("a well-formed request");
+
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let error_type = response
+            .headers()
+            .get("x-amzn-errortype")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        let body = String::from_utf8_lossy(&response.into_body()).to_string();
+        Reply {
+            status,
+            error_type,
+            body,
+        }
+    }
+
+    /// Register the group's event tracker, as `CreateEventTracker` does — or, for an
+    /// Action interactions dataset, as `CreateDataset` does with the tracking id it mints.
+    fn seed_tracker(&self, dataset_group_arn: Option<&str>) {
+        self.store()
+            .lock()
+            .register_event_tracker(TRACKING_ID, dataset_group_arn.map(str::to_string))
+            .expect("the store accepts the tracker");
+    }
+
+    /// Register a dataset carrying the schema document the control plane associated with
+    /// it, as `CreateDataset` does.
+    fn seed_dataset(&self, dataset_arn: &str, schema: Option<&str>) {
+        self.store()
+            .lock()
+            .register_dataset(dataset_arn)
+            .expect("the store accepts the dataset")
+            .schema = schema.map(str::to_string);
+    }
+
+    fn store(
+        &self,
+    ) -> ::engine::ServiceState<ComAmazonawsPersonalizeeventsAmazonpersonalizeeventsState> {
+        service_state(&*self.engine).expect("the shared engine holds this service's store")
+    }
+
+    /// The `properties` of every record the tracker's `stream` retains, in ingestion order.
+    fn stored_properties(&self, stream: Stream) -> Vec<Option<Value>> {
+        let store = self.store();
+        let guard = store.lock();
+        let Some(tracker) = guard.event_trackers.get(TRACKING_ID) else {
+            return Vec::new();
+        };
+        match stream {
+            Stream::ItemInteractions => tracker
+                .events
+                .iter()
+                .map(|event| event.properties.clone())
+                .collect(),
+            Stream::ActionInteractions => tracker
+                .action_interactions
+                .iter()
+                .map(|interaction| interaction.properties.clone())
+                .collect(),
+        }
+    }
+}
+
+/// One of the two event streams a tracker ingests, and everything that differs between
+/// them: the route, the dataset its records are records of, and the columns of that
+/// dataset only a `properties` map can fill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stream {
+    ItemInteractions,
+    ActionInteractions,
+}
+
+impl Stream {
+    const ALL: [Stream; 2] = [Stream::ItemInteractions, Stream::ActionInteractions];
+
+    fn route(self) -> &'static str {
+        match self {
+            Stream::ItemInteractions => "/events",
+            Stream::ActionInteractions => "/action-interactions",
+        }
+    }
+
+    /// The ARN of the interaction dataset this stream feeds. A Personalize dataset ARN's
+    /// resource is `dataset/<dataset group name>/<DATASET_TYPE>`.
+    fn dataset_arn(self) -> &'static str {
+        match self {
+            Stream::ItemInteractions => {
+                "arn:aws:personalize:us-east-1:123456789012:dataset/demo/INTERACTIONS"
+            }
+            Stream::ActionInteractions => {
+                "arn:aws:personalize:us-east-1:123456789012:dataset/demo/ACTION_INTERACTIONS"
+            }
+        }
+    }
+
+    fn schema(self) -> &'static str {
+        match self {
+            Stream::ItemInteractions => INTERACTIONS_SCHEMA,
+            Stream::ActionInteractions => ACTION_INTERACTIONS_SCHEMA,
+        }
+    }
+
+    /// The required column of that schema no member of a record fills, as a `properties`
+    /// key spells it and as the schema declares it.
+    fn judged_key(self) -> &'static str {
+        match self {
+            Stream::ItemInteractions => "numberOfRatings",
+            Stream::ActionInteractions => "numberOfActions",
+        }
+    }
+
+    fn judged_field(self) -> &'static str {
+        match self {
+            Stream::ItemInteractions => "NUMBER_OF_RATINGS",
+            Stream::ActionInteractions => "NUMBER_OF_ACTIONS",
+        }
+    }
+
+    /// The OPTIONAL column of that schema (an Avro union with `"null"`).
+    fn optional_key(self) -> &'static str {
+        match self {
+            Stream::ItemInteractions => "discount",
+            Stream::ActionInteractions => "channel",
+        }
+    }
+
+    /// A request body carrying `records` into this stream.
+    fn body(self, records: Vec<Value>) -> Value {
+        match self {
+            Stream::ItemInteractions => json!({
+                "trackingId": TRACKING_ID,
+                "sessionId": "session-1",
+                "userId": "user-1",
+                "eventList": records,
+            }),
+            Stream::ActionInteractions => json!({
+                "trackingId": TRACKING_ID,
+                "actionInteractions": records,
+            }),
+        }
+    }
+
+    /// One record of this stream, carrying only the members the model makes required plus
+    /// the `properties` string the row states (absent when the row states none).
+    fn record(self, properties: Option<&str>) -> Value {
+        let mut record = match self {
+            Stream::ItemInteractions => json!({
+                "eventType": "click",
+                "sentAt": 1_764_000_000.0,
+                "itemId": "item-1",
+            }),
+            Stream::ActionInteractions => json!({
+                "actionId": "action-1",
+                "sessionId": "session-1",
+                "timestamp": 1_764_000_000.0,
+                "eventType": "Taken",
+            }),
+        };
+        if let (Some(object), Some(properties)) = (record.as_object_mut(), properties) {
+            object.insert("properties".to_string(), json!(properties));
+        }
+        record
+    }
+}
+
+/// What the rule requires for one record, stated without the column's name so a row runs
+/// for either stream's judged column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /// The record fits every column: HTTP 200, and the record is in the stream.
+    Accepted,
+    /// The judged column admits no null and the record states no value for it.
+    MissingRequired,
+    /// The record's value is one the judged column's declared type does not hold.
+    TypeMismatch,
+}
+
+impl Outcome {
+    /// The `message` of the 400 this outcome is answered with, for the column `column` in
+    /// the one normal form both of its spellings fold to, or `None` for an accepted record.
+    fn message(self, column: &str) -> Option<String> {
+        match self {
+            Outcome::Accepted => None,
+            Outcome::MissingRequired => Some(format!(
+                "Schema validation failed with {column}: missing required attribute"
+            )),
+            Outcome::TypeMismatch => Some(format!(
+                "Schema validation failed with {column}: type mismatch"
+            )),
+        }
+    }
+}
+
+/// One row: the record's `properties`, with `{key}` standing for the judged column's
+/// properties key, `{field}` for the schema's own spelling of it and `{optional}` for the
+/// optional column's key, and the answer the rule requires.
+struct Row {
+    properties: Option<&'static str>,
+    outcome: Outcome,
+}
+
+/// The rows, spanning what the rule generalises over: the JSON type a value is written as,
+/// the string form of a typed column's value, the published bound of the declared `int`
+/// type and one value past it, the spelling the key is written in, every form a record
+/// states no value in (an omitted key, an explicit `null`, no `properties` member at all),
+/// and a value for the optional column beside the required one.
+const ROWS: &[Row] = &[
+    // A value of the declared type, written as that JSON type and as the string that
+    // spells it (the form the member's own documentation writes, `{"numberOfRatings":
+    // "12"}`).
+    Row {
+        properties: Some(r#"{"{key}":12}"#),
+        outcome: Outcome::Accepted,
+    },
+    Row {
+        properties: Some(r#"{"{key}":"12"}"#),
+        outcome: Outcome::Accepted,
+    },
+    // The schema's own spelling of the column names the same column.
+    Row {
+        properties: Some(r#"{"{field}":12}"#),
+        outcome: Outcome::Accepted,
+    },
+    // The optional column beside it, written and left explicitly null.
+    Row {
+        properties: Some(r#"{"{key}":12,"{optional}":"winter"}"#),
+        outcome: Outcome::Accepted,
+    },
+    Row {
+        properties: Some(r#"{"{key}":12,"{optional}":null}"#),
+        outcome: Outcome::Accepted,
+    },
+    // The published bounds of the declared 32-bit `int`, and one value past the top.
+    Row {
+        properties: Some(r#"{"{key}":2147483647}"#),
+        outcome: Outcome::Accepted,
+    },
+    Row {
+        properties: Some(r#"{"{key}":-2147483648}"#),
+        outcome: Outcome::Accepted,
+    },
+    Row {
+        properties: Some(r#"{"{key}":2147483648}"#),
+        outcome: Outcome::TypeMismatch,
+    },
+    // A value of a JSON type the column does not hold, and a string spelling no value of
+    // it.
+    Row {
+        properties: Some(r#"{"{key}":"not a number"}"#),
+        outcome: Outcome::TypeMismatch,
+    },
+    Row {
+        properties: Some(r#"{"{key}":true}"#),
+        outcome: Outcome::TypeMismatch,
+    },
+    Row {
+        properties: Some(r#"{"{key}":12.5}"#),
+        outcome: Outcome::TypeMismatch,
+    },
+    // Every form a record states no value for the column in.
+    Row {
+        properties: Some(r#"{"{optional}":"winter"}"#),
+        outcome: Outcome::MissingRequired,
+    },
+    Row {
+        properties: Some("{}"),
+        outcome: Outcome::MissingRequired,
+    },
+    Row {
+        properties: Some(r#"{"{key}":null}"#),
+        outcome: Outcome::MissingRequired,
+    },
+    Row {
+        properties: None,
+        outcome: Outcome::MissingRequired,
+    },
+];
+
+/// The `properties` string a row states for `stream`, with its placeholders filled in.
+fn properties_of(stream: Stream, row: &Row) -> Option<String> {
+    row.properties.map(|properties| {
+        properties
+            .replace("{key}", stream.judged_key())
+            .replace("{field}", stream.judged_field())
+            .replace("{optional}", stream.optional_key())
+    })
+}
+
+/// The column a refusal states, in the one normal form both of its spellings fold to.
+fn column_in_message(stream: Stream) -> String {
+    stream.judged_field().replace('_', "").to_lowercase()
+}
+
+/// An emulator whose tracker belongs to [`GROUP`] and whose interaction dataset carries
+/// `stream`'s schema — the pair the control plane records for a group that ingests.
+fn seeded(stream: Stream) -> Emulator {
+    let emulator = Emulator::new();
+    emulator.seed_dataset(stream.dataset_arn(), Some(stream.schema()));
+    emulator.seed_tracker(Some(GROUP));
+    emulator
+}
+
+/// A record of either event stream is validated against the columns of the interaction
+/// dataset of its tracker's dataset group, exactly as a metadata record is validated
+/// against the columns of the dataset its `datasetArn` names: a record stating no value
+/// for a column the schema requires, or a value the column's declared Avro type does not
+/// hold, is refused `InvalidInputException` (400) and the stream keeps nothing; a record
+/// that fits every column is answered 200 and ingested with the `properties` it sent.
+#[tokio::test]
+async fn an_event_streams_properties_are_judged_against_its_interaction_datasets_columns() {
+    for stream in Stream::ALL {
+        let column = column_in_message(stream);
+        for row in ROWS {
+            let properties = properties_of(stream, row);
+            let case = format!("{} record {properties:?}", stream.route());
+            let emulator = seeded(stream);
+            let reply = emulator
+                .post(
+                    stream.route(),
+                    &stream.body(vec![stream.record(properties.as_deref())]),
+                )
+                .await;
+
+            match row.outcome.message(&column) {
+                None => {
+                    assert_eq!(
+                        (reply.status, reply.body.as_str()),
+                        (200, ""),
+                        "case {case:?}: expected HTTP 200 with an empty body, got {} {:?} {:?}",
+                        reply.status,
+                        reply.error_type,
+                        reply.body
+                    );
+                    let stored = emulator.stored_properties(stream);
+                    let expected: Vec<Option<Value>> = vec![properties
+                        .as_deref()
+                        .map(|properties| serde_json::from_str(properties).expect("valid JSON"))];
+                    assert_eq!(
+                        stored, expected,
+                        "case {case:?}: an accepted record is ingested with the properties it \
+                         sent, got {stored:?}"
+                    );
+                }
+                Some(expected) => {
+                    assert_eq!(
+                        (reply.status, reply.error_type.as_str()),
+                        (400, "InvalidInputException"),
+                        "case {case:?}: expected HTTP 400 InvalidInputException, got {} {:?} {:?}",
+                        reply.status,
+                        reply.error_type,
+                        reply.body
+                    );
+                    assert_eq!(
+                        reply.message(),
+                        expected,
+                        "case {case:?}: expected the message {expected:?}, got {:?}",
+                        reply.body
+                    );
+                    let stored = emulator.stored_properties(stream);
+                    assert!(
+                        stored.is_empty(),
+                        "case {case:?}: a refused batch ingests nothing, got {stored:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The batch has ONE status, so a batch carrying one record that does not fit the dataset's
+/// columns ingests none of the batch — whichever position that record takes in it.
+#[tokio::test]
+async fn a_batch_with_one_record_that_does_not_fit_the_columns_ingests_none_of_it() {
+    for stream in Stream::ALL {
+        let good = properties_of(
+            stream,
+            &Row {
+                properties: Some(r#"{"{key}":12}"#),
+                outcome: Outcome::Accepted,
+            },
+        )
+        .expect("the row states properties");
+        let bad = properties_of(
+            stream,
+            &Row {
+                properties: Some(r#"{"{key}":"not a number"}"#),
+                outcome: Outcome::TypeMismatch,
+            },
+        )
+        .expect("the row states properties");
+
+        for position in 0..3usize {
+            let case = format!("{} batch with the unusable record at {position}", stream.route());
+            let records: Vec<Value> = (0..3usize)
+                .map(|index| {
+                    stream.record(Some(if index == position {
+                        bad.as_str()
+                    } else {
+                        good.as_str()
+                    }))
+                })
+                .collect();
+            let emulator = seeded(stream);
+            let reply = emulator.post(stream.route(), &stream.body(records)).await;
+
+            assert_eq!(
+                (reply.status, reply.error_type.as_str()),
+                (400, "InvalidInputException"),
+                "case {case:?}: expected HTTP 400 InvalidInputException, got {} {:?} {:?}",
+                reply.status,
+                reply.error_type,
+                reply.body
+            );
+            assert_eq!(
+                reply.message(),
+                format!(
+                    "Schema validation failed with {}: type mismatch",
+                    column_in_message(stream)
+                ),
+                "case {case:?}: expected the type-mismatch refusal, got {:?}",
+                reply.body
+            );
+            let stored = emulator.stored_properties(stream);
+            assert!(
+                stored.is_empty(),
+                "case {case:?}: a batch with one unusable record stores none of it, got {stored:?}"
+            );
+        }
+    }
+}
+
+/// The columns an event-stream record states in its OWN MEMBERS — the user, the session,
+/// the kind of event, its instant, the entity it is about, its value, the recommendation it
+/// answered and the impression it was shown in — are filled from those members, so a
+/// schema declaring them required asks a `properties` map for none of them: a record
+/// carrying no `properties` at all is ingested.
+#[tokio::test]
+async fn the_columns_a_record_states_in_its_own_members_are_asked_of_no_properties_map() {
+    // Every column a schema can declare that one of the two records' members fills,
+    // declared required (a bare Avro type name admits no null) — including the ones the
+    // other stream's record has no member for, which is why each stream gets its own list.
+    let member_columns: [(Stream, &[&str]); 2] = [
+        (
+            Stream::ItemInteractions,
+            &[
+                "USER_ID",
+                "SESSION_ID",
+                "EVENT_TYPE",
+                "TIMESTAMP",
+                "ITEM_ID",
+                "EVENT_VALUE",
+                "RECOMMENDATION_ID",
+                "IMPRESSION",
+            ],
+        ),
+        (
+            Stream::ActionInteractions,
+            &[
+                "USER_ID",
+                "SESSION_ID",
+                "EVENT_TYPE",
+                "TIMESTAMP",
+                "ACTION_ID",
+                "RECOMMENDATION_ID",
+                "IMPRESSION",
+            ],
+        ),
+    ];
+
+    for (stream, columns) in member_columns {
+        let fields: Vec<String> = columns
+            .iter()
+            .map(|column| format!(r#"{{"name":"{column}","type":"string"}}"#))
+            .collect();
+        let schema = format!(
+            r#"{{"type":"record","name":"Interactions",
+            "namespace":"com.amazonaws.personalize.schema","fields":[{}],"version":"1.0"}}"#,
+            fields.join(",")
+        );
+        let case = format!("{} against {columns:?}", stream.route());
+        let emulator = Emulator::new();
+        emulator.seed_dataset(stream.dataset_arn(), Some(&schema));
+        emulator.seed_tracker(Some(GROUP));
+
+        let reply = emulator
+            .post(stream.route(), &stream.body(vec![stream.record(None)]))
+            .await;
+        assert_eq!(
+            (reply.status, reply.body.as_str()),
+            (200, ""),
+            "case {case:?}: expected HTTP 200 with an empty body, got {} {:?} {:?}",
+            reply.status,
+            reply.error_type,
+            reply.body
+        );
+        assert_eq!(
+            emulator.stored_properties(stream).len(),
+            1,
+            "case {case:?}: the record is ingested, got {:?}",
+            emulator.stored_properties(stream)
+        );
+    }
+}
+
+/// The bound of the rule, the same one the metadata puts keep: a stream whose columns this
+/// store was never told constrains nothing. A tracker registered with no dataset group, a
+/// group holding no dataset of the stream's own type, and a dataset registered without a
+/// schema each check a record against NO columns — so a record that the seeded schema would
+/// have refused is ingested.
+#[tokio::test]
+async fn a_stream_whose_columns_are_unknown_judges_no_record() {
+    for stream in Stream::ALL {
+        // Each row seeds one of the three ways the columns are unknown, over a store that
+        // otherwise looks exactly like the seeded one.
+        type Seed = fn(&Emulator, Stream);
+        let unknown: [(&str, Seed); 3] = [
+            ("a tracker registered with no dataset group", |emulator, stream| {
+                emulator.seed_dataset(stream.dataset_arn(), Some(stream.schema()));
+                emulator.seed_tracker(None);
+            }),
+            ("a group holding no dataset of the stream's type", |emulator, stream| {
+                // The group's dataset of ANOTHER type, carrying the schema the stream's own
+                // dataset would have carried: a record of this stream is no record of it.
+                emulator.seed_dataset(
+                    "arn:aws:personalize:us-east-1:123456789012:dataset/demo/ITEMS",
+                    Some(stream.schema()),
+                );
+                emulator.seed_tracker(Some(GROUP));
+            }),
+            ("a dataset registered without a schema", |emulator, stream| {
+                emulator.seed_dataset(stream.dataset_arn(), None);
+                emulator.seed_tracker(Some(GROUP));
+            }),
+        ];
+
+        for (label, seed) in unknown {
+            let case = format!("{} with {label}", stream.route());
+            let emulator = Emulator::new();
+            seed(&emulator, stream);
+
+            let reply = emulator
+                .post(stream.route(), &stream.body(vec![stream.record(None)]))
+                .await;
+            assert_eq!(
+                (reply.status, reply.body.as_str()),
+                (200, ""),
+                "case {case:?}: expected HTTP 200 with an empty body, got {} {:?} {:?}",
+                reply.status,
+                reply.error_type,
+                reply.body
+            );
+            assert_eq!(
+                emulator.stored_properties(stream).len(),
+                1,
+                "case {case:?}: a record checked against no columns is ingested, got {:?}",
+                emulator.stored_properties(stream)
+            );
+        }
+    }
+}
+
+/// A dataset of another group is not this group's dataset: the tracker's group and the
+/// dataset's own ARN have to name ONE group, so a schema recorded for a dataset of a
+/// different group judges nothing here.
+#[tokio::test]
+async fn a_dataset_of_another_group_judges_no_record_of_this_groups_stream() {
+    for stream in Stream::ALL {
+        let elsewhere = stream.dataset_arn().replace("dataset/demo/", "dataset/other/");
+        let case = format!("{} against the dataset {elsewhere}", stream.route());
+        let emulator = Emulator::new();
+        emulator.seed_dataset(&elsewhere, Some(stream.schema()));
+        emulator.seed_tracker(Some(GROUP));
+
+        let reply = emulator
+            .post(stream.route(), &stream.body(vec![stream.record(None)]))
+            .await;
+        assert_eq!(
+            (reply.status, reply.body.as_str()),
+            (200, ""),
+            "case {case:?}: expected HTTP 200 with an empty body, got {} {:?} {:?}",
+            reply.status,
+            reply.error_type,
+            reply.body
+        );
+        assert_eq!(
+            emulator.stored_properties(stream).len(),
+            1,
+            "case {case:?}: a record checked against no columns is ingested, got {:?}",
+            emulator.stored_properties(stream)
+        );
+    }
+}

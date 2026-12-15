@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Validating a metadata record's `properties` against the columns of the dataset it is
-//! being put into.
+//! Validating a record's `properties` against the columns of the dataset it is being put
+//! into.
 //!
-//! `Item$properties` / `User$properties` / `Action$properties` are each "a string map of
-//! <entity>-specific metadata" whose "keys use camel case names that match the fields in
-//! the schema for the <...> dataset" (`smithy_query(query="doc", shape="User",
-//! member="properties")`), so a record's properties are the dataset's own COLUMNS written
-//! in another spelling — which is what makes them checkable at all: the dataset's schema
-//! says which columns exist, which of them a record must carry and what each one holds.
-//! A record that does not fit those columns is not a record of this dataset, and Amazon
-//! Personalize refuses the batch as the input fault it is (`InvalidInputException`, 400)
-//! rather than admitting a row no import would ever have admitted.
+//! EVERY `properties` member this service takes carries the same documented
+//! correspondence: `Item$properties` / `User$properties` / `Action$properties` are each "a
+//! string map of <entity>-specific metadata" whose "keys use camel case names that match
+//! the fields in the schema for the <...> dataset" (`smithy_query(query="doc",
+//! shape="User", member="properties")`), and `Event$properties` /
+//! `ActionInteraction$properties` say it of the interaction dataset the stream feeds ("The
+//! keys use camel case names that match the fields in the Item interactions dataset's
+//! schema"). So a record's properties are the dataset's own COLUMNS written in another
+//! spelling — which is what makes them checkable at all: the dataset's schema says which
+//! columns exist, which of them a record must carry and what each one holds. A record that
+//! does not fit those columns is not a record of this dataset, and Amazon Personalize
+//! refuses the batch as the input fault it is (`InvalidInputException`, 400) rather than
+//! admitting a row no import would ever have admitted.
 //!
 //! The schema is the Avro record document the control plane holds for the dataset
 //! ([`super::Dataset::schema`]); this service never mints one. Two rules are read off it,
@@ -25,22 +29,23 @@
 //!   value of it, since a record's metadata is documented as a string map whose numeric
 //!   fields are written quoted ([`type_admits`]).
 //!
-//! ONE column is exempt from the first rule, because no `properties` map carries it: the
-//! column named by the one member the record being put carries its identifier in
-//! ([`super::MetadataKind::record_id_member`] — `itemId` for an item, `userId` for a user,
-//! `actionId` for an action), which Amazon Personalize fills from that member rather than
-//! from the properties, so leaving it out of a properties map is not leaving it unset.
-//! Nothing else is exempt: a metadata record carries no member but its own id and its
-//! `properties`, so every other column of the dataset — whatever it is NAMED, a column
-//! named after ANOTHER kind's identifier and the keywords an event's properties map
-//! reserves included ([`super::RESERVED_PROPERTY_KEYS`], documented on `Event$properties` /
-//! `ActionInteraction$properties` because an EVENT carries those fields as its own
-//! members) — can only be filled from the properties map, and is read off the schema by
-//! both rules like any other.
+//! The columns the record being put states in its OWN MEMBERS are exempt from the first
+//! rule, because no `properties` map carries them: Amazon Personalize fills them from
+//! those members rather than from the properties, so leaving one out of a properties map
+//! is not leaving it unset. Which columns those are is a fact about the record's shape, so
+//! each kind of record names its own ([`super::MetadataKind::record_id_member`] — `itemId`
+//! for an item, `userId` for a user, `actionId` for an action, the sole member such a
+//! record carries beside its properties;
+//! [`super::EventStreamRecord::COLUMNS_FILLED_OUTSIDE_PROPERTIES`] for an event-stream
+//! record, which carries the interaction's user, session, kind, instant, entity and
+//! impression as members of its own). Nothing else is exempt: every other column of the
+//! dataset — whatever it is NAMED, a column named after a member ANOTHER kind of record
+//! carries included — can only be filled from the properties map, and is read off the
+//! schema by both rules like any other.
 //!
-//! The exemption is from the FIRST rule only. A record that does write a key naming its
-//! own identifier column states a value OF that column, and the second rule is asked of
-//! every value a record carries, so that value is type-checked like any other.
+//! The exemption is from the FIRST rule only. A record that does write a key naming such a
+//! column states a value OF that column, and the second rule is asked of every value a
+//! record carries, so that value is type-checked like any other.
 //!
 //! Both rules are asked of the COLUMN, so they are asked about every key of the map that
 //! names it: a key and the schema field it names are two spellings of one name
@@ -283,12 +288,15 @@ fn declared_types(declared: Option<&Value>) -> Vec<DeclaredType> {
 /// declared type this module cannot read ([`DeclaredType::Unreadable`]): both of its rules
 /// are read off the declared type, so a column that declares none states neither.
 ///
-/// `record_id_member` is the ONE member the record being put carries its identifier in
-/// ([`super::MetadataKind::record_id_member`]): the column that member names is the only
-/// one the required-value rule does not ask of the properties map, because the service
-/// fills it from the member instead. Every other column — a column named after another
-/// kind's identifier included, since this record carries no such member — is asked for,
-/// and even that one column is type-checked against a value the record does write for it.
+/// `filled_outside_properties` names the columns the record being put states OUTSIDE its
+/// properties map — the members the record and the call that carried it write them in,
+/// each spelled as a properties key would spell the column: one name for a metadata record
+/// ([`super::MetadataKind::record_id_member`]) and a list for an event-stream record
+/// ([`super::EventStreamRecord`]). Those columns are the
+/// only ones the required-value rule does not ask of the properties map, because the
+/// service fills them from those members instead. Every other column — a column named
+/// after a member this record does not carry included — is asked for, and even an exempt
+/// column is type-checked against a value the record does write for it.
 ///
 /// The columns are walked in the order the document declared them, so a record breaking
 /// two rules is always reported for the same one: the first column of the dataset it does
@@ -304,15 +312,15 @@ fn declared_types(declared: Option<&Value>) -> Vec<DeclaredType> {
 /// name, and which one got judged would be decided by the order the map holds its keys in.
 pub fn validate_properties(
     columns: &[SchemaColumn],
-    record_id_member: &str,
+    filled_outside_properties: &[&str],
     properties: Option<&Value>,
 ) -> Result<(), String> {
     for column in columns {
         // The required-value rule, asked of this column: a column whose declared type
-        // admits no null needs a value, unless it is the one column the record states
-        // outside its properties.
+        // admits no null needs a value, unless it is a column the record states outside
+        // its properties.
         let requires_a_value = !column.admits_null()
-            && !filled_from_the_records_own_member(record_id_member, &column.name);
+            && !filled_from_the_records_own_members(filled_outside_properties, &column.name);
         let values = property_values(properties, &column.name);
         if values.is_empty() {
             // The record carries no key naming the column: having no value at all is a
@@ -360,16 +368,18 @@ fn property_values<'a>(properties: Option<&'a Value>, column: &str) -> Vec<&'a V
         .unwrap_or_default()
 }
 
-/// Whether the column `name` is the one Amazon Personalize fills from the record's OWN
-/// member rather than from its `properties`: the column named by `record_id_member`, the
-/// sole member the record being put carries beside its properties.
+/// Whether the column `name` is one Amazon Personalize fills from the record's OWN members
+/// rather than from its `properties`: a column named by one of `filled_outside_properties`,
+/// the members the record being put carries beside its properties.
 ///
-/// That column alone is never required OF a properties map, because the record states it
-/// elsewhere. A column named anything else — the identifier member of ANOTHER kind of
-/// record included, which this record does not carry — has no member to be filled from, so
-/// it is judged against the properties map however the dataset happens to name it.
-fn filled_from_the_records_own_member(record_id_member: &str, name: &str) -> bool {
-    names_same_field(record_id_member, name)
+/// Those columns alone are never required OF a properties map, because the record states
+/// them elsewhere. A column named anything else — a member ANOTHER kind of record carries
+/// included, which this record does not — has no member to be filled from, so it is judged
+/// against the properties map however the dataset happens to name it.
+fn filled_from_the_records_own_members(filled_outside_properties: &[&str], name: &str) -> bool {
+    filled_outside_properties
+        .iter()
+        .any(|member| names_same_field(member, name))
 }
 
 #[cfg(test)]
@@ -511,7 +521,7 @@ mod tests {
             let case = format!("column declared {declared} carrying {value}");
             let columns = schema_columns(&schema_declaring(declared));
             let properties = json!({ "numberOfRatings": value });
-            let verdict = validate_properties(&columns, "itemId", Some(&properties));
+            let verdict = validate_properties(&columns, &["itemId"], Some(&properties));
 
             if admitted {
                 assert_eq!(
@@ -537,7 +547,7 @@ mod tests {
             let case = format!("null column carrying {value}");
             let columns = schema_columns(&schema_declaring("\"null\""));
             let properties = json!({ "numberOfRatings": value });
-            let verdict = validate_properties(&columns, "itemId", Some(&properties));
+            let verdict = validate_properties(&columns, &["itemId"], Some(&properties));
             assert_eq!(
                 verdict,
                 Err(property_type_mismatch_message("NUMBER_OF_RATINGS")),
@@ -653,7 +663,7 @@ mod tests {
             for properties in ways_to_state_no_value() {
                 let case = format!("schema field {field} with properties {properties:?}");
                 let columns = schema_columns(&schema_with_field(field));
-                let verdict = validate_properties(&columns, "itemId", properties.as_ref());
+                let verdict = validate_properties(&columns, &["itemId"], properties.as_ref());
 
                 if required {
                     assert_eq!(
@@ -701,7 +711,7 @@ mod tests {
                 let case = format!("schema field {field} carrying {value}");
                 let columns = schema_columns(&schema_with_field(field));
                 let properties = json!({ "numberOfRatings": value });
-                let verdict = validate_properties(&columns, "itemId", Some(&properties));
+                let verdict = validate_properties(&columns, &["itemId"], Some(&properties));
                 assert_eq!(
                     verdict,
                     Ok(()),
