@@ -20,6 +20,8 @@
 use std::collections::HashMap;
 use std::time::SystemTime;
 
+use crate::ops::types::IntegrationStats;
+
 /// Emulator resource guard, NOT an AWS quota: the most integrations this emulator stores
 /// for one domain. Set well above any realistic emulator workload, and checked before the
 /// insert so repeated `PutIntegration` calls cannot grow the store without bound.
@@ -93,6 +95,22 @@ impl super::Domain {
         self.integrations.get(uri)
     }
 
+    /// The `Stats` a read of one integration of this domain reports: the ingestion backlog
+    /// that read publishes beside the stored record.
+    ///
+    /// What is still owed an ingest is held at the DOMAIN — the records of the files
+    /// written to its upload jobs that no call has started
+    /// ([`super::Domain::pending_ingestion_objects`]) — because this service queues profile
+    /// data for ingestion per domain rather than per source: an integration names where data
+    /// is read FROM, and the records read through one are ingested as they arrive. So the
+    /// backlog a read of an integration reports is counted off that same state, and a read
+    /// of the integration and a read of its domain agree about how much is waiting.
+    pub fn integration_stats(&self) -> IntegrationStats {
+        IntegrationStats {
+            pending_ingestion_object_count: self.pending_ingestion_objects(),
+        }
+    }
+
     /// Attach `integration` to this domain, keeping the instant an integration already
     /// stored under the same `Uri` was created with — a put that re-states an integration
     /// edits it rather than replacing it, so `CreatedAt` is the instant it was FIRST
@@ -120,13 +138,33 @@ impl super::Domain {
     }
 }
 
-/// The `ResourceNotFoundException` message for an integration a domain does not hold, as
-/// the service words that refusal: the `Uri` the request carried and the `DomainName` its
-/// URI label named, each in brackets after the member it belongs to. Shared by every
-/// operation addressing one integration, so the same absent source reads the same
-/// whichever of them was called.
+/// The `ResourceNotFoundException` message a READ of an integration the domain it addressed
+/// does not hold is refused with, as the service words that refusal: the `Uri` the request
+/// carried and the `DomainName` its URI label named, each in brackets after the member it
+/// belongs to.
+///
+/// It belongs to the case where the domain itself RESOLVED — an absent domain is reported as
+/// such ([`integration_domain_not_found`]) — and only to the read: the delete words the same
+/// absence in its own fixed sentence ([`INTEGRATION_NOT_FOUND`]).
 pub fn integration_not_found(uri: &str, domain_name: &str) -> String {
     format!("Integration URI ({uri}) not found for DomainName ({domain_name})")
+}
+
+/// The `ResourceNotFoundException` message a DELETE of an integration the domain it
+/// addressed does not hold is refused with: fixed text, interpolating nothing. The delete
+/// echoes neither the `Uri` it named nor the `DomainName` its URI label carried, so an
+/// "already gone" refusal reads the same whichever source it was asked for.
+pub const INTEGRATION_NOT_FOUND: &str = "Integration not found";
+
+/// The `ResourceNotFoundException` message the INTEGRATION surface words an absent domain
+/// with: the stop-ended "with name … could not be found." sentence
+/// ([`super::domain_with_name_could_not_be_found_stopped`]), whose ONLY variable part is the
+/// `DomainName` the request's URI label carried. Shared by every operation addressing an
+/// integration of a domain, which resolve the domain BEFORE the integration in it, so a
+/// request naming a domain that was never created reads as such rather than as a missing
+/// source inside a domain that does not exist.
+pub fn integration_domain_not_found(domain_name: &str) -> String {
+    super::domain_with_name_could_not_be_found_stopped(domain_name)
 }
 
 /// The `BadRequestException` message for a `PutIntegration` carrying neither of the two

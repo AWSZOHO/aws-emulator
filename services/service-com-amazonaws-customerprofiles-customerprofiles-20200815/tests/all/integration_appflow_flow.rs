@@ -991,7 +991,7 @@ async fn deleting_an_integration_deletes_the_flow_that_fed_it() {
         "ResourceNotFoundException",
         "case \"a second delete\": expected ResourceNotFoundException, got {refused:?}"
     );
-    let expected = format!("Integration URI ({first}) not found for DomainName (deldom)");
+    let expected = "Integration not found";
     assert_eq!(
         error_message(&refused),
         expected,

@@ -17,6 +17,10 @@
 //! 2. Every other shape the overlay restates is declared as the snapshot declares it.
 //! 3. The whole member set reaches the wire: a `GetDomain` body carries all five counters.
 //!
+//! The shapes the overlay declares for the `Stats` object a read of one INTEGRATION reports
+//! are asked the same questions by `tests/all/integration_stats_local_member.rs`, so rule 2
+//! here passes over them.
+//!
 //! The behaviour the counter itself follows is in `tests/all/pending_ingestion_objects.rs`.
 
 use serde_json::{Map, Value};
@@ -25,14 +29,14 @@ use crate::domain_profile_lifecycle::Emulator;
 
 /// The published model snapshot this crate is generated from, embedded at compile time so
 /// the local declaration is checked against the model rather than against a copy of it.
-const SNAPSHOT: &str = include_str!(concat!(
+pub(crate) const SNAPSHOT: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/smithy-model/com-amazonaws-customerprofiles-customerprofiles-20200815.json"
 ));
 
 /// The overlay model the local `DomainStats` declaration is generated from, embedded for the
 /// same reason: what it restates of the snapshot must still match it.
-const OVERLAY: &str = include_str!(concat!(
+pub(crate) const OVERLAY: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/smithy-model/local-additions.json"
 ));
@@ -52,8 +56,18 @@ const WIDENED_VALUE_SETS: &[&str] = &[
     "com.amazonaws.customerprofiles#WorkflowType",
 ];
 
+/// The shapes the overlay declares for the `Stats` object a read of one INTEGRATION reports:
+/// the response that carries it, which the overlay restates with one member added, and the
+/// statistics structure the snapshot declares nowhere. They are checked against the snapshot
+/// by `tests/all/integration_stats_local_member.rs`, which asks of them exactly what the
+/// first test below asks of `DomainStats`.
+const INTEGRATION_STATS_SHAPES: &[&str] = &[
+    "com.amazonaws.customerprofiles#GetIntegrationResponse",
+    "com.amazonaws.customerprofiles#IntegrationStats",
+];
+
 /// The shapes of one model file, by shape id.
-fn shapes(model: &str) -> Map<String, Value> {
+pub(crate) fn shapes(model: &str) -> Map<String, Value> {
     serde_json::from_str::<Value>(model)
         .expect("a model this crate is generated from parses")
         .get("shapes")
@@ -63,7 +77,7 @@ fn shapes(model: &str) -> Map<String, Value> {
 }
 
 /// One structure's members, by member name.
-fn members(shapes: &Map<String, Value>, shape: &str) -> Map<String, Value> {
+pub(crate) fn members(shapes: &Map<String, Value>, shape: &str) -> Map<String, Value> {
     shapes
         .get(shape)
         .and_then(|declared| declared.get("members"))
@@ -74,7 +88,7 @@ fn members(shapes: &Map<String, Value>, shape: &str) -> Map<String, Value> {
 
 /// One declaration with its documentation dropped, at the shape and at each member: the
 /// overlay restates what the WIRE is made of, not the prose around it.
-fn without_docs(declared: &Value) -> Value {
+pub(crate) fn without_docs(declared: &Value) -> Value {
     let mut declared = declared.clone();
     if let Some(object) = declared.as_object_mut() {
         if let Some(traits) = object.get_mut("traits").and_then(Value::as_object_mut) {
@@ -147,6 +161,7 @@ fn every_other_shape_the_overlay_restates_matches_the_snapshot() {
         .keys()
         .filter(|id| *id != STATS_SHAPE)
         .filter(|id| !WIDENED_VALUE_SETS.contains(&id.as_str()))
+        .filter(|id| !INTEGRATION_STATS_SHAPES.contains(&id.as_str()))
         .collect();
     assert!(
         !restated.is_empty(),

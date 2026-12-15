@@ -18,20 +18,8 @@ pub struct GetIntegrationInput {
     pub uri: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.customerprofiles#GetIntegrationResponse")]
-#[derive(Debug, Clone)]
-pub struct GetIntegrationOutput {
-    pub domain_name: String,
-    pub uri: String,
-    pub object_type_name: Option<String>,
-    pub created_at: ::aws_smithy_types::DateTime,
-    pub last_updated_at: ::aws_smithy_types::DateTime,
-    pub tags: Option<std::collections::HashMap<String, String>>,
-    pub object_type_names: Option<std::collections::HashMap<String, String>>,
-    pub workflow_id: Option<String>,
-    pub is_unstructured: Option<bool>,
-    pub role_arn: Option<String>,
-    pub event_trigger_names: Option<Vec<String>>,
-    pub scope: Option<String>,
-}
+// `GetIntegrationOutput`, and the `IntegrationStats` its `Stats` member reports, are
+// declared in `integration_stats_types` beside this module, against the overlay model
+// `smithy-model/local-additions.json`: AWS answers this read with a `Stats` object this
+// snapshot declares nowhere. See `smithy-model/LOCAL-ADDITIONS.md`.
 

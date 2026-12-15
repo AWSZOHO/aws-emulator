@@ -127,15 +127,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The integration is removed under one hold of the store, which is what makes the
         // lookup and the removal atomic: a second delete of the same source finds nothing
-        // and is refused.
+        // and is refused. The domain is resolved FIRST, so a delete naming a domain that was
+        // never created is refused for that domain rather than for the source inside it.
         let removed = {
             let mut store = state.lock();
             let domain = store
                 .domain_mut(&region, &input.domain_name)
-                .ok_or_else(|| not_found(&input.uri, &input.domain_name))?;
+                .ok_or_else(|| domain_not_found(&input.domain_name))?;
             domain
                 .remove_integration(&input.uri)
-                .ok_or_else(|| not_found(&input.uri, &input.domain_name))?
+                .ok_or_else(integration_not_found)?
         };
 
         // The flow that read this integration's source has nothing left to feed, so it is
@@ -151,11 +152,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The domain the request addressed, or the integration in it, is not stored: either way
-/// the source the delete named is not one this domain holds.
-fn not_found(uri: &str, domain_name: &str) -> DeleteIntegrationError {
+/// The domain the request addressed is not stored, so there is no integration lookup to
+/// make inside it: the refusal names the absent domain.
+fn domain_not_found(domain_name: &str) -> DeleteIntegrationError {
     DeleteIntegrationErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: Some(crate::state::integration_not_found(uri, domain_name)),
+        message: Some(crate::state::integration_domain_not_found(domain_name)),
+    })
+    .into()
+}
+
+/// The domain resolved but holds no integration for the source the delete named — there is
+/// nothing to delete. The sentence is fixed: the delete echoes neither the `Uri` it named
+/// nor the `DomainName` its URI label carried.
+fn integration_not_found() -> DeleteIntegrationError {
+    DeleteIntegrationErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::INTEGRATION_NOT_FOUND.to_string()),
     })
     .into()
 }

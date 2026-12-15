@@ -6,6 +6,11 @@
 //! for an integration whose source is read through Amazon AppFlow, the ARN of the flow
 //! that service holds for it. Reporting only: it changes nothing.
 //!
+//! AWS answers this read with one member beside the ones the model below declares: the
+//! top-level `Stats` object carrying the integration's ingestion backlog, declared from
+//! this crate's overlay model in `super::types::integration_stats_types` (see
+//! `smithy-model/LOCAL-ADDITIONS.md`).
+//!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
 //! ---
@@ -155,18 +160,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
         // A domain is a regional resource, so it is reached only through the Region it was
         // created in; an integration is a resource OF that domain, addressed by the source
-        // it reads.
-        let integration = store
+        // it reads. The domain is resolved FIRST: a request naming a domain that was never
+        // created is refused for that domain, because there is no integration lookup to
+        // make inside a domain the service does not hold.
+        let domain = store
             .domain(&region, &input.domain_name)
-            .and_then(|domain| domain.integration(&input.uri))
             .ok_or_else(|| {
                 GetIntegrationErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                    message: Some(crate::state::integration_not_found(
-                        &input.uri,
+                    message: Some(crate::state::integration_domain_not_found(
                         &input.domain_name,
                     )),
                 })
             })?;
+        let integration = domain.integration(&input.uri).ok_or_else(|| {
+            GetIntegrationErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: Some(crate::state::integration_not_found(
+                    &input.uri,
+                    &input.domain_name,
+                )),
+            })
+        })?;
 
         Ok(GetIntegrationOutput {
             domain_name: input.domain_name,
@@ -183,6 +196,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             role_arn: integration.role_arn.clone(),
             event_trigger_names: integration.event_trigger_names.clone(),
             scope: Some(integration.scope.clone()),
+            // The ingestion backlog this read publishes, counted off the data the domain
+            // has been handed to ingest and has not ingested yet — reported on every read,
+            // at 0 when there is nothing waiting.
+            stats: Some(domain.integration_stats()),
         })
     }
 }

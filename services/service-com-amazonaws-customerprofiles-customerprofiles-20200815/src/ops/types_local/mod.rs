@@ -2,7 +2,7 @@
 
 //! The declaration of this service's HAND-AUTHORED type modules.
 //!
-//! WHY THIS MODULE EXISTS. Two of this service's type modules are written by hand:
+//! WHY THIS MODULE EXISTS. Three of this service's type modules are written by hand:
 //!
 //! * `types/reported_configuration.rs`, the response field types that report a calculated
 //!   attribute definition's configuration structures as present-but-unconfigured. They are
@@ -11,6 +11,9 @@
 //! * `types/domain_stats_types.rs`, the `DomainStats` structure, which is generated from
 //!   the local overlay model `smithy-model/local-additions.json` rather than from the
 //!   published snapshot, so the op-stub generator does not render it either.
+//! * `types/integration_stats_types.rs`, `GetIntegration`'s response and the
+//!   `IntegrationStats` structure its `Stats` member reports, generated from that same
+//!   overlay for the same reason.
 //!
 //! What cannot live in `types/mod.rs` is their DECLARATION. That file carries
 //! `@generated`: a model update rewrites it from the model and lists exactly the modules
@@ -40,3 +43,11 @@ pub mod domain_stats_types;
 
 #[allow(unused_imports)]
 pub use domain_stats_types::*;
+
+/// The response a read of one integration answers with, and the statistics it reports
+/// beside the stored record, both declared from the local overlay model.
+#[path = "../types/integration_stats_types.rs"]
+pub mod integration_stats_types;
+
+#[allow(unused_imports)]
+pub use integration_stats_types::*;

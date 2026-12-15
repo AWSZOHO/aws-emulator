@@ -5,7 +5,7 @@ snapshot of the published Customer Profiles model and is kept EXACTLY as shipped
 third-party artefact consumed at build time by `#[smithy_macros::smithy]`, so an edit there
 would be invisible to a reader of the crate's source and lost on the next refresh.
 
-AWS answers one operation with a member that snapshot does not declare, and admits values two
+AWS answers two operations with members that snapshot does not declare, and admits values two
 of its enumerated types do not carry. They are declared in this crate's own source instead,
 from the small overlay model `local-additions.json` beside the snapshot, so the declaration is
 generated the same way every modelled shape is — one member list, one set of traits, no
@@ -45,6 +45,37 @@ must still not declare the member. If the snapshot is ever refreshed with
 `PendingIngestionObjectCount`, with a member the overlay does not restate, or with a changed
 target or default, that suite fails — and the local declaration should then give way to the
 modelled shape.
+
+## `GetIntegrationResponse$Stats` and `IntegrationStats`
+
+- **What AWS does**: `GetIntegration` answers 200 with a top-level `Stats` object beside the
+  members of the stored integration, carrying one counter — `PendingIngestionObjectCount` —
+  recorded in the `simparity-wire-aws-v1` wire fixtures (`cp-put-integration-s3-flow`, step
+  `task#9`, and `customer-profiles-delete-integration-removes-an-s3-flow-integration`, step
+  `task#8`), where it is `0` for an integration of a domain with nothing queued.
+- **What the snapshot declares**: `com.amazonaws.customerprofiles#GetIntegrationResponse`
+  with twelve members — `DomainName`, `Uri`, `ObjectTypeName`, `CreatedAt`, `LastUpdatedAt`,
+  `Tags`, `ObjectTypeNames`, `WorkflowId`, `IsUnstructured`, `RoleArn`, `EventTriggerNames`,
+  `Scope` — and no `Stats`; it declares no statistics shape for an integration at all.
+- **Where it is declared**: `src/ops/types/integration_stats_types.rs`, which declares the
+  response and the `IntegrationStats` structure its `Stats` member targets. Both are
+  generated from `local-additions.json`, which restates the twelve modelled members — with
+  their own targets and traits, so the wire form is captured exactly as the snapshot spells
+  it — and adds the thirteenth.
+- **What else is in the overlay**: only the shapes those members target, restated as the
+  snapshot declares them, and `IntegrationStats` itself, whose one member is the same `long`
+  defaulting to `0` that the domain's counters target.
+- **What backs the counter**: `crate::state::Domain::integration_stats`, which counts the
+  domain's own ingestion backlog (`Domain::pending_ingestion_objects`, the records of the
+  files written to its upload jobs that no call has started). This service queues profile
+  data for ingestion per DOMAIN rather than per source, so a read of an integration and a
+  read of its domain agree about how much is waiting.
+
+`tests/all/integration_stats_local_member.rs` pins both halves, the way the suite above does
+for the domain's counter: the `Stats` object on the wire, and the overlay's restatement of
+the snapshot's `GetIntegrationResponse`, which must stay in full and must keep adding exactly
+one member. If the snapshot is ever refreshed with `Stats`, the local declaration should give
+way to the modelled shape.
 
 ## `LayoutType` and `WorkflowType`
 
@@ -94,13 +125,15 @@ declaration should give way to the modelled shape.
 Two things follow from the overlay being a second model file:
 
 - The scaffold generator renders this service's types from the snapshot AND this overlay
-  together, so a refresh can write `DomainStats` back into the `@generated`
-  `src/ops/types/get_domain_types.rs` carrying the member the overlay adds. That rendering
-  cannot compile there: the module is generated against the snapshot alone, which declares
-  neither the member nor its default. The shape therefore stays declared once, in
-  `src/ops/types/domain_stats_types.rs` against the overlay, and the duplicate a refresh
-  writes is removed, leaving the comment that points at this file.
+  together, so a refresh can write `DomainStats` or `GetIntegrationResponse` back into the
+  `@generated` `src/ops/types/get_domain_types.rs` and `.../get_integration_types.rs`
+  carrying the member the overlay adds. That rendering cannot compile there: those modules
+  are generated against the snapshot alone, which declares neither member nor its target
+  shape. Each shape therefore stays declared once — in `src/ops/types/domain_stats_types.rs`
+  and `src/ops/types/integration_stats_types.rs` against the overlay — and the duplicate a
+  refresh writes is removed, leaving the comment that points at this file.
 - `smithy_model!` reads the overlay during macro expansion, and a file a proc macro reads is
-  invisible to cargo. `domain_stats_types.rs` — and each of the three input modules declared
-  from the overlay — therefore `include_str!`s the overlay as well, so editing it recompiles
-  the declaration rather than leaving the previous build's in place.
+  invisible to cargo. `domain_stats_types.rs`, `integration_stats_types.rs` — and each of the
+  three input modules declared from the overlay — therefore `include_str!`s the overlay as
+  well, so editing it recompiles the declaration rather than leaving the previous build's in
+  place.

@@ -118,9 +118,10 @@ pub use standard_calculated_attributes::{
 pub mod integrations;
 
 pub use integrations::{
-    integration_not_found, too_many_integrations, StoredIntegration,
-    INTEGRATION_OBJECT_TYPE_MISSING, INTEGRATION_SOURCE_MISSING, MAX_INTEGRATIONS_PER_DOMAIN,
-    SCOPE_PROFILE, UNSTRUCTURED_OBJECT_TYPE,
+    integration_domain_not_found, integration_not_found, too_many_integrations,
+    StoredIntegration, INTEGRATION_NOT_FOUND, INTEGRATION_OBJECT_TYPE_MISSING,
+    INTEGRATION_SOURCE_MISSING, MAX_INTEGRATIONS_PER_DOMAIN, SCOPE_PROFILE,
+    UNSTRUCTURED_OBJECT_TYPE,
 };
 
 /// The Amazon AppFlow flow an integration reads its source through: the flow this service
@@ -3214,6 +3215,17 @@ pub fn recommender_schema_domain_not_found(domain_name: &str) -> String {
 /// through its own helper.
 pub fn domain_with_name_could_not_be_found(domain_name: &str) -> String {
     format!("Domain with name {domain_name} could not be found")
+}
+
+/// The SAME sentence closed with a full stop, as the surfaces that punctuate their refusals
+/// word an absent domain: the profile-attribute surface
+/// ([`profile_attribute_domain_not_found`]) and the integration surface
+/// ([`integration_domain_not_found`]) both report that absence this way, so the one wording
+/// lives here once — built from the unstopped sentence above, so the text the two forms share
+/// cannot drift — and each surface names it through its own helper. Its ONLY variable part is
+/// the `DomainName` the request's URI label carried.
+pub fn domain_with_name_could_not_be_found_stopped(domain_name: &str) -> String {
+    format!("{}.", domain_with_name_could_not_be_found(domain_name))
 }
 
 /// The `ResourceNotFoundException` message for an absent domain as the paths that name the

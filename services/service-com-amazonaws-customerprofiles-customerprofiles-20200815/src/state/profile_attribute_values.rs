@@ -147,14 +147,14 @@ pub fn profile_attribute_not_allowed(attribute_name: &str) -> String {
 }
 
 /// The `ResourceNotFoundException` message this surface words an absent domain with: the
-/// "with name … could not be found" sentence, closed with the full stop this surface ends
-/// its refusals with ([`profile_attribute_not_allowed`]) — the one difference from the
-/// sentence the upload-job and segment-stream surfaces report that absence in
-/// ([`super::domain_with_name_could_not_be_found`]), which carries no stop, so this surface
-/// spells its own rather than punctuating another's. Its ONLY variable part is the
-/// `DomainName` the request's URI label carried.
+/// stop-ended "with name … could not be found." sentence
+/// ([`super::domain_with_name_could_not_be_found_stopped`]), closed with the full stop this
+/// surface ends its refusals with ([`profile_attribute_not_allowed`]) — the one difference
+/// from the sentence the upload-job and segment-stream surfaces report that absence in
+/// ([`super::domain_with_name_could_not_be_found`]), which carries no stop. Its ONLY variable
+/// part is the `DomainName` the request's URI label carried.
 pub fn profile_attribute_domain_not_found(domain_name: &str) -> String {
-    format!("Domain with name {domain_name} could not be found.")
+    super::domain_with_name_could_not_be_found_stopped(domain_name)
 }
 
 /// Every DISTINCT value the profiles of `domain` carry for the attribute `attribute_name`,
