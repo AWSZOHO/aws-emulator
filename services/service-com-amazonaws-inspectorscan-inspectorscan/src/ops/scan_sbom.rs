@@ -1221,9 +1221,10 @@ const COMPONENT_ARRAY_MEMBERS: &[&str] = &["hashes", "externalReferences"];
 /// carry it instead of only where a per-site list happens to name it.
 ///
 /// Requiredness is NOT decided here: a `components[]` entry must STATE a
-/// classification where a tool entry may leave it to the scan, so each site
-/// adds that on top ([`required_component_name`],
-/// [`submitted_component_type`]).
+/// classification where a tool entry may leave it to the scan, so the two forms
+/// add it on top — a `components[]` entry through the one rule for that form
+/// ([`required_component_members`]), a tool entry through the looser one of its
+/// own ([`tool_component`]).
 fn validate_component_members(object: &Map<String, Value>) -> Result<(), ScanSbomError> {
     // Each accessor is called for its type check; the values themselves are
     // read again where the report is built.
@@ -1251,18 +1252,52 @@ fn validate_component_members(object: &Map<String, Value>) -> Result<(), ScanSbo
     Ok(())
 }
 
+/// Read one entry of a `components[]` array as a component of the report: the
+/// entry is a component object ([`component_object`]), its members hold only
+/// what CycloneDX allows them to ([`validate_component_members`]), and it STATES
+/// both members CycloneDX 1.5 makes required on a component — a classification
+/// of the specification's enumeration ([`submitted_component_type`], where
+/// `None` is a member stating nothing) and a name ([`required_component_name`]).
+/// The object and that name, the two values the callers go on to read the entry
+/// by, are returned.
+///
+/// ONE rule for the ONE kind of object it decides, at every site that reads a
+/// plain `components[]` entry: the tree the scan re-identifies
+/// ([`resolve_component_tree`]) and a subtree the report keeps verbatim
+/// ([`validate_component_subtree`]) alike. A member the specification requires
+/// on a component, the refusal class an unstated classification is refused
+/// with, and the order the per-entry checks fire in are therefore decided once,
+/// so the same member cannot be decided differently depending on where in the
+/// document the component was submitted.
+///
+/// The looser rule a deprecated 1.4 `metadata.tools[]` entry is read by is NOT
+/// this rule and stays with [`tool_component`]: such an entry may state no
+/// classification, because the specification fixes the one a TOOL is reported
+/// under ([`TOOL_COMPONENT_TYPE`]) and the scan stamps it.
+fn required_component_members(
+    entry: &Value,
+) -> Result<(&Map<String, Value>, &str), ScanSbomError> {
+    let object = component_object(entry)?;
+    validate_component_members(object)?;
+    if submitted_component_type(object)?.is_none() {
+        return Err(invalid(SbomDefect::InvalidValue("type")));
+    }
+    let name = required_component_name(object)?;
+    Ok((object, name))
+}
+
 /// Read every entry of a `components[]` array the report CARRIES OVER as
-/// submitted, and everything nested under it, by the rule one component of the
-/// report is read by ([`validate_component_members`] plus the two members the
-/// component form requires).
+/// submitted, and everything nested under it, by the one rule a `components[]`
+/// entry is read by ([`required_component_members`]).
 ///
 /// An entry here is an ordinary component object rather than the tool object
 /// [`tool_component`] reads, so BOTH members CycloneDX 1.5 makes required on a
-/// component are required of it, exactly as they are of a `components[]` entry
-/// ([`resolve_component_tree`]): a classification, which the scan can state
-/// nothing for at this site (the [`TOOL_COMPONENT_TYPE`] a tool is reported
-/// under is the specification's for a TOOL, and the carry-over stamps nothing
-/// on a child), and a name.
+/// component are required of it, exactly as they are of an entry the scan
+/// re-identifies ([`resolve_component_tree`]) — which is why both walks read an
+/// entry through that one helper rather than each restating the pair: a
+/// classification, which the scan can state nothing for at this site (the
+/// [`TOOL_COMPONENT_TYPE`] a tool is reported under is the specification's for a
+/// TOOL, and the carry-over stamps nothing on a child), and a name.
 ///
 /// The rule holds at every DEPTH, not only at the top of an array: CycloneDX
 /// 1.5 lets a component carry its own `components[]` (an assembly), and a
@@ -1281,12 +1316,7 @@ fn validate_component_subtree(entries: &[Value], depth: usize) -> Result<(), Sca
         return Err(invalid(SbomDefect::InvalidValue("components")));
     }
     for entry in entries {
-        let object = component_object(entry)?;
-        validate_component_members(object)?;
-        if submitted_component_type(object)?.is_none() {
-            return Err(invalid(SbomDefect::InvalidValue("type")));
-        }
-        let _name = required_component_name(object)?;
+        let (object, _name) = required_component_members(entry)?;
         if let Some(children) = submitted_components(object)? {
             validate_component_subtree(children, depth + 1)?;
         }
@@ -1538,32 +1568,19 @@ fn resolve_component_tree(
     }
     let mut normalized: Vec<Value> = Vec::with_capacity(entries.len());
     for entry in entries {
-        let object = component_object(entry)?;
-
-        // Every member the report's component form is built from, read through
-        // the accessor that states what it may hold — the one rule a tool
-        // component is built by too ([`validate_component_members`]).
-        validate_component_members(object)?;
+        // The entry read as a component of the report: an object whose members
+        // hold what CycloneDX allows them to, stating both members CycloneDX
+        // 1.5 makes required on a component. That is the one rule for a
+        // `components[]` entry, so the subtree walk that keeps a tree verbatim
+        // reads an entry by the very same helper
+        // ([`required_component_members`]) and the two cannot drift. `version`
+        // is NOT among the required members (it stopped being so after 1.3), so
+        // an entry without one is resolved and simply matches no advisory — see
+        // below.
+        let (object, name) = required_component_members(entry)?;
 
         let declared_version = submitted_string(object, "version")?.unwrap_or_default();
         let purl = submitted_purl(object)?;
-
-        // CycloneDX 1.5 makes `type` and `name` REQUIRED on a component, and
-        // constrains `type` to its `classification` enumeration, so a document
-        // carrying neither is not a CycloneDX 1.5 BOM and is refused here rather
-        // than scanned. `version` is NOT required (it stopped being so after
-        // 1.3), so an entry without one is resolved and simply matches no
-        // advisory — see below.
-        //
-        // The shared accessor has already refused a value outside the
-        // enumeration; what a `components[]` entry adds is that one be STATED.
-        if submitted_component_type(object)?.is_none() {
-            return Err(invalid(SbomDefect::InvalidValue("type")));
-        }
-        // The same requiredness, through the accessor every site that builds a
-        // component of the report reads this member by
-        // ([`required_component_name`]), so one rule decides it for all of them.
-        let name = required_component_name(object)?;
 
         let (package_type, package_name, version, purl_namespace) = match &purl {
             Some((_, parsed)) => {
