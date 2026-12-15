@@ -9,16 +9,16 @@
 //! (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,UpdatePublicKey,\
 //! DeletePublicKey")`, over an `Id` that is a plain `string` `@httpLabel` with no `@pattern` and
 //! no `@length`) — so one code and one status carry TWO sentences and the submitted value chooses
-//! between them. TWO things say a public key was never issued the value: it is written exactly as
-//! ANOTHER kind of this service has an ENTITY identifier issued — that kind's namespace letter
-//! over a body of the issued width in the LETTER mint — or this account really HOLDS another
-//! kind's record under it, which NAMES that record;
+//! between them. TWO things say a public key was never issued the value: it CLAIMS a namespace of
+//! this service's LETTER mint that a public key does not own — another kind's namespace letter, at
+//! any width, or the public key's own letter over a body of a width no identifier is issued at —
+//! or this account really HOLDS another kind's record under it, which NAMES that record;
 //! each is the identifier the route reports it cannot READ. EVERY other value is carried
 //! through to the STORE, and the key the account holds none under is the key reported ABSENT,
-//! because WHICH identifier was ever issued is a property of the store, the width this service
-//! mints at is one width CloudFront writes an identifier in rather than the only one, and a value
-//! under a namespaced label, drawn as the UUID the kinds keyed outside that mint carry their
-//! identifier in, or outside both forms claims no namespace of that mint for a route to read.
+//! because WHICH identifier of a form this kind IS issued in was ever issued is a property of the
+//! store, and a value under a namespaced label, drawn as the UUID the kinds keyed outside that
+//! mint carry their identifier in, under a letter no kind of this service issues an identifier
+//! under, or outside both forms claims no namespace of that mint for a route to read.
 //!
 //! The rows span what the rule generalises over — the FORM the submitted value is written in,
 //! across every namespace and mint this service issues an identifier in: a live distribution id
@@ -149,24 +149,24 @@ fn rows(issued: usize, distribution_id: String, group_id: String, stored: &str) 
         (
             "another kind's letter at a width no identifier is issued at".to_string(),
             format!("E{body}{body}"),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
-        // The public key's OWN letter at a width no identifier of it is issued at: the width this
-        // service mints at is one width CloudFront writes one in, so the store decides.
+        // The public key's OWN letter at a width no identifier of it is issued at: CloudFront
+        // issues one over a body of the issued width, so no key could have answered to these.
         (
             "the public key's own letter over a body one character short".to_string(),
             format!("{PUBLIC_KEY_ID_PREFIX}{}", &body[..body.len() - 1]),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "the public key's own letter over a body one character too long".to_string(),
             format!("{PUBLIC_KEY_ID_PREFIX}{body}7"),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "the public key's own namespace letter with no body at all".to_string(),
             PUBLIC_KEY_ID_PREFIX.to_string(),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         // The Anycast static IP list's own form, with no list held under it: nothing was ever
         // issued it, so no kind's record it could name.
@@ -243,8 +243,8 @@ fn rows(issued: usize, distribution_id: String, group_id: String, stored: &str) 
 }
 
 /// RULE: over all four operations addressed by a public key `Id`, the one 404 code carries the
-/// unreadable-identifier sentence for a value written as another kind of the letter mint issues
-/// its identifiers, and the absent-key sentence for every other value the account holds no key
+/// unreadable-identifier sentence for a value that claims a namespace of the letter mint a public
+/// key does not own, and the absent-key sentence for every other value the account holds no key
 /// under — including one drawn from a mint of another kind's own, whatever record this account
 /// holds under it.
 #[tokio::test]

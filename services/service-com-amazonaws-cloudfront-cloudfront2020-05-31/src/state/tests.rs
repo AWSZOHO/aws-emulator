@@ -279,23 +279,23 @@ fn an_id_predicate_admits_only_the_shape_its_mint_renders() {
 /// DeletePublicKey",model_path="services/service-com-amazonaws-cloudfront-cloudfront2020-05-31/\
 /// smithy-model/com-amazonaws-cloudfront-cloudfront2020-05-31.json")`), so one code and one
 /// status cover two conditions and the MESSAGE separates them. This kind is issued its
-/// identifiers under a namespace letter of its OWN, so the SUBMITTED VALUE settles by itself
-/// whether a public key could ever have answered to it: the identifier the route reports it
-/// cannot READ is the answer to a value written exactly as another kind of this service has an
-/// ENTITY identifier issued — another kind's namespace letter over a body of the issued width —
-/// and EVERY other value is carried through to the store, where the key the account holds none
-/// under is the key reported ABSENT. The width this service mints a public key id at, the
-/// alphabet a value is written in, the UUID the kinds keyed outside the letter mint carry their
-/// identifier in, and what records of OTHER kinds this account happens to hold are no part of
-/// that reading: none of them says which kind could have answered to the value. Both sentences
-/// are fixed text, so neither echoes the submitted value.
+/// identifiers under a namespace letter of its OWN over a body of the issued width, so the
+/// NAMESPACE the submitted value claims settles whether a public key could ever have answered to
+/// it: the identifier the route reports it cannot READ is the answer to a value that claims a
+/// namespace this kind does not own — another kind's namespace letter, or this kind's own letter
+/// over a body of any other width — and EVERY other value is carried through to the store, where
+/// the key the account holds none under is the key reported ABSENT. A value that claims no
+/// namespace of this mint at all — written outside the identifier alphabet, under a letter no kind
+/// of this service issues an identifier under, or as the UUID the kinds keyed outside the letter
+/// mint carry theirs in — says nothing about which kind could have answered to it, so it is the
+/// store's to answer for. Both sentences are fixed text, so neither echoes the submitted value.
 ///
 /// The rows span what the rule generalises over — which kind, if any, the value was written as the
 /// identifier of. Every crossed-kind row is drawn from this crate's OWN allocators rather than
 /// written out, so the table follows the mint instead of restating it: each kind of the shared
 /// `prefix` + body mint, whose form alone says it was issued for that kind, and a kind keyed
 /// OUTSIDE that mint (by a UUID), both as a record this account really holds and as a value nobody
-/// was issued, since what the route reads is the FORM and not the record. The
+/// was issued, since for a value of that form what settles the sentence is the record it names. The
 /// hand-written rows span the public key's own namespace letter at the issued width and at widths
 /// either side of it, a letter no kind of this service issues an identifier under at three
 /// widths, and values outside the identifier alphabet altogether.
@@ -379,17 +379,17 @@ fn a_public_key_path_identifier_decides_which_sentence_the_one_code_carries() {
         (
             "the public key's own letter over a body narrower than the issued width".to_string(),
             format!("{PUBLIC_KEY_ID_PREFIX}{}", "A".repeat(body_width - 1)),
-            ABSENT_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "the public key's own letter over a body wider than the issued width".to_string(),
             format!("{PUBLIC_KEY_ID_PREFIX}{}", "A".repeat(body_width + 1)),
-            ABSENT_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "the public key's own letter with no body at all".to_string(),
             PUBLIC_KEY_ID_PREFIX.to_string(),
-            ABSENT_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a letter no kind of this service issues an identifier under, at the issued width"
@@ -419,8 +419,15 @@ fn a_public_key_path_identifier_decides_which_sentence_the_one_code_carries() {
             ABSENT_KEY,
         ),
         (
-            "a value of the identifier alphabet around a separator".to_string(),
+            "this kind's letter over a body of the identifier alphabet around a separator"
+                .to_string(),
             format!("K_{}", "A".repeat(body_width - 1)),
+            UNREADABLE_IDENTIFIER,
+        ),
+        (
+            "a value of the identifier alphabet around a separator, under no namespace letter"
+                .to_string(),
+            format!("W_{}", "A".repeat(body_width - 1)),
             ABSENT_KEY,
         ),
         (

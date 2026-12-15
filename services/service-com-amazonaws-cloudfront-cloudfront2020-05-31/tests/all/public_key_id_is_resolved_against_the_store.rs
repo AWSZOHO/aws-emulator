@@ -7,14 +7,15 @@
 //! (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,UpdatePublicKey,DeletePublicKey")`)
 //! — model one 404 error, `NoSuchPublicKey`, over an `Id` that is a plain `string` the model
 //! constrains no further, so that one code and one status carry TWO sentences and the submitted
-//! value chooses between them: a value written exactly as another kind of this
-//! service has an ENTITY identifier issued — another kind's namespace letter over a body of the
-//! issued width — or one this account really HOLDS another kind's record under was issued for
-//! that kind and earns the identifier the route cannot
-//! READ; every other value is resolved against the STORE — whatever width it is written at and
-//! under whatever letter, a UUID of the form the kinds keyed outside that letter mint carry their
-//! identifier in that names no record of this account included,
-//! because WHICH identifier was ever issued is a property of the store — and the key it holds
+//! value chooses between them: a value that CLAIMS a namespace of this
+//! service's letter mint a public key does not own — another kind's namespace letter, or the
+//! key's own letter over a body of a width no identifier is issued at — or one this account
+//! really HOLDS another kind's record under was issued for that kind and earns the identifier the
+//! route cannot
+//! READ; every other value is resolved against the STORE — a value under a letter no kind of this
+//! service issues an identifier under at any width, a UUID of the form the kinds keyed outside
+//! that letter mint carry their identifier in that names no record of this account, a value
+//! outside the identifier alphabet altogether — and the key it holds
 //! none under is the key that is ABSENT. Both sentences echo nothing the request submitted.
 //!
 //! The rows span what the rule generalises over — a value's RELATION to this service's
@@ -119,7 +120,7 @@ async fn a_public_key_id_of_the_issued_form_is_resolved_against_the_store() {
         (
             "the public key prefix with a body of no minted id's width",
             format!("{PUBLIC_KEY_ID_PREFIX}2AA"),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a field-level encryption profile id",

@@ -9,9 +9,11 @@
 //! (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig")`), over an `Id`
 //! that is a plain `string` the model constrains no further. EVERY id the account really holds is
 //! served from that key's own record; an id the account holds no key under earns one of the two
-//! sentences that one code carries, and what the value was ISSUED FOR chooses which: a value
-//! written exactly as another kind of this mint issues its identifiers is the identifier the
-//! reader reports it cannot READ, while every other value — at any width, in any alphabet — is
+//! sentences that one code carries, and what the value was ISSUED FOR chooses which: a value that
+//! CLAIMS a namespace of this mint a public key does not own — another kind's namespace letter, or
+//! this kind's own letter over a body of a width no identifier is issued at — is the identifier the
+//! reader reports it cannot READ, while every other value, in any alphabet and under any letter no
+//! kind of this service issues an identifier under, is
 //! the store's to answer for and is the key reported ABSENT.
 //!
 //! What this suite adds to its siblings, which drive ONE stored key
@@ -20,11 +22,12 @@
 //! holding SEVERAL keys resolves each minted id to that key's own record, so the reads are
 //! shown to resolve against state rather than to answer whatever single record is there. The
 //! rows then vary what the rule generalises over by deriving, from each minted id, the ways a
-//! value can MISS the store — its body digits-only, recased and broken by a separator, at widths
-//! either side of the issued one, beside values of no CloudFront identifier shape at all and the
-//! forms the kinds of another mint are issued in with no record held under them — beside the one
-//! class that is another kind's identifier: the alphabet at the issued width under another
-//! namespace letter.
+//! value can MISS the store — its body digits-only and recased, beside values of no CloudFront
+//! identifier shape at all and the
+//! forms the kinds of another mint are issued in with no record held under them — beside the
+//! classes no key could have been issued as: the alphabet at the issued width under another
+//! namespace letter, and this kind's own letter over a body at widths either side of the issued
+//! one or broken by a separator.
 //! None of them is an id the account holds, and each one earns the sentence the value decides
 //! from both readers.
 //!
@@ -205,8 +208,9 @@ async fn assert_served(router: &MultiServiceRouter, held: &Stored) {
 ///
 /// Every row is derived from `minted` rather than written out here, so none of them can drift
 /// from the form this service issues — the body's character classes (digits only), the case it is
-/// written in and a separator through it. None of them is another kind's identifier, so the STORE
-/// is what answers for each of them.
+/// written in and a separator through it. The first two claim no namespace of this mint a public
+/// key does not own, so the STORE is what answers for them; the body broken by a separator is no
+/// body an identifier of this kind is issued over, so no key could ever have answered to it.
 fn near_misses(minted: &str) -> Vec<(String, String, &'static str)> {
     let (namespace, body) = minted.split_at(1);
     let shortened: String = body.chars().take(body.chars().count() - 1).collect();
@@ -225,7 +229,7 @@ fn near_misses(minted: &str) -> Vec<(String, String, &'static str)> {
         (
             "the minted id's body broken by a separator".to_string(),
             format!("{namespace}{shortened}-9"),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
     ]
 }
@@ -233,8 +237,8 @@ fn near_misses(minted: &str) -> Vec<(String, String, &'static str)> {
 /// The ways a value is written as an identifier of ANOTHER kind of this service, derived from a
 /// minted id: the identifier alphabet at the issued width under the namespace letter of another
 /// kind, which makes it that kind's identifier — beside the public key's own letter at widths no
-/// identifier of this kind is issued at, which the store answers for because the width this
-/// service mints at is one width CloudFront writes one in rather than the only one:
+/// identifier of this kind is issued at, which no key CloudFront issued could have carried
+/// either:
 /// `(case, value, the sentence the one code carries)`.
 fn another_kinds_forms(minted: &str) -> Vec<(String, String, &'static str)> {
     let (namespace, body) = minted.split_at(1);
@@ -252,12 +256,12 @@ fn another_kinds_forms(minted: &str) -> Vec<(String, String, &'static str)> {
         (
             "the minted id one character short".to_string(),
             format!("{namespace}{shortened}"),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "the minted id one character longer".to_string(),
             format!("{minted}9"),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
     ]
 }

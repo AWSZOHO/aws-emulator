@@ -8,20 +8,22 @@
 //! (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,UpdatePublicKey,DeletePublicKey")`
 //! reports it and `AccessDenied` and no argument error) — over an `Id` that is a plain `string`
 //! `@httpLabel` the model constrains no further, so one code and one status carry two sentences
-//! and the value chooses between them. The WIDTH is no part of that choice: the width this
-//! service MINTS an identifier at is one width CloudFront writes one in rather than the only
-//! one, and WHICH identifier was ever issued is a property of the STORE — so under this kind's
-//! own namespace letter a body of ANY width, in any alphabet, is carried through to the store and
-//! the key the store holds none under is the key reported ABSENT, while a body of the ISSUED
-//! width under ANOTHER kind's letter was written as that kind's identifier and earns the
-//! identifier the route reports it cannot READ.
+//! and the value chooses between them. Under a namespace LETTER of this service's mint the WIDTH
+//! is the whole of that choice: CloudFront issues a public key its identifier as this kind's
+//! letter over a body of the ISSUED width, so a value under that letter at any OTHER width — and
+//! a value under another kind's letter at any width — is written as an identifier that was issued
+//! for something else and earns the identifier the route reports it cannot READ, while this
+//! kind's letter over a body of the issued width is carried through to the store and the key the
+//! store holds none under is the key reported ABSENT. Under a letter no kind of this service
+//! issues an identifier under the value claims no namespace for a route to read, so it reaches
+//! the store at every width.
 //!
 //! The sibling suites span the NAMESPACE the value belongs to
 //! ([`crate::public_key_id_is_resolved_against_the_store`],
 //! [`crate::refusal_message_fidelity`]); what this one spans is the WIDTH: the body one
 //! character short of what this service mints, exactly that width, and one character past it,
 //! plus the alphabet at that exact width (a lower-cased body, one carrying a separator) and
-//! that width under another kind's letter. The
+//! that width under another kind's letter and under a letter of no namespace. The
 //! width is not written out here — it is read off an id `CreatePublicKey` MINTED in this test,
 //! so the rows cannot drift from what the service issues.
 //!
@@ -68,11 +70,12 @@ async fn update_key(router: &MultiServiceRouter, id: &str, body: &str, if_match:
     .await
 }
 
-/// RULE: under this kind's own namespace letter EVERY width is resolved against the store and
-/// earns the absent-key sentence — the width this service mints at is one width CloudFront writes
-/// an identifier in, not the only one — while a body of the ISSUED width under another kind's
-/// letter was written as that kind's identifier and earns the one the route cannot read; and the
-/// key the account really holds is left alone by every row.
+/// RULE: under this kind's own namespace letter only the ISSUED width is resolved against the
+/// store and earns the absent-key sentence — every other width under that letter, and every width
+/// under another kind's letter, is written as an identifier that was issued for something else and
+/// earns the one the route cannot read — while a letter no kind of this service issues an
+/// identifier under claims no namespace and reaches the store at every width; and the key the
+/// account really holds is left alone by every row.
 #[tokio::test]
 async fn the_width_under_this_kinds_letter_decides_the_sentence() {
     let router = emulator();
@@ -110,7 +113,7 @@ async fn the_width_under_this_kinds_letter_decides_the_sentence() {
         (
             "a body one character short of the minted width".to_string(),
             format!("{PUBLIC_KEY_ID_PREFIX}{}", "A".repeat(body_width - 1)),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a body of exactly the minted width, never issued".to_string(),
@@ -125,12 +128,12 @@ async fn the_width_under_this_kinds_letter_decides_the_sentence() {
         (
             "a body one character past the minted width".to_string(),
             format!("{PUBLIC_KEY_ID_PREFIX}{}", "A".repeat(body_width + 1)),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a body of the minted width in lower case".to_string(),
             format!("{PUBLIC_KEY_ID_PREFIX}{}", "a".repeat(body_width)),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a body of the minted width carrying a separator".to_string(),
@@ -139,12 +142,12 @@ async fn the_width_under_this_kinds_letter_decides_the_sentence() {
                 "A".repeat(body_width - 3),
                 "AA"
             ),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "the namespace letter with no body at all".to_string(),
             PUBLIC_KEY_ID_PREFIX.to_string(),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a body of the minted width under another namespace letter".to_string(),
@@ -155,13 +158,20 @@ async fn the_width_under_this_kinds_letter_decides_the_sentence() {
             "a body one character short of the minted width under another namespace letter"
                 .to_string(),
             format!("E{}", "A".repeat(body_width - 1)),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a body of the minted width under a letter no kind of this service issues an \
              identifier under"
                 .to_string(),
             format!("W{}", "A".repeat(body_width)),
+            NO_SUCH_PUBLIC_KEY,
+        ),
+        (
+            "a body one character short of the minted width under that same letter of no \
+             namespace"
+                .to_string(),
+            format!("W{}", "A".repeat(body_width - 1)),
             NO_SUCH_PUBLIC_KEY,
         ),
     ];

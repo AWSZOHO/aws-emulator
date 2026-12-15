@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHICH submitted value a read-by-identifier refuses on its FORM, over the two kinds whose
-//! recorded answers settle it — one that reads a form, one that reads none — end to end over
+//! WHICH submitted value a read-by-identifier refuses on its FORM, over two kinds whose
+//! recorded answers settle it, end to end over
 //! HTTP.
 //!
 //! RULE under test: an operation addressed by a path identifier models ONE not-found code for an
@@ -11,32 +11,30 @@
 //! no argument error, over an `Id` that is a plain `string` `@httpLabel` with no `@pattern` and
 //! no `@length`), so the MESSAGE is what tells two conditions apart — and HOW MUCH of the value
 //! a route reads before it resolves it is the addressed kind's OWN recorded contract. On the
-//! routes that read a value's form at all, the only thing a REQUEST says that rules the addressed
-//! kind out is that the value IS an identifier CloudFront
-//! issued for ANOTHER kind of this service: the identifier alphabet (decimal digits and
-//! uppercase letters) at the width an identifier is issued at, under another kind's namespace
-//! letter. Such a value names that other kind's record, so such a route reports the identifier it
+//! routes that read a value's form at all, what a REQUEST says that rules the addressed
+//! kind out is the NAMESPACE the value CLAIMS: a value opening under one of the letters this
+//! service issues identifiers under, written otherwise than that kind's own identifiers are
+//! issued (its letter over a body of the issued width in the identifier alphabet — decimal digits
+//! and uppercase letters), is written as an identifier that was issued for something else, so such
+//! a route reports the identifier it
 //! cannot READ. EVERY other value is carried through to the STORE, because WHICH identifier of a
-//! kind was ever issued is a property of the store and the width this service mints at is one
-//! width CloudFront writes an identifier in rather than the only one — so the record the store
-//! holds none under is the record reported ABSENT, whatever width the value is written at.
+//! kind was ever issued is a property of the store — so the record the store
+//! holds none under is the record reported ABSENT.
 //!
 //! Beyond that one claim, how much of a value a route reads is the addressed kind's own recorded
-//! contract: the field-level encryption records' routes read whether the value could be an
+//! contract: the field-level encryption records' routes and the public key's routes alike read
+//! whether the value could be an
 //! identifier this mint ISSUED FOR THE ADDRESSED KIND, so a value CLAIMING a namespace of this
 //! mint the addressed kind does
 //! not own — another kind's letter, or its own letter over a body no identifier is issued in —
 //! is the identifier
 //! they report they cannot read, as is an identifier another kind really HOLDS, which names that
 //! record, while a value opening under no namespace letter of this mint claims none and is
-//! resolved against their store; the public
-//! key's routes read the FORM an ENTITY identifier of their kind is issued in alone, so a value
-//! written exactly as another kind of this service has one issued — another kind's letter over
-//! a body of the issued width — and an identifier another kind really holds a record under, are
-//! each the identifier they report they cannot read, while every other value — outside the
+//! resolved against their store — outside the
 //! alphabet, in lower case, around separators, as the UUID the kinds keyed outside that letter
-//! mint carry theirs in, at any width under
-//! their own letter — is resolved against their store and reported as the key that is simply
+//! mint carry theirs in, and at any width under
+//! a letter no kind of this service issues an identifier under — where the record the store holds
+//! none under is the record that is simply
 //! absent.
 //!
 //! The rows span what the rule generalises over — the RELATION the submitted value has to the
@@ -286,13 +284,6 @@ fn claims_another_namespace(letter: char, issued: usize, id: &str) -> bool {
         && !(id.starts_with(letter) && id.len() == issued)
 }
 
-/// Whether `id` is written in the characters CloudFront writes an entity identifier in: a
-/// non-empty run of decimal digits and uppercase ASCII letters, carrying no separator and no
-/// lower case. A value outside it claims no identifier of this mint at all.
-fn is_identifier_alphabet(id: &str) -> bool {
-    !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
-}
-
 /// A body of `width` characters of the identifier alphabet, cycling its digits and uppercase
 /// letters so no row is a value this emulator ever minted.
 fn alphabet_body(width: usize) -> String {
@@ -328,12 +319,13 @@ fn assert_refusal(answer: &Answer, case: &str, code: &str, expected: &str, id: &
     );
 }
 
-/// RULE, on the four operations addressed by a PUBLIC KEY `Id`: these routes read whether the
-/// submitted value was written as another kind's identifier — the identifier alphabet at the
-/// issued width under a namespace letter of this mint the public key does not own — or really
+/// RULE, on the four operations addressed by a PUBLIC KEY `Id`: these routes read the NAMESPACE
+/// the submitted value claims — a value opening under a namespace letter of this mint that is not
+/// written exactly as a public key's identifier is issued (this kind's letter over a body of the
+/// issued width) was issued for something else — or whether it really
 /// NAMES another kind's record, and report the identifier they cannot READ for those two alone;
 /// every other value is resolved against the store and the key it holds none under is the key
-/// reported ABSENT, whatever width, alphabet or namespace it is written in.
+/// reported ABSENT, whatever width or alphabet it is written in.
 #[tokio::test]
 async fn a_public_key_route_reads_the_form_an_identifier_of_its_kind_is_issued_in() {
     let router = emulator();
@@ -344,17 +336,11 @@ async fn a_public_key_route_reads_the_form_an_identifier_of_its_kind_is_issued_i
         .next()
         .expect("a minted public key id");
     let issued = held.public_key.len();
-    // The sentence a public key route owes `id`: the store's answer for every value that was
-    // not written as another kind's identifier, and the unreadable-identifier sentence for one
-    // that was — the namespace claim the field-level encryption arm below reads too, except that
-    // the public key's routes read it of ANOTHER kind's letter alone.
+    // The sentence a public key route owes `id`: the store's answer for every value that claims no
+    // namespace of this mint the key does not own, and the unreadable-identifier sentence for one
+    // that does — the SAME namespace claim the field-level encryption arm below reads.
     let sentence = |id: &str| {
-        // A value written exactly as ANOTHER kind of this mint issues its identifiers: that
-        // kind's namespace letter over a body of the issued width.
-        let another_kinds_identifier = id.chars().next().is_some_and(|opening| {
-            ISSUED_NAMESPACE_LETTERS.contains(&opening) && opening != letter
-        }) && id.len() == issued;
-        if is_identifier_alphabet(id) && another_kinds_identifier {
+        if claims_another_namespace(letter, issued, id) {
             UNREADABLE_IDENTIFIER
         } else {
             NO_SUCH_PUBLIC_KEY

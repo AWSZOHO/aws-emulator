@@ -11,12 +11,13 @@
 //! UpdatePublicKey,DeletePublicKey")`), so ONE code and ONE status cover two conditions and the
 //! MESSAGE is what tells them apart. An identifier CloudFront issued is written in the form of
 //! the kind it was issued for AND names exactly one record, so what rules a public key out is
-//! either that the value is written exactly as another kind has an ENTITY identifier issued —
-//! another kind's namespace letter over a body of the issued width in the letter mint — or that
+//! either that the value CLAIMS a namespace of the letter mint a public key does not own —
+//! another kind's namespace letter, or the key's own letter over a body of a width no identifier
+//! is issued at — or that
 //! this account really HOLDS another kind's record under it; each is the identifier the route
 //! reports it cannot READ. Every other value is resolved against the STORE, because WHICH
-//! identifier was ever issued is a property of the store and the width this service mints at is
-//! one width CloudFront writes one in rather than the only one, and the key the account holds none
+//! identifier of a form this kind IS issued in was ever issued is a property of the store, and the
+//! key the account holds none
 //! under is the key reported ABSENT — a UUID of the form the kinds keyed outside the letter mint
 //! carry their identifier in that names no record of this account among them, since it claims no
 //! namespace of this mint for a route to read. Both sentences are
@@ -32,8 +33,9 @@
 //!   UUID, which claims no namespace of that mint and is ruled out by the record it NAMES: all
 //!   three are the identifier the route cannot read;
 //! * values nobody was ever issued, in every form a caller can write: the public key's own
-//!   namespace letter over bodies narrower and wider than the one this test saw minted, that
-//!   letter at the issued width, a namespace letter no kind of this service issues an identifier
+//!   namespace letter over bodies narrower and wider than the one this test saw minted — neither
+//!   a width a key is issued at — that letter at the issued width, a namespace letter no kind of
+//!   this service issues an identifier
 //!   under, a UUID never minted, a namespace label over an opaque body, the stored id recased, a
 //!   hyphenated name and a bare digit.
 //!
@@ -226,12 +228,12 @@ async fn the_form_of_an_unresolved_identifier_decides_the_sentence() {
         (
             "the public key's own letter over a body narrower than the minted width".to_string(),
             format!("{PUBLIC_KEY_ID_PREFIX}{}", "A".repeat(body_width - 1)),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "the public key's own letter over a body wider than the minted width".to_string(),
             format!("{PUBLIC_KEY_ID_PREFIX}{}", "A".repeat(body_width + 1)),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "the public key's own letter over a body of the minted width, never issued".to_string(),

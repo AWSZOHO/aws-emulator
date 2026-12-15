@@ -19,17 +19,14 @@
 //!   of this service's other MINT is issued in (a UUID, a namespace label over an opaque body) —
 //!   names that other kind's record, so it names no record of the addressed kind either;
 //! * HOW MUCH of the value a route reads is the addressed kind's own recorded contract: the
-//!   PUBLIC KEY's routes read what the value was ISSUED FOR — whether it is written exactly as
-//!   another kind of the letter mint issues its identifiers, and whether this account really
-//!   holds another kind's record under it — so those two are the identifier they report they
-//!   cannot read ("Id format is invalid") and nothing else is,
+//!   PUBLIC KEY's routes read the NAMESPACE a value CLAIMS — another kind's namespace letter, or
+//!   their own letter over a body no identifier of their kind is issued in — so such a value is
+//!   the identifier they report they cannot read ("Id format is invalid") and nothing else is,
 //!   the
 //!   distribution's read the identifier ALPHABET,
 //!   so a value written OUTSIDE it is the identifier they report they cannot read, while
 //!   a value written in it reaches their store — and the field-level encryption records' routes
-//!   read the NAMESPACE a value CLAIMS: another kind's namespace letter, or their own letter over
-//!   a body no identifier of this mint is issued in, is the identifier they report they cannot
-//!   read, as is a value this account really HOLDS
+//!   read that same NAMESPACE claim and, beside it, whether a value this account really HOLDS
 //!   another kind's record under (it NAMES that record, and an identifier CloudFront issued names
 //!   exactly one);
 //! * every other value is carried through to the STORE — WHICH identifier of a kind was ever
@@ -45,7 +42,7 @@
 //! identifier comes from the namespace its kind SHARES with three others (`E`), so neither the
 //! letter nor the width says which of them issued it and `GetDistributionConfig` reads the
 //! ALPHABET and nothing more — a reading neither the field-level encryption records' routes nor
-//! the public key's give their identifiers, each of which reads what the value was issued for
+//! the public key's give their identifiers, each of which reads the namespace the value claims
 //! instead.
 //!
 //! The rows span what the rule generalises over, derived from identifiers these creates really
@@ -145,10 +142,8 @@ impl Kind {
     /// kind under: the value NAMES that record, and an identifier CloudFront issued names exactly
     /// one, so no record of the addressed kind could ever answer to it. The field-level encryption
     /// records' routes do, while the distribution's read the ALPHABET
-    /// alone, as `distribution_identifier_reads_no_form.rs` pins from their own recorded answers,
-    /// and the public key's read the VALUE alone
-    /// ([`Self::reads_another_kinds_issued_identifier`]): what the records of a kind they do not
-    /// address hold decides nothing there.
+    /// alone, as `distribution_identifier_reads_no_form.rs` pins from their own recorded answers:
+    /// what the records of a kind they do not address hold decides nothing there.
     fn refuses_another_kinds_record(self) -> bool {
         matches!(
             self,
@@ -167,25 +162,16 @@ impl Kind {
     /// Whether this kind's routes refuse a value that CLAIMS a
     /// namespace of this mint the addressed kind does not own — another kind's namespace letter,
     /// or the kind's own letter over a body no identifier of this mint is issued in — as their
-    /// recorded answers report: the field-level encryption records' do,
+    /// recorded answers report: the field-level encryption records' and the public key's do,
     /// while the distribution's, whose letter is SHARED by four kinds, carries such a value
-    /// through to the store, and the public key's read the narrower claim
-    /// ([`Self::reads_another_kinds_issued_identifier`]).
+    /// through to the store.
     fn reads_the_claimed_namespace(self) -> bool {
         matches!(
             self,
-            Self::FieldLevelEncryptionProfile | Self::FieldLevelEncryptionConfig
+            Self::FieldLevelEncryptionProfile
+                | Self::FieldLevelEncryptionConfig
+                | Self::PublicKey
         )
-    }
-
-    /// Whether this kind's routes refuse a value written exactly as ANOTHER kind of this service
-    /// has an ENTITY identifier issued — another kind's namespace letter over a body of the issued
-    /// width in the letter mint —
-    /// and nothing wider: the public key's do, so the width of a body under their OWN letter,
-    /// the alphabet it is written in, and the UUID the kinds keyed outside that mint carry their
-    /// identifier in are no part of what they read.
-    fn reads_another_kinds_issued_identifier(self) -> bool {
-        matches!(self, Self::PublicKey)
     }
 
     /// Address `id` through this kind's read.
@@ -490,18 +476,14 @@ fn rows(kind: Kind, live: &Live) -> Vec<Row> {
 /// The sentence `kind`'s read owes `row`.
 ///
 /// How much of a value a route reads is the addressed kind's own recorded contract. The public
-/// key's routes read what the value was ISSUED FOR — whether it is written exactly as another
-/// kind of this service has an ENTITY identifier issued, and whether this account really holds
-/// another
-/// kind's record under it — so the width under their own letter and the alphabet the value is
-/// written in are no part of it and every other value reaches their store. The distribution's
+/// key's routes and the field-level encryption records' read the NAMESPACE a value claims, so a
+/// value claiming a namespace they do not own — another kind's letter, or their own letter over a
+/// body no identifier of this mint is issued in — is unreadable to them, while a value opening
+/// under no namespace letter of this mint is carried through to their store whatever alphabet it
+/// is written in; the field-level encryption records' routes read, beside that, whether the value
+/// NAMES a record another kind of this account really holds. The distribution's
 /// routes read the alphabet alone, so every value written in it — another kind's issued identifier
-/// included — is carried through to their store; the field-level encryption
-/// records' routes read the NAMESPACE a value claims instead, so a value
-/// claiming a namespace they do not own — another kind's letter, or their own letter over a body
-/// no identifier of this mint is issued in — is unreadable to them, while a value opening under
-/// no namespace letter of this mint is carried through to their store whatever alphabet it is
-/// written in.
+/// included — is carried through to their store.
 ///
 /// A value written in the OTHER form CloudFront issues an identifier in — the UUID its key
 /// groups and policy kinds are minted with — is written in lower-case hex around separators, so
@@ -519,38 +501,7 @@ fn expected(kind: Kind, row: &Row, live: &Live) -> &'static str {
     if row.claims_another_namespace && kind.reads_the_claimed_namespace() {
         return UNREADABLE_IDENTIFIER;
     }
-    if kind.reads_another_kinds_issued_identifier()
-        && another_kinds_issued_identifier(kind, &row.id, live)
-    {
-        return UNREADABLE_IDENTIFIER;
-    }
     kind.absent()
-}
-
-/// Whether `id` is written exactly as ANOTHER kind of this service has an ENTITY identifier
-/// issued: the identifier alphabet under one of the letter mint's namespace letters other than
-/// the addressed kind's own, over a body of the issued width — the whole of what a public key
-/// route reads of the value itself.
-///
-/// The UUID form the kinds keyed OUTSIDE that mint carry their identifier in is not such a value:
-/// it claims no namespace of the letter mint, so nothing in it says which kind could have answered
-/// to it.
-///
-/// The letter and the width come from the identifier that kind's own create minted, so neither is
-/// written out here.
-fn another_kinds_issued_identifier(kind: Kind, id: &str, live: &Live) -> bool {
-    /// The namespace letters this service issues an identifier under, each the leading character
-    /// of one resource kind's identifiers.
-    const NAMESPACE_LETTERS: [char; 4] = ['E', 'K', 'P', 'C'];
-    let minted = live.minted(kind);
-    let letter = minted.chars().next().expect("a minted identifier");
-    let in_the_letter_mint = in_the_identifier_alphabet(id)
-        && id
-            .chars()
-            .next()
-            .is_some_and(|opening| NAMESPACE_LETTERS.contains(&opening) && opening != letter)
-        && id.len() == minted.len();
-    in_the_letter_mint
 }
 
 /// RULE: a read addressed by an identifier answers the unreadable-identifier sentence for every

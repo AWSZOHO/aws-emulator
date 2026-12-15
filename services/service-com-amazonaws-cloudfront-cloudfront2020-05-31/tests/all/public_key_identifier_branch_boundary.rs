@@ -12,15 +12,15 @@
 //! an `Id` that is a plain `string` `@httpLabel` with NO `@pattern` and NO `@length`) — so one
 //! code and one status carry two sentences and the MESSAGE is the whole of what tells them apart.
 //! An identifier CloudFront issued is written in the form of the kind it was issued for, so the
-//! identifier a route reports it cannot READ is the answer to a value written exactly as ANOTHER
-//! kind of this service has an ENTITY identifier issued — another kind's namespace letter over a
-//! body of the issued width —
-//! and nothing else: every other value is carried through to the store, whatever WIDTH it is
-//! written at and under whatever letter, the UUID the kinds keyed outside that letter mint carry
+//! identifier a route reports it cannot READ is the answer to a value that CLAIMS a namespace of
+//! this service's letter mint a public key does not own — another kind's namespace letter, at any
+//! width, or the public key's own letter over a body of a width no identifier is issued at —
+//! and nothing else: every other value is carried through to the store, under a letter no kind of
+//! this service issues an identifier under at any width, the UUID the kinds keyed outside that
+//! letter mint carry
 //! their identifier in included, and the key the account holds none under is the key
-//! reported ABSENT. The width this service mints an identifier at is one width CloudFront writes
-//! one in rather than the only one, and WHICH identifier was ever issued is a property of the
-//! STORE.
+//! reported ABSENT. WHICH identifier of a form this kind IS issued in was ever issued is a
+//! property of the STORE.
 //!
 //! What this suite adds to the sibling tables
 //! ([`crate::public_key_identifier_form_decides_the_sentence`],
@@ -36,9 +36,11 @@
 //!
 //! The rows of the absent half span what the rule generalises over — how a value that could have
 //! been issued as a public key's and names no record can be written: the public key's own
-//! namespace letter over a body at the issued width, one character short of it, one past it and
-//! none at all, a letter no kind of this service issues an identifier under at two widths, the
+//! namespace letter over a body at the issued width, a letter no kind of this service issues an
+//! identifier under at two widths, the
 //! stored id recased, a hyphenated name, a namespace label over an opaque body, and a bare digit.
+//! Beside them the widths that could never have been issued under this kind's own letter — one
+//! character short of it, one past it and none at all — earn the identifier the route cannot read.
 //! Each is driven through all four operations addressed by a public key `Id`, and the key the
 //! account really holds is read back afterwards: these are reporting calls and refused mutations,
 //! so none of them may change what a later caller sees.
@@ -206,8 +208,10 @@ async fn assert_key_survives(router: &MultiServiceRouter, held: &Held, stage: &s
 }
 
 /// RULE: a value that could have been issued as a public key's and that this account holds no
-/// record under is the key reported ABSENT on all four routes, whatever width it is written at
-/// and under whatever letter.
+/// record under is the key reported ABSENT on all four routes — under this kind's own letter at
+/// the issued width, and under any letter of no namespace of this mint at any width — while a
+/// value under this kind's own letter at a width no identifier is issued at could never have been
+/// issued and is the identifier the route reports it cannot read.
 #[tokio::test]
 async fn a_value_naming_no_record_is_the_key_that_is_absent() {
     let router = emulator();
@@ -224,47 +228,60 @@ async fn a_value_naming_no_record_is_the_key_that_is_absent() {
         held.id
     );
 
-    // (case, the `Id` submitted) — every way a value that names nothing can be written. The
+    // (case, the `Id` submitted, the sentence the one code carries for it) — every way a value
+    // that names nothing can be written. The
     // widths are read off the id this account's own create minted rather than written out here.
-    let rows: Vec<(String, String)> = vec![
+    let rows: Vec<(String, String, &str)> = vec![
         (
             "this kind's letter over a body of the issued width, never minted".to_string(),
             format!("{PUBLIC_KEY_ID_PREFIX}{}", "A".repeat(body_width)),
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "this kind's letter over a body one character short of the issued width".to_string(),
             format!("{PUBLIC_KEY_ID_PREFIX}{}", "A".repeat(body_width - 1)),
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "this kind's letter over a body one character past the issued width".to_string(),
             format!("{PUBLIC_KEY_ID_PREFIX}{}", "A".repeat(body_width + 1)),
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "this kind's letter with no body at all".to_string(),
             PUBLIC_KEY_ID_PREFIX.to_string(),
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a letter no kind of this service issues an identifier under, at the issued width"
                 .to_string(),
             format!("W{}", "7".repeat(body_width)),
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "that same letter over a body far wider than the issued width".to_string(),
             format!("W{}", "7".repeat(body_width * 3)),
+            NO_SUCH_PUBLIC_KEY,
         ),
-        ("the held id in lower case".to_string(), held.id.to_lowercase()),
+        (
+            "the held id in lower case".to_string(),
+            held.id.to_lowercase(),
+            NO_SUCH_PUBLIC_KEY,
+        ),
         (
             "a hyphenated name, as a caller names a resource of its own".to_string(),
             format!("{REFERENCE}-absent"),
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a namespace label over an opaque body nobody was issued".to_string(),
             "dt_2YS1aQb41Kc3CZi8YRi7qcwG4Xb".to_string(),
+            NO_SUCH_PUBLIC_KEY,
         ),
-        ("a bare digit".to_string(), "8".to_string()),
+        ("a bare digit".to_string(), "8".to_string(), NO_SUCH_PUBLIC_KEY),
     ];
 
-    for (case, id) in &rows {
+    for (case, id, expected) in &rows {
         assert_ne!(
             *id, held.id,
             "case {case:?}: the value submitted must not be the id the account holds"
@@ -273,7 +290,7 @@ async fn a_value_naming_no_record_is_the_key_that_is_absent() {
             assert_refusal(
                 &answer,
                 &format!("{operation} with {case} ({id:?})"),
-                NO_SUCH_PUBLIC_KEY,
+                expected,
                 id,
             );
         }

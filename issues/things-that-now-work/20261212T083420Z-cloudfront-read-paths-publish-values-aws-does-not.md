@@ -65,3 +65,37 @@ Cause 2 (GetPublicKey malformed id):
 3. Expected: 404, Error.Code NoSuchPublicKey, Error.Message "Id format is invalid".
 4. Contrast: GET the same path with a well-formed but absent public-key id — that case keeps the "does not exist" message.
 Replay: fixtures cloudfront-get-public-key-wrong-resource-type-id-rejected step task#3 and cloudfront-public-key-and-key-group-lifecycle step task#10.
+
+## Resolution
+
+Cause 2 FIXED (both of its fixtures replay green, the replay key reports `fixed`); cause 1
+DECLINED again as a per-run generated value, with the equality it is about pinned end to end.
+
+- Cause 2: the branch boundary on the four `Id`-addressed public key routes now reads the
+  NAMESPACE the submitted value CLAIMS, the reading the field-level encryption records' routes
+  already give their own identifiers
+  (`src/state/path_identifiers.rs::public_key_id_is_resolvable`,
+  `field_level_encryption_id_is_resolvable`): CloudFront issues a public key its identifier as
+  this kind's namespace letter over a body of the issued width in the identifier alphabet, so a
+  value claiming a namespace of that letter mint which a public key does not own — another kind's
+  letter at any width, or this kind's own letter over a body of any other width or outside the
+  alphabet — was written as an identifier issued for something else and earns the identifier the
+  route reports it cannot READ. A value claiming no namespace of that mint (a letter no kind of
+  this service issues an identifier under, a UUID, a namespace label, a recased or hyphenated
+  value) stays the store's to answer for, as does this kind's own letter over a body of the issued
+  width, where the miss keeps the absent-key sentence — which is what
+  `cloudfront-public-key-error-paths#task#2` and
+  `cloudfront-public-key-duplicate-and-notfound-errors#task#3` record. The cross product of every
+  namespace letter this service mints under and every width either side of the issued one is
+  pinned by `tests/all/public_key_id_namespace_claim_over_every_letter.rs`, and the suites that
+  had encoded the width as the store's business were corrected row by row to the stricter
+  sentence.
+- Cause 1: a tenant's version token lives in ONE field of its record, minted only by the calls
+  that change the tenant, and every projection that reports an `ETag` — both listings' summary
+  (through `store::distribution_tenant_summary`), the tenant's own read, its create, its update
+  and its web ACL association — reads that field. What remains is the TEXT of the token, which
+  this service generates per run and no rule derives from the request, so the recorded literal
+  cannot be reproduced without fitting that one recording. The equality the cause states is
+  pinned by `tests/all/tenant_listing_version_token.rs`,
+  `tests/all/tenant_listed_version_token_is_the_delete_precondition.rs` and the
+  by-customization listing's own suite.

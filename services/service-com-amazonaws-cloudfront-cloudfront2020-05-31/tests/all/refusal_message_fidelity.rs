@@ -11,9 +11,10 @@
 //!   admits), never with the value that was sent: `CreateAnycastIpList`'s `IpCount` and the
 //!   `SamplingRate` every real-time log configuration carries;
 //! * an IDENTIFIER the operation cannot resolve is refused with the sentence for the
-//!   CONDITION the store puts it in: the public key reads resolve their `Id` against the store
-//!   — the model constrains that member no further than `string`, so its form says nothing —
-//!   and answer every `Id` the store holds no key under with the kind's does-not-exist
+//!   CONDITION the store puts it in: the public key reads resolve against the store every `Id`
+//!   written as one CloudFront could have issued for a key — the model constrains that member
+//!   no further than `string`, so only the namespace the value claims says anything — and
+//!   answer every such `Id` the store holds no key under with the kind's does-not-exist
 //!   sentence;
 //! * where one operation's model serves no not-found code of its own, the identifier the
 //!   store holds nothing for is still reported as ABSENT under the code the model does serve
@@ -438,9 +439,10 @@ struct IdRow {
 
 /// Every operation that addresses a public key by `Id` answers `NoSuchPublicKey` (404) for an
 /// `Id` it cannot resolve, under the one of its TWO sentences the value decides: the identifier
-/// the route reports it cannot READ for a value written exactly as another kind of the letter mint
-/// issues its identifiers (a distribution's, a field-level encryption profile's or
-/// configuration's) — and the key reported ABSENT for every other value, at any width, in any
+/// the route reports it cannot READ for a value that claims a namespace of the letter mint a
+/// public key does not own (another kind's letter — a distribution's, a field-level encryption
+/// profile's or configuration's — or the key's own letter at a width no identifier is issued at)
+/// — and the key reported ABSENT for every other value, in any
 /// alphabet, a key group's UUID this account really holds the group under included. No refusal
 /// touches the key the account really holds.
 #[tokio::test]
@@ -530,21 +532,21 @@ async fn every_id_the_store_holds_no_public_key_for_is_refused_as_its_form_decid
         },
         IdRow {
             // In the public key namespace (`PUBLIC_KEY_ID_PREFIX`) though narrower than any
-            // identifier of it is issued: the width this service mints at is one width CloudFront
-            // writes one in rather than the only one, so the STORE answers for it.
+            // identifier of it is issued: CloudFront issues a public key its identifier over a
+            // body of the issued width, so no key could ever have answered to this one.
             case: "the public key prefix with too short a body",
             id: format!("{PUBLIC_KEY_ID_PREFIX}2AAA"),
-            message: NO_SUCH_PUBLIC_KEY,
+            message: UNREADABLE_PUBLIC_KEY_ID,
         },
         IdRow {
             case: "the public key prefix with too long a body",
             id: format!("{PUBLIC_KEY_ID_PREFIX}2AAAAAAAAAAAAAAAAAAA"),
-            message: NO_SUCH_PUBLIC_KEY,
+            message: UNREADABLE_PUBLIC_KEY_ID,
         },
         IdRow {
             case: "the stored id with one character appended",
             id: format!("{known}9"),
-            message: NO_SUCH_PUBLIC_KEY,
+            message: UNREADABLE_PUBLIC_KEY_ID,
         },
         IdRow {
             case: "a public key id of this namespace that was never minted",
