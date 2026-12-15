@@ -1879,6 +1879,28 @@ impl ChannelRecord {
         (!self.is_member(caller)).then_some(INSUFFICIENT_ACCESS_MESSAGE)
     }
 
+    /// The `Message` an add of a member to this channel by `caller` is refused with, or
+    /// `None` when the caller's role carries the action.
+    ///
+    /// The model states the rule on `CreateChannelRequest`'s `Mode` over THREE roles:
+    /// administrators of the channel's app instance, moderators of the channel and the
+    /// channel's own members add members to an UNRESTRICTED channel, and only
+    /// administrators and moderators add members to a RESTRICTED one. An
+    /// `AppInstanceAdmin` is the Chime SDK Identity service's resource, so whether the
+    /// caller administers this channel's app instance is read from the family's shared
+    /// directory ([`app_instance_admins`]) by the handler and passed in as `administers`;
+    /// this record keeps no copy of it. One function, so every way a membership is added —
+    /// one member at a time or a whole batch — admits exactly the same callers and words
+    /// the refusal the one way this service words it.
+    pub fn membership_write_refusal(&self, caller: &str, administers: bool) -> Option<&'static str> {
+        let admitted = administers
+            || self.is_moderator(caller)
+            // A plain member adds members only where the mode lets it: RESTRICTED keeps
+            // the action to the two privileged roles above.
+            || (self.mode != "RESTRICTED" && self.is_member(caller));
+        (!admitted).then_some(INSUFFICIENT_ACCESS_MESSAGE)
+    }
+
     /// Drop `member_arn`'s membership, answering whether this channel held one.
     pub fn remove_membership(&mut self, member_arn: &str) -> bool {
         let before = self.memberships.len();

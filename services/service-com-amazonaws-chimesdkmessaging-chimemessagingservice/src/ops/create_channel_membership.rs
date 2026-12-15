@@ -9,8 +9,12 @@
 //! set.
 //!
 //! Who may add a member is the rule the model states on `CreateChannelRequest`'s `Mode`:
-//! moderators and channel members add members to an UNRESTRICTED channel, and only
-//! moderators to a RESTRICTED one. A member banned from the channel cannot be added back
+//! administrators of the channel's app instance, moderators of the channel and the
+//! channel's own members add members to an UNRESTRICTED channel, and only administrators
+//! and moderators to a RESTRICTED one — one gate
+//! ([`crate::state::ChannelRecord::membership_write_refusal`]), which the batch add reaches
+//! too, reading the administrators from the family's shared directory
+//! ([`crate::state::app_instance_admins`]). A member banned from the channel cannot be added back
 //! until `DeleteChannelBan` removes the ban, which `CreateChannelBan` documents. A
 //! `MemberArn` that names no app instance identity this emulator holds is refused with the
 //! modelled 403 ([`crate::state::unregistered_member_refusal`]), because there is no
@@ -210,6 +214,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some("the identity name directory is unavailable".to_string()),
             })
         })?;
+        // The model's `Mode` rule names administrators first, and an `AppInstanceAdmin` is
+        // the Chime SDK Identity service's resource: it is read from the family's shared
+        // directory, never from a copy of this service's own.
+        let admin_directory = crate::state::app_instance_admins(&*self.engine).ok_or_else(|| {
+            CreateChannelMembershipErrorModeled::ServiceFailureException(ServiceFailureException {
+                code: Some("ServiceFailure".to_string()),
+                message: Some("the AppInstanceAdmin directory is unavailable".to_string()),
+            })
+        })?;
 
         if !CHANNEL_MEMBERSHIP_TYPE_VALUES.contains(&input.r#type.as_str()) {
             return Err(bad_request(format!(
@@ -257,18 +270,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(sub_channel_refused(refusal, Self::NAME));
         }
 
-        // Who may add a member: a moderator always, a plain member only on an
-        // UNRESTRICTED channel.
+        // Who may add a member: an administrator of the channel's app instance or a
+        // moderator of the channel always, a plain member only on an UNRESTRICTED channel —
+        // the rule the model states on `CreateChannelRequest`'s `Mode`, decided by the ONE
+        // gate the batch add reaches too. The promotion is read under this service's store,
+        // keeping the lock order the handler's other shared read already follows.
         let caller_moderates = channel.is_moderator(&input.chime_bearer);
-        if !caller_moderates {
-            if channel.mode == "RESTRICTED" {
-                // Only administrators and moderators add members to a RESTRICTED channel.
-                return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
-            }
-            if !channel.is_member(&input.chime_bearer) {
-                // On an UNRESTRICTED channel the caller still has to belong to it.
-                return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
-            }
+        let administers = admin_directory
+            .lock()
+            .administers(&channel.app_instance_arn, &input.chime_bearer);
+        if let Some(refusal) = channel.membership_write_refusal(&input.chime_bearer, administers) {
+            return Err(forbidden(refusal));
         }
         // A HIDDEN membership is the moderators' own tool, as the model's `Type`
         // documentation states.

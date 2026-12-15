@@ -21,7 +21,12 @@
 //! a whole, and so fails it, is what does not depend on an individual member: the channel
 //! it names, the `SubChannelId` it carries, the membership type it asks for, and whether
 //! the caller's role on the channel lets it add members at all (the rule the model states
-//! on `CreateChannelRequest`'s `Mode`).
+//! on `CreateChannelRequest`'s `Mode`, decided by the ONE gate
+//! [`crate::state::ChannelRecord::membership_write_refusal`] that the single-member add
+//! reaches too: administrators of the channel's app instance
+//! ([`crate::state::app_instance_admins`]), moderators of the channel and the channel's own
+//! members add members to an UNRESTRICTED channel, and only administrators and moderators to
+//! a RESTRICTED one).
 //!
 //! ## Shape of an operation
 //!
@@ -203,6 +208,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
         })?;
+        // The model's `Mode` rule names administrators first, and an `AppInstanceAdmin` is
+        // the Chime SDK Identity service's resource: it is read from the family's shared
+        // directory, never from a copy of this service's own.
+        let admin_directory = crate::state::app_instance_admins(&*self.engine).ok_or_else(|| {
+            BatchCreateChannelMembershipErrorModeled::ServiceFailureException(
+                ServiceFailureException {
+                    code: Some("ServiceFailure".to_string()),
+                    message: Some("the AppInstanceAdmin directory is unavailable".to_string()),
+                },
+            )
+        })?;
 
         // `Type` is OPTIONAL here, unlike the single-member add that models it required: a
         // batch that names none adds DEFAULT members, which is the type
@@ -274,19 +290,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(sub_channel_refused(refusal, Self::NAME));
         }
 
-        // Who may add members: a moderator always, a plain member only on an UNRESTRICTED
-        // channel — the rule the model states on `CreateChannelRequest`'s `Mode`, and a
-        // property of the CALLER, so it fails the whole request rather than one member.
+        // Who may add members: an administrator of the channel's app instance or a moderator
+        // of the channel always, a plain member only on an UNRESTRICTED channel — the rule
+        // the model states on `CreateChannelRequest`'s `Mode`, decided by the ONE gate the
+        // single-member add reaches too, and a property of the CALLER, so it fails the whole
+        // request rather than one member. The promotion is read under this service's store,
+        // keeping the lock order the handler's other shared read already follows.
         let caller_moderates = channel.is_moderator(&input.chime_bearer);
-        if !caller_moderates {
-            if channel.mode == "RESTRICTED" {
-                // Only administrators and moderators add members to a RESTRICTED channel.
-                return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
-            }
-            if !channel.is_member(&input.chime_bearer) {
-                // On an UNRESTRICTED channel the caller still has to belong to it.
-                return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
-            }
+        let administers = admin_directory
+            .lock()
+            .administers(&channel.app_instance_arn, &input.chime_bearer);
+        if let Some(refusal) = channel.membership_write_refusal(&input.chime_bearer, administers) {
+            return Err(forbidden(refusal));
         }
         // A HIDDEN membership is the moderators' own tool, as the model's `Type`
         // documentation states.

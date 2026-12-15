@@ -698,12 +698,16 @@ async fn a_membership_is_readable_through_every_reader_that_reports_it() {
     }
 }
 
-/// RULE: who may add a member is the channel's `Mode`: moderators and channel members add
-/// members to an UNRESTRICTED channel, and only moderators to a RESTRICTED one; a HIDDEN
-/// membership is a moderator's alone. Every refusal is the modelled 403.
+/// RULE: who may add a member is the rule the model states on `CreateChannelRequest`'s
+/// `Mode`: administrators of the channel's app instance, moderators of the channel and the
+/// channel's own members add members to an UNRESTRICTED channel, and only administrators and
+/// moderators to a RESTRICTED one; a HIDDEN membership is a moderator's alone. Every refusal
+/// is the modelled 403.
 ///
 /// The rows are the cross product of both `ChannelMode` values with every role a caller
-/// can hold — moderator (the creator), plain member, outsider — plus the HIDDEN type.
+/// can hold WITHIN the channel — moderator (the creator), plain member, outsider — plus the
+/// HIDDEN type; the administrator role, which is read from the family's shared directory
+/// rather than from the channel, is `membership_add_roles.rs`'s own table.
 #[tokio::test]
 async fn the_channel_mode_decides_who_may_add_a_member() {
     struct Case {
