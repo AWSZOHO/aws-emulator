@@ -48,8 +48,8 @@
 //! (and one it holds none in), codes with and without a partner suffix, names with and
 //! without a partner site, port-speed sets with and without 100G and 400G, locations
 //! with and without MACsec, partner lists from a thirty-name carrier hotel down to a
-//! handful at a metro site, and locations publishing no flat-rate mode, one, several,
-//! and a port-pair tier.
+//! single name at one building, and locations publishing no flat-rate mode, one,
+//! several, and a port-pair tier.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -229,16 +229,17 @@ async fn every_region_answers_its_own_catalog_locations_in_full() {
 
 #[tokio::test]
 async fn a_published_location_is_answered_with_its_own_code_name_partners_and_modes() {
-    // Four `us-west-2` locations written out, spanning the class: locations published
+    // Five `us-west-2` locations written out, spanning the class: locations published
     // for a whole building (an unsuffixed code, the building alone as the name, its own
     // partner roster, and a five-tier flat-rate ladder measured from the metro it
     // stands in) and two published for one partner's demarcation in a shared building
     // (a suffixed code, a two-part name, the usage-based mode alone), with and without
-    // 400G, and with rosters from thirty names down to six.
+    // 400G, with and without MACsec, and with rosters from thirty names down to one.
     //
     // Source: the recorded `DescribeLocations` response for this Region for the Westin
-    // Building, Las Vegas, TierPoint Seattle and Pittock Block elements; the rest is
-    // the catalogued facility data in the service's `published_locations` module.
+    // Building, Las Vegas, TierPoint Seattle, Pittock Block and Serverfarm LAX1
+    // elements; the rest is the catalogued facility data in the service's
+    // `published_locations` module.
     let dx = Emulator::in_region("us-west-2");
     let (status, locations) = describe_locations(&dx).await;
     assert_eq!(status, 200, "expected 200, got {status} with {locations:?}");
@@ -588,11 +589,86 @@ async fn a_published_location_is_answered_with_its_own_code_name_partners_and_mo
         ],
     });
 
+    // The recorded Southern California building: a whole-building row whose roster is a
+    // SINGLE delivery partner, which publishes no MACsec at all although it lands the
+    // ports MACsec is offered on, and whose five bands are the ones measured from a
+    // metro the Region's own data centres are not nearest to — the same bands the Las
+    // Vegas and Denver buildings publish, tier for tier.
+    let southern_california = json!({
+        "locationCode": "T5aLA",
+        "locationName": "Serverfarm LAX1 El Segundo, CA",
+        "region": "us-west-2",
+        "availablePortSpeeds": ["100G", "1G", "10G"],
+        "availableProviders": ["Telecom Italia Sparkle"],
+        "availableMacSecPortSpeeds": [],
+        "availableBillingModes": [
+            {"billingMode": "PayAsYouGo", "availablePortSpeeds": ["100G", "1G", "10G"]},
+            {
+                "billingMode": "FlatRateTier1",
+                "availablePortSpeeds": ["10G", "100G"],
+                "includedRegions": ["us-west-1"],
+            },
+            {
+                "billingMode": "FlatRateTier2",
+                "availablePortSpeeds": ["10G", "100G"],
+                "includedRegions": ["us-east-2", "eu-west-1", "us-east-1", "us-west-2"],
+            },
+            {
+                "billingMode": "FlatRateTier3",
+                "availablePortSpeeds": ["10G", "100G"],
+                "includedRegions": [
+                    "eu-north-1",
+                    "eu-west-3",
+                    "eu-central-1",
+                    "sa-east-1",
+                    "ap-northeast-3",
+                    "eu-west-2",
+                    "eu-south-1",
+                    "ap-northeast-1",
+                    "ap-southeast-1",
+                    "ca-central-1",
+                    "ca-west-1",
+                    "eu-south-2",
+                    "eu-central-2",
+                ],
+            },
+            {
+                "billingMode": "FlatRateTier4",
+                "availablePortSpeeds": ["10G", "100G"],
+                "includedRegions": [
+                    "ap-south-1",
+                    "af-south-1",
+                    "ap-east-1",
+                    "ap-south-2",
+                    "ap-northeast-2",
+                    "ap-southeast-4",
+                    "mx-central-1",
+                    "ap-southeast-2",
+                    "il-central-1",
+                ],
+            },
+            {
+                "billingMode": "FlatRateTier5",
+                "availablePortSpeeds": ["10G", "100G"],
+                "includedRegions": [
+                    "ap-southeast-6",
+                    "me-south-1",
+                    "ap-southeast-7",
+                    "ap-southeast-3",
+                    "me-central-1",
+                    "ap-southeast-5",
+                    "ap-east-2",
+                ],
+            },
+        ],
+    });
+
     for expected in [
         &las_vegas,
         &carrier_hotel_partner,
         &metro_site,
         &portland_building,
+        &southern_california,
     ] {
         let case = expected["locationCode"].as_str().unwrap_or_default();
         let answered = location_of(&locations, case);
@@ -639,7 +715,19 @@ async fn a_location_publishes_the_flat_rate_modes_the_catalog_holds_for_it() {
     // (locationCode, the billing modes published there, in order)
     let rows: &[(&str, &[&str])] = &[
         ("EqSe2-EQ", &["PayAsYouGo"]),
-        ("EqSe3-EQ", &["PayAsYouGo"]),
+        // The recorded Southern California building: a full five-tier ladder at a
+        // location whose roster is a single delivery partner.
+        (
+            "T5aLA",
+            &[
+                "PayAsYouGo",
+                "FlatRateTier1",
+                "FlatRateTier2",
+                "FlatRateTier3",
+                "FlatRateTier4",
+                "FlatRateTier5",
+            ],
+        ),
         (
             "FlexHB1",
             &["PayAsYouGo", "FlatRateTier1", "FlatRateTier2"],
@@ -1315,6 +1403,12 @@ async fn a_delivery_partner_is_published_only_where_it_delivers() {
             "SNAP",
             "CSDE1",
         ),
+        (
+            "the one delivery partner the Southern California building names",
+            "Telecom Italia Sparkle",
+            "T5aLA",
+            "EqSe2-EQ",
+        ),
     ];
 
     for (case, partner, publishing, not_publishing) in rows {
@@ -1809,7 +1903,7 @@ async fn each_metro_publishes_the_bands_measured_from_it() {
             "ap-southeast-6",
             "FlatRateTier5",
         ),
-        // The Denver building, of that same interior-West band set: the Region next
+        // The Denver building, of that same band set: the Region next
         // door is its nearest band and its own Region lies a band farther out, while
         // South East Asia lands in the band that set puts it in.
         (
@@ -1830,13 +1924,34 @@ async fn each_metro_publishes_the_bands_measured_from_it() {
             "ap-southeast-1",
             "FlatRateTier3",
         ),
+        // The Southern California building, of that same band set: measured from its
+        // metro too the nearest band is the Region next door, and every farther band
+        // names the Regions that set puts in it.
+        (
+            "the Region next door is the nearest band from the Southern California metro",
+            "T5aLA",
+            "us-west-1",
+            "FlatRateTier1",
+        ),
+        (
+            "the location's own Region, a band farther out from that metro",
+            "T5aLA",
+            "us-west-2",
+            "FlatRateTier2",
+        ),
+        (
+            "the farthest band from that metro",
+            "T5aLA",
+            "ap-east-2",
+            "FlatRateTier5",
+        ),
         // A Region no published fee covers is named by no tier of either ladder.
         ("a Region outside every fee", "ECPO1", "cn-north-1", ""),
         ("a partition no fee covers", "SNAP", "us-gov-west-1", ""),
         // A location publishing no flat-rate mode names no Region in any band.
         (
             "a location on the usage-based mode alone",
-            "EqSe3-EQ",
+            "EqSe2-EQ",
             "us-west-2",
             "",
         ),
@@ -2109,7 +2224,7 @@ async fn a_flat_rate_mode_is_published_on_the_ports_that_mode_is_sold_on() {
         (
             "a location publishing no flat-rate mode",
             "us-west-2",
-            "EqSe3-EQ",
+            "EqSe2-EQ",
             &["100G", "1G", "10G"],
             0,
         ),
@@ -2168,12 +2283,12 @@ type IdentityRow<'a> = (usize, &'a str, &'a str, &'a [&'a str], &'a [&'a str]);
 #[tokio::test]
 async fn each_published_location_is_answered_at_its_own_position_under_its_own_identity() {
     // Source: the recorded `DescribeLocations` response for `us-west-2`, whose first
-    // seven elements this emulator holds the published identity of, in the order it
+    // eight elements this emulator holds the published identity of, in the order it
     // publishes them. The rows span the two shapes a published location takes — a demarcation in a shared building (a code
     // suffixed with the colocation partner's, a name carrying the building AND that
     // partner's site) and a whole building (an unsuffixed code, the building alone, no
     // partner anywhere in either) — and the port-speed sets those rows land, with and
-    // without 400G and with and without a 100G port.
+    // without 400G and with and without a 100G port, with and without MACsec.
     let rows: &[IdentityRow<'_>] = &[
         (
             0,
@@ -2226,6 +2341,18 @@ async fn each_published_location_is_answered_at_its_own_position_under_its_own_i
             "CoreSite DE1, Denver, CO",
             &["100G", "1G", "10G"],
             &["100G", "10G"],
+        ),
+        // The eighth element: a whole building in a third metro of this Region, and the
+        // one row of it that offers MACsec on none of the ports it lands — MACsec is
+        // the location's own data, not a function of its port speeds, so this row
+        // publishes an empty list where the rows above publish the same speeds
+        // narrowed.
+        (
+            7,
+            "T5aLA",
+            "Serverfarm LAX1 El Segundo, CA",
+            &["100G", "1G", "10G"],
+            &[],
         ),
     ];
 
@@ -2306,7 +2433,7 @@ async fn a_region_publishes_its_whole_list_of_locations_with_no_gap_and_no_shift
                 "TPS19",
                 "PEH51",
                 "CSDE1",
-                "EqSe3-EQ",
+                "T5aLA",
                 "FlexHB1",
                 "T5PDX",
             ],
@@ -2359,8 +2486,9 @@ type RosterRow<'a> = (&'a str, &'a [&'a str]);
 async fn each_published_location_answers_its_own_roster_in_the_catalogs_order() {
     // Source: the recorded `DescribeLocations` response for `us-west-2`. The rows span
     // the roster sizes the recording fixes — a single building's nine names, a metro
-    // site's six and a whole building's seven, beside the carrier hotel's thirty
-    // asserted above — and, read together, they are what fixes the catalog's ONE order:
+    // site's six, a whole building's seven and a whole building's ONE, beside the
+    // carrier hotel's thirty asserted above — and, read together, they are what fixes
+    // the catalog's ONE order:
     // the Hillsboro row opens on the delivery partner the Portland row publishes ahead
     // of `Verizon`, while the carrier hotel publishes `Verizon` and not that partner.
     // The Denver row's nine names are recorded too, and they are the row that fixes
@@ -2432,6 +2560,9 @@ async fn each_published_location_answers_its_own_roster_in_the_catalogs_order() 
                 "Arelion",
             ],
         ),
+        // The shortest roster the recording fixes: ONE delivery partner, which no other
+        // row of this catalog names.
+        ("T5aLA", &["Telecom Italia Sparkle"]),
     ];
 
     let dx = Emulator::in_region("us-west-2");

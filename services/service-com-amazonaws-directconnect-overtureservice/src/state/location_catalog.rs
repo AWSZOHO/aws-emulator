@@ -277,7 +277,8 @@ pub(crate) type ProviderPresence = &'static [&'static str];
 /// `Cox Business`) the carrier hotel's own list does not, a second one names two more
 /// (`Datapath.io GmbH`, `EdgeConneX`) neither of them does, a third names the operator
 /// of its own metro site (`TierPoint`), a fourth the operator of the building it stands
-/// in (`CoreSite`), and the roster has to admit them for those
+/// in (`CoreSite`), a fifth names ONE delivery partner and nothing else
+/// (`Telecom Italia Sparkle`), and the roster has to admit them for those
 /// locations to publish them.
 /// `Location$availableProviders` ("the name of the service provider for the
 /// location", `ProviderList`, via `smithy_query(query="shape",shape="Location")`)
@@ -291,8 +292,10 @@ pub(crate) type ProviderPresence = &'static [&'static str];
 /// so it stands ahead of the earlier of those two. `CoreSite` is the second case: the
 /// recorded element that publishes it prints it after `Verizon` and before `Megaport`,
 /// so it stands immediately ahead of `Megaport` — the latest position that element
-/// allows.
-pub const DIRECT_CONNECT_PROVIDERS: [&str; 36] = [
+/// allows. `Telecom Italia Sparkle` is the third: the recorded element that publishes
+/// it names it ALONE, so no recorded row prints any name after it and the latest
+/// position allowed is the end of the roster.
+pub const DIRECT_CONNECT_PROVIDERS: [&str; 37] = [
     "Pureport",
     "Beanfield Metroconnect",
     "ePLDT",
@@ -329,6 +332,7 @@ pub const DIRECT_CONNECT_PROVIDERS: [&str; 36] = [
     "Arelion",
     "China Mobile International",
     "Epsilon",
+    "Telecom Italia Sparkle",
 ];
 
 /// A location's `availableProviders`: [`DIRECT_CONNECT_PROVIDERS`] narrowed to the
