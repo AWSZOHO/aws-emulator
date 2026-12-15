@@ -27,10 +27,12 @@
 //! carries the first import of the whole installation and every run stays a fraction of the
 //! span the emulator allows one (`state::execution::HOST_WAIT_CEILING`), however loaded the
 //! host it runs on is. A row the emulator answers with one of this host's own bounds instead
-//! of a run is driven again for as long as the emulator keeps answering ([`Driving`]), so what
-//! a row reads is a run that really happened and no row is decided by how fast this host
+//! of a run is driven again for as long as the emulator keeps answering ([`Driving`]), and
+//! every attempt writes under a name of its OWN ([`attempt_token`]), so what a row reads back
+//! out of the store is the work of the run it read and no row is decided by how fast this host
 //! happens to be running.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -395,11 +397,16 @@ def _names(event):
 
 
 def _transfers(event):
-    """Every managed transfer, run against the bucket the event names."""
+    """Every managed transfer, run against the bucket the event names.
+
+    Every key is named for the ATTEMPT this run is (`run`), so what this run leaves in the
+    bucket is this run's own and the caller reads back the objects the answer it read moved.
+    """
     bucket = event["bucket"]
     content = event["content"]
+    run = event["run"]
     client = boto3.client("s3")
-    steps = {}
+    steps = {"run": run}
     with TransferManager(client) as manager:
         # An upload whose source is a FILE of this environment, with a subscriber watching.
         path = "/tmp/payload.txt"
@@ -407,7 +414,11 @@ def _transfers(event):
             writing.write(content)
         recorder = _Recorder()
         future = manager.upload(
-            path, bucket, "from-file.txt", {"ContentType": "text/plain"}, [recorder]
+            path,
+            bucket,
+            "from-file-%s.txt" % run,
+            {"ContentType": "text/plain"},
+            [recorder],
         )
         future.result()
         steps["upload_file"] = {
@@ -419,14 +430,16 @@ def _transfers(event):
 
         # A download whose destination is a FILE of this environment.
         read_back = "/tmp/read-back.txt"
-        manager.download(bucket, "from-file.txt", read_back).result()
+        manager.download(bucket, "from-file-%s.txt" % run, read_back).result()
         with open(read_back) as reading:
             steps["download_file"] = reading.read()
 
         # An upload whose source is a STREAM in memory, and a download into one.
-        manager.upload(io.BytesIO(content.encode("utf-8")), bucket, "from-stream.txt").result()
+        manager.upload(
+            io.BytesIO(content.encode("utf-8")), bucket, "from-stream-%s.txt" % run
+        ).result()
         held = io.BytesIO()
-        downloaded = manager.download(bucket, "from-stream.txt", held)
+        downloaded = manager.download(bucket, "from-stream-%s.txt" % run, held)
         downloaded.result()
         steps["download_stream"] = {
             "body": held.getvalue().decode("utf-8"),
@@ -435,22 +448,24 @@ def _transfers(event):
 
         # A copy, which the service makes for itself.
         manager.copy(
-            {"Bucket": bucket, "Key": "from-file.txt"}, bucket, "copied.txt"
+            {"Bucket": bucket, "Key": "from-file-%s.txt" % run},
+            bucket,
+            "copied-%s.txt" % run,
         ).result()
 
         # A delete.
-        manager.delete(bucket, "from-stream.txt").result()
+        manager.delete(bucket, "from-stream-%s.txt" % run).result()
 
         # A member no managed transfer carries is refused before any call is made.
         try:
-            manager.upload(path, bucket, "never.txt", {"Nonsense": "1"})
+            manager.upload(path, bucket, "never-%s.txt" % run, {"Nonsense": "1"})
             steps["unknown_member"] = "accepted"
         except ValueError as error:
             steps["unknown_member"] = str(error)
 
         # A read of an object that is not there is the SERVICE's own refusal, raised by the
         # future rather than reported as a transfer that moved bytes.
-        missing = manager.download(bucket, "not-there.txt", io.BytesIO())
+        missing = manager.download(bucket, "not-there-%s.txt" % run, io.BytesIO())
         try:
             missing.result()
             steps["missing"] = "served"
@@ -537,8 +552,13 @@ def _timestamps(event):
 
 
 def _parts(event):
-    """An upload of an object OVER the configured threshold, which is sent as parts."""
+    """An upload of an object OVER the configured threshold, which is sent as parts.
+
+    The key is named for the ATTEMPT this run is (`run`), so the upload this run starts — and
+    whatever is left of it — is this run's own.
+    """
     bucket = event["bucket"]
+    run = event["run"]
     client = boto3.client("s3")
     piece = event["piece"]
     body = ("a" * piece + "b" * piece + "c").encode("utf-8")
@@ -546,9 +566,9 @@ def _parts(event):
     recorder = _Recorder()
     with TransferManager(client, config) as manager:
         future = manager.upload(
-            io.BytesIO(body), bucket, "in-parts.txt", None, [recorder]
+            io.BytesIO(body), bucket, "in-parts-%s.txt" % run, None, [recorder]
         )
-        read = {"size": future.meta.size, "events": recorder.events}
+        read = {"size": future.meta.size, "events": recorder.events, "run": run}
         try:
             future.result()
             read["result"] = "completed"
@@ -708,16 +728,59 @@ impl Driving {
     }
 }
 
+/// The member every event carries the name of the ATTEMPT it is being driven as in, and every
+/// answer that WROTE anything reports back ([`attempt_token`]).
+///
+/// The handler reads and reports that same member by this name (`event["run"]` in
+/// [`HANDLER_SOURCE`]), so a rename belongs in both.
+const ATTEMPT_MEMBER: &str = "run";
+
+/// A name for ONE driven attempt, different from the name of every other attempt this test
+/// binary drives.
+///
+/// What a handler writes it writes under the attempt's own name, so the state one attempt left
+/// in the store is never the state another attempt's answer is read against: an attempt this
+/// emulator stopped part-way wrote under a name nothing reads, and the attempt that answered
+/// wrote under the name its answer carries.
+fn attempt_token() -> String {
+    static DRIVEN: AtomicU64 = AtomicU64::new(0);
+    format!("a{}", DRIVEN.fetch_add(1, Ordering::Relaxed))
+}
+
+/// The attempt that produced `read`, which is the name every key that answer's run wrote
+/// carries.
+fn answering_attempt(case: &str, read: &Value) -> String {
+    let Some(named) = read[ATTEMPT_MEMBER].as_str() else {
+        panic!(
+            "case {case:?}: expected the answer to name the attempt that produced it in \
+             {ATTEMPT_MEMBER:?}, got {read}"
+        );
+    };
+    named.to_string()
+}
+
 /// Invoke `name` with `event`, and answer what the handler returned.
 ///
 /// An answer reporting one of this host's own bounds instead of a run is driven again, looking
 /// again every [`LOOK_AGAIN`] until a run answers, so a row is read from a run that really
 /// happened. The wait is on the emulator ANSWERING ([`Driving`]), not on a span of this host's
 /// clock spent over the row.
+///
+/// Every attempt is named for ITSELF ([`attempt_token`]): a run this emulator stopped part-way
+/// has already written part of its work into the store — objects it put, a multipart upload it
+/// started — and nothing takes those writes back, so a row that read them beside its own would
+/// be decided by whether this host was fast enough for the first attempt to finish. The name
+/// travels in the event, the handler writes under it, and the answer reports it back
+/// ([`answering_attempt`]), so what a row reads back is the work of the attempt it read.
 async fn invoked(router: &MultiServiceRouter, case: &str, name: &str, event: &Value) -> Value {
     let mut driving = Driving::opened();
     loop {
-        let answered = invoked_once(router, name, event).await;
+        let mut asked = event.clone();
+        asked
+            .as_object_mut()
+            .expect("the event every row of this suite drives is an object")
+            .insert(ATTEMPT_MEMBER.to_string(), json!(attempt_token()));
+        let answered = invoked_once(router, name, &asked).await;
         let came_in_time = driving.answered();
         if !crate::invoke_request_id::is_host_bound(answered.status, &answered.text()) {
             assert_eq!(
@@ -865,6 +928,169 @@ async fn a_python_runtime_preinstalls_every_distribution_its_sdk_installation_ne
     every_form_a_timestamp_is_written_in_is_read(&router, function).await;
     every_managed_transfer_moves_the_bytes(&router, function).await;
     an_object_over_the_threshold_is_sent_as_parts(&router, function).await;
+}
+
+/// RULE: what a row reads back out of the store is the work of the ATTEMPT whose answer it
+/// read — every attempt writes under a name of its own ([`attempt_token`]) and reports it back
+/// ([`answering_attempt`]) — so work another attempt left behind, which is what an attempt this
+/// emulator stopped part-way leaves and nothing takes back, decides no row.
+///
+/// The rows differ along what the rule generalises over: WHICH case wrote the work (the managed
+/// transfers, the multipart upload), the KIND of work left behind (an upload still in flight, an
+/// object already put, an object at the key its own attempt would have deleted) and whether the
+/// work is read back as an object or as an upload still in flight. Nothing here waits on this
+/// host's own clock: every row is driven by the emulator's own answers.
+#[tokio::test]
+async fn a_row_reads_the_state_the_attempt_whose_answer_it_read_wrote() {
+    let _stream = crate::invoke_request_id::one_invocation_stream_at_a_time().await;
+    let case = "the state a row reads back";
+    let router = emulator();
+    let (created, body) = s3(&router, "PUT", &format!("/{BUCKET}"), b"").await;
+    assert_eq!(
+        created, 200,
+        "case {case:?}: expected CreateBucket to answer 200, got {created}: {body}"
+    );
+    let role = given_role(&router, case, "runtime-sdk-attempt-role", Some(object_access())).await;
+    let function = "runtime-sdk-attempt-reader";
+    given_function(
+        &router,
+        case,
+        function,
+        &role,
+        &[("lambda_function.py", HANDLER_SOURCE)],
+    )
+    .await;
+    let content = "{\"report\": \"one attempt\"}";
+    let transfers = json!({ "case": "transfers", "bucket": BUCKET, "content": content });
+
+    // Two attempts of ONE case, each naming itself: what the second wrote did not take the
+    // place of what the first wrote, which is what makes an attempt's leftovers harmless.
+    let first = invoked(&router, case, function, &transfers).await;
+    let first_run = answering_attempt(case, &first);
+    let second = invoked(&router, case, function, &transfers).await;
+    let second_run = answering_attempt(case, &second);
+    assert_ne!(
+        first_run, second_run,
+        "case {case:?}: two attempts of one case must write under names of their own, got \
+         {first_run:?} twice"
+    );
+    for run in [&first_run, &second_run] {
+        let key = format!("from-file-{run}.txt");
+        let (status, body) = s3(&router, "GET", &format!("/{BUCKET}/{key}"), b"").await;
+        assert_eq!(
+            status, 200,
+            "case {key:?}: expected the object that attempt uploaded to be its own, got \
+             {status}: {body}"
+        );
+        assert_eq!(
+            body, content,
+            "case {key:?}: expected the bytes that attempt transferred, got {body:?}"
+        );
+    }
+
+    // What an attempt this emulator STOPPED part-way leaves in the bucket: it wrote under a
+    // name of its own and answered nothing, so nothing of it is ever read or taken back.
+    let stopped = attempt_token();
+    // (the row, the key the stopped attempt's work sits at, whether it is an upload still in
+    // flight rather than an object it had already put)
+    let left_behind: Vec<(&str, String, bool)> = vec![
+        (
+            "an upload still in flight, at the key it was sending as parts",
+            format!("in-parts-{stopped}.txt"),
+            true,
+        ),
+        (
+            "an object already put, at the key it uploaded from a file",
+            format!("from-file-{stopped}.txt"),
+            false,
+        ),
+        (
+            "an object at the key it had not deleted yet",
+            format!("from-stream-{stopped}.txt"),
+            false,
+        ),
+    ];
+    for (row, key, in_flight) in &left_behind {
+        if *in_flight {
+            let upload = given_upload_in_flight(&router, row, key).await;
+            assert!(
+                !upload.is_empty(),
+                "case {row:?}: expected the upload left in flight to name its own id"
+            );
+        } else {
+            let (status, written) =
+                s3(&router, "PUT", &format!("/{BUCKET}/{key}"), content.as_bytes()).await;
+            assert_eq!(
+                status, 200,
+                "case {row:?}: expected the object left behind to be written, got {status}: \
+                 {written}"
+            );
+        }
+    }
+
+    // A fresh attempt of each writing case reads back ITS OWN work, beside all of that: these
+    // two assert the rows' own readings for themselves.
+    every_managed_transfer_moves_the_bytes(&router, function).await;
+    an_object_over_the_threshold_is_sent_as_parts(&router, function).await;
+
+    // And every piece of the stopped attempt's work is STILL there, untouched, so those
+    // readings are the answering attempts' own work rather than a bucket something emptied.
+    let (status, listed) = s3(&router, "GET", &format!("/{BUCKET}?uploads"), b"").await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the multipart uploads to be listable, got {status}: {listed}"
+    );
+    for (row, key, in_flight) in &left_behind {
+        if *in_flight {
+            assert!(
+                listed.contains(key),
+                "case {row:?}: expected the upload left in flight at {key:?} to still be in \
+                 flight, got {listed}"
+            );
+        } else {
+            let (status, body) = s3(&router, "GET", &format!("/{BUCKET}/{key}"), b"").await;
+            assert_eq!(
+                status, 200,
+                "case {row:?}: expected the object left behind at {key:?} to still be there, \
+                 got {status}: {body}"
+            );
+            assert_eq!(
+                body, content,
+                "case {row:?}: expected the bytes left behind at {key:?}, got {body:?}"
+            );
+        }
+    }
+}
+
+/// Start a multipart upload of `key` and leave it IN FLIGHT, which is what an attempt this
+/// emulator stopped between the parts and the abort leaves; answers the upload's own id.
+async fn given_upload_in_flight(router: &MultiServiceRouter, case: &str, key: &str) -> String {
+    let (status, created) = s3(router, "POST", &format!("/{BUCKET}/{key}?uploads"), b"").await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected CreateMultipartUpload on {key:?} to answer 200, got {status}: \
+         {created}"
+    );
+    let Some(id) = created
+        .split_once("<UploadId>")
+        .and_then(|(_, after)| after.split_once("</UploadId>"))
+        .map(|(id, _)| id.to_string())
+    else {
+        panic!("case {case:?}: expected the started upload to name its id, got {created}");
+    };
+    let (status, sent) = s3(
+        router,
+        "PUT",
+        &format!("/{BUCKET}/{key}?partNumber=1&uploadId={id}"),
+        b"a part nothing completed",
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the part of the upload left in flight to be sent, got \
+         {status}: {sent}"
+    );
+    id
 }
 
 /// One row per construct of the query language, and one per expression it refuses: every
@@ -1151,6 +1377,9 @@ async fn a_bundled_sdk_resolves_its_dependency_from_the_runtime(
 
 /// One row per managed transfer and per form the object is given in — and every object read
 /// back through Amazon S3's own API, so a transfer that moved no bytes fails here.
+///
+/// The keys are the ANSWERING attempt's own ([`answering_attempt`]), so the objects read back
+/// are the objects the run this row read moved.
 async fn every_managed_transfer_moves_the_bytes(router: &MultiServiceRouter, function: &str) {
     let case = "every managed transfer";
     let content = "{\"report\": \"managed transfer\"}";
@@ -1161,6 +1390,7 @@ async fn every_managed_transfer_moves_the_bytes(router: &MultiServiceRouter, fun
         &json!({ "case": "transfers", "bucket": BUCKET, "content": content }),
     )
     .await;
+    let run = answering_attempt(case, &read);
 
     // The upload of a file: the size the future reports is the file's own, the subscriber was
     // told in the library's own order, and the transfer is done.
@@ -1217,7 +1447,10 @@ async fn every_managed_transfer_moves_the_bytes(router: &MultiServiceRouter, fun
 
     // Read every object back through Amazon S3 itself: the uploads are there with the bytes
     // the handler sent, the copy is the same object again, and the delete is gone.
-    for (key, expected) in [("from-file.txt", content), ("copied.txt", content)] {
+    for (key, expected) in [
+        (format!("from-file-{run}.txt"), content),
+        (format!("copied-{run}.txt"), content),
+    ] {
         let (status, body) = s3(router, "GET", &format!("/{BUCKET}/{key}"), b"").await;
         assert_eq!(
             status, 200,
@@ -1228,7 +1461,13 @@ async fn every_managed_transfer_moves_the_bytes(router: &MultiServiceRouter, fun
             "case {key:?}: expected the bytes the handler transferred, got {body:?}"
         );
     }
-    let (status, body) = s3(router, "GET", &format!("/{BUCKET}/from-stream.txt"), b"").await;
+    let (status, body) = s3(
+        router,
+        "GET",
+        &format!("/{BUCKET}/from-stream-{run}.txt"),
+        b"",
+    )
+    .await;
     assert_eq!(
         status, 404,
         "case {case:?}: expected the deleted object to be gone, got {status}: {body}"
@@ -1238,6 +1477,10 @@ async fn every_managed_transfer_moves_the_bytes(router: &MultiServiceRouter, fun
 /// An object LARGER than the configured threshold is sent as several parts, each of the
 /// configured size: the parts are the service's own multipart upload, so a part below the
 /// size the service documents is refused by the service and nothing is left behind.
+///
+/// The key is the ANSWERING attempt's own ([`answering_attempt`]), so what this row reads of
+/// the bucket's objects and of its uploads still in flight is the work of the run it read —
+/// never a part-finished upload an attempt this emulator stopped left behind.
 async fn an_object_over_the_threshold_is_sent_as_parts(
     router: &MultiServiceRouter,
     function: &str,
@@ -1254,6 +1497,7 @@ async fn an_object_over_the_threshold_is_sent_as_parts(
         &json!({ "case": "parts", "bucket": BUCKET, "piece": piece }),
     )
     .await;
+    let key = format!("in-parts-{}.txt", answering_attempt(case, &read));
     assert_eq!(
         read["size"],
         json!(piece * 2 + 1),
@@ -1278,7 +1522,7 @@ async fn an_object_over_the_threshold_is_sent_as_parts(
     );
     // Nothing of the refused upload is left: the object was never completed, and the upload
     // the manager started was aborted.
-    let (status, body) = s3(router, "GET", &format!("/{BUCKET}/in-parts.txt"), b"").await;
+    let (status, body) = s3(router, "GET", &format!("/{BUCKET}/{key}"), b"").await;
     assert_eq!(
         status, 404,
         "case {case:?}: expected no object from an upload that was refused, got {status}: \
@@ -1290,7 +1534,8 @@ async fn an_object_over_the_threshold_is_sent_as_parts(
         "case {case:?}: expected the multipart uploads to be listable, got {status}: {listed}"
     );
     assert!(
-        !listed.contains("in-parts.txt"),
-        "case {case:?}: expected the refused upload to have been aborted, got {listed}"
+        !listed.contains(&key),
+        "case {case:?}: expected the refused upload of {key:?} to have been aborted, got \
+         {listed}"
     );
 }
