@@ -2438,6 +2438,73 @@ impl Table {
         }
     }
 
+    /// Whether the per-partition-key ceiling beneath this table's own admits a write of
+    /// `units` aimed at the partition key value `partition`, WITHOUT taking any of it.
+    ///
+    /// The key half of [`Self::admit_item_write`], for the surfaces whose figure is settled
+    /// only AFTER the writes have landed ([`Self::write_admits`] is the table half of the
+    /// same split): every item that shares a partition key value lives in one partition, so
+    /// a stream of writes aimed at one key is bounded by that partition's own ceiling
+    /// ([`PARTITION_WRITE_UNITS_PER_SECOND`]) whatever the capacity its table has — and a
+    /// write that reaches the storage layer through a transaction reaches the same partition
+    /// as one that arrives on the item API.
+    ///
+    /// Nothing is debited here, so a call held to the ceilings of several tables at once
+    /// debits none of them when any one refuses it; what a transaction consumed is charged
+    /// once its ledger has settled ([`Self::charge_key_write_capacity`]).
+    ///
+    /// WHICH ceiling a refusal names follows the rule [`Self::admit_item_write`] states: a
+    /// table that is out of capacity reports its OWN ceiling rather than blaming the key,
+    /// because a draw the table's lending carried past a spent credit is past the table's
+    /// provisioning whatever the partition behind its key still had left.
+    pub fn key_write_admits(
+        &mut self,
+        partition: &AttributeValueKey,
+        units: f64,
+        now: SystemTime,
+    ) -> Result<(), WriteThrottle> {
+        let window = self.partition_burst_window();
+        if self.key_write_budgets.covers(partition, units, now, window) {
+            return Ok(());
+        }
+        let refused = match self.write_ceiling() {
+            Some((rate, throttle))
+                if !self
+                    .write_budget
+                    .has_capacity(rate, BURST_CAPACITY_WINDOW, now) =>
+            {
+                throttle
+            }
+            _ => WriteThrottle::KeyRange,
+        };
+        // The ceiling turned this write down, which is the EVENT the table's throttle series
+        // counts ([`crate::state::throttle_event_metrics`]), exactly as the table's own
+        // ceiling turning one down is ([`Self::write_admits`]).
+        self.pending_throttle_events.write_turned_down(now);
+        Err(refused)
+    }
+
+    /// Charge `units` of write capacity against the budget of the partition the partition
+    /// key value `partition` names.
+    ///
+    /// The key counterpart of [`Self::charge_write_capacity`], and charged the same way a
+    /// single-item write charges that budget ([`Self::admit_item_write`]): on the units the
+    /// TABLE itself took, because an index entry the write fans out to is a write to that
+    /// index's own partitions. The units are taken in full even where the key's credit was
+    /// short of them ([`CapacityBudget::take_borrowing`]), so capacity a write consumed is
+    /// never capacity the key is admitted again from, and the deficit repays at the
+    /// ceiling's own rate.
+    pub fn charge_key_write_capacity(
+        &mut self,
+        partition: &AttributeValueKey,
+        units: f64,
+        now: SystemTime,
+    ) {
+        let window = self.partition_burst_window();
+        self.key_write_budgets
+            .take_borrowing(partition, units, now, window);
+    }
+
     /// The write units per second this table is PROVISIONED for, or `None` for a table
     /// on-demand (`PAY_PER_REQUEST`), which is provisioned for no capacity to exceed.
     fn provisioned_write_rate(&self) -> Option<i64> {

@@ -10,6 +10,31 @@ Issue-Commit: 93bfde7e0f443f8056b6f98a0f68338e97fc2614
 
 # dynamodb: 2 net-new causes — an index-bearing PAY_PER_REQUEST table never settles ACTIVE with its GSI/LSI inside a client's poll, and there is no partition-key-level write limiter (TableWriteKeyRangeThroughputExceeded)
 
+> _Resolution. Cause 2's RULE is implemented, and this change completes it: the per-partition-key
+> write ceiling now bounds and is drawn by the TRANSACTIONAL write surfaces as well
+> (`TransactWriteItems`, `ExecuteTransaction`), which settled admission and charging against the
+> table's budget alone, so a stream aimed at one partition key value was admitted in full there
+> while the item API held the same stream to that partition — pinned by
+> `tests/all/transactional_hot_partition_key.rs` beside the item API's own
+> `tests/all/hot_partition_key_write_rate.rs`. The check itself still ends `Check timed out after
+> 60.0s`: its probe's own client-side pacing (a warm-up, two 20 s quiesce gaps and two 10 s arms,
+> ≈64 s measured in the attempt recorded on
+> `issues/things-that-now-work/20261205T000000Z-dynamodb-a-table-with-a-gsi-does-not-settle-inside-the-checks-wait-and-the-paced-hot-key-load.md`)
+> is past the harness's 60 s per-check cap before any emulator work is counted, so no arm result
+> can be reported whatever this emulator answers.
+> Cause 1 is DECLINED as not a defect of this emulator, for the fourth time: a `CreateTable` that
+> declares its secondary indexes answers the table `CREATING` with every global secondary index
+> `CREATING`, and the FIRST `DescribeTable` poll after it reports the table `ACTIVE` with every one
+> of those indexes `ACTIVE` — for the very shape these two checks build (`pk` HASH + `sk` RANGE,
+> one GSI on `gpk`, one LSI on `pk`/`lsk`, `PAY_PER_REQUEST`), pinned over the wire by
+> `tests/all/index_bearing_table_capacity_arms.rs`, `tests/all/secondary_index_first_poll.rs` and
+> `tests/all/new_table_polling.rs`; `LocalSecondaryIndexDescription` declares no `IndexStatus`
+> member at all, so the report's claim that both index lists carry one holds only for the global
+> list. The attempt recorded on `20261205T000000Z-…` logged the COMPLETE request stream of these
+> two checks through a replay and found no `DescribeTable` in it — `CreateTable` and, 8–9 ms
+> later, the cleanup `DeleteTable` — so the wait raises before one poll of its loop, and no answer
+> this emulator gives can change it._
+
 > _Note: this issue was identified against the code base at commit `93bfde7e0f443f8056b6f98a0f68338e97fc2614`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

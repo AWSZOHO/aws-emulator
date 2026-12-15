@@ -635,6 +635,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
             }
         }
+        // And beneath each table's own ceiling, the partition behind each partition key
+        // value the transaction writes: every item that shares a partition key value lives
+        // in one partition, so a transactional write of it is held to that partition's
+        // ceiling exactly as a single-item write is
+        // ([`crate::state::Table::key_write_admits`]). Settled against the largest draw
+        // aimed at each key ([`crate::state::transactional_key_draws`]), after the tables
+        // above, so a table out of capacity still reports its own ceiling.
+        for (table_name, partition, draw) in crate::state::transactional_key_draws(
+            planned.iter().map(|action| {
+                (
+                    action.table.clone(),
+                    action.key.partition.clone(),
+                    transactional_draw(action),
+                )
+            }),
+        ) {
+            if let Err(throttle) = store
+                .active_table_mut(&region, &table_name, now)
+                .map_err(lift)?
+                .key_write_admits(&partition, draw, now)
+            {
+                return Err(
+                    TransactWriteItemsErrorModeled::ProvisionedThroughputExceededException(
+                        crate::state::throughput_exceeded(
+                            &crate::state::table_arn(&region, &table_name),
+                            throttle,
+                        ),
+                    )
+                    .into(),
+                );
+            }
+        }
 
         // Pass two applies them. Each figure is read back from the table the write
         // landed in, so the capacity fan-out and the item-collection size are computed
@@ -647,6 +679,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::CompletedTransaction::replayed`]).
         let mut replayed = crate::state::ReadLedger::default();
         let mut undo: Vec<(String, crate::state::ItemKey, Option<crate::state::Item>)> = Vec::new();
+        // What each partition key value of each table this transaction writes CONSUMED,
+        // gathered as the writes land: the per-key counterpart of the ledger above, charged
+        // once the figures have settled ([`crate::state::transactional_key_charges`]).
+        let mut key_units: Vec<(String, crate::state::AttributeValueKey, f64)> = Vec::new();
         let mut refused: Option<Self::Error> = None;
         // Where the change feeds of the tables this transaction writes stood before it
         // started: a transaction that is rolled back below made no modification, so its
@@ -662,15 +698,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // so neither lands in an item collection; both are still part of the
                 // transactional write and both read one item, so the table is charged for
                 // that item and no index is.
-                ledger.record(
-                    &action.table,
-                    &crate::state::WriteCapacity {
-                        table: crate::state::write_capacity_units(
-                            action.before.as_ref().map_or(0, crate::state::item_size),
-                        ),
-                        ..crate::state::WriteCapacity::default()
-                    },
-                );
+                let capacity = crate::state::WriteCapacity {
+                    table: crate::state::write_capacity_units(
+                        action.before.as_ref().map_or(0, crate::state::item_size),
+                    ),
+                    ..crate::state::WriteCapacity::default()
+                };
+                key_units.push((
+                    action.table.clone(),
+                    action.key.partition.clone(),
+                    capacity.table,
+                ));
+                ledger.record(&action.table, &capacity);
                 replayed.record(
                     &action.table,
                     crate::state::transactional_read_units(
@@ -701,10 +740,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // undo below.
             match store.active_table(&region, &action.table, now) {
                 Ok(table) => {
-                    ledger.record(
-                        &action.table,
-                        &table.write_capacity(action.before.as_ref(), after.as_ref()),
-                    );
+                    let capacity = table.write_capacity(action.before.as_ref(), after.as_ref());
+                    key_units.push((
+                        action.table.clone(),
+                        action.key.partition.clone(),
+                        capacity.table,
+                    ));
+                    ledger.record(&action.table, &capacity);
                     // The item a replay would read is the one this action LEAVES at the
                     // key, weighed as this table meters it ([`Table::metered_item_size`]) —
                     // and a key a delete leaves empty still costs the minimum a read never
@@ -770,6 +812,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             if let Ok(table) = store.table_mut(&region, &table_name) {
                 table.charge_write_capacity(capacity, now);
+            }
+        }
+        // ...and so is the capacity each PARTITION KEY of those tables consumed, on the
+        // units the table itself took and at the transactional cost of them
+        // ([`crate::state::Table::charge_key_write_capacity`]), so a stream of
+        // transactional writes aimed at one partition key value runs that key's ceiling
+        // down exactly as the same stream on the item API does.
+        for (table_name, partition, units) in crate::state::transactional_key_charges(key_units) {
+            if let Ok(table) = store.table_mut(&region, &table_name) {
+                table.charge_key_write_capacity(
+                    &partition,
+                    units * crate::state::TRANSACTIONAL_CAPACITY_FACTOR,
+                    now,
+                );
             }
         }
         // What the transaction consumed is also what this service publishes as those tables'

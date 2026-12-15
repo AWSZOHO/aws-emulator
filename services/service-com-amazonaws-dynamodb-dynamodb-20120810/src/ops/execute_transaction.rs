@@ -1140,6 +1140,35 @@ fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
             );
         }
     }
+    // And beneath each table's own ceiling, the partition behind each partition key value
+    // the transaction writes, exactly as the classic transaction is held to it
+    // ([`crate::state::Table::key_write_admits`]): every item that shares a partition key
+    // value lives in one partition, whichever surface the write arrived on.
+    for (table_name, partition, draw) in crate::state::transactional_key_draws(
+        planned.iter().map(|statement| {
+            (
+                statement.table.clone(),
+                statement.key.partition.clone(),
+                transactional_draw(statement),
+            )
+        }),
+    ) {
+        if let Err(throttle) = store
+            .active_table_mut(region, &table_name, now)
+            .map_err(lift)?
+            .key_write_admits(&partition, draw, now)
+        {
+            return Err(
+                ExecuteTransactionErrorModeled::ProvisionedThroughputExceededException(
+                    crate::state::throughput_exceeded(
+                        &crate::state::table_arn(region, &table_name),
+                        throttle,
+                    ),
+                )
+                .into(),
+            );
+        }
+    }
 
     // Pass two applies them. Each figure is read back from the table the write landed
     // in, so the capacity fan-out is computed from stored state rather than from the
@@ -1151,6 +1180,10 @@ fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     // ([`crate::state::CompletedTransaction::replayed`]).
     let mut replayed = crate::state::ReadLedger::default();
     let mut undo: Vec<(String, crate::state::ItemKey, Option<crate::state::Item>)> = Vec::new();
+    // What each partition key value of each table this transaction writes CONSUMED, gathered
+    // as the writes land and charged once the figures have settled
+    // ([`crate::state::transactional_key_charges`]).
+    let mut key_units: Vec<(String, crate::state::AttributeValueKey, f64)> = Vec::new();
     let mut refused: Option<ExecuteTransactionError> = None;
     // Where the change feeds of the tables this transaction writes stood before it
     // started: a transaction that is rolled back below made no modification, so its
@@ -1172,6 +1205,11 @@ fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
                 ),
                 ..crate::state::WriteCapacity::default()
             };
+            key_units.push((
+                statement.table.clone(),
+                statement.key.partition.clone(),
+                capacity.table,
+            ));
             recorded.record(&statement.table, &capacity);
             replayed.record(
                 &statement.table,
@@ -1213,6 +1251,11 @@ fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
                 // this statement consumed is twice the same single-item write, totalled
                 // into its table's own entry below
                 // ([`crate::state::WriteLedger::scale_table_units`]).
+                key_units.push((
+                    statement.table.clone(),
+                    statement.key.partition.clone(),
+                    capacity.table,
+                ));
                 recorded.record(&statement.table, &capacity);
                 // And what a REPLAY of the token would be billed is the transactional read
                 // of the item this statement leaves at the key, weighed as this table
@@ -1269,6 +1312,18 @@ fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     {
         if let Ok(table) = store.table_mut(region, &table_name) {
             table.charge_write_capacity(units, now);
+        }
+    }
+    // ...and so is the capacity each PARTITION KEY of those tables consumed, on the units
+    // the table itself took and at the transactional cost of them
+    // ([`crate::state::Table::charge_key_write_capacity`]).
+    for (table_name, partition, units) in crate::state::transactional_key_charges(key_units) {
+        if let Ok(table) = store.table_mut(region, &table_name) {
+            table.charge_key_write_capacity(
+                &partition,
+                units * crate::state::TRANSACTIONAL_CAPACITY_FACTOR,
+                now,
+            );
         }
     }
     // The transactional cost this statement set consumed is what the tables' throughput

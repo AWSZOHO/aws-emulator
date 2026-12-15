@@ -1276,6 +1276,54 @@ pub fn transactional_write_units(size: i64) -> f64 {
     TRANSACTIONAL_CAPACITY_FACTOR * write_capacity_units(size)
 }
 
+/// The per-partition-key figures of one transactional write, gathered from its actions:
+/// one entry per (table, partition key value) pair the transaction writes, carrying the
+/// LARGEST of the draws aimed at that pair.
+///
+/// What the per-partition-key ADMISSION of a transaction is settled against
+/// ([`Table::key_write_admits`]), for the reason the table's own admission is settled
+/// against the largest single draw aimed at it ([`Table::write_admits`]): nothing has
+/// landed yet, so what is available beforehand is the cost of the items the request
+/// carries, and the whole draw at that key is never less than the largest of them.
+///
+/// Shared by both transactional write surfaces, because to the storage layer they are one
+/// write path.
+pub fn transactional_key_draws(
+    actions: impl IntoIterator<Item = (String, AttributeValueKey, f64)>,
+) -> Vec<(String, AttributeValueKey, f64)> {
+    gathered_key_units(actions, f64::max)
+}
+
+/// The same figures as [`transactional_key_draws`], SUMMED rather than maximised: what
+/// each (table, partition key value) pair of a transaction actually consumed once its
+/// writes have landed, which is what that pair's budget is charged
+/// ([`Table::charge_key_write_capacity`]).
+pub fn transactional_key_charges(
+    applied: impl IntoIterator<Item = (String, AttributeValueKey, f64)>,
+) -> Vec<(String, AttributeValueKey, f64)> {
+    gathered_key_units(applied, |carried, units| carried + units)
+}
+
+/// The two gatherings above, over how a pair's entries are COMBINED: one entry per
+/// (table, partition key value) pair, in a stable order, so a transaction's keys are
+/// admitted and charged in the same order whatever order its actions were written in.
+fn gathered_key_units(
+    units: impl IntoIterator<Item = (String, AttributeValueKey, f64)>,
+    combine: impl Fn(f64, f64) -> f64,
+) -> Vec<(String, AttributeValueKey, f64)> {
+    let mut gathered: BTreeMap<(String, AttributeValueKey), f64> = BTreeMap::new();
+    for (table, partition, draw) in units {
+        gathered
+            .entry((table, partition))
+            .and_modify(|carried| *carried = combine(*carried, draw))
+            .or_insert(draw);
+    }
+    gathered
+        .into_iter()
+        .map(|((table, partition), units)| (table, partition, units))
+        .collect()
+}
+
 /// How long a `ClientRequestToken` keeps a completed transaction idempotent: "A client
 /// request token is valid for 10 minutes after the first request that uses it is
 /// completed. After 10 minutes, any request with the same client token is treated as a
