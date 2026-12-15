@@ -350,8 +350,16 @@ pub(crate) async fn readiness(
     let settings_declared = declared
         .map(|properties| settings_properties(properties, &local_replica(properties, region)));
     match settings::settling(ctx, region, physical_resource_id, settings_declared.as_ref()).await {
-        Some(status) => Readiness::Pending(status),
-        None => Readiness::Ready,
+        settings::Settling::Pending(status) => Readiness::Pending(status),
+        // A declared setting DynamoDB settled where the declared configuration never comes
+        // into force from fails the resource exactly as it does on the single-table arm
+        // ([`super::readiness`]): the same settings are applied by the same calls, so the same
+        // report is made for one of them that service gave up on.
+        settings::Settling::Failed => Readiness::Failed(super::unstabilised_reason(
+            DYNAMODB_GLOBAL_TABLE,
+            physical_resource_id,
+        )),
+        settings::Settling::InForce => Readiness::Ready,
     }
 }
 

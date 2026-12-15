@@ -2546,6 +2546,14 @@ impl Owner {
     pub(super) fn reported_failure_class(self) -> &'static str {
         match self {
             Self::Builtin(provisioner) => provisioner.reported_failure_class(),
+            // The DynamoDB table providers hold a created table open until that service
+            // reports every setting the declaration asked for in force and give up on one it
+            // settled where the declared configuration never comes into force, with their own
+            // account of a resource that did not stabilize
+            // ([`dynamodb_table::readiness`]) — which is the class such a report falls in.
+            Self::DynamodbTable | Self::DynamodbGlobalTable => {
+                super::HANDLER_ERROR_NOT_STABILIZED
+            }
             // Every other provider here passes on the owning service's own failure to bring
             // the accepted resource up, which is the class that says a service failed.
             _ => super::HANDLER_ERROR_SERVICE_FAILED,

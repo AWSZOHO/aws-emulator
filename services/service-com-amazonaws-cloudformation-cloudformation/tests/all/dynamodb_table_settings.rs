@@ -36,13 +36,20 @@ use crate::stack_lifecycle::{
 const CREATE_COMPLETE: &str = "CREATE_COMPLETE";
 const ROLLBACK_COMPLETE: &str = "ROLLBACK_COMPLETE";
 
-/// How often a row asks the stack whether it has settled, and how long it goes on asking.
+/// How often a row asks the stack whether it has settled, and how long THIS suite goes on
+/// asking.
 ///
 /// The budget covers the spans DynamoDB owes a new table and a setting it is putting into
 /// force several times over — a table reported created carries both, one after the other —
 /// so a loaded machine is slower than those spans without the rule being any different, and
-/// a row that never settles reports rather than running on.
-const POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// a row that never settles reports rather than running on. How many polls a wait takes is
+/// the CALLER's, so a suite whose rows owe more spans than these states its own
+/// ([`wait_for_stack_status`]) and a hang here still reports in this suite's own time.
+///
+/// `pub(crate)` for the reason [`wait_for_stack_status`] is: the suite over a destination that
+/// never comes up waits on the same clock.
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// See [`POLL_INTERVAL`].
 const POLLS: usize = 400;
 
 /// The key schema every row's table declares, with the attribute definition behind it.
@@ -74,7 +81,7 @@ fn template(table_name: &str, settings: &Value) -> String {
 }
 
 /// The `StackStatus` the stack reports right now, with the answer it was read from.
-async fn stack_status(router: &MultiServiceRouter, stack: &str) -> (String, String) {
+pub(crate) async fn stack_status(router: &MultiServiceRouter, stack: &str) -> (String, String) {
     let (status, body) = describe_stack(router, stack).await;
     assert_eq!(
         status, 200,
@@ -87,14 +94,24 @@ async fn stack_status(router: &MultiServiceRouter, stack: &str) -> (String, Stri
 /// the answer that status was read from.
 ///
 /// The FIRST observation of the wanted status is what every row below is stated about: the
-/// settings are read straight after it, so nothing is waited out past it.
-async fn wait_for_stack_status(
+/// settings are read straight after it, so nothing is waited out past it. A status the stack
+/// settles on INSIDE the wait rather than at its end is what this waits for, which is why it
+/// is stated over the wanted status rather than over "not in progress".
+///
+/// `polls` is the CALLER's, so a suite whose rows owe more of DynamoDB's spans than these
+/// waits longer without lengthening the wait of one that does not.
+///
+/// `pub(crate)` because the suite over a declared destination that never comes up
+/// (`dynamodb_table_kinesis_destination_stabilization.rs`) waits for a stack the same way,
+/// and a second copy of this loop would be a second budget to keep in step.
+pub(crate) async fn wait_for_stack_status(
     router: &MultiServiceRouter,
     stack: &str,
     wanted: &str,
+    polls: usize,
 ) -> (String, String) {
     let mut last = stack_status(router, stack).await;
-    for _ in 0..POLLS {
+    for _ in 0..polls {
         if last.0 == wanted {
             return last;
         }
@@ -329,7 +346,7 @@ async fn a_declared_table_setting_is_in_force_when_the_stack_completes() {
         );
 
         let (reported, described) =
-            wait_for_stack_status(&router, row.stack, CREATE_COMPLETE).await;
+            wait_for_stack_status(&router, row.stack, CREATE_COMPLETE, POLLS).await;
         assert_eq!(
             reported, CREATE_COMPLETE,
             "case {case:?}: expected the stack to reach {CREATE_COMPLETE}, got {reported:?} \
@@ -392,7 +409,8 @@ async fn a_setting_the_owning_service_refuses_fails_the_resource() {
         status, 200,
         "case {case:?}: expected HTTP 200 from CreateStack, got {status} {answer}"
     );
-    let (reported, described) = wait_for_stack_status(&router, stack, ROLLBACK_COMPLETE).await;
+    let (reported, described) =
+        wait_for_stack_status(&router, stack, ROLLBACK_COMPLETE, POLLS).await;
     assert_eq!(
         reported, ROLLBACK_COMPLETE,
         "case {case:?}: expected the refused setting to fail the resource and roll the stack \
@@ -438,7 +456,7 @@ async fn a_changed_declaration_applies_the_setting_to_the_table_the_stack_has() 
         status, 200,
         "case {case:?}: expected HTTP 200 from CreateStack, got {status} {answer}"
     );
-    let (reported, described) = wait_for_stack_status(&router, stack, CREATE_COMPLETE).await;
+    let (reported, described) = wait_for_stack_status(&router, stack, CREATE_COMPLETE, POLLS).await;
     assert_eq!(
         reported, CREATE_COMPLETE,
         "case {case:?}: expected the stack to complete, got {reported:?} in {described}"
@@ -463,7 +481,8 @@ async fn a_changed_declaration_applies_the_setting_to_the_table_the_stack_has() 
         status, 200,
         "case {case:?}: expected HTTP 200 from UpdateStack, got {status} {answer}"
     );
-    let (reported, described) = wait_for_stack_status(&router, stack, "UPDATE_COMPLETE").await;
+    let (reported, described) =
+        wait_for_stack_status(&router, stack, "UPDATE_COMPLETE", POLLS).await;
     assert_eq!(
         reported, "UPDATE_COMPLETE",
         "case {case:?}: expected the update to complete, got {reported:?} because {:?} in \
@@ -492,7 +511,8 @@ async fn a_changed_declaration_applies_the_setting_to_the_table_the_stack_has() 
         status, 200,
         "case {case:?}: expected HTTP 200 from the second UpdateStack, got {status} {answer}"
     );
-    let (reported, described) = wait_for_stack_status(&router, stack, "UPDATE_COMPLETE").await;
+    let (reported, described) =
+        wait_for_stack_status(&router, stack, "UPDATE_COMPLETE", POLLS).await;
     assert_eq!(
         reported, "UPDATE_COMPLETE",
         "case {case:?}: expected the second update to complete, got {reported:?} because {:?} \

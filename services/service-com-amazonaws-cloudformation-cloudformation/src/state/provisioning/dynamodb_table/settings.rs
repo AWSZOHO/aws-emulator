@@ -114,9 +114,13 @@ pub(super) struct Setting {
     change: fn(Option<&Value>, Option<&Value>) -> Change,
     /// The read that reports the setting.
     describe: &'static str,
-    /// Every status that read reports for it — one per destination for the setting that is a
-    /// list, one for each of the others.
-    reported: fn(&Value) -> Vec<String>,
+    /// Every status that read reports for WHAT THE DECLARATION ASKED FOR — one per
+    /// destination for the setting that is a list, narrowed to the destination the
+    /// declaration names where it names one ([`kinesis_destination_status`]), and one status
+    /// for each of the others. The declared specification is `None` where the records do not
+    /// say what the resource was declared with, and every status that read reports is then
+    /// answered.
+    reported: fn(&Value, Option<&Value>) -> Vec<String>,
     /// The setting as that read reports it IN FORCE, spelled the way the TEMPLATE declares
     /// it — the actual side of a drift check over this property ([`reported`]). `None` where
     /// the answer reports no such setting at all, which says nothing about it.
@@ -125,6 +129,13 @@ pub(super) struct Setting {
     /// which is what holds a created resource short of ready ([`settling`]). A setting whose
     /// status enum declares no such value is reported in force the moment its call answers.
     settling: &'static [&'static str],
+    /// The statuses that read reports for a change to the setting that is NOT GOING TO COME
+    /// INTO FORCE at all — the values of the same status enum that report a setting the owning
+    /// service accepted the call for and then gave up on. A setting reported in one of them is
+    /// what FAILS a created resource ([`settling`]): nothing further brings the declared
+    /// configuration about, so the resource is one that did not stabilize rather than one
+    /// still settling. A setting whose status enum declares no such value has none.
+    failed: &'static [&'static str],
 }
 
 /// Every such setting of the type.
@@ -140,6 +151,10 @@ pub(super) const SETTINGS: &[Setting] = &[
         // hour for the change to fully process" — the `UpdateTimeToLive` doc — so the
         // setting is reported in one of them until that service has applied the change.
         settling: &["ENABLING", "DISABLING"],
+        // That same enum declares no value for a change to the setting that will not come
+        // into force: its four values are the two transient ones and the two the setting
+        // rests in.
+        failed: &[],
     },
     Setting {
         property: POINT_IN_TIME_RECOVERY_PROPERTY,
@@ -149,8 +164,10 @@ pub(super) const SETTINGS: &[Setting] = &[
         configuration: point_in_time_recovery_configuration,
         // `PointInTimeRecoveryStatus` declares `ENABLED` and `DISABLED` only
         // (`smithy_query(query="shape",shape="PointInTimeRecoveryStatus")`): there is no
-        // status this setting is reported in while a change to it is being applied.
+        // status this setting is reported in while a change to it is being applied, and none
+        // it is reported in for a change that will not come into force.
         settling: &[],
+        failed: &[],
     },
     Setting {
         property: CONTRIBUTOR_INSIGHTS_PROPERTY,
@@ -161,6 +178,9 @@ pub(super) const SETTINGS: &[Setting] = &[
         // `ContributorInsightsStatus`'s transient values
         // (`smithy_query(query="shape",shape="ContributorInsightsStatus")`).
         settling: &["ENABLING", "DISABLING"],
+        // And that enum's fifth value, the one a setting this service could not put into
+        // force at all is reported in.
+        failed: &["FAILED"],
     },
     Setting {
         property: KINESIS_STREAM_PROPERTY,
@@ -172,6 +192,10 @@ pub(super) const SETTINGS: &[Setting] = &[
         // (`smithy_query(query="shape",shape="DestinationStatus")`): a destination is
         // replicating in `ACTIVE`, and reports one of these while a change is in flight.
         settling: &["ENABLING", "DISABLING", "UPDATING"],
+        // And that enum's value for a destination the service started enabling and could not
+        // bring up — the one a destination whose stream does not resolve settles in — which
+        // nothing takes to `ACTIVE`.
+        failed: &["ENABLE_FAILED"],
     },
 ];
 
@@ -251,13 +275,16 @@ pub(super) async fn apply(
     Ok(())
 }
 
-/// The status DynamoDB reports for a setting of `table_name` that `declared` asked for and
-/// that service is still applying, or `None` where every one of them is in force.
+/// What DynamoDB reports about the settings of `table_name` that `declared` asked for: one
+/// that service is still applying, one it gave up on, or every one of them in force.
 ///
 /// This is what holds a created resource short of ready: the table EXISTS from the moment
 /// `CreateTable` answers, but a setting its declaration asked for is not in force while that
 /// service still reports it coming into force, and a resource reported created is one whose
-/// whole declared configuration a client can read back.
+/// whole declared configuration a client can read back. A setting that service settles in one
+/// of the statuses it reports a change it will NOT bring about in ([`Setting::failed`]) is the
+/// end of that wait rather than a stage of it: the declared configuration is never going to be
+/// the table's, so the resource is one that DID NOT STABILIZE.
 ///
 /// Only the settings the DECLARATION carries are asked about: a setting nothing declared is
 /// no part of what this resource's creation owes, so whatever that service reports about it
@@ -273,12 +300,13 @@ pub(super) async fn settling(
     region: &str,
     table_name: &str,
     declared: Option<&Value>,
-) -> Option<String> {
+) -> Settling {
     for setting in SETTINGS {
-        if setting.settling.is_empty() {
+        if setting.settling.is_empty() && setting.failed.is_empty() {
             continue;
         }
-        if declared.is_some_and(|properties| declared_in(properties, setting.property).is_none()) {
+        let asked = declared.map(|properties| declared_in(properties, setting.property));
+        if matches!(asked, Some(None)) {
             continue;
         }
         let Ok(answered) = call_json_rpc(
@@ -293,14 +321,40 @@ pub(super) async fn settling(
         else {
             continue;
         };
-        if let Some(status) = (setting.reported)(&answered)
+        let reported = (setting.reported)(&answered, asked.flatten());
+        // A setting that service gave up on is answered AHEAD of one it is still applying:
+        // the two are read off the same answer — a declaration whose destination failed while
+        // another change of the same setting is in flight is one both arms match — and a
+        // setting no further call of that service will bring into force ends the wait.
+        if reported
+            .iter()
+            .any(|status| setting.failed.contains(&status.as_str()))
+        {
+            return Settling::Failed;
+        }
+        if let Some(status) = reported
             .into_iter()
             .find(|status| setting.settling.contains(&status.as_str()))
         {
-            return Some(status);
+            return Settling::Pending(status);
         }
     }
-    None
+    Settling::InForce
+}
+
+/// What [`settling`] answers about the settings a declaration asked for, which is what the
+/// readiness of the resource that declared them is read off
+/// ([`super::readiness`], [`super::global_table::readiness`]).
+pub(super) enum Settling {
+    /// Every setting the declaration asked for is in force, so none of them holds the
+    /// resource's creation open any longer.
+    InForce,
+    /// A setting DynamoDB is still putting into force, in the status that service reports it
+    /// in right now.
+    Pending(String),
+    /// A setting DynamoDB settled in a status it reports a change it will not bring about in,
+    /// so nothing further puts the declared configuration into force.
+    Failed,
 }
 
 /// Every one of these settings as DynamoDB reports it IN FORCE on `table_name`, keyed by the
@@ -683,14 +737,16 @@ fn text(specification: Option<&Value>, name: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The status `DescribeTimeToLive` reports (`TimeToLiveDescription$TimeToLiveStatus`).
-fn time_to_live_status(answered: &Value) -> Vec<String> {
+/// The status `DescribeTimeToLive` reports (`TimeToLiveDescription$TimeToLiveStatus`), which
+/// a table carries ONE of, so the declaration narrows nothing.
+fn time_to_live_status(answered: &Value, _declared: Option<&Value>) -> Vec<String> {
     reported_at(answered, &["TimeToLiveDescription", "TimeToLiveStatus"])
 }
 
 /// The status `DescribeContinuousBackups` reports
-/// (`ContinuousBackupsDescription$PointInTimeRecoveryDescription$PointInTimeRecoveryStatus`).
-fn point_in_time_recovery_status(answered: &Value) -> Vec<String> {
+/// (`ContinuousBackupsDescription$PointInTimeRecoveryDescription$PointInTimeRecoveryStatus`),
+/// which a table carries ONE of, so the declaration narrows nothing.
+fn point_in_time_recovery_status(answered: &Value, _declared: Option<&Value>) -> Vec<String> {
     reported_at(
         answered,
         &[
@@ -701,21 +757,45 @@ fn point_in_time_recovery_status(answered: &Value) -> Vec<String> {
     )
 }
 
-/// The status `DescribeContributorInsights` reports, which is a member of the answer itself.
-fn contributor_insights_status(answered: &Value) -> Vec<String> {
+/// The status `DescribeContributorInsights` reports, which is a member of the answer itself
+/// and a table carries ONE of, so the declaration narrows nothing.
+fn contributor_insights_status(answered: &Value, _declared: Option<&Value>) -> Vec<String> {
     reported_at(answered, &["ContributorInsightsStatus"])
 }
 
-/// The status `DescribeKinesisStreamingDestination` reports for EACH destination the table
-/// holds a record for: the setting is a list, and a change to any of its records is a change
-/// to the table's declared configuration.
-fn kinesis_destination_status(answered: &Value) -> Vec<String> {
+/// The status `DescribeKinesisStreamingDestination` reports for the destination this table's
+/// declaration ASKED FOR: the setting is a list, and that read answers a record per
+/// destination the table ever held — including the ones withdrawn again and the ones that
+/// never came up — while the type declares ONE.
+///
+/// So a declaration naming a stream is answered the record of THAT stream alone: every other
+/// record is the table's replication history, which says nothing about the destination this
+/// resource owes. A declaration that names none, and one the records do not state, narrows
+/// nothing and is answered every status the read reports, since nothing says which record the
+/// resource's own destination is.
+///
+/// A read that reports NO record for the destination asked for answers no status at all, which
+/// is this module's answer for every setting a read reports nothing about and is no new case
+/// here: it neither holds the resource open nor fails it, exactly as a read that service
+/// REFUSED does ([`settling`]) — one read that establishes nothing about a setting is no
+/// evidence either way, so the create's own answer stands. The destination is registered by
+/// the arm that applies the declaration ([`apply`]), whose own refusal is what a resource
+/// whose destination was never registered fails on.
+fn kinesis_destination_status(answered: &Value, declared: Option<&Value>) -> Vec<String> {
+    let asked_for = text(declared, STREAM_ARN_MEMBER);
     answered
         .get("KinesisDataStreamDestinations")
         .and_then(Value::as_array)
         .map(|destinations| {
             destinations
                 .iter()
+                .filter(|destination| match asked_for.as_deref() {
+                    Some(arn) => {
+                        member(Some(destination), STREAM_ARN_MEMBER).and_then(Value::as_str)
+                            == Some(arn)
+                    }
+                    None => true,
+                })
                 .filter_map(|destination| {
                     destination
                         .get("DestinationStatus")
@@ -998,15 +1078,26 @@ mod tests {
         }
     }
 
-    /// The status each read reports is found where that operation's output carries it.
+    /// The status each read reports is found where that operation's output carries it, and
+    /// the setting reported PER DESTINATION is narrowed to the one the declaration names.
     #[test]
     fn the_reported_status_is_read_off_the_services_own_answer() {
-        let rows: &[(&str, &str, Value, &[&str])] = &[
+        // The case, the property, the owning read's answer, the specification the declaration
+        // carries for it (`None` where the records do not say), and the statuses reported.
+        type ReportedRow = (
+            &'static str,
+            &'static str,
+            Value,
+            Option<Value>,
+            &'static [&'static str],
+        );
+        let rows: &[ReportedRow] = &[
             (
                 "time to live",
                 TIME_TO_LIVE_PROPERTY,
                 serde_json::json!({"TimeToLiveDescription": {"TimeToLiveStatus": "ENABLING",
                                                              "AttributeName": "expiresAt"}}),
+                Some(serde_json::json!({"AttributeName": "expiresAt", "Enabled": true})),
                 &["ENABLING"],
             ),
             (
@@ -1016,16 +1107,18 @@ mod tests {
                     "ContinuousBackupsStatus": "ENABLED",
                     "PointInTimeRecoveryDescription": {"PointInTimeRecoveryStatus": "ENABLED"},
                 }}),
+                Some(serde_json::json!({"PointInTimeRecoveryEnabled": true})),
                 &["ENABLED"],
             ),
             (
                 "contributor insights",
                 CONTRIBUTOR_INSIGHTS_PROPERTY,
                 serde_json::json!({"ContributorInsightsStatus": "ENABLED"}),
+                Some(serde_json::json!({"Enabled": true})),
                 &["ENABLED"],
             ),
             (
-                "every Kinesis destination record",
+                "every Kinesis destination record, where nothing says which was declared",
                 KINESIS_STREAM_PROPERTY,
                 serde_json::json!({"KinesisDataStreamDestinations": [
                     {"StreamArn": "arn:aws:kinesis:us-east-1:000000000000:stream/old",
@@ -1033,25 +1126,76 @@ mod tests {
                     {"StreamArn": "arn:aws:kinesis:us-east-1:000000000000:stream/new",
                      "DestinationStatus": "ENABLING"},
                 ]}),
+                None,
                 &["DISABLED", "ENABLING"],
+            ),
+            (
+                "the Kinesis destination the declaration NAMES, and no other record",
+                KINESIS_STREAM_PROPERTY,
+                serde_json::json!({"KinesisDataStreamDestinations": [
+                    {"StreamArn": "arn:aws:kinesis:us-east-1:000000000000:stream/old",
+                     "DestinationStatus": "ENABLE_FAILED"},
+                    {"StreamArn": "arn:aws:kinesis:us-east-1:000000000000:stream/new",
+                     "DestinationStatus": "ACTIVE"},
+                ]}),
+                Some(serde_json::json!({
+                    "StreamArn": "arn:aws:kinesis:us-east-1:000000000000:stream/new",
+                })),
+                &["ACTIVE"],
+            ),
+            (
+                "a declared destination the read reports no record of at all",
+                KINESIS_STREAM_PROPERTY,
+                serde_json::json!({"KinesisDataStreamDestinations": [
+                    {"StreamArn": "arn:aws:kinesis:us-east-1:000000000000:stream/old",
+                     "DestinationStatus": "ACTIVE"},
+                ]}),
+                Some(serde_json::json!({
+                    "StreamArn": "arn:aws:kinesis:us-east-1:000000000000:stream/absent",
+                })),
+                &[],
             ),
             (
                 "a setting the answer reports nothing about",
                 TIME_TO_LIVE_PROPERTY,
                 serde_json::json!({}),
+                None,
                 &[],
             ),
         ];
-        for (case, property, answered, expected) in rows {
+        for (case, property, answered, declared, expected) in rows {
             let setting = SETTINGS
                 .iter()
                 .find(|setting| setting.property == *property)
                 .expect("the property is one of the settings");
-            let reported = (setting.reported)(answered);
+            let reported = (setting.reported)(answered, declared.as_ref());
             let wanted: Vec<String> = expected.iter().map(|status| (*status).to_string()).collect();
             assert_eq!(
                 reported, wanted,
                 "case {case:?}: expected the statuses {wanted:?}, got {reported:?}"
+            );
+        }
+    }
+
+    /// No setting is both still coming into force and given up on in one status: the two lists
+    /// are read off the same status enum, and the classification of what a read reports turns
+    /// on which of them a value is in.
+    #[test]
+    fn a_status_is_either_transient_or_a_failure_and_never_both() {
+        for setting in SETTINGS {
+            let both: Vec<&str> = setting
+                .failed
+                .iter()
+                .copied()
+                .filter(|status| setting.settling.contains(status))
+                .collect();
+            assert!(
+                both.is_empty(),
+                "case {:?}: expected the transient statuses {:?} and the failure statuses {:?} \
+                 to share none, got {both:?}",
+                setting.property,
+                setting.settling,
+                setting.failed
             );
         }
     }

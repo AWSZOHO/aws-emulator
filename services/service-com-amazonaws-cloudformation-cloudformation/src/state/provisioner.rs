@@ -3505,7 +3505,12 @@ use service_catalog_service_actions::{
 /// resource has come up, what it publishes once it has, and whether a deleted one is gone —
 /// whose arms are [`lifecycle_progress`]'s: one concern of this catalogue, in a file of its
 /// own so this one stays inside the line bound a change may touch.
-mod lifecycle_progress;
+///
+/// Visible to the rest of this service's state because the report every provider makes for a
+/// resource that did not stabilize lives here
+/// ([`lifecycle_progress::unstabilised_reason`]), and the arms that give up on one are not
+/// all in this module.
+pub(in crate::state) mod lifecycle_progress;
 
 /// The two Amazon VPC Lattice arms: the service network a stack declares and the access-log
 /// subscription of one. Visible to the rest of this service's state because the module is

@@ -1406,13 +1406,15 @@ impl Provisioner {
 /// A provider holds a resource open until the service that owns it reports the resource in a
 /// state it serves from ([`Provisioner::readiness`]), and gives up on one that service settled
 /// ELSEWHERE with this report. Written ONCE, here, beside the wait it ends: the arms that give
-/// up this way — the `AWS::Pipes::Pipe`'s ([`super::event_pipes`]) and the
-/// `AWS::Events::Endpoint`'s ([`super::event_endpoints`]) — differ only in the type and the
-/// identifier they name, so the wording cannot drift between them.
+/// up this way — the `AWS::Pipes::Pipe`'s ([`super::event_pipes`]), the
+/// `AWS::Events::Endpoint`'s ([`super::event_endpoints`]) and the `AWS::DynamoDB::Table`'s,
+/// for a setting of the table DynamoDB settled where it never comes into force
+/// ([`crate::state::provisioning::dynamodb_table::readiness`]) — differ only in the type and
+/// the identifier they name, so the wording cannot drift between them.
 ///
 /// A resource whose owning service states no reason leaves the join nothing to state, and is
 /// given no invented one.
-pub(super) fn unstabilised_reason(
+pub(in crate::state) fn unstabilised_reason(
     resource_type: &str,
     identifier: &str,
     state_reason: Option<&str>,

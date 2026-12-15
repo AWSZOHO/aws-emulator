@@ -547,6 +547,13 @@ async fn held_tags(
 /// A read DynamoDB refuses, and a table it reports none of, say nothing about either
 /// question — one unanswered read is no evidence about the table — so neither holds the
 /// resource open, exactly as [`settings::settling`] treats a refused read.
+///
+/// A declared setting that service SETTLED somewhere the declared configuration never comes
+/// into force from is the third answer ([`settings::Settling::Failed`]): a destination whose
+/// stream does not resolve is reported `ENABLE_FAILED` and nothing takes it to `ACTIVE`, so
+/// this provider gives up on the resource with its own account of one that did not stabilize
+/// ([`unstabilised_reason`]) rather than waiting the window out — which is what rolls the
+/// table back instead of publishing a table whose declared setting can never work.
 pub(super) async fn readiness(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -557,9 +564,28 @@ pub(super) async fn readiness(
         return Readiness::Pending(status);
     }
     match settings::settling(ctx, region, physical_resource_id, declared).await {
-        Some(status) => Readiness::Pending(status),
-        None => Readiness::Ready,
+        settings::Settling::Pending(status) => Readiness::Pending(status),
+        settings::Settling::Failed => {
+            Readiness::Failed(unstabilised_reason(DYNAMODB_TABLE, physical_resource_id))
+        }
+        settings::Settling::InForce => Readiness::Ready,
     }
+}
+
+/// Why this provider could not stabilise the table: the one report every provider of this
+/// catalogue makes for a resource that DID NOT STABILIZE
+/// ([`crate::state::provisioner::lifecycle_progress::unstabilised_reason`]), for `resource_type`
+/// and the identifier the table was created under.
+///
+/// DynamoDB states nothing about the TABLE for a setting of it that failed — the table itself
+/// is `ACTIVE` — so the join that report makes for an owning service's own sentence is left
+/// nothing to state, and none is invented.
+fn unstabilised_reason(resource_type: &str, identifier: &str) -> String {
+    crate::state::provisioner::lifecycle_progress::unstabilised_reason(
+        resource_type,
+        identifier,
+        None,
+    )
 }
 
 /// The `TableStatus` DynamoDB reports for a table it has not finished creating or changing
