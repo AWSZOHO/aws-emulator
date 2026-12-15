@@ -533,3 +533,252 @@ async fn a_request_outside_a_modelled_constraint_is_refused_and_stores_nothing()
         admitted.expected_configuration()
     );
 }
+
+/// The create forms a Voice Connector can be minted through — the dimension RULE 2 generalises
+/// over, since the connector's logging configuration comes from the create and not from the
+/// request that reads it. Member set and value catalogs from `smithy_query(query="operation",
+/// operation="CreateVoiceConnector")`: `Name` and `RequireEncryption` are `@required`, and
+/// `AwsRegion` (`VoiceConnectorAwsRegion`), `NetworkType` (`NetworkType`), `IntegrationType`
+/// (`VoiceConnectorIntegrationType`) and `Tags` (`TagList`, `@length` 1..50) are optional. The
+/// rows name values the sibling suites' create table does not cite for this rule.
+fn create_forms() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "the required members alone",
+            json!({ "Name": "logging-default-minimal", "RequireEncryption": true }),
+        ),
+        (
+            "encryption disabled",
+            json!({ "Name": "logging-default-plain", "RequireEncryption": false }),
+        ),
+        (
+            "a Region named explicitly",
+            json!({
+                "Name": "logging-default-regional",
+                "RequireEncryption": true,
+                "AwsRegion": "ap-northeast-1",
+            }),
+        ),
+        (
+            "the dual-stack network type",
+            json!({
+                "Name": "logging-default-dual-stack",
+                "RequireEncryption": true,
+                "NetworkType": "DUAL_STACK",
+            }),
+        ),
+        (
+            "an integration type",
+            json!({
+                "Name": "logging-default-integrated",
+                "RequireEncryption": true,
+                "IntegrationType": "CONNECT_ANALYTICS_CONNECTOR",
+            }),
+        ),
+        (
+            "a tagged connector",
+            json!({
+                "Name": "logging-default-tagged",
+                "RequireEncryption": true,
+                "Tags": [{ "Key": "team", "Value": "voice" }],
+            }),
+        ),
+        (
+            "a name at the maximum modelled length",
+            json!({ "Name": "n".repeat(256), "RequireEncryption": true }),
+        ),
+    ]
+}
+
+/// RULE 2, over the CREATE and in the order a read-modify-write client calls in: a stored
+/// connector carries its logging configuration from the moment it exists, so the FIRST read of
+/// it — before any `PutVoiceConnectorLoggingConfiguration` has named it — answers 200 with both
+/// switches off however the connector was created, and the write a client derives from that
+/// report takes and reads back.
+///
+/// What this adds over `a_connector_no_write_has_reached_reports_both_switches_off`, which
+/// reads one connector before any write: the create-form table above, so the report is pinned
+/// for a connector minted through any of them, and the read-modify-write round trip, whose
+/// write carries what the READ reported rather than a value written into the test.
+#[tokio::test]
+async fn a_never_written_configuration_is_read_before_any_write_and_round_trips() {
+    let router = emulator();
+    let defaults = LoggingCase::new("a connector no write has reached").expected_configuration();
+
+    for (label, create_body) in create_forms() {
+        let created = call(&router, "POST", "/voice-connectors", Some(create_body)).await;
+        assert_eq!(
+            created.status,
+            201,
+            "case {label:?}: expected the create to answer HTTP 201, got {} with body {:?}",
+            created.status,
+            String::from_utf8_lossy(&created.body)
+        );
+        let id = created.json(label)["VoiceConnector"]["VoiceConnectorId"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {label:?}: expected a minted VoiceConnectorId, got {}",
+                    created.json(label)
+                )
+            })
+            .to_string();
+        let path = format!("/voice-connectors/{id}/logging-configuration");
+
+        // The read a client makes BEFORE it has written anything: both switches reported off,
+        // and repeating it reports the same, so the read is not what put them there. The last
+        // round's report is what the read-modify-write below is driven off.
+        let mut reported = Value::Null;
+        for round in 1..=2 {
+            let read = call(&router, "GET", &path, None).await;
+            assert_eq!(
+                read.status,
+                200,
+                "case {label:?}: expected read {round} of a never-written configuration to \
+                 answer HTTP 200, got {} with body {:?}",
+                read.status,
+                String::from_utf8_lossy(&read.body)
+            );
+            reported = configuration_of(&read, label);
+            assert_eq!(
+                reported, defaults,
+                "case {label:?}: expected read {round} to report {defaults}, got {reported}"
+            );
+        }
+
+        // Read-modify-write, driven off what the READ reported rather than off a literal: the
+        // client flips the SIP switch it was told about and leaves the other as read.
+        let flipped = json!({
+            "LoggingConfiguration": {
+                "EnableSIPLogs": !reported["EnableSIPLogs"].as_bool().unwrap_or_else(|| {
+                    panic!("case {label:?}: expected a boolean EnableSIPLogs, got {reported}")
+                }),
+                "EnableMediaMetricLogs": reported["EnableMediaMetricLogs"],
+            }
+        });
+        let written = call(&router, "PUT", &path, Some(flipped.clone())).await;
+        assert_eq!(
+            written.status,
+            200,
+            "case {label:?}: expected the read-modify-write to answer HTTP 200, got {} with body \
+             {:?}",
+            written.status,
+            String::from_utf8_lossy(&written.body)
+        );
+        let answered = configuration_of(&written, label);
+        assert_eq!(
+            answered, flipped["LoggingConfiguration"],
+            "case {label:?}: expected the write to answer {}, got {answered}",
+            flipped["LoggingConfiguration"]
+        );
+        let read_back = call(&router, "GET", &path, None).await;
+        let reported_back = configuration_of(&read_back, label);
+        assert_eq!(
+            reported_back, answered,
+            "case {label:?}: expected the read after the write to report {answered}, got \
+             {reported_back}"
+        );
+
+        // And back: writing the pair the first read reported restores it, so the round trip
+        // closes on what the connector was created with.
+        let restored = call(
+            &router,
+            "PUT",
+            &path,
+            Some(json!({ "LoggingConfiguration": reported.clone() })),
+        )
+        .await;
+        assert_eq!(
+            restored.status,
+            200,
+            "case {label:?}: expected the restoring write to answer HTTP 200, got {} with body \
+             {:?}",
+            restored.status,
+            String::from_utf8_lossy(&restored.body)
+        );
+        let read_again = call(&router, "GET", &path, None).await;
+        let reported_again = configuration_of(&read_again, label);
+        assert_eq!(
+            reported_again, defaults,
+            "case {label:?}: expected the restored configuration {defaults}, got {reported_again}"
+        );
+    }
+}
+
+/// RULE 2, past the connector's own writes: a connector's logging configuration survives an
+/// update of the connector itself, so a read after an UpdateVoiceConnector still reports the
+/// switches the connector carries rather than a miss.
+#[tokio::test]
+async fn an_update_of_the_connector_leaves_its_logging_configuration_readable() {
+    let router = emulator();
+    let case = "a connector updated before its configuration is read";
+    let id = create_connector(&router, case, "updated-logging-connector").await;
+    let path = format!("/voice-connectors/{id}/logging-configuration");
+
+    let updated = call(
+        &router,
+        "PUT",
+        &format!("/voice-connectors/{id}"),
+        Some(json!({ "Name": "renamed-logging-connector", "RequireEncryption": false })),
+    )
+    .await;
+    assert_eq!(
+        updated.status,
+        200,
+        "case {case:?}: expected the connector update to answer HTTP 200, got {} with body {:?}",
+        updated.status,
+        String::from_utf8_lossy(&updated.body)
+    );
+
+    let read = call(&router, "GET", &path, None).await;
+    assert_eq!(
+        read.status,
+        200,
+        "case {case:?}: expected the read after the update to answer HTTP 200, got {} with body \
+         {:?}",
+        read.status,
+        String::from_utf8_lossy(&read.body)
+    );
+    let reported = configuration_of(&read, case);
+    assert_eq!(
+        reported,
+        LoggingCase::new("the updated connector's").expected_configuration(),
+        "case {case:?}: expected the update to leave both switches off, got {reported}"
+    );
+
+    // A written configuration survives a later update of the connector too.
+    let written = LoggingCase::new("after the update")
+        .sip_logs(true)
+        .media_metric_logs(true);
+    let reply = call(&router, "PUT", &path, Some(written.request_body())).await;
+    assert_eq!(
+        reply.status,
+        200,
+        "case {case:?}: expected the write to answer HTTP 200, got {} with body {:?}",
+        reply.status,
+        String::from_utf8_lossy(&reply.body)
+    );
+    let updated_again = call(
+        &router,
+        "PUT",
+        &format!("/voice-connectors/{id}"),
+        Some(json!({ "Name": "renamed-again-logging-connector", "RequireEncryption": true })),
+    )
+    .await;
+    assert_eq!(
+        updated_again.status,
+        200,
+        "case {case:?}: expected the second connector update to answer HTTP 200, got {} with body \
+         {:?}",
+        updated_again.status,
+        String::from_utf8_lossy(&updated_again.body)
+    );
+    let read = call(&router, "GET", &path, None).await;
+    let reported = configuration_of(&read, case);
+    assert_eq!(
+        reported,
+        written.expected_configuration(),
+        "case {case:?}: expected the configuration to survive the update as {}, got {reported}",
+        written.expected_configuration()
+    );
+}

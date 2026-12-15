@@ -48,3 +48,25 @@ Replay verdict: mismatch; divergence_key service=chime-sdk-voice|GetVoiceConnect
 2. Call GetVoiceConnectorLoggingConfiguration with that VoiceConnectorId (GET /voice-connectors/<id>/logging-configuration).
 3. Observe HTTP 404 NotFoundException with no LoggingConfiguration member, where AWS answers HTTP 200 with {"LoggingConfiguration": {"EnableSIPLogs": false, "EnableMediaMetricLogs": false}}.
 4. Equivalently, replay fixture chime-sdk-voice-voice-connector-not-found-and-list and inspect step task#10.
+
+## Resolution
+
+The behaviour this issue describes is served by the current code base: a Voice Connector carries
+its logging configuration from creation (`VoiceConnectorRecord::new` stores the all-switches-off
+record) and `GetVoiceConnectorLoggingConfiguration` resolves the connector and reports that pair,
+so the read of a resolvable, never-written connector answers HTTP 200 with
+`{"EnableSIPLogs": false, "EnableMediaMetricLogs": false}`, and NotFoundException 404 is reserved
+for an id that resolves to no Voice Connector — the rule this issue's Fix section states. The
+service crate's `tests/all/voice_connector_logging_configuration.rs` now pins it over the create
+forms a connector can be minted through, in the read-before-write order, together with the
+read-modify-write round trip and a read after an update of the connector.
+
+The fixture step remains unmatched on replay, and this is recorded rather than worked around: the
+request it replays carries a per-run generated 22-character connector id (it differs between
+replays — two runs addressed `9185ddf7cbc6af9ea7ee22` and `3b6b8109a26339cbe2eba2`), while
+`CreateVoiceConnector` models no input id member and this emulator mints its own ids, so no
+sequence of calls can make the emulator hold a Voice Connector under the id that step addresses.
+Serving that step's 200 would mean reporting a configuration for a connector no component holds,
+which is not a faithful answer; the two replay keys
+(`...|GetVoiceConnectorLoggingConfiguration|2xx->4xx|$.LoggingConfiguration` and `...|status`)
+therefore stay unmatched for that generated-id request.
