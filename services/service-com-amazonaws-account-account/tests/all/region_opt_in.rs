@@ -22,6 +22,12 @@
 //! to the stored status, which both opt operations decide through one statement
 //! of it — over every starting status in both directions at once, so a rule that
 //! held in one direction only would fail it.
+//!
+//! The case after it takes the READING half the same way: the status an account
+//! reports for one Region is derived once, and both readers of that record —
+//! `GetRegionOptStatus` for the Region its request names, `ListRegions` over the
+//! whole catalog — answer from it, so the two cannot disagree about any row of
+//! the rule.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -752,4 +758,171 @@ async fn both_opt_directions_decide_the_transition_through_one_rule() {
         "case {} and case {}: both directions must refuse with one statement of the rule",
         conflicts[0].0, conflicts[1].0
     );
+}
+
+/// Regions no other case in this suite drives, so no row below sees another
+/// case's record. From the AWS General Reference table "Available Regions"
+/// (<https://docs.aws.amazon.com/general/latest/gr/rande-manage.html>): the
+/// first four are marked "Must be enabled" and the last two "Enabled by
+/// default".
+const SHARED_READ_REGIONS: [&str; 6] = [
+    "ap-east-2",
+    "ap-southeast-5",
+    "ap-southeast-6",
+    "mx-central-1",
+    "us-west-2",
+    "ap-northeast-2",
+];
+
+/// What both readers of one account's Region record answer for `region`: the
+/// status `GetRegionOptStatus` reports for the Region its request names, and the
+/// status `ListRegions` carries for that Region in its projection of the catalog.
+async fn both_reported_statuses(router: &MultiServiceRouter, region: &str) -> (String, String) {
+    let read = status_of(router, region).await;
+    let listed = listed_status(router, region).await;
+    (read, listed)
+}
+
+#[tokio::test]
+async fn both_readers_report_a_region_status_through_one_rule() {
+    // The status an account reports for one Region is derived once — the
+    // Region's column of the catalog, then that account's opt record for it,
+    // settled as of now — and BOTH readers of that record answer from it:
+    // `GetRegionOptStatus` for the one Region its request names, `ListRegions`
+    // over the whole catalog. Every row of that rule, read both ways: both
+    // catalog columns, every one of the five statuses, and a value the catalog
+    // does not hold.
+
+    // (case, the Region, the status the setup arranges, the transient status
+    //  that arrangement leaves in flight — `None` when it is already terminal —
+    //  and the status the Region reports once the clock owes nothing)
+    let rows: [(&str, &str, &str, Option<&str>, &str); 6] = [
+        (
+            "an opt-in Region nobody opted into",
+            SHARED_READ_REGIONS[0],
+            DISABLED,
+            None,
+            DISABLED,
+        ),
+        (
+            "an opt-in Region still enabling",
+            SHARED_READ_REGIONS[1],
+            ENABLING,
+            Some(ENABLING),
+            ENABLED,
+        ),
+        (
+            "an opt-in Region enabled",
+            SHARED_READ_REGIONS[2],
+            ENABLED,
+            None,
+            ENABLED,
+        ),
+        (
+            "an opt-in Region being disabled",
+            SHARED_READ_REGIONS[3],
+            DISABLING,
+            Some(DISABLING),
+            DISABLED,
+        ),
+        (
+            "a Region enabled by default",
+            SHARED_READ_REGIONS[4],
+            ENABLED_BY_DEFAULT,
+            None,
+            ENABLED_BY_DEFAULT,
+        ),
+        (
+            "another Region enabled by default",
+            SHARED_READ_REGIONS[5],
+            ENABLED_BY_DEFAULT,
+            None,
+            ENABLED_BY_DEFAULT,
+        ),
+    ];
+
+    let router = emulator();
+    for (case, region, arranged, in_flight, terminal) in rows {
+        // A Region enabled by default carries no record to arrange: neither opt
+        // call can act on it, which is why it has only one status to report.
+        if arranged != ENABLED_BY_DEFAULT {
+            driven_to(&router, region, arranged).await;
+        }
+
+        let (read, listed) = both_reported_statuses(&router, region).await;
+        // While a transition is in flight the clock may pay it between the two
+        // reads, so either status is a correct answer for either reader here;
+        // the settled reads below are of one stable record, where the two
+        // readers must agree exactly.
+        let admitted: Vec<&str> = match in_flight {
+            Some(transient) => vec![transient, terminal],
+            None => vec![terminal],
+        };
+        for (reader, status) in [
+            ("GetRegionOptStatus", read.as_str()),
+            ("ListRegions", listed.as_str()),
+        ] {
+            assert!(
+                admitted.contains(&status),
+                "case {case:?}: {reader} must report one of {admitted:?} for {region}, \
+                 got {status:?}"
+            );
+        }
+
+        if let Some(transient) = in_flight {
+            assert_eq!(
+                settled_status(&router, region, transient).await,
+                terminal,
+                "case {case:?}: the transition the clock owes {region} must come due on its own"
+            );
+        }
+
+        let (read, listed) = both_reported_statuses(&router, region).await;
+        assert_eq!(
+            (read.as_str(), listed.as_str()),
+            (terminal, terminal),
+            "case {case:?}: both readers must report {terminal} for {region}, got \
+             GetRegionOptStatus {read} and ListRegions {listed}"
+        );
+    }
+
+    // A value the catalog does not hold is the one rule's "no such Region", and
+    // each reader renders exactly that: `GetRegionOptStatus` refuses the request
+    // it names, and `ListRegions` carries no such Region at all.
+    let catalog = call(&router, "/listRegions", json!({})).await;
+    assert_eq!(
+        catalog.status, 200,
+        "ListRegions must answer 200, got {} with {:?}",
+        catalog.status, catalog.body
+    );
+    let listed_regions = catalog.body["Regions"]
+        .as_array()
+        .unwrap_or_else(|| panic!("a ListRegions success carries Regions, got {:?}", catalog.body));
+    for value in not_region_codes() {
+        let answer = get_status(&router, json!({ "RegionName": value })).await;
+        assert_eq!(
+            answer.status, 400,
+            "case {value:?}: a value that is not a Region code must be refused 400, got {} \
+             with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            "ValidationException",
+            "case {value:?}: expected ValidationException, got {:?}",
+            answer.body
+        );
+        assert!(
+            answer.member("message").contains(&value),
+            "case {value:?}: the refusal must name the value it rejected, got {:?}",
+            answer.body
+        );
+        assert!(
+            !listed_regions
+                .iter()
+                .any(|entry| entry["RegionName"].as_str() == Some(value.as_str())),
+            "case {value:?}: ListRegions must carry no such Region, got {:?}",
+            catalog.body
+        );
+    }
 }

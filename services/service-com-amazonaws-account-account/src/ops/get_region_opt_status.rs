@@ -184,24 +184,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .target_account(input.account_id.as_deref())
             .map_err(GetRegionOptStatusErrorModeled::AccessDeniedException)?;
 
+        // The status as of now, from the ONE statement of the per-Region
+        // reported-status rule (`state::Account::reported_region_status`), which
+        // `ListRegions` reads through as well — so the two reports of one record
+        // cannot disagree. A transition the CLOCK already owes reads as its
+        // terminal status there, whether or not anybody wrote it back.
+        //
         // `RegionName`'s modelled `@length(min: 1, max: 50)` and `AccountId`'s
         // `^\d{12}$` were already enforced at the boundary. WHICH strings name a
-        // Region is not modelled, so that is refused here — on the account the
-        // composition above resolved.
-        let Some(kind) = crate::state::region_kind(&input.region_name) else {
+        // Region is not modelled: a code the Region catalog does not hold is the
+        // `None` that rule answers with, and it is refused here — on the account
+        // the composition above resolved.
+        let Some(status) = account.reported_region_status(&input.region_name, now) else {
             return Err(GetRegionOptStatusErrorModeled::ValidationException(
                 crate::state::unknown_region(&input.region_name),
             )
             .into());
         };
-        // The status as of now: a transition the CLOCK already owes reads as
-        // its terminal status, whether or not anybody wrote it back.
-        let status = account.region_opt_state(&input.region_name, kind, now);
 
         Ok(GetRegionOptStatusOutput {
             // "The Region code that was passed in."
             region_name: Some(input.region_name),
-            region_opt_status: Some(status.as_wire().to_string()),
+            region_opt_status: Some(status.to_string()),
         })
     }
 }

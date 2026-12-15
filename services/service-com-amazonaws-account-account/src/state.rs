@@ -1351,6 +1351,14 @@ impl Account {
     /// [`REGION_CATALOG`] status. `None` for a Region code the catalog does not
     /// hold.
     ///
+    /// The ONE statement of that rule: `GetRegionOptStatus` reports it for the
+    /// one Region its request names and `ListRegions` projects it over the whole
+    /// catalog (through [`reported_regions`](Self::reported_regions)), each
+    /// keeping only what its own response needs — `GetRegionOptStatus` turning
+    /// the `None` into its unknown-Region refusal ([`unknown_region`]) and
+    /// `ListRegions` dropping the entry — so how a reported status is derived
+    /// changes here alone and cannot drift between the two reads.
+    ///
     /// A Region AWS turns on by default is never opted out of, so a stored
     /// status is honoured only where the catalog admits one — which keeps
     /// `ENABLED_BY_DEFAULT` the one status such a Region can report.
