@@ -6,17 +6,25 @@
 //!
 //! A signing key is not a caller-created resource: CloudTrail owns the key pairs and rotates
 //! them on a schedule of its own, so WHICH keys exist follows from the Region and the clock
-//! ([`keys_in_window`]) rather than from anything a client stored. A pair is minted before the
-//! ones in use expire, so several are valid over the same instants and a listing reports every
-//! pair whose validity range overlaps the window asked about — "the returned public keys may
-//! have validity time ranges that overlap". Each key's bits are derived from the Region and
-//! the instant that pair was minted, so every call reports the same key for the same pair, and
-//! a different one per Region — "CloudTrail uses different private and public key pairs per
-//! Region".
+//! rather than from anything a client stored. The pairs themselves are real RSA key pairs the
+//! service holds, minted a set at a time and kept in this service's store
+//! ([`crate::state::digest_signing_keys`]), so the body this operation reports verifies what
+//! the private half beside it signed, and two Regions never share a pair — "CloudTrail uses
+//! different private and public key pairs per Region".
 //!
-//! A listing is a REPORTING call: it derives the schedule and writes nothing, so two
-//! identical calls answer the same keys and a later caller sees exactly what an earlier one
-//! did.
+//! A listing reports every set whose validity range overlaps the window asked about — "the
+//! returned public keys may have validity time ranges that overlap" — and the keys of one set
+//! carry that set's one range, since CloudTrail minted them together.
+//!
+//! A listing is a REPORTING call: the only thing it can write is a rotation the CLOCK already
+//! owed, and it is kept, so two identical calls answer the same keys and a later caller sees
+//! exactly what an earlier one did.
+//!
+//! A key pair is real key material and generating one is real work, so the instants a request
+//! writes may not decide how many this process generates: a window reaching over more of the
+//! schedule than one listing reads is the other arm of `InvalidTimeRangeException` — "the time
+//! range is outside the range of possible values" — and is refused before anything is
+//! generated for it ([`crate::state::digest_signing_keys::MAX_WINDOW_SPAN_MILLIS`]).
 //!
 //! ## Shape of an operation
 //!
@@ -92,9 +100,6 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use ::pkcs1::der::Encode;
-use ::sha2::Digest;
-
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -166,11 +171,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Nothing in this answer depends on the store: CloudTrail owns the digest-signing
-        // key pairs and rotates them on its own schedule, so no call creates, changes or
-        // removes one, and a listing persists nothing.
-        let _ = &self.engine;
-
         // "CloudTrail uses different private and public key pairs per Region. Each digest
         // file is signed with a private key unique to its Region", so the keys a listing
         // reports are the ones of the Region the request was made in.
@@ -201,6 +201,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // The second arm of that same refusal: a window reaching over more of this Region's
+        // key schedule than one listing reads
+        // ([`crate::state::digest_signing_keys::MAX_WINDOW_SPAN_MILLIS`]) is a time range
+        // outside the range of possible values, and is refused before any key is generated for
+        // it — a key pair is real key material, so the instants a request writes may not decide
+        // how many of them this process generates.
+        if crate::state::digest_signing_keys::window_exceeds_reported_span(from, to, now) {
+            return Err(ListPublicKeysErrorModeled::InvalidTimeRangeException(
+                InvalidTimeRangeException {
+                    message: Some(WINDOW_OUT_OF_RANGE_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
         // `NextToken` is "Reserved for future use" on the request and on the response alike,
         // and so is the `InvalidTokenException` a token would be refused with: this operation
         // paginates nothing yet, so a token names no continuation and selects no keys, and
@@ -208,8 +222,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // else, which is what keeps that visible.
         let _reserved_for_future_use = &input.next_token;
 
+        // The Region's own key pairs, minted by every rotation the window reaches and held in
+        // this service's store, so the body reported here is the public half of a pair the
+        // service really holds. Generating a key pair is CPU-bound work and a wide window
+        // reaches several rotations, so it runs on the blocking pool rather than on the async
+        // worker serving this request. Anything that leaves a rotation of the window
+        // unanswerable is stated as the modelled failure for a listing this service cannot
+        // give, never as a window whose keys are quietly missing.
+        let engine = ::std::sync::Arc::clone(&self.engine);
+        let public_key_list = match ::tokio::task::spawn_blocking(move || {
+            crate::state::digest_signing_keys::keys_in_window(&*engine, &region, from, to, now)
+        })
+        .await
+        {
+            Ok(Ok(keys)) => keys,
+            Ok(Err(unavailable)) => {
+                return Err(ListPublicKeysErrorModeled::UnsupportedOperationException(
+                    UnsupportedOperationException {
+                        message: Some(keys_unavailable_message(unavailable).to_string()),
+                    },
+                )
+                .into())
+            }
+            // The blocking task did not finish, which answers no keys either.
+            Err(_) => {
+                return Err(ListPublicKeysErrorModeled::UnsupportedOperationException(
+                    UnsupportedOperationException {
+                        message: Some(
+                            keys_unavailable_message(
+                                crate::state::digest_signing_keys::KeysUnavailable::NoStore,
+                            )
+                            .to_string(),
+                        ),
+                    },
+                )
+                .into())
+            }
+        };
+
         Ok(ListPublicKeysOutput {
-            public_key_list: Some(keys_in_window(&region, from, to, now)?),
+            public_key_list: Some(public_key_list),
             // "Reserved for future use": the service issues no page marker, so the keys of
             // the whole window are one answer.
             next_token: None,
@@ -228,207 +280,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// differently, so each keeps the wording recorded for it.
 const INVERTED_WINDOW_MESSAGE: &str = "Invalid input parameter! Start time is after end time";
 
-/// The first instant of this service's key schedule: the date of the API version this
-/// service's model is named for (`CloudTrail_20131101`, API version 2013-11-01), in whole
-/// milliseconds since the epoch. No digest file — and so no key that signed one — predates
-/// the service itself, which is what bounds how far back a listing can reach.
-const KEY_SCHEDULE_START_MILLIS: i64 = 1_383_264_000_000;
-
-/// How long one key pair of a Region stays valid for: 30 days, the span each key reported by
-/// the real service is valid for.
+/// How this operation words the OTHER arm of that refusal: a time range outside the range of
+/// possible values, in the same fixed form, carrying no part of the request.
 ///
-/// The service publishes no validity span in the model, but every key a recorded listing
-/// reports is valid for a whole month, counted from the instant that pair was minted rather
-/// than from any calendar boundary.
-const KEY_VALIDITY_SPAN_MILLIS: i64 = 30 * 24 * 60 * 60 * 1_000;
+/// `InvalidTimeRangeException` is modelled for both arms and no recorded call of this
+/// operation states a window this wide, so the sentence keeps the form the recorded one has
+/// ("Invalid input parameter! …") and names the condition the model does.
+const WINDOW_OUT_OF_RANGE_MESSAGE: &str =
+    "Invalid input parameter! Time range is outside the range of possible values";
 
-/// How many of a Region's key pairs are valid at the same time: four, the number a recorded
-/// listing of a single instant reports.
+/// What this operation says when a Region's keys cannot be reported at all.
 ///
-/// The model states the overlap exists — "the returned public keys may have validity time
-/// ranges that overlap" — which is what a rotation that mints the next pair while the ones
-/// in use are still valid produces: at any instant the pairs minted within the last
-/// [`KEY_VALIDITY_SPAN_MILLIS`] are all valid, so this count and the span are what set the
-/// cadence below. It is NOT a bound on what a listing answers: a window wide enough to
-/// contain several rotations reports every pair minted in it as well.
-const CONCURRENTLY_VALID_KEYS: i64 = 4;
-
-/// How often a Region mints the next digest-signing key pair: its validity span divided by
-/// how many pairs are valid at once, so each new pair takes over while the pairs before it
-/// still have most of their validity left to run.
-const KEY_ROTATION_CADENCE_MILLIS: i64 = KEY_VALIDITY_SPAN_MILLIS / CONCURRENTLY_VALID_KEYS;
-
-/// The resolution the validity instants of a key are reported at: whole seconds, which is
-/// the granularity every recorded `ValidityStartTime` / `ValidityEndTime` carries, so a
-/// consumer that parses them as second-granularity instants loses nothing.
-const VALIDITY_RESOLUTION_MILLIS: i64 = 1_000;
-
-/// Every key of `region` whose validity range overlaps the window `[from, to]`, the one whose
-/// validity began earliest first.
-///
-/// A pair is minted every [`KEY_ROTATION_CADENCE_MILLIS`] and stays valid for
-/// [`KEY_VALIDITY_SPAN_MILLIS`] from that instant, so validity ranges OVERLAP: several pairs
-/// are valid over the same instants, and the keys a window selects are every pair still valid
-/// when it starts plus every pair minted before it ends — not a single current key. Two bounds
-/// hold whatever the request asks for: nothing before the schedule's start exists, and neither
-/// does a pair minted after `now`, because CloudTrail has not generated it yet.
-fn keys_in_window(
-    region: &str,
-    from: i64,
-    to: i64,
-    now: i64,
-) -> Result<Vec<PublicKey>, ListPublicKeysError> {
-    // A pair CloudTrail has not minted yet is no part of any answer, so the window reaches no
-    // further than the instant of the call however far ahead its end lies.
-    let latest = to.min(now);
-    let last = rotations_by(latest);
-    // A pair minted a whole validity span before the window begins has expired by then, so no
-    // rotation older than that one can overlap; the overlap test below drops the rotation
-    // either bound is off by, since where in its cadence a pair is minted varies.
-    let first = rotations_by(from.saturating_sub(KEY_VALIDITY_SPAN_MILLIS)).max(0);
-    if first > last {
-        return Ok(Vec::new());
+/// Both sentences are the emulator's own and are UNOBSERVABLE in ordinary use: an engine
+/// without this service's store serves no request of it, and the key material a store retains
+/// is bounded far above what a client reads
+/// ([`crate::state::digest_signing_keys::RETAINED_KEY_PAIR_LIMIT`]). What matters is that
+/// neither case is answered as a window whose keys are simply absent: the model has an error
+/// for an answer this service cannot give (`UnsupportedOperationException`, "thrown when the
+/// requested operation is not supported"), and that is what each one states.
+fn keys_unavailable_message(
+    unavailable: crate::state::digest_signing_keys::KeysUnavailable,
+) -> &'static str {
+    match unavailable {
+        crate::state::digest_signing_keys::KeysUnavailable::NoStore => {
+            "ListPublicKeys needs this service's digest-signing key store, which this engine \
+             does not carry"
+        }
+        crate::state::digest_signing_keys::KeysUnavailable::KeyMaterialExhausted => {
+            "ListPublicKeys cannot report this Region's keys: this emulator holds as much \
+             digest-signing key material as it retains"
+        }
     }
-    // Each rotation's instant falls inside its own cadence, so the rotations run in the order
-    // they were minted and the keys come out oldest validity first.
-    (first..=last)
-        .map(|rotation| validity_start_millis(region, rotation))
-        .filter(|&start| start <= latest && validity_end_millis(start) >= from)
-        .map(|start| key_of(region, start))
-        .collect()
 }
 
-/// How many rotations the schedule has had by the instant `millis`, counted from
-/// [`KEY_SCHEDULE_START_MILLIS`]. Negative for an instant before the schedule began, which
-/// is how [`keys_in_window`] reads a window reaching back past it.
-fn rotations_by(millis: i64) -> i64 {
-    millis
-        .saturating_sub(KEY_SCHEDULE_START_MILLIS)
-        .div_euclid(KEY_ROTATION_CADENCE_MILLIS)
-}
-
-/// "The starting time of validity of the public key" minted by `rotation` in `region`: the
-/// instant that pair was minted, which is a rotation instant of this Region's own schedule
-/// and not a boundary of any grid — [`rotation_offset_millis`] places it inside its cadence.
-fn validity_start_millis(region: &str, rotation: i64) -> i64 {
-    KEY_SCHEDULE_START_MILLIS
-        .saturating_add(rotation.saturating_mul(KEY_ROTATION_CADENCE_MILLIS))
-        .saturating_add(rotation_offset_millis(region, rotation))
-}
-
-/// Where inside its cadence a rotation of `region` falls: a whole number of seconds in
-/// `[0, KEY_ROTATION_CADENCE_MILLIS)`, derived from the Region and the rotation.
-///
-/// CloudTrail rotates each Region's pairs independently and publishes no rotation instants,
-/// so the emulator derives them: the value is stable — the same Region and rotation always
-/// answer the same instant — while differing per Region and per rotation, which is what keeps
-/// a reported validity range a rotation instant of a schedule rather than an offset of a fixed
-/// grid, and lets two pairs be minted a second apart or most of a cadence apart.
-fn rotation_offset_millis(region: &str, rotation: i64) -> i64 {
-    let digest = ::sha2::Sha256::digest(format!("{region}:rotation:{rotation}"));
-    let mut head = [0u8; 8];
-    head.copy_from_slice(&digest[..8]);
-    let cadence_seconds =
-        u64::try_from(KEY_ROTATION_CADENCE_MILLIS / VALIDITY_RESOLUTION_MILLIS).unwrap_or(1);
-    let seconds = i64::try_from(u64::from_be_bytes(head) % cadence_seconds.max(1)).unwrap_or(0);
-    seconds.saturating_mul(VALIDITY_RESOLUTION_MILLIS)
-}
-
-/// "The ending time of validity of the public key" of the pair minted at `start`: exactly one
-/// validity span after it began, which is how long each key a recorded listing reports is
-/// valid for. Nothing is shaved off that span to keep the ranges apart, since the ranges of a
-/// Region's keys are meant to overlap. Both bounds are whole seconds
-/// ([`VALIDITY_RESOLUTION_MILLIS`]) as the service reports them, since a rotation instant is.
-fn validity_end_millis(start: i64) -> i64 {
-    start.saturating_add(KEY_VALIDITY_SPAN_MILLIS)
-}
-
-/// The modelled `PublicKey` of the key pair `region` minted at `start`.
-fn key_of(region: &str, start: i64) -> Result<PublicKey, ListPublicKeysError> {
-    let value = public_key_der(region, start)?;
-    Ok(PublicKey {
-        fingerprint: Some(fingerprint_of(&value)),
-        value: Some(value),
-        validity_start_time: Some(::aws_smithy_types::DateTime::from_millis(start)),
-        validity_end_time: Some(::aws_smithy_types::DateTime::from_millis(
-            validity_end_millis(start),
-        )),
-    })
-}
-
-/// How many bytes the modulus of one of these keys has: 256, a 2048-bit RSA modulus.
-const MODULUS_BYTES: usize = 256;
-
-/// The public exponent every one of these keys carries, big-endian: 65537, the exponent an
-/// RSA key pair is generated with.
-const PUBLIC_EXPONENT: [u8; 3] = [0x01, 0x00, 0x01];
-
-/// "The DER encoded public key value in PKCS#1 format" (`PublicKey$Value`) of the key pair
-/// `region` minted at `start`.
-///
-/// The emulator holds no key store, so there is no generated key pair to export: the modulus
-/// is DERIVED from the Region and the instant the pair was minted, which is what makes a key
-/// stable — every call reports the same bytes for the same pair — and distinct per Region, as
-/// the model states the real keys are. The ENCODING is the real one: the `pkcs1` crate writes the
-/// RFC 8017 `RSAPublicKey` structure, so the body a caller receives parses as the format the
-/// member documents. Nothing in the emulator signs or verifies with it.
-///
-/// Nothing a caller sends can make this fail: the Region only feeds the digest below, whose
-/// output is always [`MODULUS_BYTES`] bytes with its top bit set, and an unsigned DER integer
-/// is refused only for an empty value or one with a leading zero byte. The failure is
-/// reported rather than asserted away so that no request can panic this handler, and the
-/// error it reports is the one the model has for an answer this service cannot give
-/// (`UnsupportedOperationException`, "thrown when the requested operation is not
-/// supported"). The sentence is the emulator's own and is UNOBSERVABLE: no request reaches
-/// it, so there is no recorded wording of the real service's to reproduce here, and nothing
-/// a caller can send will ever read it.
-fn public_key_der(region: &str, start: i64) -> Result<Vec<u8>, ListPublicKeysError> {
-    encode_public_key(&modulus_of(region, start)).ok_or_else(|| {
-        ListPublicKeysErrorModeled::UnsupportedOperationException(UnsupportedOperationException {
-            message: Some(format!(
-                "The public key of {region} could not be written in PKCS#1 format"
-            )),
-        })
-        .into()
-    })
-}
-
-/// The DER of the PKCS#1 `RSAPublicKey` with this modulus and [`PUBLIC_EXPONENT`].
-fn encode_public_key(modulus: &[u8]) -> Option<Vec<u8>> {
-    ::pkcs1::RsaPublicKey {
-        modulus: ::pkcs1::der::asn1::UintRef::new(modulus).ok()?,
-        public_exponent: ::pkcs1::der::asn1::UintRef::new(&PUBLIC_EXPONENT).ok()?,
-    }
-    .to_der()
-    .ok()
-}
-
-/// The modulus of the key pair `region` minted at `start`: [`MODULUS_BYTES`] bytes of SHA-256
-/// run in counter mode over the Region and that instant, so the value is the same on every
-/// call and no two Regions or pairs share one.
-///
-/// The top bit is set, so the value really is a 2048-bit integer rather than a shorter one
-/// with leading zero bits, and the low bit is set, as the product of two odd primes is.
-fn modulus_of(region: &str, start: i64) -> Vec<u8> {
-    let mut modulus = Vec::with_capacity(MODULUS_BYTES);
-    let mut block = 0u32;
-    while modulus.len() < MODULUS_BYTES {
-        modulus.extend_from_slice(&::sha2::Sha256::digest(format!("{region}:{start}:{block}")));
-        block += 1;
-    }
-    modulus.truncate(MODULUS_BYTES);
-    if let Some(first) = modulus.first_mut() {
-        *first |= 0x80;
-    }
-    if let Some(last) = modulus.last_mut() {
-        *last |= 0x01;
-    }
-    modulus
-}
-
-/// "The fingerprint of the public key" (`PublicKey$Fingerprint`): the MD5 digest of the DER
-/// public key, hex-encoded — the same form a digest file records the key that signed it by,
-/// so a client can match the two.
-fn fingerprint_of(der: &[u8]) -> String {
-    ::hex::encode(::md5::Md5::digest(der))
-}

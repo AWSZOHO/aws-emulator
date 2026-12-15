@@ -2448,6 +2448,12 @@ pub mod widget_query;
 /// [`channels`] is: every data-event delivery of the account drives it.
 pub mod delivering_trails;
 
+/// The key pairs CloudTrail signs a Region's DIGEST FILES with: the Region's rotation
+/// schedule, the generated pairs it mints and the public halves `ListPublicKeys` reports. In
+/// its own module beside the store it mints into, for the same reason [`channels`] is: the
+/// listing and the lookup a digest validator makes read the one schedule.
+pub mod digest_signing_keys;
+
 /// Per-service state for com-amazonaws-cloudtrail-cloudtrail-20131101. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsCloudtrailCloudtrail20131101State {
@@ -2510,6 +2516,17 @@ pub struct ComAmazonawsCloudtrailCloudtrail20131101State {
     /// older reading can never land on top of a newer one and leave a logging trail out of
     /// the projection.
     pub logging_trails_read: u64,
+    /// The digest-signing key pairs each Region has minted, keyed by Region and then by the
+    /// rotation that minted the set
+    /// ([`digest_signing_keys::MintedKeyPairs`]).
+    ///
+    /// Not a caller-created resource and not bounded by a quota: CloudTrail owns these pairs
+    /// and rotates them on a schedule of its own, so a set appears here when the rotation that
+    /// minted it has passed and the Region's keys are first read, and nothing a request
+    /// carries adds, changes or removes one. Keeping the pairs — rather than deriving a body
+    /// per call — is what lets the public half a listing reported verify a signature the
+    /// private half made, and what keeps a Region's keys the same for every later reader.
+    pub digest_signing_keys: digest_signing_keys::MintedKeyPairs,
 }
 
 /// What a reporting operation found for the identifier it was given: the registry

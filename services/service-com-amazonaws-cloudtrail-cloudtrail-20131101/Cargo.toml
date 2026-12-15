@@ -8,7 +8,7 @@ build = "build.rs"
 
 [dependencies]
 engine = { workspace = true }
-# `service-common` carries three readers this crate needs.
+# `service-common` carries four shared pieces this crate needs.
 # `rpc_target`: the one reading of an `awsJson` `X-Amz-Target` — which service and which
 # operation it names — which this service's routing seams read because its published
 # target prefix is the fully qualified Coral name and so carries dots of its own.
@@ -18,6 +18,8 @@ engine = { workspace = true }
 # `ResourceArn` through.
 # `management_events`: the account's management-event (audit) log, shared with every
 # service whose calls CloudTrail records and reports through `LookupEvents`.
+# `jws_signing`: the one key pair this workspace MINTS and signs with, which is what the
+# digest-signing key pairs of a Region are (`ListPublicKeys` reports their public halves).
 service-common = { path = "../common" }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
@@ -79,18 +81,10 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # than guessing it (`src/service/authorization.rs`). No cycle: that crate does not depend
 # on this one.
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
-# Writes the DER PKCS#1 `RSAPublicKey` body a digest-signing public key is reported as
-# (`ListPublicKeys`, `PublicKey$Value`: "The DER encoded public key value in PKCS#1
-# format"), so that structure comes from an ASN.1 crate rather than from hand-written DER.
-# `alloc` is what carries the DER WRITER (`to_der`), and it is the only feature asked for:
-# `pem` is left off because the member is DER, not PEM, and nothing here reads or writes a
-# private key.
-pkcs1 = { version = "0.7", default-features = false, features = ["alloc"] }
-# The MD5 digest a public key's `Fingerprint` is, over that DER body.
+# The MD5 digest a public key's `Fingerprint` is, over the DER body of that key
+# (`ListPublicKeys`, `PublicKey$Fingerprint`), which is the form a digest file records the
+# key that signed it by.
 md-5 = "0.10"
-# Derives the rotation instants and the bits of the per-Region digest-signing keys
-# `ListPublicKeys` reports, so the same Region and rotation always answer the same key.
-sha2 = { workspace = true }
 # The CloudTrail Lake DATA PLANE's channel registry, which `PutAuditEvents` ingests onto:
 # this control plane owns the channel resource, so `CreateChannel` registers the channel
 # it mints there and `DeleteChannel` takes it back out, in the same request
@@ -111,6 +105,15 @@ futures = "0.3"
 # Reads the base64 an `awsJson1_1` body carries a blob member in, so a suite can decode the
 # DER public key `ListPublicKeys` reported and parse it back.
 base64 = "0.22"
+# Parses the DER PKCS#1 `RSAPublicKey` body `ListPublicKeys` reports a digest-signing key as
+# (`PublicKey$Value`: "The DER encoded public key value in PKCS#1 format"), so a suite reads
+# that structure with an ASN.1 crate rather than by inspecting bytes. `alloc` carries the
+# decoder; `pem` is left off because the member is DER, not PEM.
+pkcs1 = { version = "0.7", default-features = false, features = ["alloc"] }
+# Verifies, with the public key a listing reported, a signature the key pair's private half
+# made — the check a client validating a digest file performs. The same cryptography library
+# the key pairs are generated with.
+aws-lc-rs = "1"
 # Lists and READS the log files a logging trail delivered, through Amazon S3's own API over
 # the in-process callback: a delivered object counts only if the object store answers with
 # it. Only the generated client is needed — the emulator supplies the transport.
