@@ -38,6 +38,12 @@ use service_com_amazonaws_marketplacemetering_awsmpmeteringservice::EmulatedServ
 #[path = "metering_loop/client_token_regimes.rs"]
 mod client_token_regimes;
 
+/// The single use a registration token stands for: `ResolveCustomer` redeems the token it
+/// resolves, so a resubmission of it is refused. A `#[path]` child of this suite for the
+/// same reason as the module above.
+#[path = "metering_loop/redeemed_tokens.rs"]
+mod redeemed_tokens;
+
 /// The seller's published product every happy-path call in this suite meters against.
 const PRODUCT: &str = "7xkh1qv0ab2cd3ef4gh5ij6kl";
 /// A second published product, used to show a decision keys on the product rather
@@ -102,6 +108,7 @@ fn token_rows() -> Vec<TokenRow> {
                     agreement_id: Some("agmt-3kd82ha0zq1".to_string()),
                 }),
                 expires_at: None,
+                redeemed_at: None,
             },
         },
         TokenRow {
@@ -118,6 +125,7 @@ fn token_rows() -> Vec<TokenRow> {
                     agreement_id: Some("agmt-77bqz19xk4m".to_string()),
                 }),
                 expires_at: None,
+                redeemed_at: None,
             },
         },
         TokenRow {
@@ -130,6 +138,7 @@ fn token_rows() -> Vec<TokenRow> {
                 license_arn: None,
                 metadata: None,
                 expires_at: None,
+                redeemed_at: None,
             },
         },
         TokenRow {
@@ -144,6 +153,7 @@ fn token_rows() -> Vec<TokenRow> {
                     agreement_id: Some("agmt-0000000000a".to_string()),
                 }),
                 expires_at: Some(SystemTime::now() + Duration::from_secs(3600)),
+                redeemed_at: None,
             },
         },
     ]
@@ -216,6 +226,7 @@ fn seeded() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
                 license_arn: None,
                 metadata: None,
                 expires_at: Some(SystemTime::now() - Duration::from_secs(60)),
+                redeemed_at: None,
             },
         );
     }
@@ -497,48 +508,48 @@ async fn caller_driven_stores_are_bounded() {
 async fn resolve_customer_returns_the_stored_registration_for_every_token_shape() {
     let (router, _engine) = seeded();
 
+    // The identity each token resolved to, so two different tokens can be shown never to
+    // resolve to one invented identity. Collected from the ONE submission each token is
+    // good for (see `redeemed_tokens`), never from a second submission of it.
+    let mut identities: BTreeSet<String> = BTreeSet::new();
+
     for row in token_rows() {
         let label = row.label;
         let request = json!({"RegistrationToken": row.token});
-        let first = ok_call(&router, "ResolveCustomer", &request).await;
-        let second = ok_call(&router, "ResolveCustomer", &request).await;
+        let resolved = ok_call(&router, "ResolveCustomer", &request).await;
 
         assert_eq!(
-            first, second,
-            "case {label:?}: the same token must resolve to the same registration, got {first} then {second}"
-        );
-        assert_eq!(
-            first.get("ProductCode").and_then(Value::as_str),
+            resolved.get("ProductCode").and_then(Value::as_str),
             Some(row.entry.product_code.as_str()),
-            "case {label:?}: expected the stored ProductCode, got {first}"
+            "case {label:?}: expected the stored ProductCode, got {resolved}"
         );
         assert_eq!(
-            first.get("CustomerAWSAccountId").and_then(Value::as_str),
+            resolved.get("CustomerAWSAccountId").and_then(Value::as_str),
             Some(row.entry.customer_aws_account_id.as_str()),
-            "case {label:?}: expected the stored CustomerAWSAccountId, got {first}"
+            "case {label:?}: expected the stored CustomerAWSAccountId, got {resolved}"
         );
         assert!(
-            first
+            resolved
                 .get("CustomerAWSAccountId")
                 .and_then(Value::as_str)
                 .is_some_and(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit())),
-            "case {label:?}: CustomerAWSAccountId is `^[0-9]+$`, got {first}"
+            "case {label:?}: CustomerAWSAccountId is `^[0-9]+$`, got {resolved}"
         );
         // A registration minted without a CustomerIdentifier leaves the member out,
         // rather than answering an empty string.
         assert_eq!(
-            first.get("CustomerIdentifier").and_then(Value::as_str),
+            resolved.get("CustomerIdentifier").and_then(Value::as_str),
             Some(row.entry.customer_identifier.as_str())
                 .filter(|identifier| !identifier.is_empty()),
-            "case {label:?}: expected the stored CustomerIdentifier, got {first}"
+            "case {label:?}: expected the stored CustomerIdentifier, got {resolved}"
         );
         assert_eq!(
-            first.get("LicenseArn").and_then(Value::as_str),
+            resolved.get("LicenseArn").and_then(Value::as_str),
             row.entry.license_arn.as_deref(),
-            "case {label:?}: expected the stored LicenseArn, got {first}"
+            "case {label:?}: expected the stored LicenseArn, got {resolved}"
         );
         assert_eq!(
-            first
+            resolved
                 .get("Metadata")
                 .and_then(|metadata| metadata.get("AgreementId"))
                 .and_then(Value::as_str),
@@ -546,28 +557,22 @@ async fn resolve_customer_returns_the_stored_registration_for_every_token_shape(
                 .metadata
                 .as_ref()
                 .and_then(|metadata| metadata.agreement_id.as_deref()),
-            "case {label:?}: expected the stored Metadata, got {first}"
+            "case {label:?}: expected the stored Metadata, got {resolved}"
         );
+
+        identities.insert(format!(
+            "{}|{}",
+            resolved
+                .get("CustomerAWSAccountId")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+            resolved
+                .get("ProductCode")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        ));
     }
 
-    // Two different tokens never resolve to one invented identity.
-    let identities: BTreeSet<String> = {
-        let mut seen = BTreeSet::new();
-        for row in token_rows() {
-            let body = ok_call(&router, "ResolveCustomer", &json!({"RegistrationToken": row.token}))
-                .await;
-            seen.insert(format!(
-                "{}|{}",
-                body.get("CustomerAWSAccountId")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-                body.get("ProductCode")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-            ));
-        }
-        seen
-    };
     assert_eq!(
         identities.len(),
         token_rows().len(),
@@ -639,6 +644,15 @@ async fn resolve_customer_refuses_unknown_and_expired_tokens() {
     .await;
 }
 
+/// The value a stored member names, or `None` when it names nothing.
+///
+/// The test's own reading of what the token table spells as "carries none" (the empty
+/// string), stated here rather than asked of the crate, so no code under test decides what
+/// its own answer should be. Shared with this suite's children.
+fn named(value: &str) -> Option<&str> {
+    (!value.is_empty()).then_some(value)
+}
+
 /// What the stored registration NAMES, and nothing else: a member the registration
 /// does not carry is left out of the response rather than answered blank.
 ///
@@ -651,11 +665,6 @@ async fn resolve_customer_refuses_unknown_and_expired_tokens() {
 #[tokio::test]
 async fn resolve_customer_omits_every_member_the_registration_does_not_carry() {
     let (router, engine) = seeded();
-
-    /// The value a stored member names, or `None` when it names nothing.
-    fn named(value: &str) -> Option<&str> {
-        (!value.is_empty()).then_some(value)
-    }
 
     let rows: Vec<(&str, &str, TokenEntry)> = vec![
         (
@@ -672,6 +681,7 @@ async fn resolve_customer_omits_every_member_the_registration_does_not_carry() {
                     agreement_id: Some("agmt-2kk91ba7zz0".to_string()),
                 }),
                 expires_at: None,
+                redeemed_at: None,
             },
         ),
         (
@@ -686,6 +696,7 @@ async fn resolve_customer_omits_every_member_the_registration_does_not_carry() {
                 ),
                 metadata: None,
                 expires_at: None,
+                redeemed_at: None,
             },
         ),
         (
@@ -700,6 +711,7 @@ async fn resolve_customer_omits_every_member_the_registration_does_not_carry() {
                 ),
                 metadata: None,
                 expires_at: None,
+                redeemed_at: None,
             },
         ),
         (
@@ -712,6 +724,7 @@ async fn resolve_customer_omits_every_member_the_registration_does_not_carry() {
                 license_arn: Some(String::new()),
                 metadata: None,
                 expires_at: None,
+                redeemed_at: None,
             },
         ),
         (
@@ -724,6 +737,7 @@ async fn resolve_customer_omits_every_member_the_registration_does_not_carry() {
                 license_arn: None,
                 metadata: None,
                 expires_at: None,
+                redeemed_at: None,
             },
         ),
         (
@@ -740,6 +754,7 @@ async fn resolve_customer_omits_every_member_the_registration_does_not_carry() {
                     agreement_id: Some("agmt-5pp03cq1xy2".to_string()),
                 }),
                 expires_at: Some(SystemTime::now() + Duration::from_secs(3600)),
+                redeemed_at: None,
             },
         ),
     ];
@@ -806,15 +821,6 @@ async fn resolve_customer_omits_every_member_the_registration_does_not_carry() {
                  {account_id:?}"
             );
         }
-
-        // A read answers the same registration every time: the lookup wrote nothing.
-        let repeated =
-            ok_call(&router, "ResolveCustomer", &json!({"RegistrationToken": token})).await;
-        assert_eq!(
-            repeated, body,
-            "case {label:?}: the same token must resolve to the same registration, got {body} \
-             then {repeated}"
-        );
     }
 }
 

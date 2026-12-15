@@ -30,7 +30,7 @@
 //! granted an `InvalidLicenseException`, and a token nobody minted an
 //! `InvalidTokenException`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
 
 use super::{
@@ -136,13 +136,23 @@ where
     // withdrawn licences named as well as those these grants name, so a buyer whose grant
     // is gone stops being entitled to the product it was for.
     let mut touched: BTreeSet<String> = BTreeSet::new();
+    // The single use each withdrawn token had already been put to, keyed by the token and the
+    // licence it resolved through, so a restatement of the SAME grant does not hand a redeemed
+    // token back unredeemed while a token value minted for another licence starts unspent.
+    let mut already_redeemed: BTreeMap<(String, String), SystemTime> = BTreeMap::new();
     for license_arn in licenses {
         if let Some(withdrawn) = store.licenses.remove(license_arn) {
             touched.insert(withdrawn.product_code);
         }
-        store
-            .registration_tokens
-            .retain(|_, token| token.license_arn.as_deref() != Some(license_arn.as_str()));
+        store.registration_tokens.retain(|value, token| {
+            if token.license_arn.as_deref() != Some(license_arn.as_str()) {
+                return true;
+            }
+            if let Some(redeemed_at) = token.redeemed_at {
+                already_redeemed.insert((value.clone(), license_arn.clone()), redeemed_at);
+            }
+            false
+        });
     }
 
     let mut published = 0;
@@ -175,6 +185,26 @@ where
             },
         );
         if !grant.registration_token.is_empty() {
+            // Whether the buyer has already submitted this token is a fact about the
+            // BUYER, not about the publication, so it survives a restatement of the grant
+            // that minted it: a token redeemed before this publication stays redeemed after
+            // it. It is the grant's OWN token that carries the fact over — a token value
+            // this store holds for another licence says nothing about this one.
+            let redeemed_at = already_redeemed
+                .get(&(
+                    grant.registration_token.clone(),
+                    grant.license_arn.clone(),
+                ))
+                .copied()
+                .or_else(|| {
+                    store
+                        .registration_tokens
+                        .get(&grant.registration_token)
+                        .filter(|minted| {
+                            minted.license_arn.as_deref() == Some(grant.license_arn.as_str())
+                        })
+                        .and_then(|minted| minted.redeemed_at)
+                });
             store.registration_tokens.insert(
                 grant.registration_token.clone(),
                 TokenEntry {
@@ -186,6 +216,7 @@ where
                         agreement_id: Some(grant.agreement_id.clone()),
                     }),
                     expires_at: grant.registration_token_expires_at,
+                    redeemed_at,
                 },
             );
         }
@@ -485,6 +516,107 @@ mod tests {
             format!("{:?}", *state.lock()),
             before,
             "case republished: a publication of the same grants leaves the same store"
+        );
+    }
+
+    #[test]
+    fn a_token_already_redeemed_stays_redeemed_across_a_republication() {
+        let (engine, rows) = published();
+        let grants = grants_of(&rows);
+        let state = super::super::service_state(&*engine).expect("the shared engine holds a store");
+
+        // The buyer submits the token of each grant that was minted one: the redemption
+        // the submission spends is what this publication must not hand back.
+        let redeemed_at = SystemTime::now();
+        {
+            let mut store = state.lock();
+            for grant in &grants {
+                if let Some(token) = store.registration_tokens.get_mut(&grant.registration_token) {
+                    token.redeemed_at = Some(redeemed_at);
+                }
+            }
+        }
+
+        let taken = publish_license_grants(&*engine, &license_set(&grants), grants.clone());
+        assert_eq!(
+            taken,
+            Some(grants.len()),
+            "republishing stores every grant again, got {taken:?}"
+        );
+
+        let store = state.lock();
+        for grant in &grants {
+            if grant.registration_token.is_empty() {
+                continue;
+            }
+            let token = store
+                .registration_tokens
+                .get(&grant.registration_token)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {:?}: the token the grant was minted with must still resolve",
+                        grant.license_arn
+                    )
+                });
+            assert_eq!(
+                token.redeemed_at,
+                Some(redeemed_at),
+                "case {:?}: a restatement of the grant leaves the buyer's submission spent, got \
+                 {token:?}",
+                grant.license_arn
+            );
+        }
+    }
+
+    #[test]
+    fn a_token_value_minted_for_another_licence_starts_unspent() {
+        let (engine, rows) = published();
+        let grants = grants_of(&rows);
+        let state = super::super::service_state(&*engine).expect("the shared engine holds a store");
+
+        // The buyer submits the token of the first grant that was minted one.
+        let minted = grants
+            .iter()
+            .find(|grant| !grant.registration_token.is_empty())
+            .expect("a grant was minted a token")
+            .clone();
+        {
+            let mut store = state.lock();
+            let token = store
+                .registration_tokens
+                .get_mut(&minted.registration_token)
+                .expect("the minted token resolves");
+            token.redeemed_at = Some(SystemTime::now());
+        }
+
+        // Another licence is granted carrying a token of the SAME value: a submission of the
+        // earlier licence's token is no submission of this one.
+        let reused = PublishedGrant {
+            license_arn: "arn:aws:license-manager:us-east-1:315241236658:license/l-reused"
+                .to_string(),
+            ..minted.clone()
+        };
+        let taken = publish_license_grants(
+            &*engine,
+            &license_set(std::slice::from_ref(&reused)),
+            vec![reused.clone()],
+        );
+        assert_eq!(
+            taken,
+            Some(1),
+            "the grant carrying the reused token value is stored, got {taken:?}"
+        );
+
+        let store = state.lock();
+        let token = store
+            .registration_tokens
+            .get(&reused.registration_token)
+            .expect("case reused token value: the token the grant was minted with must resolve");
+        assert_eq!(
+            (token.license_arn.as_deref(), token.redeemed_at),
+            (Some(reused.license_arn.as_str()), None),
+            "case reused token value: the token resolves through the licence that minted it and \
+             awaits its own single use, got {token:?}"
         );
     }
 

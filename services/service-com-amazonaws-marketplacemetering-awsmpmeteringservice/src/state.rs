@@ -5,10 +5,12 @@
 //! One store backs the whole metering loop, so every operation observes what the
 //! others wrote:
 //!
-//! * `registration_tokens` is what `ResolveCustomer` reads — a token is minted by the
+//! * `registration_tokens` is what `ResolveCustomer` resolves — a token is minted by the
 //!   PURCHASE, not by this API (`AgreementEntitlement$registrationToken`), so it is
 //!   published into this store by the service that grants it ([`publish_license_grants`])
-//!   and NEVER created by a lookup: a token that is not there is invalid.
+//!   and NEVER created by a lookup: a token that is not there is invalid. Resolving one
+//!   REDEEMS it ([`TokenEntry::redeemed_at`]), which is the single use the registration
+//!   token stands for.
 //! * `products` is the seller's published catalog: the usage dimensions a product
 //!   accepts, the customers entitled to it, and its public-key versions. It is what
 //!   `InvalidProductCodeException`, `InvalidUsageDimensionException`,
@@ -97,7 +99,8 @@ pub const STATUS_DUPLICATE_RECORD: &str = "DuplicateRecord";
 /// registration it was minted for.
 ///
 /// Published by the service that granted the registration ([`publish_license_grants`]);
-/// `ResolveCustomer` only ever reads it.
+/// `ResolveCustomer` resolves it once and records that single use in
+/// [`Self::redeemed_at`].
 #[derive(Debug, Clone, Default)]
 pub struct TokenEntry {
     /// The legacy `CustomerIdentifier`. EMPTY for a new-style SaaS integration, for
@@ -117,6 +120,12 @@ pub struct TokenEntry {
     pub metadata: Option<Metadata>,
     /// When the token stops resolving. `None` is a token that does not expire.
     pub expires_at: Option<SystemTime>,
+    /// When this token was redeemed, `None` for one still awaiting its single use.
+    ///
+    /// A registration token is redeemed by the call that resolves it, so this is written
+    /// by `ResolveCustomer` and read by every later submission of the same token: once it
+    /// is set the token no longer resolves, whatever [`Self::expires_at`] says.
+    pub redeemed_at: Option<SystemTime>,
 }
 
 /// One version of a product's metering public key.
@@ -361,7 +370,7 @@ pub type Registrations = BoundedMap<RegistrationKey, Registration, MAX_REGISTRAT
 /// Per-service state for com-amazonaws-marketplacemetering-awsmpmeteringservice. A handler reaches it through [`service_state`].
 ///
 /// Every store a caller can grow is bounded. The three published maps
-/// (`registration_tokens`, `products`, `licenses`) are written only by the publication
+/// (`registration_tokens`, `products`, `licenses`) are GROWN only by the publication
 /// seam, which no request reaches and which bounds them at [`MAX_PUBLISHED_GRANTS`]; the
 /// ledger is capped at [`MAX_METERING_RECORDS`] with its index held to one entry per form
 /// each stored record names its buyer by (at most two); and the two caller-keyed stores
@@ -370,7 +379,8 @@ pub type Registrations = BoundedMap<RegistrationKey, Registration, MAX_REGISTRAT
 #[derive(Debug, Default)]
 pub struct ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState {
     /// Registration tokens, keyed by the token itself. Published by the service that
-    /// grants the registration; a lookup never creates one, so no request grows this map.
+    /// grants the registration; resolving one redeems the entry in place and a lookup
+    /// never creates one, so no request grows this map.
     pub registration_tokens: BTreeMap<String, TokenEntry>,
     /// The published products, keyed by `ProductCode`. Published through the same seam;
     /// no request grows it.

@@ -3,14 +3,17 @@
 //! @op ResolveCustomer
 //!
 //! Looks the submitted `RegistrationToken` up in this service's token table and
-//! returns the registration the token was minted for — the same identity on every
-//! call, because the answer is the stored record rather than anything derived from
-//! the request. A token the table does not hold is an `InvalidTokenException`; one
-//! whose expiry has passed is an `ExpiredTokenException`. A token is minted by the
-//! PURCHASE and not by this API — it is published into the table by the service that
-//! granted the registration ([`crate::state::publish_license_grants`]) — so this
-//! operation only ever READS the table: a lookup never creates a token, and a
-//! resolved token is not consumed.
+//! returns the registration the token was minted for — the identity the stored record
+//! names, rather than anything derived from the request. A token the table does not hold
+//! is an `InvalidTokenException`; one that no longer resolves is an
+//! `ExpiredTokenException`, which is what a token whose expiry the clock has passed gets
+//! and what a token already submitted gets, because resolving a token REDEEMS it: the
+//! registration token stands for one submission by the buyer's browser, so the call that
+//! resolves it is the redemption the model tells a seller to make "as soon as it is
+//! submitted". A token is minted by the PURCHASE and not by this API — it is published
+//! into the table by the service that granted the registration
+//! ([`crate::state::publish_license_grants`]) — so a lookup never creates one: the only
+//! thing this operation writes is the redemption of the token it was handed.
 //!
 //! ## Shape of an operation
 //!
@@ -195,25 +198,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
         })?;
-        let state = state.lock();
+        let mut store = state.lock();
+        let now = ::std::time::SystemTime::now();
 
         // A token this service was never given is invalid — it is NOT created here, so
         // two different tokens never resolve to the same invented identity and a
         // garbage token can never succeed.
-        let token = state
+        let token = store
             .registration_tokens
-            .get(&input.registration_token)
+            .get_mut(&input.registration_token)
             .ok_or_else(|| {
                 ResolveCustomerErrorModeled::InvalidTokenException(InvalidTokenException {
                     message: Some("Registration token is invalid".to_string()),
                 })
             })?;
 
-        // An expiry the clock has already passed: reported, never written back. The
-        // token stays in the table, so the failure is stable for every later caller.
-        if token
-            .expires_at
-            .is_some_and(|expires_at| expires_at <= ::std::time::SystemTime::now())
+        // A token that no longer resolves, in either of the two ways a minted token stops
+        // resolving: its expiry is an instant the clock has passed, or its one submission
+        // is already spent. Both are the same answer, and neither is written back — the
+        // token stays in the table with the redemption it carries, so the failure is
+        // stable for every later caller.
+        if token.redeemed_at.is_some()
+            || token.expires_at.is_some_and(|expires_at| expires_at <= now)
         {
             return Err(ResolveCustomerErrorModeled::ExpiredTokenException(
                 ExpiredTokenException {
@@ -222,6 +228,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+
+        // Resolving the token REDEEMS it: the registration token stands for one
+        // submission by the buyer's browser, so the call that answers it spends that
+        // submission and a resubmission of the same token is told the token has expired.
+        token.redeemed_at = Some(now);
 
         // Every member is answered from what the stored registration NAMES: the store
         // spells "this registration carries none" as the empty string (see
