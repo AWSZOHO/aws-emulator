@@ -3,9 +3,8 @@
 //! What a SearchText request that names its query by a `QueryId` may carry BESIDE
 //! the id.
 //!
-//! An id stands for a query another call already asked and shaped, so the members
-//! that would say again what to search for, how many matches to answer with or
-//! where to search may not accompany it — which is what
+//! An id stands for a query another call already asked and shaped, so the other
+//! way of naming that query may not accompany it — which is what
 //! [`crate::search_text_query_id_conflicting_members`] covers. EVERY other member
 //! of `SearchTextRequest` keeps the meaning its own documentation gives it: the
 //! page it resumes (`SearchTextRequest$NextToken`), the countries results must be
@@ -40,7 +39,8 @@ const QUERY: &str = "coffee shop";
 /// TEXT: SearchText requires exactly one member of the area group of a request that
 /// says where to search (`SearchTextRequest$BiasPosition`), which
 /// [`crate::search_text_resumed_query`] covers. A request that names its query by
-/// an id says nothing of its own about where, so it carries none of this.
+/// an id may name one of the group too, and is answered inside the area its id
+/// retained when it names none — so the rows here carry none of this.
 pub(crate) fn world_area() -> Value {
     json!({"Filter": {"BoundingBox": WORLD_BOX}})
 }
@@ -98,9 +98,10 @@ pub(crate) fn country(item: &Value) -> String {
 /// `Filter.IncludeCountries`, `AdditionalFeatures`, `Language`, `PoliticalView`,
 /// `IntendedUse`, `TravelMode` and `Key`.
 ///
-/// The members an id does not admit beside it — `QueryText`, `MaxResults` and the
-/// search-area group (`BiasPosition`, `Filter.BoundingBox`, `Filter.Circle`) — are
-/// covered by [`crate::search_text_query_id_conflicting_members`]; `Key` is bound
+/// The one member an id does not admit beside it — `QueryText`, the other way of
+/// naming the query — is covered by
+/// [`crate::search_text_query_id_conflicting_members`], which also covers the page
+/// size and the search-area group an id DOES admit; `Key` is bound
 /// to the query string (`@httpQuery("key")`) and carries authorization rather than
 /// any part of the query, so it is no member of a request body. `NextToken` resumes
 /// a page of an answer that does not fit one, which the paging suites cover for the

@@ -380,9 +380,9 @@ pub(crate) const WORLD_BOX: [f64; 4] = [-180.0, -90.0, 180.0, 90.0];
 /// SearchText request in a test about something ELSE still has to name one;
 /// [`WORLD_BOX`] names one that changes nothing about which places answer. A body
 /// that already names an area is left alone, and so is one that names its query by
-/// a `QueryId`: such a request may set no member of the area group at all, because
-/// the id carries the area the query it stands for runs inside. Every other
-/// operation is left alone too — their filters declare no such member.
+/// a `QueryId`: such a request is answered inside the area its id retained when it
+/// names none itself. Every other operation is left alone too — their filters
+/// declare no such member.
 pub(crate) fn with_world_search_area(path: &str, body: Value) -> Value {
     let mut body = body;
     if !path.ends_with("/search-text") {

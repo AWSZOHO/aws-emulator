@@ -6,13 +6,12 @@
 //! "Exactly one of the following fields must be set: `BiasPosition`,
 //! `Filter.BoundingBox`, or `Filter.Circle`" (`SearchTextRequest$BiasPosition`):
 //! the three are alternative ways to say where, and SearchText requires exactly one
-//! of them of a request that says it. A request that names its query by a `QueryId`
-//! says nothing of its own about where — the area group is among the members an id
-//! does not admit beside it, which
-//! [`crate::search_text_query_id_conflicting_members`] covers — so such a request
-//! names none of the group, and the query runs inside the area the Suggest request
-//! that minted the id named ([`crate::suggest_query_id_retained_context`]), over the
-//! whole catalog when it named none.
+//! of them of a request that says it. The rule is about the group, not about how the
+//! query was named: a request that names its query by a `QueryId` says where the
+//! same way any other does, and the area the id retained places the query only where
+//! the request names no member of the group itself
+//! ([`crate::suggest_query_id_retained_context`]) — over the whole catalog when the
+//! Suggest request that minted the id named no area either.
 //!
 //! Each test is a TABLE whose rows differ along what its rule generalises over —
 //! which members of the area group the request sets, how the query is NAMED (by its
@@ -27,7 +26,7 @@ use crate::catalog_coverage_and_position_resolution::{
     any_circle, assert_refusal, REASON_FIELD_VALIDATION_FAILED,
 };
 use crate::places_catalog::{assert_success, items, place_ids, text, Emulator, WORLD_BOX};
-use crate::search_text_query_id_conflicting_members::only_one_of;
+use crate::suggest_query_id_retained_context::DOWNTOWN_BOX;
 
 /// SearchText's route (`POST /v2/search-text`, this crate's `OPERATIONS.md`).
 const SEARCH_TEXT: &str = "/v2/search-text";
@@ -41,8 +40,9 @@ const AREA_GROUP: [&str; 3] = ["BiasPosition", "Filter.BoundingBox", "Filter.Cir
 
 /// The refusal the area group carries on SearchText, which requires exactly one
 /// of its members of a request that says where to search.
-const EXACTLY_ONE_AREA: &str = "Exactly one of the following fields must be set: 'BiasPosition', \
-                                'Filter.BoundingBox', 'Filter.Circle'.";
+pub(crate) const EXACTLY_ONE_AREA: &str = "Exactly one of the following fields must be set: \
+                                           'BiasPosition', 'Filter.BoundingBox', \
+                                           'Filter.Circle'.";
 
 /// A `QueryId` Suggest minted for `query`, and the query TERM the id carries: the
 /// query a SearchText request that hands the id back runs, so the same query named
@@ -236,37 +236,135 @@ async fn the_search_area_group_is_required_of_a_request_that_names_its_query_by_
     }
 }
 
-/// A request that names its query by an id sets NO member of the area group: the
-/// request that sets none is answered, and one that sets any is refused with an
-/// entry per member it set — the pair that member breaks with the id — whichever
-/// members and however many of them.
+/// A request that names its query by an id is held to the area group's own rule and
+/// to no other: one member of the group is ANSWERED — the query running inside the
+/// area that member names, exactly as it does for a request that names its query by
+/// text — more than one is refused naming the members the request set, and none is
+/// answered too, because the id carries the area the query it stands for was placed
+/// by.
 ///
 /// The rows are every combination of the group a request can carry, so no row's
 /// outcome can come from matching one request's shape.
 #[tokio::test]
-async fn a_request_that_names_its_query_by_an_id_sets_no_member_of_the_search_area_group() {
+async fn a_request_that_names_its_query_by_an_id_is_held_to_the_area_group_like_any_other() {
     let emulator = Emulator::new();
-    let (query_id, _) = minted_query(&emulator, "coffee shop").await;
+    let (query_id, term) = minted_query(&emulator, "coffee shop").await;
 
     for row in group_rows() {
         let case = format!("query-id-{}", row.case);
-        let body = with_area(&json!({"QueryId": query_id}), &area_of(&row));
+        let area = area_of(&row);
+        let body = with_area(&json!({"QueryId": query_id}), &area);
         let call = emulator.post(SEARCH_TEXT, &body).await;
         let present = present(&row);
-        if present.is_empty() {
-            assert_success(&case, &call);
+        if present.len() > 1 {
+            let fields: Vec<(String, String)> = present
+                .iter()
+                .map(|member| ((*member).to_string(), EXACTLY_ONE_AREA.to_string()))
+                .collect();
+            assert_refusal(
+                &case,
+                &call,
+                REASON_FIELD_VALIDATION_FAILED,
+                EXACTLY_ONE_AREA,
+                &fields,
+            );
             continue;
         }
-        let fields: Vec<(String, String)> = present
-            .iter()
-            .map(|member| ((*member).to_string(), only_one_of(member)))
-            .collect();
-        assert_refusal(
-            &case,
-            &call,
-            REASON_FIELD_VALIDATION_FAILED,
-            &fields[0].1,
-            &fields,
+        assert_success(&case, &call);
+        if present.is_empty() {
+            continue;
+        }
+        // The same query named by its TERM over the same area: the member the
+        // request names means what its own documentation says, whichever member
+        // named the query.
+        let by_text = emulator
+            .post_ok(
+                &case,
+                SEARCH_TEXT,
+                &with_area(&json!({"QueryText": term}), &area),
+            )
+            .await;
+        assert_eq!(
+            call.json(),
+            by_text,
+            "case {case}: expected the id over {area} to answer as the term it stands for over \
+             the same area, got {} for the id and {by_text} for the term",
+            call.json()
+        );
+    }
+}
+
+/// An area a request names of its own GOVERNS the area its id retained: the member
+/// the caller sent says where this call searches, and the retained one is what the
+/// query was placed by when the caller sends none — the same precedence every other
+/// member of a resumed request keeps.
+///
+/// The rows differ along which member of the group the resuming request names
+/// instead of the retained one, each read against the same query named by its term
+/// over that same area, and against the places the retained area admits.
+#[tokio::test]
+async fn an_area_the_resuming_request_names_governs_the_one_its_id_retained() {
+    let emulator = Emulator::new();
+
+    // An id minted for a Suggest request placed in one city's downtown: the area
+    // the resumed query runs inside when the resuming request names none.
+    let suggested = emulator
+        .post_ok(
+            "mint",
+            SUGGEST,
+            &json!({"QueryText": "coffee shop", "Filter": {"BoundingBox": DOWNTOWN_BOX}}),
+        )
+        .await;
+    let query_id = items(&suggested)
+        .iter()
+        .filter_map(|item| item.get("Query").map(|query| text(query, "QueryId")))
+        .find(|id| !id.is_empty())
+        .unwrap_or_else(|| panic!("case mint: expected Suggest to mint a QueryId, got {suggested}"));
+    let term = decode_query_id(&query_id)
+        .unwrap_or_else(|| {
+            panic!("case mint: expected {query_id:?} to be an id this service issued")
+        })
+        .term;
+
+    let retained = emulator
+        .post_ok("retained-area", SEARCH_TEXT, &json!({"QueryId": query_id}))
+        .await;
+    let inside = place_ids(&retained);
+    assert!(
+        !inside.is_empty(),
+        "case retained-area: expected the retained area to admit places of the query {term:?}, \
+         got {retained}"
+    );
+
+    for (case, area) in [
+        ("world-box", json!({"Filter": {"BoundingBox": WORLD_BOX}})),
+        ("circle", json!({"Filter": {"Circle": any_circle()}})),
+    ] {
+        let named = emulator
+            .post_ok(
+                case,
+                SEARCH_TEXT,
+                &with_area(&json!({"QueryId": query_id}), &area),
+            )
+            .await;
+        let by_text = emulator
+            .post_ok(
+                case,
+                SEARCH_TEXT,
+                &with_area(&json!({"QueryText": term.clone()}), &area),
+            )
+            .await;
+        assert_eq!(
+            named, by_text,
+            "case {case}: expected the id over the area the request names to answer as the term \
+             it stands for over that area, got {named} for the id and {by_text} for the term"
+        );
+        let ids = place_ids(&named);
+        assert!(
+            ids.len() > inside.len(),
+            "case {case}: expected the area the request names to govern the narrower one its id \
+             retained, expected more than the {} retained places, got {ids:?}",
+            inside.len()
         );
     }
 }

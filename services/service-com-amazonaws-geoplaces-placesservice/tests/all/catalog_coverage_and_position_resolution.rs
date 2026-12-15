@@ -29,7 +29,6 @@ use crate::places_catalog::{
     VALIDATION_EXCEPTION,
 };
 use crate::result_item_composition::{address, titles};
-use crate::search_text_query_id_conflicting_members::only_one_of;
 
 /// A nested string member of a result item's address, e.g. `Country`/`Code3`.
 fn address_part(item: &Value, group: &str, member: &str) -> String {
@@ -1970,19 +1969,21 @@ struct QueryIdRow {
     fields: Vec<(String, String)>,
 }
 
-/// A request that names its query by a `QueryId` is refused on EVERY member it set
-/// that may not accompany the id — the query text the model states the exclusivity
-/// for, the page size, and each member of the search-area group — with one
-/// `FieldList` entry per such member naming the pair it breaks, in the order
-/// `SearchTextRequest` declares them; the id itself is reported beside them when
-/// this service never issued it.
+/// A request that names its query BOTH ways is refused on the one exclusivity the
+/// model states about an id ("exactly one of the following fields must be set:
+/// `QueryText` or `QueryId`", `SearchTextRequest$QueryId`), with a single
+/// `FieldList` entry naming the query text and the pair it breaks; the id itself is
+/// reported beside it when this service never issued it. No OTHER member the
+/// request carries adds an entry, because the model states no exclusivity between
+/// an id and any of them.
 ///
-/// The rows differ along WHICH of those members accompany the id and how MANY of
-/// them do (one, two, three), and along whether the id is one this service minted.
-/// What a `QueryId` request MAY carry beside the id is the subject of
-/// `search_text_resumed_query`.
+/// The rows differ along which other members accompany the two, how MANY of them do
+/// (none, one, two), and along whether the id is one this service minted. What a
+/// `QueryId` request may carry beside the id is the subject of
+/// `search_text_resumed_query` and
+/// `search_text_query_id_conflicting_members`.
 #[tokio::test]
-async fn a_query_id_is_refused_on_every_member_it_may_not_accompany() {
+async fn a_query_named_both_ways_is_refused_on_that_pair_alone() {
     let emulator = Emulator::new();
 
     // A `QueryId` the service really issued, so the rows below are refused on the
@@ -1998,14 +1999,15 @@ async fn a_query_id_is_refused_on_every_member_it_may_not_accompany() {
 
     let pair = "Only one of the following fields may be set: 'QueryId', 'QueryText'.".to_string();
     let invalid_id = "'QueryId' must be a valid ID.".to_string();
-    // The pair each member breaks with the id, as the service words a group of
-    // two ([`crate::search_text_query_id_conflicting_members::only_one_of`]).
-    let with = only_one_of;
+    // The only entry a request that names its query both ways earns, as the service
+    // words a group of two
+    // ([`crate::search_text_query_id_conflicting_members::only_one_of`]).
+    let named_twice = vec![("QueryText".to_string(), pair.clone())];
     let rows: Vec<QueryIdRow> = vec![
         QueryIdRow {
             case: "query-id-and-query-text",
             body: json!({"QueryId": minted, "QueryText": "coffee"}),
-            fields: vec![("QueryText".to_string(), pair.clone())],
+            fields: named_twice.clone(),
         },
         QueryIdRow {
             case: "query-id-and-query-text-with-a-bias",
@@ -2014,10 +2016,7 @@ async fn a_query_id_is_refused_on_every_member_it_may_not_accompany() {
                 "QueryText": "coffee",
                 "BiasPosition": [-122.3493, 47.6205],
             }),
-            fields: vec![
-                ("QueryText".to_string(), pair.clone()),
-                ("BiasPosition".to_string(), with("BiasPosition")),
-            ],
+            fields: named_twice.clone(),
         },
         QueryIdRow {
             case: "query-id-and-query-text-with-a-box",
@@ -2026,10 +2025,7 @@ async fn a_query_id_is_refused_on_every_member_it_may_not_accompany() {
                 "QueryText": "coffee",
                 "Filter": {"BoundingBox": WORLD_BOX},
             }),
-            fields: vec![
-                ("QueryText".to_string(), pair.clone()),
-                ("Filter.BoundingBox".to_string(), with("Filter.BoundingBox")),
-            ],
+            fields: named_twice.clone(),
         },
         QueryIdRow {
             case: "query-id-and-query-text-with-a-circle",
@@ -2038,22 +2034,17 @@ async fn a_query_id_is_refused_on_every_member_it_may_not_accompany() {
                 "QueryText": "coffee",
                 "Filter": {"Circle": any_circle()},
             }),
-            fields: vec![
-                ("QueryText".to_string(), pair.clone()),
-                ("Filter.Circle".to_string(), with("Filter.Circle")),
-            ],
+            fields: named_twice.clone(),
         },
         QueryIdRow {
             case: "query-id-and-query-text-with-a-page-size",
             body: json!({"QueryId": minted, "QueryText": "coffee", "MaxResults": 5}),
-            fields: vec![
-                ("QueryText".to_string(), pair.clone()),
-                ("MaxResults".to_string(), with("MaxResults")),
-            ],
+            fields: named_twice.clone(),
         },
         QueryIdRow {
-            // Three members at once: every one of them is reported, in the order
-            // `SearchTextRequest` declares them.
+            // Two more members at once: neither is a member the model makes
+            // exclusive with the id, so the refusal still names the query text
+            // alone.
             case: "query-id-and-query-text-with-a-page-size-and-a-bias",
             body: json!({
                 "QueryId": minted,
@@ -2061,15 +2052,11 @@ async fn a_query_id_is_refused_on_every_member_it_may_not_accompany() {
                 "MaxResults": 5,
                 "BiasPosition": [-122.3493, 47.6205],
             }),
-            fields: vec![
-                ("QueryText".to_string(), pair.clone()),
-                ("MaxResults".to_string(), with("MaxResults")),
-                ("BiasPosition".to_string(), with("BiasPosition")),
-            ],
+            fields: named_twice.clone(),
         },
         QueryIdRow {
-            // An id this service never issued, reported BESIDE the conflicts: the
-            // request is wrong on every count and is told all of them, the id last.
+            // An id this service never issued, reported BESIDE the conflict: the
+            // request is wrong on both counts and is told both, the id last.
             case: "unissued-query-id-and-query-text",
             body: json!({
                 "QueryId": "NOTANIDTHISSERVICEEVERISSUED",
@@ -2078,7 +2065,6 @@ async fn a_query_id_is_refused_on_every_member_it_may_not_accompany() {
             }),
             fields: vec![
                 ("QueryText".to_string(), pair.clone()),
-                ("Filter.BoundingBox".to_string(), with("Filter.BoundingBox")),
                 ("QueryId".to_string(), invalid_id.clone()),
             ],
         },

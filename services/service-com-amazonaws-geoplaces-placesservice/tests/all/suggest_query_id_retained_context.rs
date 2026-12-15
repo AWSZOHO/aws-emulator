@@ -50,7 +50,7 @@ const LOCALIZED_QUERY: &str = "tourist attraction";
 
 /// A box around one city's downtown: an area narrower than the catalog, which some
 /// but not all of the query's matches sit inside.
-const DOWNTOWN_BOX: [f64; 4] = [-122.36, 47.60, -122.33, 47.62];
+pub(crate) const DOWNTOWN_BOX: [f64; 4] = [-122.36, 47.60, -122.33, 47.62];
 
 /// A box around another country's city, for a resume that names a search area of
 /// its own instead of the one its id retained.
@@ -103,7 +103,8 @@ struct ShapeRow {
     /// area, for a row whose shaping named none (SearchText requires exactly one
     /// member of the area group of a request that says where to search,
     /// `SearchTextRequest$BiasPosition`). The id-named request names none of it:
-    /// such a request may set no member of the group at all.
+    /// the area its id retained places the resumed query where the request names
+    /// no member of the group itself.
     resume: Value,
     /// Does the shaping change the answer? Only the row that shapes NOTHING leaves
     /// the unshaped query's answer untouched.
