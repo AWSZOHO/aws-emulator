@@ -47,6 +47,11 @@ use std::sync::Arc;
 
 pub mod request_layer;
 
+/// The enumerated value sets this service judges a request by, held to the model this crate
+/// is rendered from. Tests only: nothing in it runs in a served request.
+#[cfg(test)]
+mod model_enum_catalogs;
+
 /// The enumerated value sets this service STATES with a membership, or in an order, of its
 /// own, as (what the model declares, what the service states) rows.
 ///
