@@ -15,32 +15,12 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-resiliencehubv2-ngrhser
 #[derive(Debug, Clone, Default)]
 pub struct GetTestTemplateInput {
     pub test_template_arn: String,
+    pub test_template_version: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#GetTestTemplateResponse")]
 #[derive(Debug, Clone, Default)]
 pub struct GetTestTemplateOutput {
     pub test_template: TestTemplate,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#TestTemplate")]
-#[derive(Debug, Clone, Default)]
-pub struct TestTemplate {
-    pub test_template_arn: String,
-    pub name: String,
-    pub description: Option<String>,
-    pub parameters: Option<Vec<TestTemplateParameter>>,
-    pub actions: Option<Vec<TestAction>>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#TestTemplateParameter")]
-#[derive(Debug, Clone, Default)]
-pub struct TestTemplateParameter {
-    pub name: String,
-    pub description: Option<String>,
-    pub r#type: String,
-    pub required: bool,
-    pub default_value: Option<String>,
-    pub max_values: Option<i32>,
 }
 

@@ -6,7 +6,8 @@
 //! Tags are not a resource of their own — they are a map carried BY a resource (a policy's
 //! [`PolicyRecord::tags`](super::PolicyRecord), a service's
 //! [`ServiceRecord::tags`](super::ServiceRecord), a system's
-//! [`SystemRecord::tags`](super::SystemRecord)) — so `TagResource` addresses one by ARN
+//! [`SystemRecord::tags`](super::SystemRecord), a custom test template's
+//! [`TestTemplateRecord::tags`](super::TestTemplateRecord)) — so `TagResource` addresses one by ARN
 //! and writes into the record that holds it ([`ComAmazonawsResiliencehubv2NgrhservicecoreState::resource_tags_mut`]).
 //! Every reader of that resource projects the SAME stored map through [`tag_map_view`], so
 //! a tag write is visible to the next read of the resource and the two cannot drift.
@@ -19,7 +20,7 @@ use std::collections::{BTreeMap, HashMap};
 use super::{
     arn_resource_id, ComAmazonawsResiliencehubv2NgrhservicecoreState, POLICY_RESOURCE,
     POLICY_RESOURCE_TYPE, SERVICE_RESOURCE, SERVICE_RESOURCE_TYPE, SYSTEM_RESOURCE,
-    SYSTEM_RESOURCE_TYPE,
+    SYSTEM_RESOURCE_TYPE, TEST_TEMPLATE_RESOURCE, TEST_TEMPLATE_RESOURCE_TYPE,
 };
 
 /// How many tags one resource in this store may hold.
@@ -56,6 +57,7 @@ pub fn tagged_resource_type(arn: &str) -> &str {
         Some(POLICY_RESOURCE) => POLICY_RESOURCE_TYPE,
         Some(SERVICE_RESOURCE) => SERVICE_RESOURCE_TYPE,
         Some(SYSTEM_RESOURCE) => SYSTEM_RESOURCE_TYPE,
+        Some(TEST_TEMPLATE_RESOURCE) => TEST_TEMPLATE_RESOURCE_TYPE,
         Some(other) => other,
         None => resource_id,
     }
@@ -75,6 +77,9 @@ impl ComAmazonawsResiliencehubv2NgrhservicecoreState {
         if let Some(system) = self.systems.get(arn) {
             return Some(&system.tags);
         }
+        if let Some(template) = self.test_templates.get(arn) {
+            return Some(&template.tags);
+        }
         self.policies.get(arn).map(|policy| &policy.tags)
     }
 
@@ -90,6 +95,9 @@ impl ComAmazonawsResiliencehubv2NgrhservicecoreState {
         }
         if let Some(system) = self.systems.get_mut(arn) {
             return Some(&mut system.tags);
+        }
+        if let Some(template) = self.test_templates.get_mut(arn) {
+            return Some(&mut template.tags);
         }
         self.policies.get_mut(arn).map(|policy| &mut policy.tags)
     }

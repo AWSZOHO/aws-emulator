@@ -20,6 +20,7 @@ pub struct UpdateTestInput {
     pub stop_conditions: Option<Vec<StopCondition>>,
     pub role_name: Option<String>,
     pub parameters: Option<std::collections::HashMap<String, Vec<String>>>,
+    pub test_template_version: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#UpdateTestResponse")]

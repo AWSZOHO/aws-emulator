@@ -183,16 +183,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(service_not_found(&service_arn).into());
         };
 
-        // A test template is SERVICE-owned: no operation in this model creates one, so the
-        // ARN the request configures has to name a template this service publishes. A
-        // well-formed ARN says nothing about that, so it is resolved against the catalog,
-        // and one that names nothing in it is refused rather than stored as a test
-        // configured from a template no run could ever execute.
-        let Some(template) = crate::state::catalog_template(&input.test_template_arn) else {
-            return Err(CreateTestErrorModeled::ResourceNotFoundException(
-                crate::state::test_template_not_found(&input.test_template_arn),
-            )
-            .into());
+        // A test template is either one AWS publishes or one this account created, and the
+        // test is PINNED to a version of it: the request's version, or the template's latest
+        // when it names none. An ARN that names neither kind is refused rather than stored as
+        // a test configured from a template no run could ever execute, and a version the
+        // template does not have is refused rather than pinned to.
+        let asked_for = input
+            .test_template_version
+            .as_deref()
+            .map(|version| crate::state::version_id(version).unwrap_or_default());
+        let template = match store.configured_template(&input.test_template_arn, asked_for) {
+            crate::state::TemplateResolution::Configured(template) => template,
+            crate::state::TemplateResolution::NoSuchVersion => {
+                return Err(CreateTestErrorModeled::ResourceNotFoundException(
+                    crate::state::test_template_version_not_found(
+                        &input.test_template_arn,
+                        input.test_template_version.as_deref().unwrap_or_default(),
+                    ),
+                )
+                .into());
+            }
+            crate::state::TemplateResolution::NoSuchTemplate => {
+                return Err(CreateTestErrorModeled::ResourceNotFoundException(
+                    crate::state::test_template_not_found(&input.test_template_arn),
+                )
+                .into());
+            }
         };
 
         // The template declares which parameters a test configured from it accepts and which
@@ -201,10 +217,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // before anything is minted. A create states the test's WHOLE configuration, so a
         // request that states no parameter map at all states the empty one: a parameter the
         // template requires is missing from it just as it is from a map that leaves the key
-        // out.
-        if let Some(refusal) =
-            crate::state::created_parameter_rejection(template, input.parameters.as_ref())
-        {
+        // out. A CUSTOM template declares no parameters of its own \u2014 its actions carry the
+        // values they run with \u2014 so a configuration that states any is refused.
+        let parameter_refusal = match template.catalog {
+            Some(entry) => {
+                crate::state::created_parameter_rejection(entry, input.parameters.as_ref())
+            }
+            None => crate::state::custom_parameter_rejection(input.parameters.as_ref()),
+        };
+        if let Some(refusal) = parameter_refusal {
             return Err(CreateTestErrorModeled::ValidationException(refusal).into());
         }
         if let Some(refusal) = crate::state::stop_condition_rejection(input.stop_conditions.as_ref())
@@ -212,22 +233,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateTestErrorModeled::ValidationException(refusal).into());
         }
 
-        // What the template requires OF THE SERVICE: the capability a template validates is
-        // exercised against the service as it stands, so a template that measures recovery
-        // against a recovery-time objective needs that objective in force, and one that
-        // exercises Multi-Region operation needs the service to have resources in more than
-        // one Region. Resolved from the store under this same lock — including the objectives
-        // every policy that reaches the service puts in force — and read BEFORE the id is
-        // minted, so no test is stored that nothing could exercise.
+        // What the template requires OF THE SERVICE: the scope of the disruption it simulates
+        // and the criteria its runs are evaluated by say what the service has to be in a
+        // state to exercise, so a template evaluated against a recovery-time objective needs
+        // that objective in force, and one whose disruption spans Regions needs the service to
+        // have resources in more than one. Resolved from the store under this same lock —
+        // including the objectives every policy that reaches the service puts in force — and
+        // read BEFORE the id is minted, so no test is stored that nothing could exercise.
         let effective = store.effective_policy_values(service);
-        if let Some(refusal) = crate::state::precondition_rejection(template, service, &effective) {
+        if let Some(refusal) = crate::state::precondition_rejection(
+            &template.test_boundary,
+            &template.evaluation_criteria,
+            service,
+            &effective,
+        ) {
             return Err(CreateTestErrorModeled::ValidationException(refusal).into());
         }
 
         // "Each service has one test per template": the template identifies the service's
         // test, so a second create for a template it already has a test for is a conflict,
         // not a second test.
-        if service.test_for_template(template.resource_id).is_some() {
+        if service
+            .test_for_template(&input.test_template_arn)
+            .is_some()
+        {
             return Err(CreateTestErrorModeled::ConflictException(ConflictException {
                 message: crate::state::TEST_FOR_TEMPLATE_EXISTS_MESSAGE.to_string(),
             })
@@ -238,7 +267,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the configured template's own default when it named none (see
         // `crate::state::resolved_test_role_name`), so the test reports the role its runs
         // will assume rather than only a value the request restated.
-        let role_name = crate::state::resolved_test_role_name(template, input.role_name);
+        let role_name = crate::state::resolved_test_role_name(&template.name, input.role_name);
 
         // The call is a create: take the next creation-order position and mint the id.
         let sequence = store.next_sequence();
@@ -246,6 +275,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let record = crate::state::TestRecord {
             test_id: test_id.clone(),
             test_template_arn: input.test_template_arn,
+            test_template_version: template.version,
             // A `CreateTest` request states no name of its own, so the test is named after
             // the id it was just minted with.
             name: crate::state::test_name(&test_id),
@@ -262,8 +292,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // attaches one.
             sources: ::std::collections::BTreeMap::new(),
         };
-        // The response is projected through the same path every later read answers from.
-        let test = record.to_test(&service_arn);
+        // The response is projected through the same path every later read answers from,
+        // including what the pinned template version contributes to it.
+        let pinned = store.pinned_template(&record.test_template_arn, record.test_template_version);
+        let test = record.to_test(&service_arn, &pinned);
         // Re-reached mutably now that the counter has been read: the store has been held
         // under this one lock throughout, so the service is still there, and a store that
         // somehow lost it answers the same 404 rather than panicking.

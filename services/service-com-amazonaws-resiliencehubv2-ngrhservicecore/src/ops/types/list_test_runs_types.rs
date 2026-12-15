@@ -35,6 +35,7 @@ pub struct TestRunSummary {
     pub started_at: ::aws_smithy_types::DateTime,
     pub ended_at: Option<::aws_smithy_types::DateTime>,
     pub test_template_arn: String,
+    pub test_template_version: Option<String>,
     pub service_arn: Option<String>,
     pub error_message: Option<String>,
     pub reason_code: Option<String>,

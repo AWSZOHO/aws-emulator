@@ -172,8 +172,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // What the template VERSION this test is pinned to contributes to the body — the
+        // actions it runs, and what a run of it is evaluated by — is resolved from the
+        // template under this same lock, so a read of the test and a read of the template
+        // cannot report different actions.
+        let pinned = store.pinned_template(&record.test_template_arn, record.test_template_version);
         Ok(GetTestOutput {
-            test: record.to_test(&input.service_arn),
+            test: record.to_test(&input.service_arn, &pinned),
         })
     }
 }

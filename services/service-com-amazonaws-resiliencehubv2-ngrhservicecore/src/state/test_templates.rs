@@ -31,7 +31,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::ops::types::{
     EffectivePolicyValues, ResourceNotFoundException, TestAction, TestTemplate,
-    TestTemplateParameter, ValidationException,
+    TestTemplateParameter, TestTemplateVersionSummary, ValidationException,
 };
 
 use super::{
@@ -63,8 +63,8 @@ const TEST_TEMPLATE_LABEL: &str = "Test template";
 /// state.
 const DEFAULT_TEST_ROLE_PREFIX: &str = "TestRole";
 
-/// The IAM execution role a test configured from `entry` runs with, given the `roleName` the
-/// request stated (`None` when it stated none).
+/// The IAM execution role a test configured from the template named `template_name` runs
+/// with, given the `roleName` the request stated (`None` when it stated none).
 ///
 /// `Test$roleName` is "the name of the IAM execution role used to run the test" and a run
 /// reports it as "the IAM execution role name snapshotted from the test", while `CreateTest`'s
@@ -72,22 +72,23 @@ const DEFAULT_TEST_ROLE_PREFIX: &str = "TestRole";
 /// request that names one configures the test with it and one that names none takes the
 /// template's own default ([`DEFAULT_TEST_ROLE_PREFIX`]). Resolved where the test is WRITTEN,
 /// so the create and every later read of that test report the one role its runs will assume.
-pub fn resolved_test_role_name(
-    entry: &TestTemplateCatalogEntry,
-    stated: Option<String>,
-) -> Option<String> {
-    Some(stated.unwrap_or_else(|| default_test_role_name(entry)))
+///
+/// Taken from the template's NAME rather than from a catalog row, so a test configured from a
+/// custom template and one configured from a published template resolve their default role
+/// the same way.
+pub fn resolved_test_role_name(template_name: &str, stated: Option<String>) -> Option<String> {
+    Some(stated.unwrap_or_else(|| default_test_role_name(template_name)))
 }
 
-/// The name of `entry`'s default execution role — see [`DEFAULT_TEST_ROLE_PREFIX`].
+/// The name of the default execution role of the template named `template_name` — see
+/// [`DEFAULT_TEST_ROLE_PREFIX`].
 ///
 /// The template's name is read as the words it is written in (every run of characters that
 /// are not letters or digits separates two words), each capitalised, so the result carries
 /// only characters `IamRoleName`'s pattern admits however the name is punctuated.
-fn default_test_role_name(entry: &TestTemplateCatalogEntry) -> String {
+fn default_test_role_name(template_name: &str) -> String {
     let mut role_name = String::from(DEFAULT_TEST_ROLE_PREFIX);
-    for word in entry
-        .name
+    for word in template_name
         .split(|character: char| !character.is_ascii_alphanumeric())
         .filter(|word| !word.is_empty())
     {
@@ -154,11 +155,18 @@ pub struct TestActionSpec {
 
 impl TestActionSpec {
     /// This row as the modelled `TestAction` a test and its template both report.
+    ///
+    /// `actionName`, `parameters` and `startAfter` are left ABSENT: each is "present for
+    /// custom test templates only", and these rows are the templates AWS publishes — the
+    /// actions of one are not named, parameterised or ordered by a caller.
     fn to_action(self) -> TestAction {
         TestAction {
             action_id: self.action_id.to_string(),
             description: Some(self.description.to_string()),
             resource_type: self.resource_type.to_string(),
+            action_name: None,
+            parameters: None,
+            start_after: None,
         }
     }
 }
@@ -213,36 +221,77 @@ impl TestTemplateParameterSpec {
 /// The state a template requires OF THE SERVICE it is configured on, beyond the references
 /// resolving.
 ///
-/// A test template "defines which resilience capability to validate", so what it needs of
-/// the service follows from that capability and from nothing about the request: a template
-/// is one of these whichever caller configures it.
+/// It follows from the two things a template states about the run it describes — the scope of
+/// the disruption it simulates (`testBoundary`) and how a run of it is evaluated
+/// (`evaluationCriteria`) — and from nothing about the request or about who authored the
+/// template: "AWS Resilience Hub checks the test boundary and RTO ... If the version can't be
+/// used, the operation fails" (the modelled `UpdateTest$testTemplateVersion` documentation).
+/// So one reading covers the templates AWS publishes and the custom ones a caller creates
+/// (see [`TemplatePrecondition::of`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TemplatePrecondition {
     /// Nothing beyond the service existing — the capability is exercised against the
     /// service as it stands.
     None,
-    /// The service's resilience policy has to put a multi-AZ RTO in force: the capability is
-    /// recovery within a Region, which is measured against that recovery-time objective.
+    /// The service's resilience policy has to put a multi-AZ RTO in force: the run is
+    /// evaluated against the recovery time objective, and the disruption is scoped to one
+    /// Availability Zone, so that objective is what recovery is measured against.
     MultiAzRto,
-    /// The service's resources have to be configured in more than one Region: the capability
-    /// is Multi-Region operation, which a single-Region service has nothing to exercise.
+    /// The service's resources have to be configured in more than one Region: the disruption
+    /// is scoped to more than one Region, which a single-Region service has nothing to
+    /// exercise.
     MultiRegionResources,
 }
 
+impl TemplatePrecondition {
+    /// What a template that simulates `test_boundary` and evaluates a run by
+    /// `evaluation_criteria` requires of the service it is configured on.
+    ///
+    /// A disruption that "affects more than one AWS Region" needs a service with resources in
+    /// more than one Region, whatever the run is evaluated by; a disruption scoped to a single
+    /// Availability Zone that is evaluated against the recovery time objective needs that
+    /// objective in force; anything else requires nothing of the service's policy or Regions.
+    pub fn of(test_boundary: &str, evaluation_criteria: &str) -> Self {
+        if test_boundary == super::TEST_BOUNDARY_MULTI_REGION {
+            return Self::MultiRegionResources;
+        }
+        if test_boundary == super::TEST_BOUNDARY_AVAILABILITY_ZONE
+            && evaluation_criteria == super::EVALUATION_CRITERIA_RTO
+        {
+            return Self::MultiAzRto;
+        }
+        Self::None
+    }
+}
+
 /// The refusal a template's precondition answers a service that does not satisfy it with, or
-/// `None` when the service is in the state the template requires.
+/// `None` when the service is in the state such a template requires.
 ///
 /// `effective` is the service's `EffectivePolicyValues` — the objectives every policy that
 /// reaches it puts in force — so one reading covers every way the multi-AZ RTO can be
 /// missing: no policy attached, a `policyArn` that resolves to no stored policy, and a
 /// policy that states other targets but not this one.
 pub fn precondition_rejection(
-    entry: &TestTemplateCatalogEntry,
+    test_boundary: &str,
+    evaluation_criteria: &str,
     service: &ServiceRecord,
     effective: &EffectivePolicyValues,
 ) -> Option<ValidationException> {
-    let message = match entry.precondition {
-        TemplatePrecondition::None => return None,
+    precondition_failure(test_boundary, evaluation_criteria, service, effective)
+        .map(state_not_ready)
+}
+
+/// WHY a service is not in the state a template requires of it, or `None` when it is — the
+/// sentence [`precondition_rejection`] refuses with, stated on its own so an operation that
+/// has to report the reason inside another sentence can take it from the same reading.
+pub fn precondition_failure(
+    test_boundary: &str,
+    evaluation_criteria: &str,
+    service: &ServiceRecord,
+    effective: &EffectivePolicyValues,
+) -> Option<&'static str> {
+    match TemplatePrecondition::of(test_boundary, evaluation_criteria) {
+        TemplatePrecondition::None => None,
         TemplatePrecondition::MultiAzRto => {
             if effective
                 .multi_az_rto
@@ -251,16 +300,15 @@ pub fn precondition_rejection(
             {
                 return None;
             }
-            MULTI_AZ_RTO_REQUIRED_MESSAGE
+            Some(MULTI_AZ_RTO_REQUIRED_MESSAGE)
         }
         TemplatePrecondition::MultiRegionResources => {
             if service.regions.len() >= MULTIPLE_REGIONS {
                 return None;
             }
-            MULTI_REGION_RESOURCES_REQUIRED_MESSAGE
+            Some(MULTI_REGION_RESOURCES_REQUIRED_MESSAGE)
         }
-    };
-    Some(state_not_ready(message))
+    }
 }
 
 /// A `ValidationException` for a request whose own fields are all well formed and whose
@@ -396,16 +444,28 @@ fn invalid_parameter(message: String) -> ValidationException {
     }
 }
 
-/// The catalog row `entry` as the modelled `TestTemplate` `GetTestTemplate` reports, for a
-/// request signed for `region`.
+/// The catalog row `entry` as the modelled `TestTemplate` a read of a template reports, for
+/// a request signed for `region`.
 ///
 /// `actions` is the fault actions the row declares ([`template_actions`]) — the same list a
 /// test configured from the template reports, because those are the actions that test runs.
+///
+/// `version` is `1`: "Recommended test templates have a single version, 1", so there is no
+/// `versionDescription` and no `versionCreatedAt` either. `maxDurationInMinutes` is "present
+/// for custom test templates only" and `tags` are a caller's ("Recommended test templates
+/// don't have tags"), while `sharingEnabled` and `organizationId` are "returned only to the
+/// account that owns the template" — which for a published template is AWS rather than the
+/// caller — so all of them stay absent rather than reporting a value nothing set. Nothing
+/// publishes when AWS created or last changed one of these rows, so the two timestamps stay
+/// absent as well.
 pub fn to_test_template(entry: &TestTemplateCatalogEntry, region: &str) -> TestTemplate {
     TestTemplate {
         test_template_arn: test_template_arn(region, entry.resource_id),
         name: entry.name.to_string(),
+        test_boundary: Some(entry.test_boundary.to_string()),
+        evaluation_criteria: Some(entry.evaluation_criteria.to_string()),
         description: Some(entry.description.to_string()),
+        version_description: None,
         parameters: Some(
             entry
                 .parameters
@@ -414,11 +474,37 @@ pub fn to_test_template(entry: &TestTemplateCatalogEntry, region: &str) -> TestT
                 .collect(),
         ),
         actions: Some(template_actions(entry)),
+        max_duration_in_minutes: None,
+        version: Some(super::FIRST_TEST_TEMPLATE_VERSION.to_string()),
+        created_at: None,
+        updated_at: None,
+        version_created_at: None,
+        tags: None,
+        sharing_enabled: None,
+        organization_id: None,
+    }
+}
+
+/// The catalog row `entry` as the single `TestTemplateVersionSummary`
+/// `ListTestTemplateVersions` enumerates for it, for a request signed for `region`.
+///
+/// "Recommended test templates have a single version, 1", so the one summary carries that
+/// version and no `versionDescription`; `versionCreatedAt` is "absent for version 1".
+pub fn to_version_summary(
+    entry: &TestTemplateCatalogEntry,
+    region: &str,
+) -> TestTemplateVersionSummary {
+    TestTemplateVersionSummary {
+        test_template_arn: test_template_arn(region, entry.resource_id),
+        name: entry.name.to_string(),
+        description: Some(entry.description.to_string()),
+        version_description: None,
+        version_created_at: None,
+        version: Some(super::FIRST_TEST_TEMPLATE_VERSION.to_string()),
     }
 }
 
 /// The refusal a READ of a test template that names no published one is answered with.
-///
 /// A reader of a template reports which template was not found, so the message names it —
 /// the template's own identifier, without the revision code the catalog's resource id
 /// carries after it, because that identifier is what a caller asked for. The operations that

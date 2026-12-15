@@ -57,6 +57,11 @@
 //! service it is configured on, and the full `TestTemplate` projection a read of one answers
 //! from.
 //!
+//! [`custom_test_templates`] holds the test templates a CALLER creates — `CreateTestTemplate`
+//! writes one, `CreateTestTemplateVersion` appends a version to it, `UpdateTestTemplate`
+//! changes what belongs to the template as a whole and `DeleteTestTemplate` removes it with
+//! all its versions — beside the FIS actions such a template may run.
+//!
 //! [`service_events`] holds the EVENT LOG of a service: the record every mutation of a
 //! service, or of a resource inside it, appends to and `ListServiceEvents` reports, and
 //! [`system_events`] holds the same log for a SYSTEM — what every mutation of a system, of a
@@ -88,6 +93,7 @@ mod arn_shape;
 mod assertions;
 mod availability_slo;
 mod conflicts;
+mod custom_test_templates;
 pub mod discovered_resources;
 mod effective_policy;
 mod input_sources;
@@ -117,6 +123,24 @@ pub use availability_slo::{
 };
 pub use conflicts::{
     name_already_exists_message, two_requests_one_token_message, TEST_FOR_TEMPLATE_EXISTS_MESSAGE,
+};
+pub use custom_test_templates::{
+    action_rejection, custom_parameter_rejection, description_rejection,
+    duplicate_action_name_message, duplicate_start_after_message, fis_action_resource_type,
+    mint_test_template_arn, name_rejection, nothing_to_version, recommended_template_message,
+    recommended_template_rejection, recommended_version_pin_rejection, test_template_name_key,
+    test_template_version_not_found, too_many_versions, unknown_action_id_message,
+    unknown_start_after_message, version_id, version_not_found_message, version_unusable,
+    ConfiguredTemplate, FisActionSpec, TemplateResolution,
+    TestTemplateActionRecord, TestTemplateCreateRequest, TestTemplateIdempotencyRecord,
+    TestTemplateRecord, TestTemplateVersionRecord,
+    ACTION_LOOP_MESSAGE, BLANK_DESCRIPTION_MESSAGE, EVALUATION_CRITERIA_RTO,
+    EVALUATION_CRITERIA_SUSTAINED_HEALTH, FIRST_TEST_TEMPLATE_VERSION, FIS_ACTION_CATALOG,
+    MAX_TEST_RUN_DURATION_MINUTES, MAX_TEST_TEMPLATES, MAX_TEST_TEMPLATE_VERSIONS,
+    NOTHING_TO_VERSION_MESSAGE, NO_PARAMETERS_ACCEPTED_MESSAGE, NO_TARGET_RESOURCE_TYPE,
+    RECOMMENDED_TEST_VERSION_MESSAGE, RESERVED_NAME_MESSAGE, TEST_BOUNDARY_AVAILABILITY_ZONE,
+    TEST_BOUNDARY_MULTI_REGION, TEST_BOUNDARY_REGION, TEST_TEMPLATE_SOURCE_AWS,
+    TEST_TEMPLATE_SOURCE_SELF,
 };
 pub use discovered_resources::{
     DiscoveredResource, Discovery, DiscoverySource, MAX_RESOURCES_PER_SERVICE_FUNCTION,
@@ -161,8 +185,8 @@ pub use service_events::{
 pub use service_tests::{
     catalog_template, mint_test_id, stop_condition_rejection,
     stop_condition_value_not_allowed_message, test_name, test_not_found, test_template_not_found,
-    TestRecord, STOP_CONDITION_SOURCE_NONE, TEST_NOT_FOUND_MESSAGE, TEST_RESOURCE_TYPE,
-    TEST_TEMPLATE_RESOURCE_TYPE,
+    PinnedTemplate, TestRecord, STOP_CONDITION_SOURCE_NONE, TEST_NOT_FOUND_MESSAGE,
+    TEST_RESOURCE_TYPE, TEST_TEMPLATE_RESOURCE_TYPE,
 };
 pub use test_sources::{
     apply_sources, missing_permission_message, remove_sources, source_type_of, sources_after_put,
@@ -171,8 +195,9 @@ pub use test_sources::{
     TEST_SOURCE_TYPE_SUCCESS_CRITERIA,
 };
 pub use test_templates::{
-    created_parameter_rejection, parameter_rejection, precondition_rejection,
-    resolved_test_role_name, template_actions, test_template_read_not_found, to_test_template,
+    created_parameter_rejection, parameter_rejection, precondition_failure,
+    precondition_rejection, resolved_test_role_name, template_actions,
+    test_template_read_not_found, to_test_template, to_version_summary,
     TemplatePrecondition, TestActionSpec, TestTemplateParameterSpec, MULTI_AZ_RTO_REQUIRED_MESSAGE,
     MULTI_REGION_RESOURCES_REQUIRED_MESSAGE, PARAMETER_TYPE_INTEGER, PARAMETER_TYPE_STRING,
     PARAMETER_TYPE_STRING_LIST, TEST_TEMPLATE_DOES_NOT_EXIST_MESSAGE,
@@ -662,6 +687,18 @@ pub struct ComAmazonawsResiliencehubv2NgrhservicecoreState {
     /// it was first used for answers the system that call created, and the same token
     /// carrying DIFFERENT creation parameters is refused rather than served.
     pub system_idempotency: BTreeMap<String, SystemIdempotencyRecord>,
+    /// Every custom test template this account has created, keyed by its ARN. See
+    /// [`custom_test_templates`] — the AWS-recommended templates are the service-owned
+    /// [`TEST_TEMPLATE_CATALOG`] instead, which no caller writes to.
+    pub test_templates: BTreeMap<String, TestTemplateRecord>,
+    /// `<region>:<name>` -> `testTemplateArn`, so `CreateTestTemplate` can refuse a name
+    /// already taken in that Region with `ConflictException` without scanning every record
+    /// (see [`test_template_name_key`]).
+    pub test_template_names: BTreeMap<String, String>,
+    /// `clientToken` -> what that token created, so a repeat of the `CreateTestTemplate`
+    /// call it was first used for answers the template that call created, and the same token
+    /// carrying DIFFERENT creation parameters is refused rather than served.
+    pub test_template_idempotency: BTreeMap<String, TestTemplateIdempotencyRecord>,
     /// Monotonic creation counter handed out by [`Self::next_sequence`].
     next_sequence: u64,
 }
@@ -1010,19 +1047,38 @@ pub struct TestTemplateCatalogEntry {
     /// `TestTemplate$actions` — "The fault actions the test template runs", which is also
     /// what a test configured from this template runs (see [`TestActionSpec`]).
     pub actions: &'static [TestActionSpec],
-    /// What this template requires OF THE SERVICE before the capability it validates can be
-    /// exercised on it — see [`TemplatePrecondition`].
-    pub precondition: TemplatePrecondition,
+    /// `TestTemplate$testBoundary` — "The scope of the disruption that the test template
+    /// simulates", one of the modelled [`TEST_BOUNDARY_AVAILABILITY_ZONE`] values. It
+    /// follows from the capability the row validates, and together with
+    /// [`Self::evaluation_criteria`] it is what the template requires OF THE SERVICE it is
+    /// configured on (see [`TemplatePrecondition`]).
+    pub test_boundary: &'static str,
+    /// `TestTemplate$evaluationCriteria` — "How AWS Resilience Hub evaluates the runs of
+    /// tests that you create from this test template", one of the modelled
+    /// [`EVALUATION_CRITERIA_RTO`] values.
+    pub evaluation_criteria: &'static str,
 }
 
 impl TestTemplateCatalogEntry {
     /// This entry as the modelled `TestTemplateSummary`, for a request signed for
     /// `region`.
+    ///
+    /// `source` is `AWS`: the row is "a recommended test template owned by AWS", which is
+    /// what that value names. `latestVersion` is `1` — "Recommended test templates have a
+    /// single version, 1" — and `sharingEnabled`, `organizationId` and `createdAt` are
+    /// absent: sharing is "returned only to the account that owns the template", which is
+    /// AWS rather than the caller, and nothing publishes when AWS created one.
     pub fn to_summary(&self, region: &str) -> TestTemplateSummary {
         TestTemplateSummary {
             test_template_arn: test_template_arn(region, self.resource_id),
             name: self.name.to_string(),
             description: self.description.to_string(),
+            test_boundary: Some(self.test_boundary.to_string()),
+            latest_version: Some(FIRST_TEST_TEMPLATE_VERSION.to_string()),
+            source: Some(TEST_TEMPLATE_SOURCE_AWS.to_string()),
+            created_at: None,
+            sharing_enabled: None,
+            organization_id: None,
         }
     }
 }
@@ -1175,13 +1231,12 @@ const DEPENDENCY_VALIDATION_ACTIONS: &[TestActionSpec] = &[
 /// an account-scoped one), so its text is fixed AWS data a client may render, diff or
 /// select on — never re-worded here.
 ///
-/// Each row also carries what the template DECLARES: the parameters it accepts and what it
-/// requires of the service it is configured on, which is what `CreateTest` and `UpdateTest`
-/// validate a request against (see [`test_templates`]). The precondition follows from the
-/// capability the row validates — recovery within a Region is measured against the multi-AZ
-/// recovery-time objective in force for the service, Multi-Region operation needs the
-/// service to have resources in more than one Region, and a template that validates how a
-/// service responds to impaired dependencies requires neither.
+/// Each row also carries what the template DECLARES: the parameters it accepts, the scope of
+/// the disruption it simulates and how it evaluates a run, which is what `CreateTest` and
+/// `UpdateTest` validate a request against (see [`test_templates`]). What the row then
+/// requires OF THE SERVICE follows from that boundary and those criteria
+/// ([`TemplatePrecondition`]) rather than being declared a second time here, so a custom
+/// template stating the same pair requires the same state of the service.
 ///
 /// Kept sorted by `name`, which is the order `ListTestTemplates` enumerates in, so two
 /// reads answer identically.
@@ -1194,7 +1249,8 @@ pub const TEST_TEMPLATE_CATALOG: &[TestTemplateCatalogEntry] = &[
             "Validate your service can detect and recover from an Availability Zone impairment.",
         parameters: AZ_RECOVERY_PARAMETERS,
         actions: AZ_RECOVERY_ACTIONS,
-        precondition: TemplatePrecondition::MultiAzRto,
+        test_boundary: TEST_BOUNDARY_AVAILABILITY_ZONE,
+        evaluation_criteria: EVALUATION_CRITERIA_RTO,
     },
     TestTemplateCatalogEntry {
         resource_id: "aws-dependency-validation:rtdep001",
@@ -1205,7 +1261,8 @@ pub const TEST_TEMPLATE_CATALOG: &[TestTemplateCatalogEntry] = &[
              impaired.",
         parameters: DEPENDENCY_VALIDATION_PARAMETERS,
         actions: DEPENDENCY_VALIDATION_ACTIONS,
-        precondition: TemplatePrecondition::None,
+        test_boundary: TEST_BOUNDARY_REGION,
+        evaluation_criteria: EVALUATION_CRITERIA_SUSTAINED_HEALTH,
     },
     TestTemplateCatalogEntry {
         resource_id: "aws-multi-region-isolation:rtmr001",
@@ -1215,7 +1272,8 @@ pub const TEST_TEMPLATE_CATALOG: &[TestTemplateCatalogEntry] = &[
                       connectivity to another Region is unavailable.",
         parameters: REGION_AND_DURATION_PARAMETERS,
         actions: CROSS_REGION_CONNECTIVITY_ACTIONS,
-        precondition: TemplatePrecondition::MultiRegionResources,
+        test_boundary: TEST_BOUNDARY_MULTI_REGION,
+        evaluation_criteria: EVALUATION_CRITERIA_SUSTAINED_HEALTH,
     },
     TestTemplateCatalogEntry {
         resource_id: "aws-multi-region-recovery:rtmr002",
@@ -1225,7 +1283,8 @@ pub const TEST_TEMPLATE_CATALOG: &[TestTemplateCatalogEntry] = &[
                       within your recovery objectives when a Region is impaired.",
         parameters: REGION_AND_DURATION_PARAMETERS,
         actions: CROSS_REGION_CONNECTIVITY_ACTIONS,
-        precondition: TemplatePrecondition::MultiRegionResources,
+        test_boundary: TEST_BOUNDARY_MULTI_REGION,
+        evaluation_criteria: EVALUATION_CRITERIA_RTO,
     },
 ];
 

@@ -22,6 +22,8 @@ pub mod create_service_function_resources_types;
 pub mod create_service_function_types;
 pub mod create_service_types;
 pub mod create_system_types;
+pub mod create_test_template_types;
+pub mod create_test_template_version_types;
 pub mod create_test_types;
 pub mod create_user_journey_types;
 pub mod delete_assertion_types;
@@ -32,6 +34,7 @@ pub mod delete_service_function_types;
 pub mod delete_service_types;
 pub mod delete_system_types;
 pub mod delete_test_sources_types;
+pub mod delete_test_template_types;
 pub mod delete_test_types;
 pub mod delete_user_journey_types;
 pub mod get_dependency_insights_types;
@@ -71,6 +74,7 @@ pub mod list_test_run_source_events_types;
 pub mod list_test_run_sources_types;
 pub mod list_test_runs_types;
 pub mod list_test_sources_types;
+pub mod list_test_template_versions_types;
 pub mod list_test_templates_types;
 pub mod list_tests_types;
 pub mod list_user_journeys_types;
@@ -90,6 +94,7 @@ pub mod update_policy_types;
 pub mod update_service_function_types;
 pub mod update_service_types;
 pub mod update_system_types;
+pub mod update_test_template_types;
 pub mod update_test_types;
 pub mod update_user_journey_types;
 
@@ -110,6 +115,10 @@ pub use create_service_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_system_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_test_template_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_test_template_version_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_test_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_user_journey_types::*;
@@ -129,6 +138,8 @@ pub use delete_service_types::*;
 pub use delete_system_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_test_sources_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_test_template_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_test_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -208,6 +219,8 @@ pub use list_test_runs_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_test_sources_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_test_template_versions_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_test_templates_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_tests_types::*;
@@ -245,6 +258,8 @@ pub use update_service_function_types::*;
 pub use update_service_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_system_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_test_template_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_test_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

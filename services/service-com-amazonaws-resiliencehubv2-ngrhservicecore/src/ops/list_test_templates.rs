@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListTestTemplates
-//! Reports this service's test-template catalog (`crate::state::TEST_TEMPLATE_CATALOG`)
-//! as `TestTemplateSummary`s, over the modelled `@paginated` window. This is the ONLY
-//! file to touch for this operation.
+//! Reports the test templates available to this caller as `TestTemplateSummary`s, over the
+//! modelled `@paginated` window. This is the ONLY file to touch for this operation.
 //!
-//! A test template is "a pre-configured, AWS recommended test", so the catalog is
-//! SERVICE-owned: no operation in this model creates, updates or deletes one, and this
-//! `@readonly` listing therefore writes nothing and needs no prior state. The one
-//! per-request value in the answer is the Region each template's ARN names, which is the
-//! Region the request was signed for.
+//! Two kinds of template are available: the AWS-recommended ones this service publishes
+//! (`crate::state::TEST_TEMPLATE_CATALOG`, source `AWS`) and the custom ones this account has
+//! created (source `SELF`), enumerated in that order — the catalog in its own (name) order,
+//! then the account's own in creation order — so two reads answer identically. `source`
+//! "filters the test templates by where they come from", and a request that states none
+//! "returns test templates from all sources". Every row is projected through the same path
+//! `GetTestTemplate` answers from, so a listing and a read of one template cannot drift.
 //!
 //! ## Shape of an operation
 //!
@@ -145,19 +146,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The catalog is service-owned, so the per-account store is never read: this
-        // listing is the same for every caller.
-        let _ = &self.engine;
-        let catalog = crate::state::TEST_TEMPLATE_CATALOG;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListTestTemplatesErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the resiliencehub service store is unavailable".to_string(),
+                },
+            )
+            .into());
+        };
+        let region = crate::state::request_region(ctx.parts());
+        let store = state.lock();
 
-        // A `nextToken` must be one this service issued, so it has to decode to a
-        // position this catalog holds; anything else is a bad request, not an empty page.
+        // The templates this caller may configure a test from, in one order: the templates
+        // AWS publishes (source `AWS`), then this account's own (source `SELF`). A `source`
+        // the request states selects one of those kinds; one it leaves out selects both.
+        let wanted = input.source.as_deref();
+        let selects = |source: &str| wanted.is_none_or(|asked| asked == source);
+        let mut summaries: Vec<TestTemplateSummary> = Vec::new();
+        if selects(crate::state::TEST_TEMPLATE_SOURCE_AWS) {
+            summaries.extend(
+                crate::state::TEST_TEMPLATE_CATALOG
+                    .iter()
+                    .map(|entry| entry.to_summary(&region)),
+            );
+        }
+        if selects(crate::state::TEST_TEMPLATE_SOURCE_SELF) {
+            summaries.extend(
+                store
+                    .test_templates_in_creation_order()
+                    .into_iter()
+                    .map(crate::state::TestTemplateRecord::to_summary),
+            );
+        }
+
+        // A `nextToken` must be one this service issued, so it has to decode to a position
+        // this listing holds; anything else is a bad request, not an empty page.
         // `None` means "start from the first entry". Positions are 1-based, the way every
         // other listing in this service numbers them.
         let resume_from: usize = match input.next_token.as_deref() {
             None => 0,
             Some(token) => match crate::state::decode_page_token(token) {
-                Some(position) if position >= 1 && position as usize <= catalog.len() => {
+                Some(position) if position >= 1 && position as usize <= summaries.len() => {
                     position as usize - 1
                 }
                 _ => {
@@ -196,18 +225,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let region = crate::state::request_region(ctx.parts());
-
-        // One page of the catalog, in the table's own (name) order, so two reads answer
-        // identically. `testTemplates` is @required, so the member is always present —
-        // every entry projected from the one table the catalog lives in.
-        let remaining = &catalog[resume_from..];
+        // One page of the templates selected above, in that one order, so two reads answer
+        // identically. `testTemplates` is @required, so the member is always present — every
+        // entry projected from the table or the record it lives in.
+        let remaining = &summaries[resume_from..];
         Ok(ListTestTemplatesOutput {
-            test_templates: remaining
-                .iter()
-                .take(page_size)
-                .map(|entry| entry.to_summary(&region))
-                .collect(),
+            test_templates: remaining.iter().take(page_size).cloned().collect(),
             // The token names where the NEXT page resumes, and is emitted only when there
             // is one: the last page carries no token.
             next_token: (remaining.len() > page_size)

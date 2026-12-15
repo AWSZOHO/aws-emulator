@@ -768,6 +768,7 @@ mod tests {
                 test_id: "test-1".to_string(),
                 test_template_arn: "arn:aws:resiliencehub:us-east-1::test-template/az-impairment"
                     .to_string(),
+                test_template_version: crate::state::FIRST_TEST_TEMPLATE_VERSION,
                 name: "Test-test-1".to_string(),
                 logging_configuration: None,
                 stop_conditions: None,

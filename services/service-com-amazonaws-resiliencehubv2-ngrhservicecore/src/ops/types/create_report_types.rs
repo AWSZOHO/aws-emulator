@@ -16,6 +16,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-resiliencehubv2-ngrhser
 pub struct CreateReportInput {
     pub service_arn: String,
     pub report_type: String,
+    pub test_run_id: Option<String>,
     pub client_token: Option<String>,
 }
 

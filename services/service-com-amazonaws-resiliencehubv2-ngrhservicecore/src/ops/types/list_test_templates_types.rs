@@ -14,6 +14,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-resiliencehubv2-ngrhser
 #[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#ListTestTemplatesRequest")]
 #[derive(Debug, Clone, Default)]
 pub struct ListTestTemplatesInput {
+    pub source: Option<String>,
     pub max_results: i32,
     pub next_token: Option<String>,
 }
@@ -31,5 +32,11 @@ pub struct TestTemplateSummary {
     pub test_template_arn: String,
     pub name: String,
     pub description: String,
+    pub test_boundary: Option<String>,
+    pub latest_version: Option<String>,
+    pub source: Option<String>,
+    pub created_at: Option<::aws_smithy_types::DateTime>,
+    pub sharing_enabled: Option<bool>,
+    pub organization_id: Option<String>,
 }
 

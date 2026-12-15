@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetTestTemplate
-//! Reports the test template the `testTemplateArn` names, with the parameters it accepts.
-//! This is the ONLY file to touch for this operation.
+//! Reports the test template the `testTemplateArn` names, at the version the request asks
+//! for. This is the ONLY file to touch for this operation.
 //!
-//! A test template is SERVICE-owned — no operation in this model creates, updates or deletes
-//! one — so this read answers from the published catalog
-//! (`crate::state::TEST_TEMPLATE_CATALOG`) rather than from per-account state, through the
-//! same projection (`crate::state::to_test_template`) whose parameter schema `CreateTest`
-//! and `UpdateTest` validate a request against: what a caller reads here is exactly what
-//! those two enforce. An ARN naming no published template is refused
-//! `ResourceNotFoundException` naming the template that was not found.
+//! An ARN is resolved against the account's CUSTOM templates first and the service-owned
+//! catalog (`crate::state::TEST_TEMPLATE_CATALOG`) second, which is the order every reader of
+//! one takes: a custom template is addressed by its whole ARN and carries the versions
+//! `CreateTestTemplateVersion` appended, while a published template "has a single version,
+//! 1". Either way the projection is the one a create, an update and a listing answer from, so
+//! what a caller reads here is exactly what those report — including the parameter schema
+//! `CreateTest` and `UpdateTest` validate a request against. An ARN naming no template, and a
+//! version a template does not have, are each refused `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -146,9 +147,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The catalog is service-owned, so the per-account store is never read: this read is
-        // the same for every caller.
-        let _ = &self.engine;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(GetTestTemplateErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the resiliencehub service store is unavailable".to_string(),
+                },
+            )
+            .into());
+        };
+        // The version asked for, if any: "If you don't specify a version, the operation
+        // returns the latest version." The member's modelled pattern admits only a positive
+        // decimal, so a value that names no version at all is one the template cannot have.
+        let asked_for = input
+            .test_template_version
+            .as_deref()
+            .map(|version| crate::state::version_id(version).unwrap_or_default());
+        let store = state.lock();
+
+        // A custom template of this account answers from its own record, at the version asked
+        // for.
+        if let Some(record) = store.test_templates.get(&input.test_template_arn) {
+            let Some(version) = record.at_version(asked_for) else {
+                return Err(GetTestTemplateErrorModeled::ResourceNotFoundException(
+                    crate::state::test_template_version_not_found(
+                        &input.test_template_arn,
+                        input.test_template_version.as_deref().unwrap_or_default(),
+                    ),
+                )
+                .into());
+            };
+            return Ok(GetTestTemplateOutput {
+                test_template: record.to_test_template(version),
+            });
+        }
 
         // A well-formed `ServiceOwnedArn` says nothing about whether the service publishes
         // the template it names, so the value is resolved against the catalog and one that
@@ -159,6 +190,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        // A published template has one version, so a request naming any other names a version
+        // of it that does not exist.
+        if asked_for.is_some_and(|version| version != crate::state::FIRST_TEST_TEMPLATE_VERSION) {
+            return Err(GetTestTemplateErrorModeled::ResourceNotFoundException(
+                crate::state::test_template_version_not_found(
+                    &input.test_template_arn,
+                    input.test_template_version.as_deref().unwrap_or_default(),
+                ),
+            )
+            .into());
+        }
 
         // The ARN is reported in the Region the request is signed for, the way the listing
         // reports it: the catalog is published in every Region, so the template is addressed

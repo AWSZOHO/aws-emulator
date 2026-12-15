@@ -35,13 +35,13 @@ use std::time::SystemTime;
 use std::collections::HashMap;
 
 use crate::ops::types::{
-    LoggingConfiguration, ResourceNotFoundException, StopCondition, Test, TestSummary,
+    LoggingConfiguration, ResourceNotFoundException, StopCondition, Test, TestAction, TestSummary,
     ValidationException,
 };
 
 use super::{
-    arn_resource_id, to_date_time, ServiceRecord, TestSourceRecord, TestTemplateCatalogEntry,
-    TEST_TEMPLATE_CATALOG, TEST_TEMPLATE_RESOURCE,
+    arn_resource_id, to_date_time, ComAmazonawsResiliencehubv2NgrhservicecoreState, ServiceRecord,
+    TestSourceRecord, TestTemplateCatalogEntry, TEST_TEMPLATE_CATALOG, TEST_TEMPLATE_RESOURCE,
 };
 
 /// `resourceType` for a test — the `Test` shape's own name, which is what the type member
@@ -69,6 +69,13 @@ pub struct TestRecord {
     /// The ARN of the test template this test was created from, as the request configured
     /// it.
     pub test_template_arn: String,
+    /// The version of that template the test is PINNED to — "the test takes the actions,
+    /// evaluation criteria, and duration of that version". Resolved when the test is written
+    /// (the version the request named, or the template's latest at that moment) and moved
+    /// only by an update that re-pins the test, so a later version of the template leaves
+    /// what this test runs where it is. Always known: a recommended template has only
+    /// version 1.
+    pub test_template_version: u32,
     /// `Test$name` — "the name of the test". A `CreateTest` request states no name of its
     /// own and two tests of one service are told apart by their ids, so a created test is
     /// named after the id it was minted with (see [`test_name`]).
@@ -108,17 +115,21 @@ impl TestRecord {
     /// nested in that service's record, so it is passed in rather than duplicated in every
     /// record.
     ///
-    /// `actions` ("the fault actions the test runs") are the actions of the TEMPLATE the test
-    /// was created from, so they are resolved from that template's catalog row rather than
-    /// copied into every record: one declaration, which the template's own read reports too.
-    pub fn to_test(&self, service_arn: &str) -> Test {
+    /// `pinned` is what the template VERSION this test is pinned to contributes to the body
+    /// — the actions the test runs, and (for a test created from a custom template) the
+    /// criteria its runs are evaluated by, the boundary it simulates and the longest a run of
+    /// it may take. It is resolved from the template rather than copied into every record
+    /// (see
+    /// [`ComAmazonawsResiliencehubv2NgrhservicecoreState::pinned_template`]), so one
+    /// declaration serves the test and the template's own read.
+    pub fn to_test(&self, service_arn: &str, pinned: &PinnedTemplate) -> Test {
         Test {
             test_id: self.test_id.clone(),
             test_template_arn: self.test_template_arn.clone(),
+            test_template_version: Some(self.test_template_version.to_string()),
             service_arn: service_arn.to_string(),
             name: self.name.clone(),
-            actions: catalog_template(&self.test_template_arn)
-                .map(super::template_actions),
+            actions: pinned.actions.clone(),
             logging_configuration: self.logging_configuration.clone(),
             stop_conditions: self.stop_conditions.clone(),
             role_name: self.role_name.clone(),
@@ -126,6 +137,9 @@ impl TestRecord {
                 .parameters
                 .as_ref()
                 .map(|values| values.clone().into_iter().collect()),
+            evaluation_criteria: pinned.evaluation_criteria.clone(),
+            test_boundary: pinned.test_boundary.clone(),
+            max_duration_in_minutes: pinned.max_duration_in_minutes,
             total_test_runs: self.total_test_runs,
             successful_test_runs: self.successful_test_runs,
             creation_time: to_date_time(self.created_at),
@@ -138,6 +152,7 @@ impl TestRecord {
         TestSummary {
             test_id: self.test_id.clone(),
             test_template_arn: self.test_template_arn.clone(),
+            test_template_version: Some(self.test_template_version.to_string()),
             service_arn: service_arn.to_string(),
             total_test_runs: self.total_test_runs,
             successful_test_runs: self.successful_test_runs,
@@ -150,8 +165,10 @@ impl TestRecord {
     /// Every member of that request beside the pair that ADDRESSES the test is optional, and
     /// each is applied exactly when it is present: a stated `parameters` map REPLACES the
     /// stored one wholesale (a key the request leaves out is a key the caller no longer wants
-    /// the test configured with), and an absent one leaves the stored map where it is, so an
-    /// update that states only an execution role changes only that role. `testId`,
+    /// the test configured with), a stated `testTemplateVersion` re-pins the test to that
+    /// version of its template ("the test takes the actions, evaluation criteria, and
+    /// duration of that version"), and an absent member leaves the stored value where it is,
+    /// so an update that states only an execution role changes only that role. `testId`,
     /// `testTemplateArn`, `name`, `creationTime` and the two run counters say which test this
     /// is and what has happened to it, so no update moves them.
     pub fn apply_update(
@@ -160,6 +177,7 @@ impl TestRecord {
         stop_conditions: Option<Vec<StopCondition>>,
         role_name: Option<String>,
         parameters: Option<HashMap<String, Vec<String>>>,
+        test_template_version: Option<u32>,
     ) {
         if let Some(logging_configuration) = logging_configuration {
             self.logging_configuration = Some(logging_configuration);
@@ -173,18 +191,23 @@ impl TestRecord {
         if let Some(parameters) = parameters {
             self.parameters = Some(parameters.into_iter().collect());
         }
+        if let Some(test_template_version) = test_template_version {
+            self.test_template_version = test_template_version;
+        }
     }
 }
 
 impl ServiceRecord {
-    /// The test this service holds for the template whose catalog id is `template_id`, if
+    /// The test this service holds for the template the ARN `test_template_arn` names, if
     /// any.
     ///
     /// "Each service has one test per template" (the modelled `CreateTest` documentation),
     /// so this is what a create consults before storing a second test for a template the
-    /// service already has one for. Matched on the template's CATALOG id rather than on the
-    /// ARN as a whole, for the reason [`catalog_template`] resolves one that way.
-    pub fn test_for_template(&self, template_id: &str) -> Option<&TestRecord> {
+    /// service already has one for. Matched on the template's identifier rather than on the
+    /// ARN as a whole, for the reason [`catalog_template`] resolves one that way: the same
+    /// template addressed in another Region is not another template.
+    pub fn test_for_template(&self, test_template_arn: &str) -> Option<&TestRecord> {
+        let template_id = template_id_of(test_template_arn);
         self.tests
             .values()
             .find(|test| template_id_of(&test.test_template_arn) == template_id)
@@ -206,12 +229,57 @@ impl ServiceRecord {
 /// `test-template/` — because that id is which template the value names, while the
 /// partition, Region and account segments say where it is addressed from: the catalog is
 /// SERVICE-owned and the same template is published in every Region, so a request is not
-/// configuring a different template by addressing it in another one.
+/// configuring a different template by addressing it in another one. A CUSTOM template
+/// belongs to one account in one Region instead, so it is resolved by its whole ARN against
+/// the store ([`super::custom_test_templates`]).
 pub fn catalog_template(arn: &str) -> Option<&'static TestTemplateCatalogEntry> {
     let template_id = template_id_of(arn);
     TEST_TEMPLATE_CATALOG
         .iter()
         .find(|entry| entry.resource_id == template_id)
+}
+
+/// What the template VERSION a test is pinned to contributes to that test's own body.
+///
+/// A test "takes the actions, evaluation criteria, and duration of that version", so these
+/// members are resolved from the template rather than copied into the test's record: a read
+/// of the test and a read of the template cannot then report different actions. The three
+/// members beside the actions are "present for tests created from custom test templates
+/// only", so they stay absent for a test created from a recommended one.
+#[derive(Debug, Clone, Default)]
+pub struct PinnedTemplate {
+    pub actions: Option<Vec<TestAction>>,
+    pub evaluation_criteria: Option<String>,
+    pub test_boundary: Option<String>,
+    pub max_duration_in_minutes: Option<i32>,
+}
+
+impl ComAmazonawsResiliencehubv2NgrhservicecoreState {
+    /// What the template `test_template_arn` names, at `version`, contributes to a test
+    /// pinned to it.
+    ///
+    /// Resolved against the account's custom templates first and the service-owned catalog
+    /// second, which is the order every reader of a template ARN takes: a custom template is
+    /// addressed by its whole ARN, so no catalog row can shadow one. A template that is no
+    /// longer stored, or a version it no longer has, contributes nothing rather than a value
+    /// nothing declares.
+    pub fn pinned_template(&self, test_template_arn: &str, version: u32) -> PinnedTemplate {
+        if let Some(template) = self.test_templates.get(test_template_arn) {
+            let Some(pinned) = template.at_version(Some(version)) else {
+                return PinnedTemplate::default();
+            };
+            return PinnedTemplate {
+                actions: Some(pinned.actions.iter().map(|a| a.to_action()).collect()),
+                evaluation_criteria: Some(pinned.evaluation_criteria.clone()),
+                test_boundary: Some(template.test_boundary.clone()),
+                max_duration_in_minutes: Some(pinned.max_duration_in_minutes()),
+            };
+        }
+        PinnedTemplate {
+            actions: catalog_template(test_template_arn).map(super::template_actions),
+            ..PinnedTemplate::default()
+        }
+    }
 }
 
 /// The catalog id a test-template ARN carries: its resource segment with the

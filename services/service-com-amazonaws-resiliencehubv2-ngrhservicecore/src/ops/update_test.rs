@@ -191,15 +191,68 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Which parameters this test may be configured with is declared by the TEMPLATE it
         // was created from, so the contract is resolved from the stored test rather than
-        // from the request: an update cannot change which template a test runs.
-        let Some(template) = crate::state::catalog_template(&record.test_template_arn) else {
-            return Err(UpdateTestErrorModeled::ResourceNotFoundException(
-                crate::state::test_template_not_found(&record.test_template_arn),
-            )
-            .into());
+        // from the request: an update cannot change which template a test runs, only which
+        // VERSION of that template it is pinned to.
+        let current_version = record.test_template_version;
+        let requested_version = input
+            .test_template_version
+            .as_deref()
+            .map(|version| crate::state::version_id(version).unwrap_or_default());
+        let target_version = requested_version.unwrap_or(current_version);
+        let template =
+            match store.configured_template(&record.test_template_arn, Some(target_version)) {
+                crate::state::TemplateResolution::Configured(template) => template,
+                crate::state::TemplateResolution::NoSuchVersion => {
+                    return Err(UpdateTestErrorModeled::ResourceNotFoundException(
+                        crate::state::test_template_version_not_found(
+                            &record.test_template_arn,
+                            &target_version.to_string(),
+                        ),
+                    )
+                    .into());
+                }
+                crate::state::TemplateResolution::NoSuchTemplate => {
+                    return Err(UpdateTestErrorModeled::ResourceNotFoundException(
+                        crate::state::test_template_not_found(&record.test_template_arn),
+                    )
+                    .into());
+                }
+            };
+
+        // Re-pinning a test is only for a test created from a CUSTOM template: "You can't
+        // change the version of a test that you created from a recommended test template",
+        // which has one version in any case. For a version that CAN be named, "AWS Resilience
+        // Hub checks the test boundary and RTO again for the new version": that version
+        // states its own criteria, so a service that is not in the state it requires is
+        // refused rather than pinned to a version nothing could exercise.
+        if requested_version.is_some() {
+            if template.catalog.is_some() {
+                return Err(UpdateTestErrorModeled::ValidationException(
+                    crate::state::recommended_version_pin_rejection(),
+                )
+                .into());
+            }
+            let effective = store.effective_policy_values(service);
+            if let Some(reason) = crate::state::precondition_failure(
+                &template.test_boundary,
+                &template.evaluation_criteria,
+                service,
+                &effective,
+            ) {
+                return Err(UpdateTestErrorModeled::ValidationException(
+                    crate::state::version_unusable(&target_version.to_string(), reason),
+                )
+                .into());
+            }
+        }
+
+        // A CUSTOM template declares no parameters of its own, so a configuration that states
+        // any is refused; a published one is held to the schema its catalog row declares.
+        let parameter_refusal = match template.catalog {
+            Some(entry) => crate::state::parameter_rejection(entry, input.parameters.as_ref()),
+            None => crate::state::custom_parameter_rejection(input.parameters.as_ref()),
         };
-        if let Some(refusal) = crate::state::parameter_rejection(template, input.parameters.as_ref())
-        {
+        if let Some(refusal) = parameter_refusal {
             return Err(UpdateTestErrorModeled::ValidationException(refusal).into());
         }
         if let Some(refusal) = crate::state::stop_condition_rejection(input.stop_conditions.as_ref())
@@ -224,12 +277,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.stop_conditions,
             input.role_name,
             input.parameters,
+            requested_version,
         );
+        let test_template_arn = record.test_template_arn.clone();
+        let pinned_version = record.test_template_version;
 
         // The response is projected through the same path every later read answers from, so
-        // what this call reports and what `GetTest` reports cannot drift.
+        // what this call reports and what `GetTest` reports cannot drift — including what the
+        // template version the test is now pinned to contributes to it.
+        let pinned = store.pinned_template(&test_template_arn, pinned_version);
+        let Some(record) = store
+            .services
+            .get(&input.service_arn)
+            .and_then(|service| service.tests.get(&input.test_id))
+        else {
+            return Err(UpdateTestErrorModeled::ResourceNotFoundException(
+                crate::state::test_not_found(&input.test_id),
+            )
+            .into());
+        };
         Ok(UpdateTestOutput {
-            test: record.to_test(&input.service_arn),
+            test: record.to_test(&input.service_arn, &pinned),
         })
     }
 }

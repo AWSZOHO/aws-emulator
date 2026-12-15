@@ -450,6 +450,7 @@ pub struct StopCondition {
 pub struct Test {
     pub test_id: String,
     pub test_template_arn: String,
+    pub test_template_version: Option<String>,
     pub service_arn: String,
     pub name: String,
     pub actions: Option<Vec<TestAction>>,
@@ -457,6 +458,9 @@ pub struct Test {
     pub stop_conditions: Option<Vec<StopCondition>>,
     pub role_name: Option<String>,
     pub parameters: Option<std::collections::HashMap<String, Vec<String>>>,
+    pub evaluation_criteria: Option<String>,
+    pub test_boundary: Option<String>,
+    pub max_duration_in_minutes: Option<i32>,
     pub total_test_runs: i32,
     pub successful_test_runs: i32,
     pub creation_time: ::aws_smithy_types::DateTime,
@@ -468,6 +472,50 @@ pub struct TestAction {
     pub action_id: String,
     pub description: Option<String>,
     pub resource_type: String,
+    pub action_name: Option<String>,
+    pub parameters: Option<std::collections::HashMap<String, String>>,
+    pub start_after: Option<Vec<String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#TestTemplateActionInput")]
+#[derive(Debug, Clone, Default)]
+pub struct TestTemplateActionInput {
+    pub action_name: String,
+    pub action_id: String,
+    pub parameters: Option<std::collections::HashMap<String, String>>,
+    pub start_after: Option<Vec<String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#TestTemplate")]
+#[derive(Debug, Clone, Default)]
+pub struct TestTemplate {
+    pub test_template_arn: String,
+    pub name: String,
+    pub test_boundary: Option<String>,
+    pub evaluation_criteria: Option<String>,
+    pub description: Option<String>,
+    pub version_description: Option<String>,
+    pub parameters: Option<Vec<TestTemplateParameter>>,
+    pub actions: Option<Vec<TestAction>>,
+    pub max_duration_in_minutes: Option<i32>,
+    pub version: Option<String>,
+    pub created_at: Option<::aws_smithy_types::DateTime>,
+    pub updated_at: Option<::aws_smithy_types::DateTime>,
+    pub version_created_at: Option<::aws_smithy_types::DateTime>,
+    pub tags: Option<std::collections::HashMap<String, String>>,
+    pub sharing_enabled: Option<bool>,
+    pub organization_id: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#TestTemplateParameter")]
+#[derive(Debug, Clone, Default)]
+pub struct TestTemplateParameter {
+    pub name: String,
+    pub description: Option<String>,
+    pub r#type: String,
+    pub required: bool,
+    pub default_value: Option<String>,
+    pub max_values: Option<i32>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#UserJourney")]
@@ -829,6 +877,14 @@ pub const STOP_CONDITION_SOURCE_VALUES: &[&str] = &["aws:cloudwatch:alarm", "non
 pub const SYSTEM_EVENT_TYPE_VALUES: &[&str] = &["SYSTEM_CREATED", "SYSTEM_DELETED", "SYSTEM_POLICY_ASSOCIATED", "SYSTEM_POLICY_DISASSOCIATED", "SYSTEM_SERVICE_ASSOCIATED", "SYSTEM_SERVICE_DISASSOCIATED", "SYSTEM_USER_JOURNEY_CREATED", "SYSTEM_USER_JOURNEY_DELETED", "SYSTEM_USER_JOURNEY_UPDATED"];
 
 
+/// The values `TestBoundary` accepts on the wire.
+pub const TEST_BOUNDARY_VALUES: &[&str] = &["AVAILABILITY_ZONE", "MULTI_REGION", "REGION"];
+
+
+/// The values `TestEvaluationCriteria` accepts on the wire.
+pub const TEST_EVALUATION_CRITERIA_VALUES: &[&str] = &["RTO", "SUSTAINED_HEALTH"];
+
+
 /// The values `TestRunDependencySource` accepts on the wire.
 pub const TEST_RUN_DEPENDENCY_SOURCE_VALUES: &[&str] = &["DISCOVERED", "MANUAL"];
 
@@ -859,6 +915,18 @@ pub const TEST_SOURCE_OUTCOME_VALUES: &[&str] = &["ERROR", "FAILED", "PASSED"];
 
 /// The values `TestSourceType` accepts on the wire.
 pub const TEST_SOURCE_TYPE_VALUES: &[&str] = &["OBSERVABILITY", "SUCCESS_CRITERIA"];
+
+
+/// The values `TestTemplateEvaluationCriteria` accepts on the wire.
+pub const TEST_TEMPLATE_EVALUATION_CRITERIA_VALUES: &[&str] = &["RTO", "SUSTAINED_HEALTH"];
+
+
+/// The values `TestTemplateSource` accepts on the wire.
+pub const TEST_TEMPLATE_SOURCE_VALUES: &[&str] = &["AWS", "CROSS_ACCOUNT", "SELF"];
+
+
+/// The values `TestTemplateTestBoundary` accepts on the wire.
+pub const TEST_TEMPLATE_TEST_BOUNDARY_VALUES: &[&str] = &["AVAILABILITY_ZONE", "MULTI_REGION", "REGION"];
 
 
 /// The values `TopologyType` accepts on the wire.

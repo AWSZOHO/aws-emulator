@@ -31,6 +31,7 @@ pub struct ListTestsOutput {
 pub struct TestSummary {
     pub test_id: String,
     pub test_template_arn: String,
+    pub test_template_version: Option<String>,
     pub service_arn: String,
     pub total_test_runs: i32,
     pub successful_test_runs: i32,
