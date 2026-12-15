@@ -10,7 +10,7 @@
 //! [`Endpoint::regional_endpoints`], so `CreateWebFunction`'s initial endpoint and
 //! `GetWebFunctionEndpoint` report ONE copy of each endpoint.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::SystemTime;
 
 use smithy_server_runtime::{Violation, ViolationKind};
@@ -34,6 +34,17 @@ use super::{
 /// underscore. The name is limited to 64 characters in length." (source:
 /// `smithy_query(query="doc", shape="EndpointConfig", member="endpointName")`).
 pub const ENDPOINT_NAME_MAX_CHARS: usize = 64;
+
+/// The most Regions ONE endpoint serves.
+///
+/// Every request that configures an endpoint's Regions and every response that reports
+/// them carries them in the same list shape, bounded by the model at 1..100 entries
+/// (source: `smithy_query(query="shape", shape="RegionList")`, targeted by
+/// `EndpointConfig$regions`, `CreateWebFunctionEndpointRequest$regions` and
+/// `FunctionEndpointSummary$regions`). The home Region is one of the Regions an endpoint
+/// serves — it "is added automatically if you don't include it" — so it counts towards
+/// this bound, and a request that names only other Regions may name at most one fewer.
+pub const MAX_ENDPOINT_REGIONS: usize = 100;
 
 /// `stateReason` while an endpoint is still being created.
 pub const ENDPOINT_PENDING_REASON: &str = "The endpoint is being created.";
@@ -844,7 +855,10 @@ pub fn endpoint_filters(filters: &[Filter]) -> Result<Vec<EndpointFilter<'_>>, S
 ///   if you don't include it; specifying only the home Region isn't allowed. When
 ///   the endpoint type is `HomeRegion`, omit this field or specify only the home
 ///   Region." (source: `smithy_query(query="doc", shape="EndpointConfig",
-///   member="regions")`).
+///   member="regions")`) — including the SIZE of the set that rule produces, because the
+///   home Region the service adds counts towards the bound the model puts on every list
+///   of them ([`MAX_ENDPOINT_REGIONS`]) while the boundary validator sees only the
+///   member the request carried.
 pub fn endpoint_config_violation(
     endpoint_name: &str,
     endpoint_type: &str,
@@ -878,7 +892,39 @@ pub fn endpoint_config_violation(
              {home_region} when endpointType is {endpoint_type}."
         ));
     }
+    // The set the endpoint would SERVE, which is what every reader reports in a
+    // `RegionList`: the Regions named here plus the home Region the service adds. A
+    // request at the request member's own bound that names no home Region would take the
+    // served set one past it, so the bound is judged on the set rather than on the member
+    // ([`MAX_ENDPOINT_REGIONS`]) — the boundary validator can only see the member.
+    if served_regions(endpoint_type, regions, home_region).len() > MAX_ENDPOINT_REGIONS {
+        return Some(format!(
+            "The regions parameter must specify at most {MAX_ENDPOINT_REGIONS} Regions when \
+             endpointType is {endpoint_type}, counting the home Region {home_region}, which is \
+             added automatically."
+        ));
+    }
     None
+}
+
+/// The Regions an endpoint of `endpoint_type` SERVES, given the Regions a request named:
+/// those Regions together with the home Region, "added automatically if you don't include
+/// it" — and under [`ENDPOINT_TYPE_HOME_REGION`] the home Region alone, the type that
+/// "serves traffic from the Region where you created the web function".
+///
+/// ONE definition for the rule that JUDGES the set ([`endpoint_config_violation`]) and
+/// the write that STORES it ([`endpoint_regions`]), so what a create is refused for and
+/// what it would have stored cannot drift apart.
+fn served_regions<'request>(
+    endpoint_type: &str,
+    requested: Option<&'request [String]>,
+    home_region: &'request str,
+) -> BTreeSet<&'request str> {
+    let mut regions = BTreeSet::from([home_region]);
+    if endpoint_type != ENDPOINT_TYPE_HOME_REGION {
+        regions.extend(requested.unwrap_or_default().iter().map(String::as_str));
+    }
+    regions
 }
 
 /// The network connector a revision CONFIGURATION names, if it names one: the member a
@@ -960,21 +1006,21 @@ fn endpoint_regions(
     home_region: &str,
     published_domain_name: &str,
 ) -> BTreeMap<String, EndpointRegion> {
-    let mut regions: BTreeMap<String, EndpointRegion> = BTreeMap::new();
-    let mut insert = |region: &str| {
-        let domain_name = match endpoint_type {
-            ENDPOINT_TYPE_MULTI_REGION => None,
-            _ => Some(published_domain_name.to_string()),
-        };
-        regions.insert(region.to_string(), EndpointRegion { domain_name });
+    let domain_name = match endpoint_type {
+        ENDPOINT_TYPE_MULTI_REGION => None,
+        _ => Some(published_domain_name.to_string()),
     };
-    insert(home_region);
-    if endpoint_type != ENDPOINT_TYPE_HOME_REGION {
-        for region in requested.unwrap_or_default() {
-            insert(region);
-        }
-    }
-    regions
+    served_regions(endpoint_type, requested, home_region)
+        .into_iter()
+        .map(|region| {
+            (
+                region.to_string(),
+                EndpointRegion {
+                    domain_name: domain_name.clone(),
+                },
+            )
+        })
+        .collect()
 }
 
 impl ComAmazonawsLambdawebLambdawebState {
@@ -1235,6 +1281,140 @@ mod tests {
                     routed, expected,
                     "case {case:?}: a draw of {draw} must route to {expected:?}, got {routed:?}"
                 );
+            }
+        }
+    }
+
+    /// A Region label distinct from every other this helper makes and from `HOME`, in
+    /// the shape the model's `Region` member requires (`@pattern
+    /// ^([a-z]{2,}-){2,}[0-9]$`, source: `smithy_query(query="shape",
+    /// shape="RegionList")`).
+    fn other_region(index: usize) -> String {
+        let first = char::from(b'a' + u8::try_from(index / 26).expect("a small index"));
+        let second = char::from(b'a' + u8::try_from(index % 26).expect("index modulo 26"));
+        format!("ap-{first}{second}-1")
+    }
+
+    /// `count` Region labels other than the home Region.
+    fn other_regions(count: usize) -> Vec<String> {
+        (0..count).map(other_region).collect()
+    }
+
+    /// The home Region every row below is judged against.
+    const HOME: &str = "us-east-1";
+
+    /// RULE: the Regions an endpoint serves are the ones the request names together with
+    /// the home Region, which the service adds automatically, and that set is reported in
+    /// a list the model bounds at [`MAX_ENDPOINT_REGIONS`] entries — so a configuration
+    /// whose served set would be larger is refused, while one at the bound is accepted and
+    /// serves exactly that many Regions.
+    ///
+    /// The rows differ along the COUNT the request names and whether the home Region is
+    /// among them: either side of the bound for each endpoint type that takes Regions, so
+    /// a request at the request member's own bound (100) that names no home Region is the
+    /// one that would serve 101.
+    #[test]
+    fn an_endpoint_serves_no_more_regions_than_the_model_bounds_the_list_at() {
+        // (case, endpointType, the Regions the request names, the served count or None
+        //  when the configuration is refused)
+        let rows: Vec<(&str, &str, Vec<String>, Option<usize>)> = vec![
+            (
+                "per-region one other Region",
+                ENDPOINT_TYPE_PER_REGION,
+                other_regions(1),
+                Some(2),
+            ),
+            (
+                "per-region one short of the bound",
+                ENDPOINT_TYPE_PER_REGION,
+                other_regions(MAX_ENDPOINT_REGIONS - 2),
+                Some(MAX_ENDPOINT_REGIONS - 1),
+            ),
+            (
+                "per-region at the bound, the home Region added",
+                ENDPOINT_TYPE_PER_REGION,
+                other_regions(MAX_ENDPOINT_REGIONS - 1),
+                Some(MAX_ENDPOINT_REGIONS),
+            ),
+            (
+                "per-region at the bound, the home Region named",
+                ENDPOINT_TYPE_PER_REGION,
+                other_regions(MAX_ENDPOINT_REGIONS - 1)
+                    .into_iter()
+                    .chain([HOME.to_string()])
+                    .collect(),
+                Some(MAX_ENDPOINT_REGIONS),
+            ),
+            (
+                "per-region one past the bound once the home Region is added",
+                ENDPOINT_TYPE_PER_REGION,
+                other_regions(MAX_ENDPOINT_REGIONS),
+                None,
+            ),
+            (
+                "multi-region at the bound, the home Region added",
+                ENDPOINT_TYPE_MULTI_REGION,
+                other_regions(MAX_ENDPOINT_REGIONS - 1),
+                Some(MAX_ENDPOINT_REGIONS),
+            ),
+            (
+                "multi-region one past the bound once the home Region is added",
+                ENDPOINT_TYPE_MULTI_REGION,
+                other_regions(MAX_ENDPOINT_REGIONS),
+                None,
+            ),
+        ];
+        for (case, endpoint_type, named, served) in rows {
+            let violation = endpoint_config_violation("ep", endpoint_type, Some(&named), HOME);
+            match served {
+                Some(expected) => {
+                    assert!(
+                        violation.is_none(),
+                        "case {case:?}: expected {expected} served Regions to be accepted, got \
+                         {violation:?}"
+                    );
+                    let stored = endpoint_regions(
+                        endpoint_type,
+                        Some(&named),
+                        HOME,
+                        "127.0.0.1:8080",
+                    );
+                    assert_eq!(
+                        stored.len(),
+                        expected,
+                        "case {case:?}: expected {expected} stored Regions, got {:?}",
+                        stored.keys().collect::<Vec<_>>()
+                    );
+                    assert!(
+                        stored.contains_key(HOME),
+                        "case {case:?}: the home Region is added automatically, got {:?}",
+                        stored.keys().collect::<Vec<_>>()
+                    );
+                }
+                None => {
+                    let message = violation.unwrap_or_else(|| {
+                        panic!(
+                            "case {case:?}: expected a refusal for {} named Regions, got none",
+                            named.len()
+                        )
+                    });
+                    assert!(
+                        message.contains(&MAX_ENDPOINT_REGIONS.to_string())
+                            && message.contains(HOME),
+                        "case {case:?}: expected the refusal to name the bound and the home \
+                         Region, got {message:?}"
+                    );
+                    // The set the refused request would have stored is the over-long one:
+                    // the refusal is what keeps it out of the store.
+                    let would_store =
+                        endpoint_regions(endpoint_type, Some(&named), HOME, "127.0.0.1:8080");
+                    assert!(
+                        would_store.len() > MAX_ENDPOINT_REGIONS,
+                        "case {case:?}: expected the refused configuration to be the one past \
+                         the bound, got {} Regions",
+                        would_store.len()
+                    );
+                }
             }
         }
     }
