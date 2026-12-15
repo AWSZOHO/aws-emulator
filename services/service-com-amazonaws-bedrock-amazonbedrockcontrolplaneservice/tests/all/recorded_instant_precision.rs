@@ -30,13 +30,15 @@
 //!    carry exactly the instant that offset's whole-millisecond truncation names. This is
 //!    what a strict RFC 3339 reader sees, and (1) alone cannot show it because a row there
 //!    never leaves the projection and the end-to-end rows of (2) read whatever offset the
-//!    host clock happened to hand over.
+//!    host clock happened to hand over. Each offset is served over every form the listing's
+//!    `policyArn` filter admits — none at all, the policy's unversioned ARN and a versioned
+//!    one — so the summary projection is read over the whole of that filter's rule.
 //! 4. The SCOPE the rows reporting such an instant were selected by, over the whole
 //!    unfiltered listing — every policy of the signing region, each holding its own instant —
 //!    and over the pages that listing is walked in: one page carrying everything, and one row
-//!    per page. The rows of (3) are selected by a `policyArn` filter, so no row there is
-//!    served by the unfiltered branch the listing's own ordering and paging run over, which is
-//!    the scope a client enumerating policies reads.
+//!    per page. (3) drives one policy at a time, so a listing carrying SEVERAL rows, and the
+//!    ordering and paging the unfiltered branch runs over them, is only covered here — which
+//!    is the scope a client enumerating policies reads.
 //! 5. The MEMBERS the rule reaches, over whole response bodies rather than over a list of
 //!    member names: every string a response carries that is an RFC 3339 UTC instant, at any
 //!    depth, across further resource families (a marketplace model endpoint, a Provisioned
@@ -440,6 +442,17 @@ fn record_instants_at(emu: &Emulator, policy_arn: &str, at: SystemTime) {
     }
 }
 
+/// One row of the filter table: a form the listing's `policyArn` filter admits, and the
+/// revisions a listing taking it reports.
+struct FilterCase<'a> {
+    /// What the row contributes: the filter form it stands for.
+    case: &'static str,
+    /// The `policyArn` the request carries, absent on the row driving the unfiltered branch.
+    policy_arn: Option<&'a str>,
+    /// The revisions the listing must report, each as what it is and its own ARN.
+    revisions: &'a [(&'static str, &'a str)],
+}
+
 #[tokio::test]
 async fn a_listed_summary_serves_a_recorded_instant_at_whole_milliseconds() {
     let emu = emulator();
@@ -470,39 +483,60 @@ async fn a_listed_summary_serves_a_recorded_instant_at_whole_milliseconds() {
         );
         let expected = expected_text(row.millis);
 
-        // The unversioned filter lists the policy's draft AND the version cut from it, so one
-        // listing carries both rows the summary projection serves.
-        let listing = emu
-            .call(
-                "GET",
-                &format!(
-                    "/automated-reasoning-policies?policyArn={}",
-                    label(&policy_arn)
-                ),
-                None,
-            )
-            .await;
-        assert_eq!(
-            listing.status, 200,
-            "case {case}: ListAutomatedReasoningPolicies must answer 200, got {} {:?}",
-            listing.status, listing.body
-        );
-        for (revision, arn) in [("draft", &policy_arn), ("version", &versioned)] {
-            let summary = row_named(
-                case,
-                &listing,
-                "policyArn",
-                "automatedReasoningPolicySummaries",
-                arn,
+        // Every form the listing's `policyArn` filter admits, so the rule is read over the
+        // whole of that filter's rule rather than over one of its branches: no filter at all
+        // (the working draft of every policy of the region), the policy's unversioned ARN
+        // (its draft AND the version cut from it, so one listing carries both rows the
+        // summary projection serves), and a versioned ARN (that one version).
+        let filters = [
+            FilterCase {
+                case: "no policyArn filter",
+                policy_arn: None,
+                revisions: &[("draft", policy_arn.as_str())],
+            },
+            FilterCase {
+                case: "the unversioned policyArn",
+                policy_arn: Some(policy_arn.as_str()),
+                revisions: &[("draft", policy_arn.as_str()), ("version", &versioned)],
+            },
+            FilterCase {
+                case: "a versioned policyArn",
+                policy_arn: Some(versioned.as_str()),
+                revisions: &[("version", &versioned)],
+            },
+        ];
+        for filter in filters {
+            let filter_case = filter.case;
+            let path = match filter.policy_arn {
+                Some(arn) => {
+                    format!("/automated-reasoning-policies?policyArn={}", label(arn))
+                }
+                None => "/automated-reasoning-policies".to_string(),
+            };
+            let listing = emu.call("GET", &path, None).await;
+            assert_eq!(
+                listing.status, 200,
+                "case {case} / {filter_case}: ListAutomatedReasoningPolicies must answer 200, \
+                 got {} {:?}",
+                listing.status, listing.body
             );
-            for member in ["createdAt", "updatedAt"] {
-                let text = row_text(case, &summary, member);
-                let view = format!("{case} / listed {revision} / {member}");
-                assert_millisecond_instant(&view, &text);
-                assert_eq!(
-                    text, expected,
-                    "case {view}: expected {expected:?}, got {text:?}"
+            for (revision, arn) in filter.revisions {
+                let summary = row_named(
+                    case,
+                    &listing,
+                    "policyArn",
+                    "automatedReasoningPolicySummaries",
+                    arn,
                 );
+                for member in ["createdAt", "updatedAt"] {
+                    let text = row_text(case, &summary, member);
+                    let view = format!("{case} / {filter_case} / listed {revision} / {member}");
+                    assert_millisecond_instant(&view, &text);
+                    assert_eq!(
+                        text, expected,
+                        "case {view}: expected {expected:?}, got {text:?}"
+                    );
+                }
             }
         }
 
