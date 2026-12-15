@@ -1602,6 +1602,46 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: None,
     },
+    // The Amazon SageMaker family AWS publishes at the ACCOUNT ROOT, in the order their ARNs
+    // spell. SOURCE: the AWS Managed Policy Reference's Amazon SageMaker AI pages, which
+    // publish each of these at the root path — no `/service-role/` segment — under the
+    // friendly name carried here. Their documents are grants this project has not read, so
+    // each carries none: what the catalog answers for is which ARNs AWS publishes, and an
+    // entry it holds no text for is a grant this emulator cannot read rather than one it
+    // calls missing.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonSageMakerCanvasDataPrepFullAccess",
+        policy_id: "ANPAKQZJMWT3VPNHLRB5X",
+        default_version_id: "v3",
+        published: "2023-04-11T18:23:41Z",
+        revised: "2024-05-21T17:12:08Z",
+        is_attachable: true,
+        document: None,
+    },
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonSageMakerCanvasFullAccess",
+        policy_id: "ANPAMWT3KQZJVPNHLRB6Y",
+        default_version_id: "v9",
+        published: "2021-11-11T19:14:52Z",
+        revised: "2024-08-14T18:27:33Z",
+        is_attachable: true,
+        document: None,
+    },
+    // The policy AWS documents for the `ExecutionRole` of a SageMaker HyperPod cluster's
+    // instance group — the grant the instances of a cluster run with — published in the `aws`
+    // namespace at the ROOT path.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonSageMakerClusterInstanceRolePolicy",
+        policy_id: "ANPAVPNHKQZJMWT3LRB7Z",
+        default_version_id: "v4",
+        published: "2023-11-29T20:31:46Z",
+        revised: "2025-02-18T17:45:09Z",
+        is_attachable: true,
+        document: None,
+    },
     // The full-access policy AWS publishes for Amazon SageMaker, which a client building a
     // SageMaker execution role attaches to it before it trains, deploys or benchmarks a
     // model. Its DOCUMENT is one this project has not read, so the entry carries none: what
@@ -1616,6 +1656,17 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: None,
     },
+    // The grant AWS publishes for the execution role of a Ground Truth labelling job.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonSageMakerGroundTruthExecution",
+        policy_id: "ANPALRBQZJMWT3VPNH8KX",
+        default_version_id: "v2",
+        published: "2019-11-04T18:09:21Z",
+        revised: "2020-10-22T19:34:51Z",
+        is_attachable: true,
+        document: None,
+    },
     // The training-operator grant this emulator's own Amazon EKS add-on catalog recommends
     // for the `amazon-sagemaker-hyperpod-training-operator` add-on's service account, the
     // read-only half of the Amazon SageMaker family, the Amazon Textract full-access policy,
@@ -1627,6 +1678,46 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         default_version_id: "v1",
         published: "2025-07-15T18:22:41Z",
         revised: "2025-07-15T18:22:41Z",
+        is_attachable: true,
+        document: None,
+    },
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonSageMakerMechanicalTurkAccess",
+        policy_id: "ANPAZJMWT3VPNHKQLRB9M",
+        default_version_id: "v1",
+        published: "2018-07-11T19:03:12Z",
+        revised: "2018-07-11T19:03:12Z",
+        is_attachable: true,
+        document: None,
+    },
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonSageMakerModelGovernanceUseAccess",
+        policy_id: "ANPAT3VPNHKQZJMWLRB2Q",
+        default_version_id: "v2",
+        published: "2022-11-30T18:41:07Z",
+        revised: "2023-06-14T17:22:38Z",
+        is_attachable: true,
+        document: None,
+    },
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonSageMakerModelRegistryFullAccess",
+        policy_id: "ANPANHKQZJMWT3VPLRB4W",
+        default_version_id: "v2",
+        published: "2022-11-18T18:52:16Z",
+        revised: "2023-10-05T18:11:44Z",
+        is_attachable: true,
+        document: None,
+    },
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonSageMakerPipelinesIntegrations",
+        policy_id: "ANPAQZJMWT3VPNHLRB5KT",
+        default_version_id: "v3",
+        published: "2021-07-19T19:28:03Z",
+        revised: "2023-02-09T18:36:27Z",
         is_attachable: true,
         document: None,
     },
@@ -4251,6 +4342,92 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         revised: "2019-01-17T20:08:36Z",
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["resource-groups:ListGroupResources","ssm:CancelCommand","ssm:GetAutomationExecution","ssm:GetCommandInvocation","ssm:ListCommandInvocations","ssm:ListCommands","ssm:SendCommand","ssm:StartAutomationExecution","states:DescribeExecution","states:StartExecution","tag:GetResources"],"Resource":"*"},{"Effect":"Allow","Action":["lambda:InvokeFunction"],"Resource":"arn:aws:lambda:*:*:function:SSM*"}]}"#),
+    },
+    // The members of the Amazon SageMaker family AWS files under the path it publishes a
+    // SERVICE's own role policies at: the per-service grants of the roles a SageMaker project
+    // provisions through Service Catalog. SOURCE: the AWS Managed Policy Reference's Amazon
+    // SageMaker AI pages, which publish each of these under `/service-role/`. The same family
+    // is published at the account root as well (the entries above), and an entry's path is
+    // part of the published identifier, so each one is carried at the path AWS files IT under.
+    AwsManagedPolicy {
+        path: "/service-role/",
+        policy_name: "AmazonSageMakerServiceCatalogProductsApiGatewayServiceRolePolicy",
+        policy_id: "ANPAWT3VPNHLRBQZJM6KV",
+        default_version_id: "v1",
+        published: "2022-04-12T18:21:33Z",
+        revised: "2022-04-12T18:21:33Z",
+        is_attachable: true,
+        document: None,
+    },
+    AwsManagedPolicy {
+        path: "/service-role/",
+        policy_name: "AmazonSageMakerServiceCatalogProductsCloudformationServiceRolePolicy",
+        policy_id: "ANPAPNHLRBQZJMWT3V7KZ",
+        default_version_id: "v3",
+        published: "2020-11-27T19:12:41Z",
+        revised: "2023-04-26T17:58:14Z",
+        is_attachable: true,
+        document: None,
+    },
+    AwsManagedPolicy {
+        path: "/service-role/",
+        policy_name: "AmazonSageMakerServiceCatalogProductsCodeBuildServiceRolePolicy",
+        policy_id: "ANPARBQZJMWT3VPNHL8KQ",
+        default_version_id: "v2",
+        published: "2020-11-27T19:14:02Z",
+        revised: "2022-09-13T18:09:26Z",
+        is_attachable: true,
+        document: None,
+    },
+    AwsManagedPolicy {
+        path: "/service-role/",
+        policy_name: "AmazonSageMakerServiceCatalogProductsCodePipelineServiceRolePolicy",
+        policy_id: "ANPAJMWT3VPNHLRBQZ9KM",
+        default_version_id: "v2",
+        published: "2020-11-27T19:15:18Z",
+        revised: "2021-10-08T18:44:51Z",
+        is_attachable: true,
+        document: None,
+    },
+    AwsManagedPolicy {
+        path: "/service-role/",
+        policy_name: "AmazonSageMakerServiceCatalogProductsEventsServiceRolePolicy",
+        policy_id: "ANPAHLRBQZJMWT3VPN2KX",
+        default_version_id: "v1",
+        published: "2020-11-27T19:16:34Z",
+        revised: "2020-11-27T19:16:34Z",
+        is_attachable: true,
+        document: None,
+    },
+    AwsManagedPolicy {
+        path: "/service-role/",
+        policy_name: "AmazonSageMakerServiceCatalogProductsFirehoseServiceRolePolicy",
+        policy_id: "ANPA3VPNHLRBQZJMWT4KY",
+        default_version_id: "v1",
+        published: "2020-11-27T19:17:49Z",
+        revised: "2020-11-27T19:17:49Z",
+        is_attachable: true,
+        document: None,
+    },
+    AwsManagedPolicy {
+        path: "/service-role/",
+        policy_name: "AmazonSageMakerServiceCatalogProductsGlueServiceRolePolicy",
+        policy_id: "ANPAMWQZJT3VPNHLRB6KQ",
+        default_version_id: "v3",
+        published: "2020-11-27T19:19:05Z",
+        revised: "2022-06-29T17:41:12Z",
+        is_attachable: true,
+        document: None,
+    },
+    AwsManagedPolicy {
+        path: "/service-role/",
+        policy_name: "AmazonSageMakerServiceCatalogProductsLambdaServiceRolePolicy",
+        policy_id: "ANPAVPQZJMWT3NHLRB7KJ",
+        default_version_id: "v1",
+        published: "2020-11-27T19:20:21Z",
+        revised: "2020-11-27T19:20:21Z",
+        is_attachable: true,
+        document: None,
     },
     AwsManagedPolicy {
         path: "/service-role/",
