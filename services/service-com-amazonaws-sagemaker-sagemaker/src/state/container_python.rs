@@ -551,6 +551,18 @@ fn reported_run(answered: &str) -> ContainerOutcome {
         .rfind(|line| !line.trim().is_empty())
         .unwrap_or_default()
         .to_string();
+    // Every line the program PRINTED, which are the records of the container's own log stream:
+    // its standard output first, then its standard error, each stream in its own order (the
+    // entry module reports the two apart, so no interleaving of them is claimed).
+    let output: Vec<String> = ["stdout", "stderr"]
+        .into_iter()
+        .filter_map(|stream| {
+            document
+                .get(stream)
+                .and_then(::serde_json::Value::as_str)
+        })
+        .flat_map(|text| text.lines().map(str::to_string).collect::<Vec<String>>())
+        .collect();
     let files = document
         .get("files")
         .and_then(::serde_json::Value::as_object)
@@ -587,6 +599,7 @@ fn reported_run(answered: &str) -> ContainerOutcome {
         status,
         took,
         error_tail,
+        output,
         files,
     }
 }

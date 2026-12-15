@@ -6,12 +6,13 @@
 //! # The rule
 //!
 //! SageMaker runs a job's container on the account's behalf and publishes that container's
-//! output to CloudWatch Logs: a training job's containers write to the group
-//! [`TRAINING_JOB_LOG_GROUP`], one stream per container of the job's cluster, named for the
-//! job and the container that wrote it ([`training_job_log_stream_name`]) — the layout AWS
-//! documents for monitoring a training job's logs. So the group and the stream are
-//! CloudWatch Logs' OWN resources from the moment the container starts: a client that lists
-//! the streams of a job that has trained finds them, reads them, attaches a retention policy
+//! output to CloudWatch Logs: the containers of each KIND of job write to the group SageMaker
+//! publishes that kind's logs in — [`TRAINING_JOB_LOG_GROUP`] for a training job,
+//! [`PROCESSING_JOB_LOG_GROUP`] for a processing job — one stream per container that ran,
+//! named for the job and that container ([`job_container_log_stream_name`]), which is the
+//! layout AWS documents for monitoring either kind of job's logs. So the group and the stream
+//! are CloudWatch Logs' OWN resources from the moment the container starts: a client that
+//! lists the streams of a job that has run finds them, reads them, attaches a retention policy
 //! to the group or deletes it, and gets `ResourceNotFoundException` only for a group nobody
 //! published.
 //!
@@ -23,12 +24,13 @@
 //! a stream: the records in it belong to the account.
 //!
 //! What a stream HOLDS is only what the container really wrote: a log event is never invented
-//! for one. This emulator starts no algorithm image ([`super::container_run`]), and what it
-//! keeps of a DECLARED container program is that program's exit status, its standard-error
-//! tail and the files it left rather than the lines it printed, so a training job's stream is
-//! opened empty — the stream of a container whose output nothing recorded reads exactly like
-//! the stream of a container that printed nothing. A hook whose script's lines ARE recorded
-//! publishes those lines ([`super::notebook_hook_logs`]).
+//! for one. This emulator starts no algorithm image ([`super::container_run`]); what it runs
+//! is the program a job DECLARES, and the lines that program printed on its standard streams
+//! ([`super::ContainerOutcome::output`]) are the records of its container's stream. A
+//! container that printed nothing — a job that declared no program of its own, so that only
+//! the service's own work ran — leaves its stream open and empty rather than carrying a line
+//! nothing wrote. A hook's script publishes its lines the same way
+//! ([`super::notebook_hook_logs`]).
 //!
 //! # Best effort, never fatal
 //!
@@ -47,24 +49,33 @@ use super::*;
 /// documents for monitoring training jobs with CloudWatch Logs.
 ///
 /// One group for the account's training jobs, with a stream per container
-/// ([`training_job_log_stream_name`]) rather than a group per job — so deleting the group is
+/// ([`job_container_log_stream_name`]) rather than a group per job — so deleting the group is
 /// an account-wide act and a teardown that keeps it deletes the job's streams instead.
 pub const TRAINING_JOB_LOG_GROUP: &str = "/aws/sagemaker/TrainingJobs";
 
-/// The container of a training job's cluster that RAN: the job's first algorithm container,
-/// which is the one whose work this emulator performs ([`super::run_training_job`] fits the
-/// model once, in process).
+/// The log group SageMaker publishes every processing job's container logs in, as AWS
+/// documents for monitoring processing jobs with CloudWatch Logs.
 ///
-/// AWS names a training job's containers `algo-1` upwards, one per ML compute instance of the
-/// cluster; a stream is published for the container that did the work and for no instance
-/// nothing ran on.
+/// The same shape as [`TRAINING_JOB_LOG_GROUP`], for the other kind of job whose container
+/// this service runs: one group for the account's processing jobs, with a stream per container
+/// that ran.
+pub const PROCESSING_JOB_LOG_GROUP: &str = "/aws/sagemaker/ProcessingJobs";
+
+/// The container of a job's cluster that RAN: the job's first container, which is the one
+/// whose work this emulator performs (one fit for a training job, one program for a processing
+/// job, each once and in process).
+///
+/// AWS names a job's containers `algo-1` upwards, one per ML compute instance of the cluster;
+/// a stream is published for the container that did the work and for no instance nothing ran
+/// on.
 const FIRST_ALGORITHM_CONTAINER: &str = "algo-1";
 
-/// The stream a training job's first algorithm container writes to: the job's own name, the
-/// container, and the second the container started at — the layout AWS documents for a
-/// training job's log streams (`[training-job-name]/algo-[container]-[epoch timestamp]`).
+/// The stream a job's first container writes to: the job's own name, the container, and the
+/// second the container started at — the layout AWS documents for a job's log streams
+/// (`[job-name]/algo-[container]-[epoch timestamp]`), which a training job's and a processing
+/// job's streams are named by alike.
 #[must_use]
-pub fn training_job_log_stream_name(job_name: &str, started_at: SystemTime) -> String {
+pub fn job_container_log_stream_name(job_name: &str, started_at: SystemTime) -> String {
     format!(
         "{job_name}/{FIRST_ALGORITHM_CONTAINER}-{}",
         epoch_seconds(started_at)
@@ -78,14 +89,10 @@ pub fn training_job_log_stream_name(job_name: &str, started_at: SystemTime) -> S
 /// whose input data could not be downloaded — publishes no stream for a container that never
 /// ran.
 ///
-/// The stream is opened with NO event in it, and this publication delivers none: a training
-/// job's log records are the lines its algorithm container printed, and the record of what a
-/// container printed is not one this emulator holds — it starts no algorithm image, and the
-/// session that performs a DECLARED container program keeps that program's exit status, its
-/// standard-error tail and the files it left rather than the stream of lines it wrote
-/// ([`super::ContainerOutcome`]). So nothing is written here instead of them. Delivering a
-/// job's container output is the job of the change that makes the run keep it, through
-/// [`published_container_logs`], which this crate's hook publication already delivers over.
+/// The stream is opened with NO event in it, and this publication delivers none: what the
+/// container printed is known only once its program has exited, which is what
+/// [`publish_job_container_output`] then delivers into this same stream. A container that
+/// printed nothing leaves it open and empty, which is what a client reads for it.
 ///
 /// `true` once CloudWatch Logs holds the group and the stream. Best effort — see this
 /// module's header. Call it with NO store guard held: it awaits.
@@ -95,8 +102,40 @@ pub async fn publish_training_job_logs(
     job_name: &str,
     started_at: SystemTime,
 ) -> bool {
-    let log_stream = training_job_log_stream_name(job_name, started_at);
+    let log_stream = job_container_log_stream_name(job_name, started_at);
     published_container_logs(ctx, region, TRAINING_JOB_LOG_GROUP, &log_stream, &[]).await
+}
+
+/// Publish the stream the container of the job `job_name` wrote to, in `log_group`, carrying
+/// the lines that container printed.
+///
+/// The ONE publication of a job container's own logs, called by each kind of job's run with
+/// the group SageMaker publishes that kind's logs in: the stream is named for the job and the
+/// container that ran ([`job_container_log_stream_name`]) and the records are the lines the
+/// container's program left ([`super::ContainerOutcome::output`]) — so a stream holds what the
+/// container wrote and nothing else, and a container that printed nothing has an open, empty
+/// stream.
+///
+/// `outcome` is what that container's program did: a program nothing PERFORMED started no
+/// container, so no stream is published for it at all — a job that never ran leaves the
+/// `ResourceNotFoundException` for a group nobody published, which is the only thing it is
+/// for.
+///
+/// `true` once CloudWatch Logs holds the group, the stream and whatever the container wrote.
+/// Best effort — see this module's header. Call it with NO store guard held: it awaits.
+pub async fn publish_job_container_output(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    log_group: &str,
+    job_name: &str,
+    started_at: SystemTime,
+    outcome: &super::ContainerOutcome,
+) -> bool {
+    if !outcome.performed() {
+        return false;
+    }
+    let log_stream = job_container_log_stream_name(job_name, started_at);
+    published_container_logs(ctx, region, log_group, &log_stream, outcome.output()).await
 }
 
 /// Materialise `log_group` and `log_stream` where CloudWatch Logs does not hold them yet, and
@@ -179,7 +218,7 @@ async fn opened_stream(
 }
 
 /// `at` in whole seconds since the Unix epoch, which is the stamp a log stream's name
-/// carries ([`training_job_log_stream_name`]).
+/// carries ([`job_container_log_stream_name`]).
 ///
 /// An instant before the epoch, which no container start can be, clamps to the epoch rather
 /// than wrapping.
@@ -224,8 +263,8 @@ fn cloudwatch_logs_client(
 mod tests {
     use super::*;
 
-    /// The stream a training job's container writes to is the job's name, the container and
-    /// the second it started at — one row per shape of job name and start instant.
+    /// The stream a job's container writes to is the job's name, the container and the second
+    /// it started at — one row per shape of job name and start instant.
     #[test]
     fn a_container_stream_is_named_for_its_job_and_start() {
         let epoch = ::std::time::SystemTime::UNIX_EPOCH;
@@ -236,11 +275,29 @@ mod tests {
         ];
         for (job, seconds) in cases {
             let started_at = epoch + Duration::from_secs(seconds);
-            let actual = training_job_log_stream_name(job, started_at);
+            let actual = job_container_log_stream_name(job, started_at);
             let expected = format!("{job}/algo-1-{seconds}");
             assert_eq!(
                 actual, expected,
                 "case {job:?} at {seconds}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// The two groups this service publishes a job container's logs in are the ones AWS
+    /// documents for monitoring each kind of job, both under the `/aws/` prefix CloudWatch
+    /// Logs reserves for a group an AWS service publishes on an account's behalf.
+    #[test]
+    fn each_job_kind_has_the_group_aws_publishes_it_in() {
+        for (kind, group) in [
+            ("a training job", TRAINING_JOB_LOG_GROUP),
+            ("a processing job", PROCESSING_JOB_LOG_GROUP),
+        ] {
+            assert!(
+                group.starts_with("/aws/sagemaker/")
+                    && ::service_common::cloudwatch_logs::is_log_group_name(group),
+                "case {kind}: expected a SageMaker-published group CloudWatch Logs holds, got \
+                 {group:?}"
             );
         }
     }

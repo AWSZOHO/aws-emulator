@@ -150,6 +150,18 @@ pub enum ContainerOutcome {
         /// The last line the program wrote on standard error, empty when it wrote none — the
         /// `<stderr tail>` [`algorithm_error`] reports.
         error_tail: String,
+        /// Every line the program wrote on its standard streams, standard output first and
+        /// then standard error, in the order each stream carries them.
+        ///
+        /// This is the container's OWN output, which is what SageMaker publishes to the log
+        /// stream of the container ([`super::job_logs`]): a job's logs are the lines its
+        /// container printed, so they are kept here rather than being invented beside the
+        /// stream. Empty for a program that printed nothing, whose stream reads empty.
+        ///
+        /// Bounded where the program is performed, by the output limits one run is given
+        /// ([`MAX_CONTAINER_OUTPUT_LINES`], [`MAX_CONTAINER_OUTPUT_LINE_BYTES`]), so what one
+        /// job's program leaves in this process's memory is bounded however much it printed.
+        output: Vec<String>,
         /// The files the program left in the container's storage, as `(path, contents)` in
         /// path order. A job's outputs are READ out of these — the model artifacts the
         /// container wrote to `/opt/ml/model` and the checkpoints it wrote to its checkpoint
@@ -216,6 +228,20 @@ impl ContainerOutcome {
                 (!error_tail.is_empty()).then(|| error_tail.clone())
             }
             Self::NotPerformed { .. } => None,
+        }
+    }
+
+    /// Every line the container's program wrote on its standard streams, which is what the
+    /// stream SageMaker publishes the container's logs to holds
+    /// ([`super::job_logs::published_container_logs`]).
+    ///
+    /// Empty for a program nothing performed: no container ran, so no line of one may be
+    /// claimed.
+    #[must_use]
+    pub fn output(&self) -> &[String] {
+        match self {
+            Self::Performed { output, .. } => output,
+            Self::NotPerformed { .. } => &[],
         }
     }
 
@@ -454,6 +480,16 @@ pub fn run_container_program(
         // `sleep` states is the time the program took.
         took: session.slept(),
         error_tail: session.errors().last().cloned().unwrap_or_default(),
+        // The lines the program PRINTED, which are the records of the container's own log
+        // stream: what it wrote on standard output, then what it wrote on standard error, each
+        // stream in its own order (the session reports the two apart, so no interleaving of
+        // them is claimed).
+        output: session
+            .output()
+            .iter()
+            .chain(session.errors())
+            .cloned()
+            .collect(),
         // What the program left in the container's storage, which is where a training job's
         // own outputs are: the artifacts it wrote to the model directory and the checkpoints
         // it wrote to its checkpoint directory.

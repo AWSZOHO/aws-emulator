@@ -753,9 +753,10 @@ pub async fn run_training_job<Eng: ::std::marker::Send + ::std::marker::Sync + '
     // deletes the streams of a job that has trained finds them (see [`super::job_logs`]). A
     // run that stopped on an earlier leg never started a container, so it publishes none.
     //
-    // The stream is opened with no event in it, for the reason that module states: the lines a
-    // container printed are not a record this emulator holds, and none is invented for them.
-    crate::state::publish_training_job_logs(ctx, region, job_name, SystemTime::now()).await;
+    // The stream is opened with no event in it: what the container printed is known only once
+    // its program has exited, and is delivered into this same stream below.
+    let container_started_at = SystemTime::now();
+    crate::state::publish_training_job_logs(ctx, region, job_name, container_started_at).await;
 
     // The ALGORITHM the job names, which decides the file its container writes the model into
     // and the metric it emits per channel (see [`super::training_algorithm`]).
@@ -806,6 +807,18 @@ pub async fn run_training_job<Eng: ::std::marker::Send + ::std::marker::Sync + '
             .await;
             match outcome {
                 Some(outcome) => {
+                    // What the container PRINTED goes into the stream it writes to, whatever
+                    // the status it exited with: a job's logs are the lines its container
+                    // wrote, and they are what a client reads them for when the job failed.
+                    crate::state::publish_job_container_output(
+                        ctx,
+                        region,
+                        crate::state::TRAINING_JOB_LOG_GROUP,
+                        job_name,
+                        container_started_at,
+                        &outcome,
+                    )
+                    .await;
                     if let Some(reason) = outcome.failure_reason() {
                         return TrainingRunOutcome::failed_in_after(phases, reason, outcome.took());
                     }

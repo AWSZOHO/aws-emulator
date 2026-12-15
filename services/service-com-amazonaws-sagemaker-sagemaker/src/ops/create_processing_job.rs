@@ -36,6 +36,13 @@
 //! destination bucket's policy or the role's own grant refuses — and the job then reports the
 //! `ClientError:` reason naming that leg instead of a status for work that produced nothing.
 //!
+//! The job's LOGS are SageMaker's own work too: the output of the container it ran on the
+//! account's behalf is published to CloudWatch Logs, in the group that service publishes
+//! processing-job logs in, as the stream this job's container wrote to
+//! (`crate::state::job_logs`) — so a client enumerates the streams of a job that has run,
+//! reads the lines its container printed and reclaims them through CloudWatch Logs itself. A
+//! program nothing performed started no container, and publishes no stream.
+//!
 //! WHAT THAT PROGRAM CAN REACH, which is nothing of the machine: the session
 //! (`crate::state::container_run`, over `service_common::posix_shell_session`) has no host
 //! process to start, no host filesystem to open, no host environment to read and no socket —
@@ -411,6 +418,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // its own catalog of session-local utilities, is bounded by that session's own command
         // budget, and sees only the files this job's own inputs were downloaded into and the
         // variables this request declared (see `crate::state::container_run`).
+        let container_started_at = ::std::time::SystemTime::now();
         let outcome = match crate::state::processing_inputs_in_container(
             &*self.engine,
             ctx,
@@ -444,6 +452,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // for a program nothing performed.
             Err(reason) => Some(crate::state::ContainerOutcome::NotPerformed { reason }),
         };
+        // SageMaker publishes the output of the container it ran on the account's behalf to
+        // CloudWatch Logs, so the group it publishes processing-job logs in and the stream
+        // this job's container wrote to are CloudWatch Logs' own resources from here on: a
+        // client lists, reads and deletes them through that service, and the records in the
+        // stream are the lines this container printed (see `crate::state::job_logs`). A
+        // program nothing performed started no container, so it publishes no stream.
+        if let Some(performed) = outcome.as_ref() {
+            crate::state::publish_job_container_output(
+                ctx,
+                &region,
+                crate::state::PROCESSING_JOB_LOG_GROUP,
+                &input.processing_job_name,
+                container_started_at,
+                performed,
+            )
+            .await;
+        }
         // The job's own OUTPUT stage, which SageMaker performs rather than the container:
         // every file the program left under a declared `LocalPath` becomes an object under
         // that output's `S3Uri`, written as the job's role — so a write the destination
