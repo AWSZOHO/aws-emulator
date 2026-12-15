@@ -886,6 +886,87 @@ pub fn reported_instant_secs(value: &Value, case: &str) -> f64 {
         .as_secs_f64()
 }
 
+/// The topic configuration a reader of one TOPIC reports, decoded into its
+/// entries.
+///
+/// `DescribeTopic$Configs` is "Topic configurations encoded as a Base64 string"
+/// (the member's own model documentation), and what that string carries is a JSON
+/// object of configuration entries, so a suite asserting on a topic's
+/// configuration reads the ENTRIES here rather than comparing an encoded blob. The
+/// rendering is asserted along the way: the decoded text must be exactly the
+/// compact, key-sorted rendering of those entries, which is what lets a client
+/// compare two reads of one topic byte for byte.
+pub fn reported_topic_configs(configs: &Value, case: &str) -> BTreeMap<String, String> {
+    let encoded = configs
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case}: expected a Base64 configs string, got {configs}"));
+    let decoded = ::aws_smithy_types::base64::decode(encoded)
+        .unwrap_or_else(|error| panic!("case {case}: configs is not base64: {error}"));
+    let text = String::from_utf8(decoded)
+        .unwrap_or_else(|error| panic!("case {case}: configs is not UTF-8 text: {error}"));
+    let entries: BTreeMap<String, String> = ::serde_json::from_str(&text).unwrap_or_else(|error| {
+        panic!("case {case}: configs is not a JSON object of entries ({error}): {text:?}")
+    });
+    let compact = ::serde_json::to_string(&entries).unwrap_or_default();
+    assert_eq!(
+        text, compact,
+        "case {case}: expected the configuration rendered compactly and sorted by key, got \
+         {text:?}"
+    );
+    entries
+}
+
+/// Apache Kafka topic-level configuration defaults a topic that sets none of them
+/// runs with, as "Topic-Level Configs" (Apache Kafka documentation) publishes them.
+///
+/// Written out here rather than read from the service's own table, so an assertion
+/// cannot agree with a table that is wrong.
+pub const PUBLISHED_TOPIC_CONFIG_DEFAULTS: &[(&str, &str)] = &[
+    ("cleanup.policy", "delete"),
+    ("compression.type", "producer"),
+    ("min.cleanable.dirty.ratio", "0.5"),
+    ("min.compaction.lag.ms", "0"),
+    ("retention.ms", "604800000"),
+    ("segment.bytes", "1073741824"),
+    ("segment.jitter.ms", "0"),
+];
+
+/// Assert that a topic reader reports the topic's EFFECTIVE configuration: every
+/// entry `overrides` names, with the value the topic set, over the published
+/// topic-level defaults ([`PUBLISHED_TOPIC_CONFIG_DEFAULTS`]) for every key the
+/// topic does not set — and hand those entries back.
+///
+/// Shared by every suite that reads a topic's configuration, so none of them can
+/// drift from another about what a reader of one topic is answered.
+pub fn assert_effective_topic_configs(
+    configs: &Value,
+    case: &str,
+    overrides: &[(&str, &str)],
+) -> BTreeMap<String, String> {
+    let reported = reported_topic_configs(configs, case);
+    for (name, value) in overrides {
+        assert_eq!(
+            reported.get(*name).map(String::as_str),
+            Some(*value),
+            "case {case}: expected the topic's own {name}={value}, got {:?}",
+            reported.get(*name)
+        );
+    }
+    for (name, value) in PUBLISHED_TOPIC_CONFIG_DEFAULTS {
+        if overrides.iter().any(|(set, _)| set == name) {
+            continue;
+        }
+        assert_eq!(
+            reported.get(*name).map(String::as_str),
+            Some(*value),
+            "case {case}: expected the published default {name}={value} for a key the topic does \
+             not set, got {:?}",
+            reported.get(*name)
+        );
+    }
+    reported
+}
+
 /// What Amazon MSK answers a create whose name another resource of its kind
 /// already holds. Written out here rather than imported from the implementation,
 /// so an assertion cannot agree with a constant that is wrong: it is the

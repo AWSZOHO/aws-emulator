@@ -22,8 +22,8 @@
 use serde_json::json;
 
 use crate::kafka_harness::{
-    pct, poll_until_active, sleep_past_activation, sleep_past_broker_reboot, ClusterRequest,
-    Emulator, Reply,
+    assert_effective_topic_configs, pct, poll_until_active, sleep_past_activation,
+    sleep_past_broker_reboot, ClusterRequest, Emulator, Reply,
 };
 
 /// How Amazon MSK refuses a call that changes a cluster which is not `ACTIVE`: fixed
@@ -413,14 +413,15 @@ async fn the_topic_and_reboot_sequence_settles_and_a_topic_config_survives_a_reb
         sleep_past_topic_span();
         let described = describe_topic().await;
         assert_eq!(
-            (
-                described.at("/status").as_str(),
-                described.at("/configs").as_str()
-            ),
-            (Some("ACTIVE"), Some(retention_configs(retention).as_str())),
-            "case {case:?}: the first read after the update span must echo retention.ms \
-             {retention}, got {}",
+            described.at("/status").as_str(),
+            Some("ACTIVE"),
+            "case {case:?}: the first read after the update span must report ACTIVE, got {}",
             described.body
+        );
+        assert_effective_topic_configs(
+            described.at("/configs"),
+            case,
+            &[("retention.ms", retention)],
         );
 
         // And the reboot of every broker in turn, after which the configuration the
@@ -468,11 +469,10 @@ async fn the_topic_and_reboot_sequence_settles_and_a_topic_config_survives_a_reb
             );
         }
         let described = describe_topic().await;
-        assert_eq!(
-            described.at("/configs").as_str(),
-            Some(retention_configs(retention).as_str()),
-            "case {case:?}: the topic's configuration must survive the reboot, got {}",
-            described.body
+        assert_effective_topic_configs(
+            described.at("/configs"),
+            case,
+            &[("retention.ms", retention)],
         );
         assert_eq!(
             described.at("/status").as_str(),

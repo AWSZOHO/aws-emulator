@@ -25,8 +25,8 @@ use service_com_amazonaws_kafka_kafka::state::{
 };
 
 use crate::kafka_harness::{
-    hold_until, pct, sleep_past_activation, ClusterRequest, Emulator, Owed, Reply, ACCOUNT,
-    HELD_WINDOW, REGION,
+    assert_effective_topic_configs, hold_until, pct, sleep_past_activation, ClusterRequest,
+    Emulator, Owed, Reply, ACCOUNT, HELD_WINDOW, REGION,
 };
 
 /// The topic calls, written as methods on the shared harness's [`Emulator`] so
@@ -104,13 +104,15 @@ impl Emulator {
 }
 
 /// One row of a `CreateTopic` table. `configs` is `None` when the request omits
-/// the member, which is how a row asserts that the reader reports it absent.
+/// the member, and `entries` names what that configuration SETS — what the reader
+/// must report over the broker's topic-level defaults.
 #[derive(Debug, Clone)]
 struct TopicRequest {
     name: String,
     partitions: i64,
     replication: i64,
     configs: Option<&'static str>,
+    entries: &'static [(&'static str, &'static str)],
 }
 
 impl TopicRequest {
@@ -120,11 +122,18 @@ impl TopicRequest {
             partitions,
             replication,
             configs: None,
+            entries: &[],
         }
     }
 
     fn with_configs(mut self, configs: &'static str) -> Self {
         self.configs = Some(configs);
+        self
+    }
+
+    /// The same row, stating the entries that `Configs` sets.
+    fn setting(mut self, entries: &'static [(&'static str, &'static str)]) -> Self {
+        self.entries = entries;
         self
     }
 
@@ -172,13 +181,19 @@ async fn a_created_topic_reads_back_from_the_record() {
     // factor within the cluster's three brokers, and whether `Configs` is sent.
     let rows = vec![
         TopicRequest::new("orders", 1, 1),
-        TopicRequest::new("orders.v2", 3, 2).with_configs("cmV0ZW50aW9uLm1zPTg2NDAwMDAw"),
+        // retention.ms=86400000
+        TopicRequest::new("orders.v2", 3, 2)
+            .with_configs("cmV0ZW50aW9uLm1zPTg2NDAwMDAw")
+            .setting(&[("retention.ms", "86400000")]),
         TopicRequest::new("orders_v2-2025", 12, 3).with_configs(""),
         TopicRequest::new("a", 1, 3),
         // 249 characters: Apache Kafka's own maximum topic-name length
         // (`Topic.MAX_NAME_LENGTH`), which `MAX_TOPIC_NAME_LENGTH` names.
         TopicRequest::new(&"x".repeat(MAX_TOPIC_NAME_LENGTH), 2, 1),
-        TopicRequest::new("__audit.trail", 6, 2).with_configs("Y2xlYW51cC5wb2xpY3k9Y29tcGFjdA=="),
+        // cleanup.policy=compact
+        TopicRequest::new("__audit.trail", 6, 2)
+            .with_configs("Y2xlYW51cC5wb2xpY3k9Y29tcGFjdA==")
+            .setting(&[("cleanup.policy", "compact")]),
         TopicRequest::new("...", 4, 1),
     ];
 
@@ -240,20 +255,10 @@ async fn a_created_topic_reads_back_from_the_record() {
             "case {case:?}: expected the stored replication factor, got {}",
             described.body
         );
-        match case.configs {
-            Some(configs) => assert_eq!(
-                described.at("/configs").as_str(),
-                Some(configs),
-                "case {case:?}: expected the stored configs, got {}",
-                described.body
-            ),
-            None => assert_eq!(
-                described.at("/configs"),
-                &Value::Null,
-                "case {case:?}: expected no configs for a request that sent none, got {}",
-                described.body
-            ),
-        }
+        // Whatever the create submitted, the reader answers the configuration the
+        // topic RUNS with: the entries that `Configs` set, over the broker's
+        // topic-level defaults.
+        assert_effective_topic_configs(described.at("/configs"), &format!("{case:?}"), case.entries);
         assert_eq!(
             described.at("/status").as_str().unwrap_or_default(),
             "CREATING",
@@ -700,14 +705,14 @@ async fn a_topic_name_is_unique_within_its_cluster() {
         );
         let described = emulator.describe_topic(&first, "shared").await;
         assert_eq!(
-            (
-                described.at("/partitionCount").as_i64(),
-                described.at("/configs").clone()
-            ),
-            (Some(3), Value::Null),
+            described.at("/partitionCount").as_i64(),
+            Some(3),
             "case {case:?}: a refused create must leave the stored topic alone, got {}",
             described.body
         );
+        // Nothing the refused create carried reached the topic's own configuration:
+        // every entry is still the broker's default.
+        assert_effective_topic_configs(described.at("/configs"), &format!("{case:?}"), &[]);
     }
 
     // Deleting one cluster's topic is invisible to the other's, and the name is

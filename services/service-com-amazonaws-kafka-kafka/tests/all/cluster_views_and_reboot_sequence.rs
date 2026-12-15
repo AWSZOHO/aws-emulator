@@ -32,7 +32,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::kafka_harness::{hold_until, pct, Emulator, Owed, Reply, HELD_WINDOW};
+use crate::kafka_harness::{
+    assert_effective_topic_configs, hold_until, pct, Emulator, Owed, Reply, HELD_WINDOW,
+};
 
 /// How long a suite waits for a value the clock owes a cluster, a topic or a
 /// cluster operation before calling it a failure: far longer than any span this
@@ -582,12 +584,7 @@ async fn the_topic_and_broker_restart_statuses_each_reach_a_terminal_value() {
             updated.status, updated.body
         );
         let echoed = poll_topic_active(&emulator, &arn, row.topic, case).await;
-        assert_eq!(
-            echoed.at("/configs").as_str(),
-            Some(retention_configs(first).as_str()),
-            "case {case:?}: DescribeTopic must echo the configuration that was set, got {}",
-            echoed.body
-        );
+        assert_effective_topic_configs(echoed.at("/configs"), case, &[("retention.ms", first)]);
 
         // Every broker the cluster reports is restarted in turn, one call each, and
         // each restart's operation is polled to its terminal state through the ARN
@@ -614,15 +611,12 @@ async fn the_topic_and_broker_restart_statuses_each_reach_a_terminal_value() {
             );
             let survived = describe_topic(&emulator, &arn, row.topic, case).await;
             assert_eq!(
-                (
-                    survived.at("/status").as_str(),
-                    survived.at("/configs").as_str()
-                ),
-                (Some("ACTIVE"), Some(retention_configs(first).as_str())),
-                "case {case:?}: the topic is usable and keeps its configuration across broker \
-                 {broker_id}'s restart, got {}",
+                survived.at("/status").as_str(),
+                Some("ACTIVE"),
+                "case {case:?}: the topic is usable across broker {broker_id}'s restart, got {}",
                 survived.body
             );
+            assert_effective_topic_configs(survived.at("/configs"), case, &[("retention.ms", first)]);
         }
 
         // And the topic still takes a new configuration once the brokers are back.
@@ -640,11 +634,6 @@ async fn the_topic_and_broker_restart_statuses_each_reach_a_terminal_value() {
             again.status, again.body
         );
         let echoed = poll_topic_active(&emulator, &arn, row.topic, case).await;
-        assert_eq!(
-            echoed.at("/configs").as_str(),
-            Some(retention_configs(second).as_str()),
-            "case {case:?}: DescribeTopic must echo the second configuration, got {}",
-            echoed.body
-        );
+        assert_effective_topic_configs(echoed.at("/configs"), case, &[("retention.ms", second)]);
     }
 }

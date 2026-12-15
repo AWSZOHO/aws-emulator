@@ -113,23 +113,11 @@ pub const MAX_RECORD_BYTES: usize = 1_048_588;
 pub const MAX_MESSAGE_BYTES_CONFIG: &str = "max.message.bytes";
 
 /// Apache Kafka's documented topic-level configuration defaults, as
-/// `DescribeConfigs` reports them for a topic whose `Configs` does not set them
-/// ("Topic-Level Configs", Apache Kafka documentation). A value the topic sets
-/// overrides the entry here, and an entry a client did not ask about is not reported.
-pub const TOPIC_CONFIG_DEFAULTS: &[(&str, &str)] = &[
-    ("cleanup.policy", "delete"),
-    ("compression.type", "producer"),
-    ("delete.retention.ms", "86400000"),
-    ("file.delete.delay.ms", "60000"),
-    ("flush.messages", "9223372036854775807"),
-    ("max.message.bytes", "1048588"),
-    ("message.timestamp.type", "CreateTime"),
-    ("min.insync.replicas", "1"),
-    ("retention.bytes", "-1"),
-    ("retention.ms", "604800000"),
-    ("segment.bytes", "1073741824"),
-    ("segment.ms", "604800000"),
-];
+/// `DescribeConfigs` reports them for a topic whose `Configs` does not set them.
+/// The table is DATA and lives with the rest of the topic-configuration data
+/// ([`topic_config::TOPIC_CONFIG_DEFAULTS`]); it is re-exported here because every
+/// reader of a topic's configuration reaches it through this module.
+pub use topic_config::TOPIC_CONFIG_DEFAULTS;
 
 /// The broker-level configuration this endpoint reports for its own node, as
 /// `DescribeConfigs` on a `BROKER` resource answers it: Apache Kafka's documented
@@ -1454,6 +1442,28 @@ pub fn topic_configuration(configs: Option<&str>) -> DataPlaneTopicConfiguration
         .collect();
     effective.extend(set.clone());
     DataPlaneTopicConfiguration { effective, set }
+}
+
+/// The topic configuration a reader of one TOPIC is answered with, in the form the
+/// control plane carries it: the topic's EFFECTIVE configuration — Apache Kafka's
+/// documented topic-level defaults ([`TOPIC_CONFIG_DEFAULTS`]) with the entries the
+/// topic's own `Configs` set applied on top — as a JSON object keyed by
+/// configuration name, rendered compactly and sorted by key, Base64-encoded.
+///
+/// A topic always RUNS with a full configuration, so a reader of it is answered every
+/// key's effective value rather than only the entries a client happened to submit:
+/// that is what lets a client tell a default from a value the topic sets. The
+/// ordering and the rendering come from the one map every reader of a topic's
+/// configuration builds ([`topic_configuration`]), whose keys are sorted, and from
+/// `serde_json`'s compact rendering, so the same topic always encodes to the same
+/// string.
+pub fn encoded_topic_configuration(configs: Option<&str>) -> String {
+    let effective = topic_configuration(configs).effective;
+    let object: ::serde_json::Map<String, ::serde_json::Value> = effective
+        .into_iter()
+        .map(|(name, value)| (name, ::serde_json::Value::String(value)))
+        .collect();
+    ::aws_smithy_types::base64::encode(::serde_json::Value::Object(object).to_string())
 }
 
 /// Only the entries a topic's `Configs` SET, with no default under them — what a

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The VALUES a topic's configuration entries may carry, and how a broker refuses one
-//! that is outside them.
+//! The VALUES a topic's configuration entries may carry, the DEFAULT each key is in
+//! force at, and how a broker refuses an entry outside them.
 //!
 //! A topic-level configuration entry is not free text: each key Apache Kafka defines
 //! declares a TYPE, and some declare the exact set of strings they admit. A broker
@@ -17,6 +17,66 @@
 //! Apache Kafka documentation), and nothing in this emulator's state implies them. A
 //! key that is not named here is one this catalog says nothing about, so its value is
 //! taken as it stands.
+
+/// Apache Kafka's documented topic-level configuration DEFAULTS: the value in force
+/// for a key the topic itself does not set ("Topic-Level Configs", Apache Kafka
+/// documentation, in that document's alphabetical order), with the one value Amazon
+/// MSK's own default broker configuration decides instead (the Amazon MSK Developer
+/// Guide, "Amazon MSK default configuration").
+///
+/// Every key Apache Kafka defines at the topic level is here, because the
+/// configuration a topic RUNS WITH is every one of those keys: a reader of a topic's
+/// configuration is answered each key's effective value, and a key left out of this
+/// table is one such a reader is told nothing about. A value a topic's own `Configs`
+/// sets overrides the entry here ([`super::topic_configuration`]), and for the data
+/// plane an entry a client did not ask about is not reported.
+///
+/// Written out rather than derived, for the reason the rest of this file is: the keys
+/// and their defaults are Apache Kafka's published topic-level configuration, and
+/// nothing in this emulator's state implies them.
+pub const TOPIC_CONFIG_DEFAULTS: &[(&str, &str)] = &[
+    ("cleanup.policy", "delete"),
+    ("compression.gzip.level", "-1"),
+    ("compression.lz4.level", "9"),
+    ("compression.type", "producer"),
+    ("compression.zstd.level", "3"),
+    ("delete.retention.ms", "86400000"),
+    ("file.delete.delay.ms", "60000"),
+    ("flush.messages", "9223372036854775807"),
+    ("flush.ms", "9223372036854775807"),
+    // A throttled-replica list is empty until a reassignment throttle names one.
+    ("follower.replication.throttled.replicas", ""),
+    ("index.interval.bytes", "4096"),
+    ("leader.replication.throttled.replicas", ""),
+    ("local.retention.bytes", "-2"),
+    ("local.retention.ms", "-2"),
+    ("max.compaction.lag.ms", "9223372036854775807"),
+    ("max.message.bytes", "1048588"),
+    ("message.downconversion.enable", "true"),
+    // Deprecated in Apache Kafka 3.0 and still reported for a topic of a cluster
+    // running a 3.x release, at the default that release carries.
+    ("message.format.version", "3.0-IV1"),
+    ("message.timestamp.after.max.ms", "9223372036854775807"),
+    ("message.timestamp.before.max.ms", "9223372036854775807"),
+    ("message.timestamp.difference.max.ms", "9223372036854775807"),
+    ("message.timestamp.type", "CreateTime"),
+    ("min.cleanable.dirty.ratio", "0.5"),
+    ("min.compaction.lag.ms", "0"),
+    ("min.insync.replicas", "1"),
+    ("preallocate", "false"),
+    ("remote.log.copy.disable", "false"),
+    ("remote.log.delete.on.disable", "false"),
+    ("remote.storage.enable", "false"),
+    ("retention.bytes", "-1"),
+    ("retention.ms", "604800000"),
+    ("segment.bytes", "1073741824"),
+    ("segment.index.bytes", "10485760"),
+    ("segment.jitter.ms", "0"),
+    ("segment.ms", "604800000"),
+    // Amazon MSK's own default broker configuration turns unclean leader election
+    // ON, so that is the value a topic of a cluster running it carries.
+    ("unclean.leader.election.enable", "true"),
+];
 
 /// How one topic configuration key reads its value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

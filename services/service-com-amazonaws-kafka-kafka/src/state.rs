@@ -256,6 +256,12 @@ pub use consumer_group_selection::*;
 mod create_connectivity;
 pub use create_connectivity::*;
 
+/// The broker-group configuration a CREATE registers: the submitted shape with
+/// every member the service decides for itself resolved into it. A function of the
+/// submitted configuration alone, so it sits beside this module as well.
+mod broker_node_defaults;
+pub use broker_node_defaults::*;
+
 /// The same for one channel record: how it is minted, how its status settles, and
 /// the destination change an update applies to it.
 mod channel;

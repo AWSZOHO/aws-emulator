@@ -36,7 +36,8 @@ use service_com_amazonaws_kafka_kafka::state::{
 };
 
 use crate::kafka_harness::{
-    msk_cluster_alias, pct, sleep_past_activation, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
+    assert_effective_topic_configs, msk_cluster_alias, pct, sleep_past_activation, ClusterRequest,
+    Emulator, Reply, ACCOUNT, REGION,
 };
 
 /// The IAM role every replicator below is created with. `ServiceExecutionRoleArn`
@@ -500,13 +501,19 @@ struct CopyRow {
     /// Whether the source topic existed before the replicator was created.
     created_before_replicator: bool,
     replicated: bool,
-    /// The `Configs` string the target must report for the replicated topic.
-    configs: Option<&'static str>,
+    /// The entries the target must report the replicated topic as SETTING — the
+    /// source topic's own, for a flow that copies topic configurations, and none
+    /// for one that does not.
+    expected_entries: &'static [(&'static str, &'static str)],
 }
 
-/// The source topic's own topic-level configuration, carried over by a flow that
-/// copies topic configurations.
-const SOURCE_CONFIGS: &str = "retention.ms=86400000";
+/// The source topic's own topic-level configuration, as the wire carries it:
+/// `CreateTopic$Configs` is "Topic configurations encoded as a Base64 string", and
+/// this is the Base64 of `retention.ms=86400000`.
+const SOURCE_CONFIGS: &str = "cmV0ZW50aW9uLm1zPTg2NDAwMDAw";
+
+/// The entries that configuration sets.
+const SOURCE_ENTRIES: &[(&str, &str)] = &[("retention.ms", "86400000")];
 
 /// The detect-and-copy table. `DetectAndCopyNewTopics` is documented as "Whether
 /// to periodically check for new topics and partitions", so a flow that detects
@@ -524,7 +531,7 @@ fn copy_rows() -> Vec<CopyRow> {
             copy_configurations: None,
             created_before_replicator: false,
             replicated: true,
-            configs: Some(SOURCE_CONFIGS),
+            expected_entries: SOURCE_ENTRIES,
         },
         CopyRow {
             case: "a flow that detects new topics replicates one created after it",
@@ -532,7 +539,7 @@ fn copy_rows() -> Vec<CopyRow> {
             copy_configurations: Some(true),
             created_before_replicator: false,
             replicated: true,
-            configs: Some(SOURCE_CONFIGS),
+            expected_entries: SOURCE_ENTRIES,
         },
         CopyRow {
             case: "a flow that does not detect new topics leaves a later one alone",
@@ -540,7 +547,7 @@ fn copy_rows() -> Vec<CopyRow> {
             copy_configurations: Some(true),
             created_before_replicator: false,
             replicated: false,
-            configs: None,
+            expected_entries: &[],
         },
         CopyRow {
             case: "a flow that does not detect new topics still replicates an earlier one",
@@ -548,7 +555,7 @@ fn copy_rows() -> Vec<CopyRow> {
             copy_configurations: Some(true),
             created_before_replicator: true,
             replicated: true,
-            configs: Some(SOURCE_CONFIGS),
+            expected_entries: SOURCE_ENTRIES,
         },
         CopyRow {
             case: "a flow that does not copy configurations reports none",
@@ -556,7 +563,7 @@ fn copy_rows() -> Vec<CopyRow> {
             copy_configurations: Some(false),
             created_before_replicator: false,
             replicated: true,
-            configs: None,
+            expected_entries: &[],
         },
     ]
 }
@@ -618,14 +625,10 @@ async fn replication_follows_the_flow_s_detect_and_copy_settings() {
                 "case {}: expected DescribeTopic({name}) to return 200, got {} {}",
                 row.case, reply.status, reply.body
             );
-            let configs = reply.at("/configs").as_str().map(str::to_string);
-            assert_eq!(
-                configs.as_deref(),
-                row.configs,
-                "case {}: expected the replicated topic's Configs to be {:?}, got {configs:?}",
-                row.case,
-                row.configs
-            );
+            // The configuration the replicated topic RUNS with: the source topic's
+            // own entries where the flow copies them, and the broker's defaults
+            // alone where it does not.
+            assert_effective_topic_configs(reply.at("/configs"), row.case, row.expected_entries);
         }
     }
 }
@@ -665,7 +668,6 @@ async fn a_replicated_topic_carries_the_source_topic_and_the_target_cluster_s_id
         ("/partitionCount", json!(5)),
         ("/replicationFactor", json!(1)),
         ("/status", json!("ACTIVE")),
-        ("/configs", json!(SOURCE_CONFIGS)),
     ] {
         assert_eq!(
             reply.at(member),
@@ -674,6 +676,7 @@ async fn a_replicated_topic_carries_the_source_topic_and_the_target_cluster_s_id
             reply.at(member)
         );
     }
+    assert_effective_topic_configs(reply.at("/configs"), case, SOURCE_ENTRIES);
     // The ARN the listing reports is the one the describe reports: both readers
     // answer from one derivation.
     let listed = topic_names(&emulator, &target, case).await;

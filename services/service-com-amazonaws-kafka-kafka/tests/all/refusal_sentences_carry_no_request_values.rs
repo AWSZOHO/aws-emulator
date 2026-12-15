@@ -37,7 +37,9 @@ use service_com_amazonaws_kafka_kafka::state::{
     MAX_TOPIC_NAME_LENGTH, REPLICATOR_ACTIVATION_DELAY, TOPIC_ACTIVATION_DELAY,
 };
 
-use crate::kafka_harness::{pct, poll_until_active, ClusterRequest, Emulator, Reply};
+use crate::kafka_harness::{
+    assert_effective_topic_configs, pct, poll_until_active, ClusterRequest, Emulator, Reply,
+};
 
 /// What MSK answers a `CreateTopic` for a name the cluster already holds: fixed
 /// text end to end.
@@ -237,12 +239,14 @@ async fn a_repeated_topic_name_is_refused_in_the_service_s_fixed_sentence() {
                 described.status,
                 described.at("/partitionCount").as_i64(),
                 described.at("/replicationFactor").as_i64(),
-                described.at("/configs").clone(),
             ),
-            (200, Some(3), Some(2), Value::Null),
+            (200, Some(3), Some(2)),
             "case {case}: a refused create must leave the held topic alone, got {}",
             described.body
         );
+        // Nothing the refused create carried reached the topic's own configuration:
+        // every entry is still the broker's default.
+        assert_effective_topic_configs(described.at("/configs"), case, &[]);
 
         // And the SAME name on the other cluster is a topic of its own: the name
         // identifies a topic within its cluster, which is what makes the refusal

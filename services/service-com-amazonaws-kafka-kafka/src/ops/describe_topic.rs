@@ -3,7 +3,10 @@
 //! @op DescribeTopic
 //! Reports one topic of a stored cluster, computed from the registered record:
 //! the ARN the create minted, the partition count and replication factor it was
-//! created with, the `Configs` string it was given, and the topic's state. A topic
+//! created with, the configuration it RUNS with — the broker's topic-level
+//! defaults with the entries its `Configs` set applied on top
+//! ([`crate::state::broker_plane::encoded_topic_configuration`]) — and the topic's
+//! state. A topic
 //! a running MSK Replicator replicates ONTO this cluster is reported the same way,
 //! derived from its source topic: the lookup goes through
 //! [`crate::state::ComAmazonawsKafkaKafkaState::observable_topic_in`], the one
@@ -251,7 +254,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             topic_name: Some(topic.name),
             replication_factor: Some(topic.replication_factor),
             partition_count: Some(topic.partition_count),
-            configs: topic.configs,
+            // The configuration the topic RUNS with: the broker's topic-level
+            // defaults with the entries this topic's own `Configs` set applied on
+            // top, which is what a reader of a topic's configuration is answered
+            // ([`crate::state::broker_plane::encoded_topic_configuration`]).
+            configs: Some(crate::state::broker_plane::encoded_topic_configuration(
+                topic.configs.as_deref(),
+            )),
             status: Some(topic.state),
         })
     }

@@ -665,6 +665,11 @@ async fn update_connectivity_refuses_what_it_cannot_apply() {
         ),
     ];
 
+    // The broker access configuration the cluster was created with, which every
+    // refusal below must leave exactly as it is: a create states none of it, so this
+    // is the configuration the service resolved for it.
+    let connectivity_before = member(&settled, "/brokerNodeGroupInfo/connectivityInfo");
+
     for (case, target, region, body, status, code) in &rows {
         let reply = update_in(&emulator, region, target, body.clone()).await;
         assert_eq!(
@@ -681,7 +686,10 @@ async fn update_connectivity_refuses_what_it_cannot_apply() {
             ("/state", json!("ACTIVE")),
             ("/currentVersion", json!(version.clone())),
             ("/activeOperationArn", Value::Null),
-            ("/brokerNodeGroupInfo/connectivityInfo", Value::Null),
+            (
+                "/brokerNodeGroupInfo/connectivityInfo",
+                connectivity_before.clone(),
+            ),
         ] {
             assert_eq!(
                 member(&unchanged, pointer),

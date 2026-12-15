@@ -74,7 +74,10 @@ impl Cluster {
             // The stored count is the one the broker list was built from, so the
             // record can never describe more brokers than it holds.
             number_of_broker_nodes: broker_count,
-            broker_node_group_info: input.broker_node_group_info,
+            // The submitted broker group with every member the service decides for
+            // itself resolved into it, so every reader reports the group the
+            // cluster runs rather than only what the create spelled out.
+            broker_node_group_info: resolve_broker_node_group_info(input.broker_node_group_info),
             client_authentication: input.client_authentication,
             encryption_info: resolve_encryption_info(region, input.encryption_info),
             enhanced_monitoring: input

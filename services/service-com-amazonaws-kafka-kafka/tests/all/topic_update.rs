@@ -35,7 +35,8 @@ use service_com_amazonaws_kafka_kafka::state::{
 };
 
 use crate::kafka_harness::{
-    pct, sleep_past_activation, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
+    assert_effective_topic_configs, pct, sleep_past_activation, ClusterRequest, Emulator, Reply,
+    ACCOUNT, REGION,
 };
 
 /// The cluster every row's topics live on: a provisioned cluster with enough
@@ -228,7 +229,9 @@ struct Case {
     configs: Option<&'static str>,
     /// What every reader must report once the change has been applied.
     expected_partitions: i64,
-    expected_configs: Option<&'static str>,
+    /// `name=value` for each entry the topic's own configuration then SETS, which
+    /// the reader reports over the broker's topic-level defaults.
+    expected_entries: &'static [(&'static str, &'static str)],
 }
 
 /// The table: every row changes something the rule covers, and the rows differ
@@ -246,7 +249,7 @@ fn cases() -> Vec<Case> {
             partitions: Some(2),
             configs: None,
             expected_partitions: 2,
-            expected_configs: None,
+            expected_entries: &[],
         },
         Case {
             case: "many more partitions",
@@ -256,7 +259,7 @@ fn cases() -> Vec<Case> {
             partitions: Some(12),
             configs: None,
             expected_partitions: 12,
-            expected_configs: None,
+            expected_entries: &[],
         },
         Case {
             case: "configs alone leaves the count",
@@ -264,19 +267,22 @@ fn cases() -> Vec<Case> {
             created_partitions: 3,
             created_configs: None,
             partitions: None,
+            // retention.ms=600000
             configs: Some("cmV0ZW50aW9uLm1zPTYwMDAwMA=="),
             expected_partitions: 3,
-            expected_configs: Some("cmV0ZW50aW9uLm1zPTYwMDAwMA=="),
+            expected_entries: &[("retention.ms", "600000")],
         },
         Case {
             case: "configs replacing the ones the topic was created with",
             topic: "__audit.trail",
             created_partitions: 4,
+            // retention.ms=86400000
             created_configs: Some("cmV0ZW50aW9uLm1zPTg2NDAwMDAw"),
             partitions: None,
+            // cleanup.policy=compact
             configs: Some("Y2xlYW51cC5wb2xpY3k9Y29tcGFjdA=="),
             expected_partitions: 4,
-            expected_configs: Some("Y2xlYW51cC5wb2xpY3k9Y29tcGFjdA=="),
+            expected_entries: &[("cleanup.policy", "compact")],
         },
         Case {
             case: "both members at once",
@@ -284,9 +290,10 @@ fn cases() -> Vec<Case> {
             created_partitions: 1,
             created_configs: Some("cmV0ZW50aW9uLm1zPTg2NDAwMDAw"),
             partitions: Some(32),
+            // min.insync.replicas=2
             configs: Some("bWluLmluc3luYy5yZXBsaWNhcz0y"),
             expected_partitions: 32,
-            expected_configs: Some("bWluLmluc3luYy5yZXBsaWNhcz0y"),
+            expected_entries: &[("min.insync.replicas", "2")],
         },
         Case {
             case: "a count change leaves the stored configs alone",
@@ -296,7 +303,7 @@ fn cases() -> Vec<Case> {
             partitions: Some(7),
             configs: None,
             expected_partitions: 7,
-            expected_configs: Some("cmV0ZW50aW9uLm1zPTg2NDAwMDAw"),
+            expected_entries: &[("retention.ms", "86400000")],
         },
     ]
 }
@@ -317,8 +324,9 @@ impl Case {
 
 /// RULE: an accepted `UpdateTopic` writes what the request named into the one
 /// topic record every reader answers from — the partition count at once, with the
-/// partitions `DescribeTopicPartitions` reports growing to match, and the
-/// `Configs` string verbatim — reports the topic `UPDATING`, and leaves it
+/// partitions `DescribeTopicPartitions` reports growing to match, and the entries
+/// the `Configs` string sets, which the reader then reports over the broker's
+/// topic-level defaults — reports the topic `UPDATING`, and leaves it
 /// `ACTIVE` again once the clock owes it that transition, with the change still
 /// in place.
 #[tokio::test]
@@ -376,17 +384,22 @@ async fn an_accepted_update_changes_the_topic_every_reader_reports() {
         assert_eq!(
             (
                 described.at("/partitionCount").as_i64(),
-                described.at("/configs").as_str(),
                 described.at("/status").as_str(),
             ),
             (
                 Some(case.expected_partitions),
-                case.expected_configs,
                 Some(TOPIC_STATE_UPDATING),
             ),
             "case {}: expected the applied change and {TOPIC_STATE_UPDATING}, got {}",
             case.case,
             described.body
+        );
+        // The configuration the topic now runs with: the entries it sets over the
+        // broker's topic-level defaults.
+        assert_effective_topic_configs(
+            described.at("/configs"),
+            case.case,
+            case.expected_entries,
         );
         let ids = reported_partition_ids(&emulator, case.case, &cluster, case.topic).await;
         assert_eq!(
@@ -414,17 +427,13 @@ async fn an_accepted_update_changes_the_topic_every_reader_reports() {
             (
                 settled.at("/status").as_str(),
                 settled.at("/partitionCount").as_i64(),
-                settled.at("/configs").as_str(),
             ),
-            (
-                Some(TOPIC_STATE_ACTIVE),
-                Some(case.expected_partitions),
-                case.expected_configs,
-            ),
+            (Some(TOPIC_STATE_ACTIVE), Some(case.expected_partitions)),
             "case {}: expected a settled topic carrying the change, got {}",
             case.case,
             settled.body
         );
+        assert_effective_topic_configs(settled.at("/configs"), case.case, case.expected_entries);
     }
 }
 
@@ -503,12 +512,14 @@ async fn a_count_that_does_not_grow_the_topic_is_refused() {
         (
             described.at("/partitionCount").as_i64(),
             described.at("/status").as_str(),
-            described.at("/configs").as_str(),
         ),
-        (Some(held), Some(TOPIC_STATE_ACTIVE), None),
+        (Some(held), Some(TOPIC_STATE_ACTIVE)),
         "a refused update must leave the topic exactly as it was, got {}",
         described.body
     );
+    // Nothing a refused update named reached the topic's own configuration: every
+    // entry is still the broker's default.
+    assert_effective_topic_configs(described.at("/configs"), "after the refusals", &[]);
     let ids = reported_partition_ids(&emulator, "after the refusals", &cluster, topic).await;
     assert_eq!(
         ids,
