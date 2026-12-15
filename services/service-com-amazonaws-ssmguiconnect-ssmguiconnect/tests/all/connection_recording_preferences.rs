@@ -2252,6 +2252,250 @@ async fn a_call_the_front_door_answers_itself_leaves_one_audit_record() {
     }
 }
 
+/// The access key id the transport-framing case signs with, so it reads its own records out
+/// of the process-wide capture rather than a sibling case's.
+const CHUNKED_AUDIT_AKID: &str = "AKIDCHUNKEDCASE";
+
+/// The `ClientToken` the rows below carry, which no record may echo.
+const CHUNKED_TOKEN: &str = "chunked-token";
+
+/// `payload` in `aws-chunked` transfer framing: one data chunk sized in hex, then the
+/// zero-length chunk that terminates the stream — the framing an AWS SDK announces with
+/// `content-encoding: aws-chunked`.
+fn aws_chunked(payload: &[u8]) -> Vec<u8> {
+    let mut framed = format!("{:x}\r\n", payload.len()).into_bytes();
+    framed.extend_from_slice(payload);
+    framed.extend_from_slice(b"\r\n0\r\n\r\n");
+    framed
+}
+
+/// One row of the transport-framing table: how the arriving BYTES differ from the framing
+/// the request declares, and what the call is answered and recorded as.
+struct ChunkedRow {
+    case: &'static str,
+    /// The operation the request names in its method and path — which is what makes the
+    /// call attributable however early it is answered.
+    operation: &'static str,
+    /// The body exactly as it arrives, framed or mis-framed.
+    body: Vec<u8>,
+    /// The `x-amz-decoded-content-length` the row sends, for the row that is about the
+    /// decoder's cross-check of it.
+    decoded_length: Option<&'static str>,
+    status: u16,
+    outcome: &'static str,
+}
+
+/// Every call this service answers leaves exactly ONE structured access record whatever
+/// answered it — a call refused by the up-front decode of the transfer framing its body
+/// DECLARES included, which is answered before the router has even looked its operation up.
+///
+/// The request names its operation on its own (for this protocol, in its method and path),
+/// so such a call is attributable; the layer that answers it is the only one that can leave
+/// its record, because no handler branch and no served call is reached.
+///
+/// The rows differ along what the rule generalises over: WHICH way the arriving bytes fail
+/// to be the framing they declare (each failure the decoder distinguishes — an
+/// unterminated size line, a size that is not hex, a chunk longer than the bytes that
+/// follow it, data not closed by CRLF, a declared decoded length the framing contradicts,
+/// and an empty body), and WHICH operation the request named (all three the model binds,
+/// the two state-changing ones above all). The contrast rows send the SAME framing
+/// WELL-FORMED, so the identical header is answered by the layers behind the decode: a read
+/// that finds nothing, an already-absent delete, a write, and the read of the record that
+/// write left — one record each, so the decode can neither swallow a call's record nor add
+/// a second.
+#[tokio::test]
+async fn a_call_refused_by_the_transport_decode_leaves_one_audit_record() {
+    let captured = audit_capture();
+
+    // Harness self-test, so a missing record below can never be the capture's own silence.
+    tracing::info!(target: "emulator::audit", access_key_id = CHUNKED_AUDIT_AKID, "probe");
+    let probe = audit_records_of(captured, CHUNKED_AUDIT_AKID);
+    assert_eq!(
+        probe.len(),
+        1,
+        "case \"subscriber self-test\": the capture must receive events, got {probe:?}"
+    );
+
+    // Enrolled, so the one row that writes is served rather than refused by the
+    // just-in-time node access gate; nothing is configured when the table starts.
+    let router = enrolled_router().await;
+
+    /// The well-formed body of `operation` as bytes, so what a row varies is the FRAMING
+    /// around it and never the payload inside it.
+    fn payload(operation: &str) -> Vec<u8> {
+        serde_json::to_vec(&body_for(operation, CHUNKED_TOKEN)).expect("serialize the body")
+    }
+
+    let update = payload("UpdateConnectionRecordingPreferences");
+    let delete = payload("DeleteConnectionRecordingPreferences");
+    let get = payload("GetConnectionRecordingPreferences");
+
+    let rows: Vec<ChunkedRow> = vec![
+        ChunkedRow {
+            case: "a chunk size line that is not CRLF-terminated",
+            operation: "DeleteConnectionRecordingPreferences",
+            body: b"5".to_vec(),
+            decoded_length: None,
+            status: 400,
+            outcome: "validation-refused",
+        },
+        ChunkedRow {
+            case: "a chunk size that is not hex",
+            operation: "DeleteConnectionRecordingPreferences",
+            body: b"zz\r\n".to_vec(),
+            decoded_length: None,
+            status: 400,
+            outcome: "validation-refused",
+        },
+        ChunkedRow {
+            case: "a chunk declaring more bytes than follow it",
+            operation: "UpdateConnectionRecordingPreferences",
+            body: b"10\r\nabc".to_vec(),
+            decoded_length: None,
+            status: 400,
+            outcome: "validation-refused",
+        },
+        ChunkedRow {
+            case: "chunk data not closed by CRLF",
+            operation: "UpdateConnectionRecordingPreferences",
+            body: b"3\r\nabcxx".to_vec(),
+            decoded_length: None,
+            status: 400,
+            outcome: "validation-refused",
+        },
+        ChunkedRow {
+            case: "a declared decoded length the framing contradicts",
+            operation: "GetConnectionRecordingPreferences",
+            body: aws_chunked(&get),
+            decoded_length: Some("1"),
+            status: 400,
+            outcome: "validation-refused",
+        },
+        ChunkedRow {
+            case: "an empty body under a declared framing",
+            operation: "GetConnectionRecordingPreferences",
+            body: Vec::new(),
+            decoded_length: None,
+            status: 400,
+            outcome: "validation-refused",
+        },
+        // The contrast: the same declared framing, well formed. Ordered so that each row
+        // also shows the refused rows above wrote nothing.
+        ChunkedRow {
+            case: "the contrast: a well-formed framed read of an unconfigured resource",
+            operation: "GetConnectionRecordingPreferences",
+            body: aws_chunked(&get),
+            decoded_length: None,
+            status: 404,
+            outcome: "not-found",
+        },
+        ChunkedRow {
+            case: "the contrast: a well-formed framed delete that finds nothing configured",
+            operation: "DeleteConnectionRecordingPreferences",
+            body: aws_chunked(&delete),
+            decoded_length: None,
+            status: 200,
+            outcome: "preferences-already-absent",
+        },
+        ChunkedRow {
+            case: "the contrast: a well-formed framed write",
+            operation: "UpdateConnectionRecordingPreferences",
+            body: aws_chunked(&update),
+            decoded_length: None,
+            status: 200,
+            outcome: "preferences-written",
+        },
+        ChunkedRow {
+            case: "the contrast: a well-formed framed read of the record that write left",
+            operation: "GetConnectionRecordingPreferences",
+            body: aws_chunked(&get),
+            decoded_length: None,
+            status: 200,
+            outcome: "preferences-read",
+        },
+    ];
+
+    for row in rows {
+        let ChunkedRow {
+            case,
+            operation,
+            body,
+            decoded_length,
+            status: expected_status,
+            outcome,
+        } = row;
+        let case = format!("{case} ({operation})");
+
+        let mut http_request = request(operation, &serde_json::json!({}), CHUNKED_AUDIT_AKID);
+        *http_request.body_mut() = bytes::Bytes::from(body);
+        http_request.headers_mut().insert(
+            "content-encoding",
+            http::HeaderValue::from_static("aws-chunked"),
+        );
+        if let Some(declared) = decoded_length {
+            http_request.headers_mut().insert(
+                "x-amz-decoded-content-length",
+                http::HeaderValue::from_str(declared).expect("a header value"),
+            );
+        }
+
+        let _ = captured.take_presenting(CHUNKED_AUDIT_AKID);
+        let (status, response) = reply_of(router.dispatch(http_request).await);
+        assert_eq!(
+            status, expected_status,
+            "case {case:?}: expected HTTP {expected_status}, got {status} with {response:?}"
+        );
+        if expected_status == 400 {
+            // The response itself is the framework's, unchanged by the record: this
+            // protocol words a transport-level failure as `SerializationException`, not as
+            // one of this service's modelled refusals.
+            assert_eq!(
+                error_code(&response),
+                "SerializationException",
+                "case {case:?}: expected SerializationException, got {response:?}"
+            );
+        }
+
+        // One call, one record: none would leave the attempt — at a state-changing
+        // operation included — with no trace at all, and a second would mean two layers
+        // recorded the same call.
+        let records = audit_records_of(captured, CHUNKED_AUDIT_AKID);
+        assert_eq!(
+            records.len(),
+            1,
+            "case {case:?} (HTTP {status}, body {response:?}): expected exactly one audit \
+             record, got {records:?}"
+        );
+        let record = &records[0];
+
+        for (field, value) in [
+            ("service", "ssm-guiconnect"),
+            // The operation the request itself names, however early the call was
+            // answered: a call nobody can attribute is the defect.
+            ("operation", operation),
+            ("access_key_id", CHUNKED_AUDIT_AKID),
+            ("request_target", &format!("POST /{operation}")[..]),
+            ("outcome", outcome),
+        ] {
+            // Asserted as the `field=value` pair, not as a bare substring, so a value
+            // cannot satisfy the check from the wrong field.
+            let pair = format!("{field}={value}");
+            assert!(
+                record.contains(&pair),
+                "case {case:?}: the audit record must carry {pair:?}, got {record:?}"
+            );
+        }
+        // Metadata only, whichever layer wrote the record.
+        for withheld in [CHUNKED_TOKEN, KEY_ARN] {
+            assert!(
+                !record.contains(withheld),
+                "case {case:?}: the audit record must stay metadata-only, but it carries \
+                 {withheld:?}: {record:?}"
+            );
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Rule 4 — the resource exists per Region
 // ---------------------------------------------------------------------------

@@ -885,7 +885,8 @@ pub fn audit(
 
 /// Emit the record for a call answered by a layer AHEAD of the operation it named: a
 /// request the emulator's front door refused — a caller it would not authenticate, a
-/// browser request from another site — before that operation was run at all.
+/// browser request from another site, a body whose declared transfer framing cannot be
+/// decoded — before that operation was run at all.
 ///
 /// Such a call reaches no handler branch and is not served through [`audited_call`]
 /// either, so without this it leaves no record at all: exactly the call nobody can
@@ -897,7 +898,8 @@ pub fn audit(
 ///
 /// `status` is the status the caller was answered with, which names the outcome
 /// ([`answered_outcome`]) — so a refusal answered by this layer is classified exactly as a
-/// refusal answered with that status by any other.
+/// refusal answered with that status by any other, and which CHECK of that layer answered
+/// the call changes nothing about the record it leaves.
 pub fn audit_answered_before_dispatch(
     service: &str,
     operation: &str,

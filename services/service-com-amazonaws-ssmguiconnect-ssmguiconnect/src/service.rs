@@ -81,10 +81,14 @@
 //!   that report, covers a call the operation was SERVED for — including a request the
 //!   framework refused against the model's own constraints before any handler ran;
 //! * [`AuditedRefusal`], inside the definition [`Service::definition`] hands back, covers
-//!   the call that layer answers with no operation served at all: the pre-dispatch
-//!   authentication refusal, and the browser request from another site refused with it.
+//!   every call that layer answers with no operation served at all: the pre-dispatch
+//!   authentication refusal, the browser request from another site refused with it, and
+//!   the transport-level failure detected ahead of the operation lookup (a body whose
+//!   declared framing cannot be decoded).
 //!
-//! So which LAYER answered a call cannot decide whether that call is attributable.
+//! So which LAYER answered a call cannot decide whether that call is attributable, and
+//! neither can which CHECK inside a layer answered it: what decides is whether the REQUEST
+//! names a modelled operation of this service.
 
 use service_common::query_error_envelope::{
     with_request_id_header_and_error_member, RequestIdEnvelopeDefinition,
@@ -313,14 +317,19 @@ fn operation_named<'r>(
 /// AUDITED: a request this service's front door refused before the operation it named was
 /// run at all.
 ///
-/// The router resolves the operation, then refuses a request whose caller the emulator
-/// will not authenticate — and a browser request from another site, refused in the same
-/// branch — by rendering that refusal through this definition, with the operation never
-/// run. Such a call is therefore answered with none of the branches that record an outcome
+/// The router refuses a request whose caller the emulator will not authenticate — and a
+/// browser request from another site, refused in the same branch — by rendering that
+/// refusal through this definition, with the operation never run, and it answers a
+/// transport-level failure it detects even earlier (a body whose declared `aws-chunked`
+/// framing cannot be decoded) through the same definition, ahead of the operation lookup.
+/// Such a call is therefore answered with none of the branches that record an outcome
 /// reached and without [`AuditedCall`] serving it, so this is the one layer that can leave
-/// its record ([`crate::state::audit_answered_before_dispatch`]); a refusal nothing
-/// recorded is a call nobody can attribute, and for the two state-changing operations the
-/// attempt would leave no trace at all.
+/// its record ([`Self::audited`], over
+/// [`crate::state::audit_answered_before_dispatch`]); a refusal nothing recorded is a call
+/// nobody can attribute, and for the two state-changing operations the attempt would leave
+/// no trace at all. WHICH check of this layer answered the call is not what decides: the
+/// record is left for every response rendered here whose request names a modelled
+/// operation of this service.
 ///
 /// Nothing about the response changes: the status, the error code and the message are
 /// whatever the wrapped definition rendered, and the record carries the outcome that
@@ -334,6 +343,36 @@ impl<D: ErasedServiceDefinition> AuditedRefusal<D> {
     /// Wrap `inner`, auditing the refusal it renders ahead of every operation.
     fn new(inner: D) -> Self {
         Self { inner }
+    }
+
+    /// Leave the one access record for a call THIS layer answered, and hand that response
+    /// back unchanged.
+    ///
+    /// The one place this layer records, so WHICH of its checks answered a call cannot
+    /// decide whether the call is attributable: what decides is whether the REQUEST names
+    /// a modelled operation of this service, which [`operation_named`] reads off the
+    /// request alone through this service's own routing key. A call answered before the
+    /// router even looked the operation up is named exactly as one answered after, and a
+    /// request that names no modelled operation is attributable to none and leaves no
+    /// record (the routing failure above).
+    ///
+    /// Nothing about `answered` changes: its status, error code, message and body are
+    /// whatever the wrapped definition rendered, and the record carries the outcome that
+    /// status names.
+    fn audited(
+        &self,
+        answered: aws_smithy_runtime_api::http::Response,
+        req: &aws_smithy_runtime_api::http::Request,
+    ) -> aws_smithy_runtime_api::http::Response {
+        if let Some(operation) = operation_named(&self.inner, req) {
+            crate::state::audit_answered_before_dispatch(
+                self.inner.identity().signing_name(),
+                operation,
+                req,
+                answered.status().as_u16(),
+            );
+        }
+        answered
     }
 }
 
@@ -364,9 +403,14 @@ impl<D: ErasedServiceDefinition> ErasedServiceDefinition for AuditedRefusal<D> {
         error: aws_smithy_schema_server::ProtocolError,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> aws_smithy_runtime_api::http::Response {
-        // A transport-level failure the orchestrator detects up front is answered before
-        // the request's operation is named at all, so it is attributable to none either.
-        self.inner.framework_error_response(error, req)
+        // A transport-level failure the orchestrator detects up front — a body that
+        // declares `aws-chunked` framing and cannot be decoded — is answered with the
+        // operation never run and without the operation lookup having run either, so this
+        // is the one layer that can record such a call. The request still NAMES its
+        // operation (for this protocol, in its method and path), so the call is
+        // attributable and is recorded exactly as one this layer refuses after the lookup.
+        let answered = self.inner.framework_error_response(error, req);
+        self.audited(answered, req)
     }
 
     fn refusal_response(
@@ -376,18 +420,10 @@ impl<D: ErasedServiceDefinition> ErasedServiceDefinition for AuditedRefusal<D> {
         req: &aws_smithy_runtime_api::http::Request,
     ) -> aws_smithy_runtime_api::http::Response {
         let answered = self.inner.refusal_response(error, chosen, req);
-        if let Some(operation) = operation_named(&self.inner, req) {
-            crate::state::audit_answered_before_dispatch(
-                self.inner.identity().signing_name(),
-                operation,
-                req,
-                answered.status().as_u16(),
-            );
-        }
-        // A request that names no modelled operation is attributable to none, exactly as
-        // in the two renderers above; the router reaches this one only for a request whose
-        // operation it has already resolved, so there is no call left unrecorded here.
-        answered
+        // The router reaches this renderer only for a request whose operation it has
+        // already resolved, so every call answered here leaves its record; the shared
+        // recorder is the same one the transport-level renderer above uses.
+        self.audited(answered, req)
     }
 
     fn wire_protocol(&self, req: &aws_smithy_runtime_api::http::Request) -> WireProtocol<'_> {
