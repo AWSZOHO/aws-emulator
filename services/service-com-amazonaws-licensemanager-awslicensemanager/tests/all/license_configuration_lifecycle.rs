@@ -11,6 +11,12 @@
 //! license-configuration record, so whatever a create or an update stored is what a
 //! later Get, List or ListTagsForResource reports, and an ARN that was never stored
 //! (or has since been deleted) is a modelled 400 `InvalidParameterValueException`.
+//! The summary scaffolding is part of that one projection: both read paths report one
+//! consumption summary per resource type licenses are consumed through and one
+//! managed-resource summary per resource type, carrying what the configuration has
+//! counted — zero while nothing is associated with it — and the disassociation
+//! setting the configuration carries, which a create that named none resolved to
+//! false.
 //!
 //! Every assertion is about STORED state: a response is checked against what an
 //! earlier call persisted, never against a value this file hands the service and
@@ -415,11 +421,203 @@ async fn create_persists_every_member_a_later_get_reports() {
             stored["ConsumedLicenses"]
         );
         for member in ["ConsumedLicenseSummaryList", "ManagedResourceSummaryList"] {
-            assert_eq!(
-                stored[member].as_array().map(Vec::len),
-                Some(0),
-                "case {case:?}: expected {member} to be empty, got {}",
+            assert!(
+                stored[member].is_array(),
+                "case {case:?}: expected {member} to be a list, got {}",
                 stored[member]
+            );
+        }
+        assert_summary_scaffolding(case, &stored);
+    }
+}
+
+/// The resource types a configuration's CONSUMPTION summaries cover: the modelled
+/// `ResourceType` values that name something licensed software runs on. The catalog
+/// is the modelled enum (`smithy_query(query="shape",shape="ResourceType")`:
+/// EC2_AMI, EC2_HOST, EC2_INSTANCE, RDS, SYSTEMS_MANAGER_MANAGED_INSTANCE), less the
+/// machine image, which carries an association but consumes no license.
+const CONSUMING_RESOURCE_TYPES: &[&str] = &[
+    "EC2_HOST",
+    "EC2_INSTANCE",
+    "RDS",
+    "SYSTEMS_MANAGER_MANAGED_INSTANCE",
+];
+
+/// The resource types a configuration's MANAGED-resource summaries cover: every value
+/// of that same modelled enum, the machine image included.
+const MANAGED_RESOURCE_TYPES: &[&str] = &[
+    "EC2_AMI",
+    "EC2_HOST",
+    "EC2_INSTANCE",
+    "RDS",
+    "SYSTEMS_MANAGER_MANAGED_INSTANCE",
+];
+
+/// A summary list from a response, as a resource type -> count map, so the SET of
+/// entries is what is compared and their order is not.
+fn summary_counts(case: &str, member: &str, summaries: &Value) -> BTreeMap<String, i64> {
+    summaries
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: expected {member} to be a list, got {summaries}"))
+        .iter()
+        .map(|summary| {
+            let resource_type = summary["ResourceType"]
+                .as_str()
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: a {member} entry has no ResourceType: {summary}")
+                })
+                .to_string();
+            let count_member = if member == "ConsumedLicenseSummaryList" {
+                "ConsumedLicenses"
+            } else {
+                "AssociationCount"
+            };
+            let count = summary[count_member].as_i64().unwrap_or_else(|| {
+                panic!("case {case:?}: a {member} entry has no {count_member}: {summary}")
+            });
+            (resource_type, count)
+        })
+        .collect()
+}
+
+/// Assert that `configuration` — a `GetLicenseConfiguration` response or one element
+/// of a `ListLicenseConfigurations` response — carries the summary scaffolding a
+/// configuration nothing is associated with reports: one entry per resource type
+/// counted, each at zero, and a consumed total of zero.
+fn assert_summary_scaffolding(case: &str, configuration: &Value) {
+    let expected_consumed: BTreeMap<String, i64> = CONSUMING_RESOURCE_TYPES
+        .iter()
+        .map(|resource_type| ((*resource_type).to_string(), 0))
+        .collect();
+    assert_eq!(
+        summary_counts(
+            case,
+            "ConsumedLicenseSummaryList",
+            &configuration["ConsumedLicenseSummaryList"]
+        ),
+        expected_consumed,
+        "case {case:?}: expected one zeroed consumption summary per counted resource type, got {}",
+        configuration["ConsumedLicenseSummaryList"]
+    );
+    let expected_managed: BTreeMap<String, i64> = MANAGED_RESOURCE_TYPES
+        .iter()
+        .map(|resource_type| ((*resource_type).to_string(), 0))
+        .collect();
+    assert_eq!(
+        summary_counts(
+            case,
+            "ManagedResourceSummaryList",
+            &configuration["ManagedResourceSummaryList"]
+        ),
+        expected_managed,
+        "case {case:?}: expected one zeroed managed summary per resource type, got {}",
+        configuration["ManagedResourceSummaryList"]
+    );
+    assert_eq!(
+        configuration["ConsumedLicenses"].as_i64(),
+        Some(0),
+        "case {case:?}: expected ConsumedLicenses 0, got {}",
+        configuration["ConsumedLicenses"]
+    );
+}
+
+/// The table the summary rule is checked over: a configuration that names the
+/// disassociation setting either way and one that names none, over the counting
+/// dimensions, so neither the setting nor the dimension changes the scaffolding.
+fn summary_rows() -> Vec<(&'static str, Value, bool)> {
+    let mut rows = vec![
+        (
+            "the disassociation setting left to the service",
+            json!({"Name": "summaries-default", "LicenseCountingType": "vCPU"}),
+            false,
+        ),
+        (
+            "disassociation turned on",
+            json!({
+                "Name": "summaries-on",
+                "LicenseCountingType": "Instance",
+                "DisassociateWhenNotFound": true,
+                "LicenseCount": 4
+            }),
+            true,
+        ),
+        (
+            "disassociation turned off",
+            json!({
+                "Name": "summaries-off",
+                "LicenseCountingType": "Core",
+                "DisassociateWhenNotFound": false
+            }),
+            false,
+        ),
+    ];
+    for counting_type in LICENSE_COUNTING_TYPES {
+        rows.push((
+            "one counting type per catalog entry",
+            json!({
+                "Name": format!("summaries-by-{counting_type}"),
+                "LicenseCountingType": counting_type
+            }),
+            false,
+        ));
+    }
+    rows
+}
+
+#[tokio::test]
+async fn both_read_paths_report_the_summary_scaffolding_and_the_disassociation_setting() {
+    // The rule: a configuration's consumption and association summaries are reported
+    // for every resource type License Manager counts it over — one entry each,
+    // carrying what this configuration has counted, which is zero while nothing is
+    // associated with it — and `DisassociateWhenNotFound` reports the setting the
+    // configuration carries, which a create that named none resolved to false. Both
+    // read paths report the one projection, so Get and List agree.
+    for (case, body, expected_disassociate) in summary_rows() {
+        let router = emulator();
+        let arn = create_ok(&router, case, &body).await;
+
+        let read = get_ok(&router, case, &arn).await;
+        assert_summary_scaffolding(case, &read);
+        assert_eq!(
+            read["DisassociateWhenNotFound"].as_bool(),
+            Some(expected_disassociate),
+            "case {case:?}: expected DisassociateWhenNotFound {expected_disassociate}, got {read}"
+        );
+
+        let (status, response) = call(&router, "ListLicenseConfigurations", &json!({})).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected ListLicenseConfigurations to succeed, got {status} {response}"
+        );
+        let listed = response["LicenseConfigurations"]
+            .as_array()
+            .and_then(|items| {
+                items
+                    .iter()
+                    .find(|item| item["LicenseConfigurationArn"].as_str() == Some(arn.as_str()))
+            })
+            .unwrap_or_else(|| panic!("case {case:?}: the created configuration is not listed: {response}"))
+            .clone();
+        assert_summary_scaffolding(case, &listed);
+        assert_eq!(
+            listed["DisassociateWhenNotFound"].as_bool(),
+            Some(expected_disassociate),
+            "case {case:?}: the listed element reports another setting: {listed}"
+        );
+
+        // Every member both paths report is the same value on each of them.
+        for member in [
+            "ConsumedLicenseSummaryList",
+            "ManagedResourceSummaryList",
+            "ConsumedLicenses",
+            "DisassociateWhenNotFound",
+            "Status",
+            "LicenseConfigurationId",
+        ] {
+            assert_eq!(
+                listed.get(member),
+                read.get(member),
+                "case {case:?}: List and Get report different {member}"
             );
         }
     }

@@ -10,7 +10,10 @@
 //! A **license** — the granted, entitlement-carrying resource `CreateLicense` mints
 //! and `GetLicense` reports — is stored the same way, once, keyed by its ARN, beside
 //! the `ClientToken` the request that minted it carried, so a repeat of that request
-//! reports the same license instead of minting a second one.
+//! reports the same license instead of minting a second one. A license a delete has
+//! been accepted for is KEPT, carrying the deletion that delete recorded, so the read
+//! that confirms a deletion reports the terminal status and the version the
+//! transitions advanced it to rather than the license as it was.
 //!
 //! A license's **entitlement consumption** is held as one record per grant a
 //! checkout answered, keyed by the consumption token that grant was issued under,
@@ -50,7 +53,7 @@
 //! operations declare are never constructed here. They are modelled, not enforced.
 
 use std::collections::BTreeMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
@@ -59,7 +62,7 @@ use sha2::{Digest, Sha256};
 use crate::ops::types::{
     ConsumedLicenseSummary, ConsumptionConfiguration, DatetimeRange, Entitlement, EntitlementData,
     Issuer, IssuerDetails, License, LicenseConfiguration, ManagedResourceSummary, Metadata,
-    ProductInformation, Tag, ENTITLEMENT_UNIT_VALUES, RENEW_TYPE_VALUES,
+    ProductInformation, Tag, ENTITLEMENT_UNIT_VALUES, RENEW_TYPE_VALUES, RESOURCE_TYPE_VALUES,
 };
 
 /// The grant — the shared use of one license's entitlements — and the records and
@@ -140,6 +143,29 @@ pub const STATUS_AVAILABLE: &str = "AVAILABLE";
 /// which nothing in this slice produces.
 pub const LICENSE_STATUS_AVAILABLE: &str = "AVAILABLE";
 
+/// The status a license carries while an accepted `DeleteLicense` is being carried
+/// out: the non-terminal value both `LicenseStatus` and `LicenseDeletionStatus`
+/// declare, so it is both the status the delete answers with and the status a read
+/// of the license reports until the deletion is done
+/// (`smithy_query(query="shape",shape="LicenseStatus,LicenseDeletionStatus")`).
+pub const LICENSE_STATUS_PENDING_DELETE: &str = "PENDING_DELETE";
+
+/// The status a deleted license carries: the TERMINAL value both of those enums
+/// declare, which a read of the license reports once the deletion the delete started
+/// has been carried out.
+pub const LICENSE_STATUS_DELETED: &str = "DELETED";
+
+/// How long after an accepted `DeleteLicense` the license reaches
+/// [`LICENSE_STATUS_DELETED`].
+///
+/// The delete answers a NON-TERMINAL status, so the move to the terminal one is a
+/// transition the clock owes rather than one a later call makes: it is due this span
+/// after the delete whether or not anybody asks again. The span is the one this
+/// emulator gives every owed transition, and it is never zero, so a caller reading
+/// the license straight after the delete still sees the `PENDING_DELETE` the call
+/// answered with.
+pub const LICENSE_DELETION_SPAN: Duration = Duration::from_secs(3);
+
 /// The `CheckoutType` of a checkout the license's provisional configuration bounds
 /// in time. One of the modelled `CheckoutType` values
 /// (`smithy_query(query="shape",shape="CheckoutType")`).
@@ -165,9 +191,41 @@ pub const SIGNED_TOKEN_MIN_LEN: usize = 4096;
 const SIGNED_TOKEN_DOMAIN: &str = "license-manager:signed-token:v1";
 
 /// The version `CreateLicense` gives a license it mints. License versions are
-/// numbered from 1 and only `CreateLicenseVersion` moves one on
+/// numbered from 1, and each mutation this service records on a license — a new
+/// version, the transitions a delete makes — moves the record on to the next one
 /// (`smithy_query(query="operation",operation="CreateLicenseVersion")`).
-pub const FIRST_LICENSE_VERSION: &str = "1";
+pub const FIRST_LICENSE_VERSION: u64 = 1;
+
+/// The resource types a license configuration reports a MANAGED-resource summary
+/// for: every `ResourceType` the model declares, which is every kind of resource a
+/// configuration can be associated with
+/// (`smithy_query(query="shape",shape="ResourceType")`, carried by this crate as
+/// `RESOURCE_TYPE_VALUES`).
+pub const MANAGED_RESOURCE_TYPES: &[&str] = RESOURCE_TYPE_VALUES;
+
+/// The one `ResourceType` that names an IMAGE rather than something licensed
+/// software runs on. A machine image is associated with a configuration — it is
+/// counted among the managed resources — but nothing runs on the image itself, so no
+/// license is ever consumed through one and the consumption summaries carry no entry
+/// for it.
+const IMAGE_RESOURCE_TYPE: &str = "EC2_AMI";
+
+/// The resource types a license configuration reports a CONSUMPTION summary for:
+/// every managed resource type licensed software runs on, which is every one of
+/// [`MANAGED_RESOURCE_TYPES`] but [`IMAGE_RESOURCE_TYPE`].
+pub fn consuming_resource_types() -> impl Iterator<Item = &'static str> {
+    MANAGED_RESOURCE_TYPES
+        .iter()
+        .copied()
+        .filter(|resource_type| *resource_type != IMAGE_RESOURCE_TYPE)
+}
+
+/// Whether a license configuration disassociates a resource when the software it
+/// licenses is uninstalled, when the create that minted it named no setting: it does
+/// not. `DisassociateWhenNotFound` is a setting every configuration HAS — a read
+/// reports the configuration's own value, never nothing — so the create resolves the
+/// member it omits to this default.
+pub const DISASSOCIATE_WHEN_NOT_FOUND_DEFAULT: bool = false;
 
 // ---------------------------------------------------------------------------
 // Store bounds
@@ -272,18 +330,24 @@ pub struct StoredLicenseConfiguration {
     pub license_count_hard_limit: Option<bool>,
     pub license_rules: Vec<String>,
     pub product_information_list: Vec<ProductInformation>,
-    pub disassociate_when_not_found: Option<bool>,
+    /// Whether a resource is disassociated when the software it licenses is
+    /// uninstalled. Every configuration carries a setting — the create resolves the
+    /// member it omits to [`DISASSOCIATE_WHEN_NOT_FOUND_DEFAULT`] — so a read
+    /// reports this configuration's own value rather than nothing.
+    pub disassociate_when_not_found: bool,
     pub license_expiry: Option<i64>,
     /// One of the modelled `LicenseConfigurationStatus` values.
     pub status: String,
     pub owner_account_id: String,
-    /// Licenses assigned to resources. Nothing in this slice associates a resource
-    /// with a configuration (`UpdateLicenseSpecificationsForResource` and the
-    /// checkout operations are still scaffolded), so it stays at the value a
-    /// configuration with no association has.
-    pub consumed_licenses: i64,
-    pub consumed_license_summary_list: Vec<ConsumedLicenseSummary>,
-    pub managed_resource_summary_list: Vec<ManagedResourceSummary>,
+    /// How many licenses this configuration has consumed through resources of each
+    /// resource type, keyed by that `ResourceType`. Nothing in this slice associates
+    /// a resource with a configuration (`UpdateLicenseSpecificationsForResource` and
+    /// the resource-inventory operations are still scaffolded), so it holds what a
+    /// configuration nothing is associated with consumes: nothing.
+    pub consumed_licenses_by_resource_type: BTreeMap<String, i64>,
+    /// How many resources of each resource type are associated with this
+    /// configuration, keyed by that `ResourceType`, for the same reason.
+    pub associated_resources_by_resource_type: BTreeMap<String, i64>,
 }
 
 impl StoredLicenseConfiguration {
@@ -298,7 +362,59 @@ impl StoredLicenseConfiguration {
     /// `LicenseCount` has no limit to exceed.
     pub fn usage_limit_exceeded(&self) -> bool {
         self.license_count
-            .is_some_and(|count| self.consumed_licenses > count)
+            .is_some_and(|count| self.consumed_licenses() > count)
+    }
+
+    /// Licenses assigned to resources: the total over every resource type this
+    /// configuration has consumed a license through, which is zero while nothing is
+    /// associated with it.
+    pub fn consumed_licenses(&self) -> i64 {
+        self.consumed_licenses_by_resource_type
+            .values()
+            .fold(0_i64, |total, consumed| total.saturating_add(*consumed))
+    }
+
+    /// Summaries of the licenses consumed by resources: ONE entry per resource type
+    /// licenses are consumed through ([`consuming_resource_types`]), each carrying
+    /// the count this configuration has consumed through resources of that type.
+    ///
+    /// The summaries describe the resource types License Manager counts a
+    /// configuration's consumption over, not the ones it happens to have consumed
+    /// something through, so a configuration nothing is associated with reports the
+    /// same entries at zero rather than an empty list. Entry ORDER is not part of the
+    /// report — the set is.
+    pub fn consumed_license_summaries(&self) -> Vec<ConsumedLicenseSummary> {
+        consuming_resource_types()
+            .map(|resource_type| ConsumedLicenseSummary {
+                resource_type: Some(resource_type.to_string()),
+                consumed_licenses: Some(
+                    self.consumed_licenses_by_resource_type
+                        .get(resource_type)
+                        .copied()
+                        .unwrap_or(0),
+                ),
+            })
+            .collect()
+    }
+
+    /// Summaries of the managed resources: ONE entry per resource type a
+    /// configuration can be associated with ([`MANAGED_RESOURCE_TYPES`]), each
+    /// carrying the number of resources of that type associated with this
+    /// configuration — zero while nothing is, for the same reason the consumption
+    /// summaries are reported in full.
+    pub fn managed_resource_summaries(&self) -> Vec<ManagedResourceSummary> {
+        MANAGED_RESOURCE_TYPES
+            .iter()
+            .map(|resource_type| ManagedResourceSummary {
+                resource_type: Some((*resource_type).to_string()),
+                association_count: Some(
+                    self.associated_resources_by_resource_type
+                        .get(*resource_type)
+                        .copied()
+                        .unwrap_or(0),
+                ),
+            })
+            .collect()
     }
 
     /// This record as the modelled `LicenseConfiguration` structure
@@ -319,12 +435,12 @@ impl StoredLicenseConfiguration {
             license_rules: Some(self.license_rules.clone()),
             license_count: self.license_count,
             license_count_hard_limit: self.license_count_hard_limit,
-            disassociate_when_not_found: self.disassociate_when_not_found,
-            consumed_licenses: Some(self.consumed_licenses),
+            disassociate_when_not_found: Some(self.disassociate_when_not_found),
+            consumed_licenses: Some(self.consumed_licenses()),
             status: Some(self.status.clone()),
             owner_account_id: Some(self.owner_account_id.clone()),
-            consumed_license_summary_list: Some(self.consumed_license_summary_list.clone()),
-            managed_resource_summary_list: Some(self.managed_resource_summary_list.clone()),
+            consumed_license_summary_list: Some(self.consumed_license_summaries()),
+            managed_resource_summary_list: Some(self.managed_resource_summaries()),
             product_information_list: Some(self.product_information_list.clone()),
             automated_discovery_information: None,
             license_expiry: self.license_expiry,
@@ -351,8 +467,13 @@ pub struct StoredLicense {
     /// on the read shape only and so can come from nowhere else.
     pub issuer: IssuerDetails,
     pub home_region: String,
-    /// One of the modelled `LicenseStatus` values.
+    /// One of the modelled `LicenseStatus` values: the status this record was last
+    /// WRITTEN in. The status a read reports is [`Self::current_status`], which also
+    /// accounts for the transition a recorded deletion owes the clock.
     pub status: String,
+    /// The validity range exactly as the create carried it. The range a read reports
+    /// is [`license_validity`], which renders it in the one form this service
+    /// reports a `DatetimeRange` in.
     pub validity: DatetimeRange,
     pub beneficiary: String,
     pub entitlements: Vec<Entitlement>,
@@ -363,16 +484,85 @@ pub struct StoredLicense {
     /// The instant this record was minted at, in the form a read reports it:
     /// [`license_create_time`].
     pub create_time: String,
-    /// The license version this record is, as a decimal counted from
-    /// [`FIRST_LICENSE_VERSION`].
-    pub version: String,
+    /// The license version this record was last WRITTEN as, counted from
+    /// [`FIRST_LICENSE_VERSION`]. The version a read reports is
+    /// [`Self::current_version`], which also counts the transition a recorded
+    /// deletion owes the clock.
+    pub version: u64,
+    /// The deletion `DeleteLicense` recorded for this license, absent while nothing
+    /// has deleted it.
+    pub deletion: Option<LicenseDeletion>,
     /// The `ClientToken` of the request that minted this license, so a repeat of
     /// that request is answered from this record instead of minting another.
     pub client_token: String,
 }
 
+/// The deletion of a license, as `DeleteLicense` records it on the record a read
+/// serves.
+///
+/// A delete is accepted in the non-terminal [`LICENSE_STATUS_PENDING_DELETE`] and the
+/// license reaches [`LICENSE_STATUS_DELETED`] one [`LICENSE_DELETION_SPAN`] later —
+/// a transition the CLOCK owes, which is why the instant it falls due is stored here
+/// instead of a later call being the thing that makes it so. The record itself is
+/// KEPT: a client that deletes a license and then confirms the deletion reads the
+/// terminal status off this record.
+#[derive(Debug, Clone)]
+pub struct LicenseDeletion {
+    /// The instant the delete was accepted at, as the ISO8601-UTC `DeletionDate`
+    /// that call reports.
+    pub date: String,
+    /// The instant the license reaches [`LICENSE_STATUS_DELETED`] at, in seconds
+    /// since the Unix epoch.
+    pub completes_at: f64,
+}
+
+/// What an accepted `DeleteLicense` recorded, read back off the record it wrote: the
+/// two members that call answers with.
+#[derive(Debug, Clone)]
+pub struct RecordedLicenseDeletion {
+    /// The `LicenseDeletionStatus` the license now carries.
+    pub status: String,
+    /// The `DeletionDate` the deletion was recorded at.
+    pub date: String,
+}
+
 impl StoredLicense {
+    /// Whether the deletion recorded for this license has been carried out: the
+    /// clock has reached the instant it fell due at.
+    ///
+    /// Answered from the stored instant on every read, so the transition happens at
+    /// that instant whether or not anybody calls, and two reads of an unchanged
+    /// store a moment apart report the same thing.
+    pub fn is_deleted(&self) -> bool {
+        self.deletion
+            .as_ref()
+            .is_some_and(|deletion| deletion.completes_at <= now_secs())
+    }
+
+    /// The `LicenseStatus` a read of this license reports: the status it was last
+    /// written in, until a recorded deletion falls due and the license is DELETED.
+    pub fn current_status(&self) -> String {
+        if self.is_deleted() {
+            LICENSE_STATUS_DELETED.to_string()
+        } else {
+            self.status.clone()
+        }
+    }
+
+    /// The `Version` a read of this license reports: the version it was last written
+    /// as, advanced by the transition a recorded deletion owes the clock once that
+    /// transition falls due — so every mutation of the record moves the version on.
+    pub fn current_version(&self) -> String {
+        let completed = u64::from(self.is_deleted());
+        self.version.saturating_add(completed).to_string()
+    }
+
     /// This record as the modelled `License` structure `GetLicense` reports.
+    ///
+    /// `Status` and `Version` are the ones a read reports ([`Self::current_status`],
+    /// [`Self::current_version`]) and `Validity` is rendered in the one form this
+    /// service reports a `DatetimeRange` in ([`license_validity`]); every other
+    /// member is the stored value.
     pub fn wire(&self) -> License {
         License {
             license_arn: Some(self.arn.clone()),
@@ -381,14 +571,14 @@ impl StoredLicense {
             product_sku: Some(self.product_sku.clone()),
             issuer: Some(self.issuer.clone()),
             home_region: Some(self.home_region.clone()),
-            status: Some(self.status.clone()),
-            validity: Some(self.validity.clone()),
+            status: Some(self.current_status()),
+            validity: Some(license_validity(&self.validity)),
             beneficiary: Some(self.beneficiary.clone()),
             entitlements: Some(self.entitlements.clone()),
             consumption_configuration: Some(self.consumption_configuration.clone()),
             license_metadata: self.license_metadata.clone(),
             create_time: Some(self.create_time.clone()),
-            version: Some(self.version.clone()),
+            version: Some(self.current_version()),
         }
     }
 }
@@ -861,6 +1051,41 @@ impl ComAmazonawsLicensemanagerAwslicensemanagerState {
         self.licenses.get(arn)
     }
 
+    /// Record the deletion of the license `arn` names, at the instant `at`, and
+    /// report what that recorded — `None` when the store holds no license there.
+    ///
+    /// The record is KEPT: a delete moves the license into the non-terminal
+    /// [`LICENSE_STATUS_PENDING_DELETE`] and advances its version, and the terminal
+    /// [`LICENSE_STATUS_DELETED`] is the transition the clock owes one
+    /// [`LICENSE_DELETION_SPAN`] later, which advances it once more — so a read after
+    /// the delete reports the deletion rather than the license it deleted, and a
+    /// repeat of the delete is refused by the version it already moved.
+    pub fn record_license_deletion(
+        &mut self,
+        arn: &str,
+        at: String,
+    ) -> Option<RecordedLicenseDeletion> {
+        let completes_at = now_secs() + LICENSE_DELETION_SPAN.as_secs_f64();
+        let license = self.licenses.get_mut(arn)?;
+        license.status = LICENSE_STATUS_PENDING_DELETE.to_string();
+        license.version = license.version.saturating_add(1);
+        license.deletion = Some(LicenseDeletion {
+            date: at,
+            completes_at,
+        });
+        Some(RecordedLicenseDeletion {
+            // Read back off the record this call just wrote, so the delete answers
+            // the status and the date the store now holds and not a second opinion
+            // about them.
+            status: license.current_status(),
+            date: license
+                .deletion
+                .as_ref()
+                .map(|deletion| deletion.date.clone())
+                .unwrap_or_default(),
+        })
+    }
+
     /// The license the request carrying `client_token` minted, or `None` when no
     /// accepted `CreateLicense` has carried it. This is what makes the repeat of a
     /// create idempotent: the second call reports this record and mints nothing.
@@ -966,7 +1191,9 @@ impl ComAmazonawsLicensemanagerAwslicensemanagerState {
     /// A checkout names no ARN: it names the product and the issuer key fingerprint,
     /// which together are the key [`issuer_key_fingerprint`] exists to make
     /// resolvable. The walk is over the ARN-keyed store, so the resolution is in one
-    /// stable total order on every call.
+    /// stable total order on every call. A license a delete has been recorded for is
+    /// not one a checkout resolves: nothing is checked out of a license on its way
+    /// out of the store.
     pub fn license_for_checkout(
         &self,
         product_sku: &str,
@@ -975,6 +1202,7 @@ impl ComAmazonawsLicensemanagerAwslicensemanagerState {
         self.licenses.values().find(|license| {
             license.product_sku == product_sku
                 && license.issuer.key_fingerprint.as_deref() == Some(key_fingerprint)
+                && license.deletion.is_none()
         })
     }
 
@@ -1455,9 +1683,15 @@ fn validity_rejection(validity: &DatetimeRange) -> Option<String> {
 /// `text` as seconds since the Unix epoch, or `None` when it is not an ISO8601
 /// instant this emulator can order.
 fn parse_instant(text: &str) -> Option<f64> {
-    ::aws_smithy_types::DateTime::from_str(text, ::aws_smithy_types::date_time::Format::DateTime)
-        .ok()
-        .map(|instant| instant.as_secs_f64())
+    parse_instant_value(text).map(|instant| instant.as_secs_f64())
+}
+
+/// The instant `text` names, read the way every service of this tree reads one: the
+/// `Z` form and the numeric-offset form the modelled pattern of `ISO8601DateTime`
+/// both admit ([`::service_common::date_time_json::date_time_of`]). Nothing here
+/// reads a calendar or a zone itself.
+fn parse_instant_value(text: &str) -> Option<::aws_smithy_types::DateTime> {
+    ::service_common::date_time_json::date_time_of(text)
 }
 
 /// Why a caller-supplied string is unacceptable, or `None` when it fits the store.
@@ -1530,6 +1764,10 @@ pub fn absent_parameter_message(member: &str) -> String {
 pub fn unsupported_filter_message(name: &str) -> String {
     format!("{name} is not a supported filter.")
 }
+
+/// The wire name of the member a license's own ARN arrives at, which every operation
+/// that resolves a license by ARN refuses an unresolvable value at.
+pub const LICENSE_ARN_MEMBER: &str = "licenseArn";
 
 /// How this service states that a member named a resource it cannot resolve: fixed
 /// text around the member's own wire name, as License Manager words a
@@ -2209,6 +2447,52 @@ pub fn iso8601(at: SystemTime) -> String {
     ::aws_smithy_types::DateTime::from_secs(whole_second)
         .fmt(::aws_smithy_types::date_time::Format::DateTime)
         .unwrap_or_else(|_| EPOCH_INSTANT.to_string())
+}
+
+/// `range` as the ONE form this service reports a `DatetimeRange` in: each bound
+/// rendered as a Z-suffixed ISO8601-UTC instant carrying exactly three
+/// fractional-second digits.
+///
+/// A `DatetimeRange` is "a time range, in ISO8601-UTC format" and its bounds target
+/// `ISO8601DateTime`, whose pattern leaves the fractional group OPTIONAL
+/// (`smithy_query(query="shape",shape="DatetimeRange,ISO8601DateTime")`) — so the
+/// precision a range is reported at is the service's, not the caller's. License
+/// Manager normalises the range it stores and reports it at millisecond precision,
+/// whichever precision the request that stored it wrote, so a client comparing or
+/// parsing the range sees one shape on every read rather than its own text handed
+/// back. The reading and the rendering are the tree's own
+/// ([`::service_common::date_time_json`]), so this service reads an instant and
+/// writes one exactly as every other does.
+///
+/// This is a per-member rendering, NOT a service-wide precision: the instants this
+/// service MINTS keep their own forms — `License.CreateTime` is whole epoch seconds
+/// ([`license_create_time`]) and the calendar instants of the consumption path are
+/// whole seconds ([`iso8601`]).
+///
+/// A bound that reading does not accept is reported exactly as it was stored: the
+/// member's modelled pattern is what admitted it, and a value this service cannot
+/// read is not one it can re-render.
+pub fn license_validity(range: &DatetimeRange) -> DatetimeRange {
+    DatetimeRange {
+        begin: rendered_range_bound(&range.begin),
+        end: range.end.as_deref().map(rendered_range_bound),
+    }
+}
+
+/// One bound of a [`license_validity`] range, rendered at millisecond precision.
+///
+/// The sub-second part is TRUNCATED to the millisecond, not rounded, so the instant
+/// reported is at or before the one handed in and never names a moment that has not
+/// happened yet. A zone offset is honoured: the instant is re-rendered in UTC.
+fn rendered_range_bound(bound: &str) -> String {
+    parse_instant_value(bound)
+        .and_then(|instant| {
+            ::service_common::date_time_json::date_time_text_with(
+                &instant,
+                ::service_common::date_time_json::FractionalSeconds::Milliseconds,
+            )
+        })
+        .unwrap_or_else(|| bound.to_string())
 }
 
 /// Whether `region` is an AWS Region token: the only text this service lets into a

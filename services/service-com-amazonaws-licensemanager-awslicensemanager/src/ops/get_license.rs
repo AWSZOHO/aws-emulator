@@ -164,21 +164,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        // `Version` picks one version of the license. Only the version the create
-        // minted exists until `CreateLicenseVersion` adds another, so any other
+        // `Version` picks one version of the license. Only the version the record is
+        // at now exists until `CreateLicenseVersion` adds another, so any other
         // version names nothing and is refused rather than answered with a
         // different version's license. The requested value is not echoed: the
         // member carries no modelled length.
+        let current_version = license.current_version();
         if input
             .version
             .as_deref()
-            .is_some_and(|version| version != license.version)
+            .is_some_and(|version| version != current_version)
         {
             return Err(GetLicenseErrorModeled::InvalidParameterValueException(
                 InvalidParameterValueException {
                     message: Some(format!(
-                        "the license '{}' has no such Version; its current version is '{}'",
-                        license.arn, license.version
+                        "the license '{}' has no such Version; its current version is '{current_version}'",
+                        license.arn
                     )),
                 },
             )

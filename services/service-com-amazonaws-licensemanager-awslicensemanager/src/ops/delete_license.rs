@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteLicense
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteLicense`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteLicense::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Deletes the one license [`crate::state`] holds under the requested ARN, at the
+//! version the request names as the current one. The record is KEPT, carrying the
+//! deletion: the delete answers the non-terminal `PENDING_DELETE` and the clock owes
+//! the terminal `DELETED` a span later, so the read that confirms the deletion
+//! reports it off the same record.
 //!
 //! ## Shape of an operation
 //!
@@ -161,18 +157,71 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteLicense` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteLicenseErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteLicense"))
+        // `LicenseArn` and `SourceVersion` are both `@required` and the ARN carries a
+        // modelled pattern, so a request that omits either or spells the ARN some
+        // other way is already refused before this runs.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
+
+        let at = crate::state::now_iso8601();
+        let mut store = state.lock();
+
+        // The license this delete addresses, resolved before anything is written: a
+        // delete can only be recorded on a license this store HOLDS.
+        let license = store
+            .license(&input.license_arn)
+            .ok_or_else(|| not_found(crate::state::LICENSE_ARN_MEMBER))?;
+
+        // `SourceVersion` is "the current version of the license", so the delete is
+        // applied to the version the caller still believes the record is at: a stale
+        // version — the repeat of a delete that already moved the record on among
+        // them — names a state this license is no longer in, and a license a delete
+        // has already been recorded for is on its way out and cannot be deleted a
+        // second time.
+        if license.deletion.is_some() || input.source_version != license.current_version() {
+            return Err(conflict());
+        }
+
+        // The record is kept and carries the deletion, so the version advances and
+        // the status is the non-terminal one this call answers with; the terminal
+        // status is the transition the clock owes from here. Both members are read
+        // back off the record this call just wrote.
+        let recorded = store
+            .record_license_deletion(&input.license_arn, at)
+            .ok_or_else(|| not_found(crate::state::LICENSE_ARN_MEMBER))?;
+
+        crate::state::record_mutation(Self::NAME, &input.license_arn, ctx.parts());
+        Ok(DeleteLicenseOutput {
+            status: Some(recorded.status),
+            deletion_date: Some(recorded.date),
+        })
     }
+}
+
+/// The modelled server error for a store this handler cannot reach.
+fn store_unavailable() -> DeleteLicenseError {
+    DeleteLicenseErrorModeled::ServerInternalException(ServerInternalException {
+        message: Some("the license store is unavailable".to_string()),
+    })
+    .into()
+}
+
+/// The modelled 400 this service answers for a member naming a license it cannot
+/// resolve.
+fn not_found(member: &str) -> DeleteLicenseError {
+    DeleteLicenseErrorModeled::InvalidParameterValueException(InvalidParameterValueException {
+        message: Some(crate::state::invalid_value_message(member)),
+    })
+    .into()
+}
+
+/// The modelled 409 this operation answers for a delete of a version the license is
+/// not at: the error class the model declares for a request that conflicts with the
+/// state of the resource, worded as the model documents it.
+fn conflict() -> DeleteLicenseError {
+    DeleteLicenseErrorModeled::ConflictException(ConflictException {
+        message: Some(
+            "There was a conflict processing the request. Try your request again.".to_string(),
+        ),
+    })
+    .into()
 }

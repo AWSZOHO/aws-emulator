@@ -187,7 +187,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Every member is read off the stored record; `Tags` comes from the same
         // ARN-keyed map the tagging operations write, so a create-time tag and a
-        // later `TagResource` are both reported here.
+        // later `TagResource` are both reported here. The summary lists and the
+        // consumed total are the one projection `ListLicenseConfigurations` reports
+        // the listed element with, so both read paths report one shape.
         Ok(GetLicenseConfigurationOutput {
             license_configuration_id: Some(configuration.id.clone()),
             license_configuration_arn: Some(configuration.arn.clone()),
@@ -197,21 +199,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             license_rules: Some(configuration.license_rules.clone()),
             license_count: configuration.license_count,
             license_count_hard_limit: configuration.license_count_hard_limit,
-            consumed_licenses: Some(configuration.consumed_licenses),
+            consumed_licenses: Some(configuration.consumed_licenses()),
             status: Some(configuration.status.clone()),
             owner_account_id: Some(configuration.owner_account_id.clone()),
-            consumed_license_summary_list: Some(
-                configuration.consumed_license_summary_list.clone(),
-            ),
-            managed_resource_summary_list: Some(
-                configuration.managed_resource_summary_list.clone(),
-            ),
+            consumed_license_summary_list: Some(configuration.consumed_license_summaries()),
+            managed_resource_summary_list: Some(configuration.managed_resource_summaries()),
             tags: Some(store.tags_of(&input.license_configuration_arn)),
             product_information_list: Some(configuration.product_information_list.clone()),
             // Automated discovery is a service setting nothing in this slice turns
             // on, so there is no last-run time to report.
             automated_discovery_information: None,
-            disassociate_when_not_found: configuration.disassociate_when_not_found,
+            disassociate_when_not_found: Some(configuration.disassociate_when_not_found),
             license_expiry: configuration.license_expiry,
         })
     }

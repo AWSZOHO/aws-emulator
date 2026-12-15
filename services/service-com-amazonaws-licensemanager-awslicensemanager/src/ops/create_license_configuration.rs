@@ -237,17 +237,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             license_count_hard_limit: input.license_count_hard_limit,
             license_rules: input.license_rules.unwrap_or_default(),
             product_information_list: input.product_information_list.unwrap_or_default(),
-            disassociate_when_not_found: input.disassociate_when_not_found,
+            // Every configuration carries a disassociation setting, so a create that
+            // names none is stored with the default rather than with nothing.
+            disassociate_when_not_found: input
+                .disassociate_when_not_found
+                .unwrap_or(crate::state::DISASSOCIATE_WHEN_NOT_FOUND_DEFAULT),
             license_expiry: input.license_expiry,
             // A configuration AWS hands back is usable at once, so it is created in
             // the terminal `AVAILABLE` status and owes the clock no transition; only
             // `UpdateLicenseConfiguration` moves it.
             status: crate::state::STATUS_AVAILABLE.to_string(),
             owner_account_id: ::engine::emulator_account_id().to_string(),
-            // Nothing is associated with a configuration this call just minted.
-            consumed_licenses: 0,
-            consumed_license_summary_list: Vec::new(),
-            managed_resource_summary_list: Vec::new(),
+            // Nothing is associated with a configuration this call just minted, so it
+            // has consumed no license through any resource type and no resource of
+            // any type is associated with it.
+            consumed_licenses_by_resource_type: Default::default(),
+            associated_resources_by_resource_type: Default::default(),
         });
         if !stored {
             return Err(

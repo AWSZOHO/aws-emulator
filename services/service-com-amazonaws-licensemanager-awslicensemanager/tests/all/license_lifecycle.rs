@@ -26,8 +26,12 @@
 //! * the instants this service mints are reported in ONE form each, whatever the host
 //!   clock's sub-second part: `License.CreateTime` as whole seconds since the Unix
 //!   epoch in a decimal string, and the calendar instants of the consumption path as
-//!   Z-suffixed ISO8601-UTC whole seconds. A caller's own instants (`Validity`) are
-//!   reported as the caller wrote them.
+//!   Z-suffixed ISO8601-UTC whole seconds. A caller's own validity RANGE is
+//!   normalised: both bounds are reported as the same instant the create named,
+//!   rendered in UTC at millisecond precision, whatever precision the create wrote.
+//! * a license a delete has been accepted for is kept and carries that deletion: the
+//!   delete answers the non-terminal `PENDING_DELETE`, the clock owes the terminal
+//!   `DELETED`, and each transition advances the version a read reports.
 //! * `ClientToken` is an idempotency key: the repeat of an accepted create reports
 //!   the license that create minted and mints nothing new.
 //! * a license body this store will not hold is refused with a modelled 400 and
@@ -45,12 +49,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use aws_smithy_types::date_time::Format;
 use aws_smithy_types::DateTime;
 use bytes::Bytes;
 use serde_json::{json, Map, Value};
+use service_com_amazonaws_licensemanager_awslicensemanager::state::LICENSE_DELETION_SPAN;
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The `X-Amz-Target` prefix: the service shape's name,
@@ -79,10 +84,28 @@ const ISO8601_MAX_LEN: usize = 50;
 /// seconds — `YYYY-MM-DDThh:mm:ssZ`.
 const RENDERED_SUBSECOND_DIGITS: usize = 0;
 
+/// The fractional-second digits a `DatetimeRange` bound License Manager reports
+/// carries: three. `DatetimeRange` is "a time range, in ISO8601-UTC format" and its
+/// bounds target `ISO8601DateTime`, whose pattern leaves the fractional group
+/// OPTIONAL (`smithy_query(query="shape",shape="DatetimeRange,ISO8601DateTime")`), so
+/// the precision is the service's: the stored range is normalised and reported at
+/// millisecond precision.
+const RANGE_SUBSECOND_DIGITS: usize = 3;
+
 /// 2020-01-01T00:00:00Z in whole seconds since the Unix epoch: the floor an instant
 /// this emulator minted from the host clock is after, so a constant or a zero cannot
 /// pass for one.
 const EPOCH_SECONDS_FLOOR: i64 = 1_577_836_800;
+
+/// How often the confirmation of a deletion looks again. Short enough that the poll
+/// is not what the wait is spent on, and the loop waits for the CONDITION rather than
+/// for a fixed time.
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// How much longer than the span it owes the confirmation of a deletion waits before
+/// calling it a failure: generous room, so a loaded host cannot fail a case the rule
+/// holds for.
+const DELETION_SLACK: Duration = Duration::from_secs(60);
 
 /// How many licenses the create-time sweep mints: enough consecutive clock reads
 /// that the sub-second part differs from row to row, and few enough to stay fast.
@@ -262,13 +285,16 @@ fn assert_round_trip(case: &str, stored: &Value, body: &Value, arn: &str) {
         "ProductSKU",
         "HomeRegion",
         "Beneficiary",
-        "Validity",
         "Entitlements",
         "ConsumptionConfiguration",
         "LicenseMetadata",
     ] {
         assert_stored_member(case, stored, body, member);
     }
+    // `Validity` is the one member the service re-renders rather than echoes: the
+    // range it reports names the instants the create named, in this service's own
+    // form.
+    assert_reported_validity(case, stored, body);
     assert_eq!(
         stored["LicenseArn"].as_str(),
         Some(arn),
@@ -373,6 +399,82 @@ pub(crate) fn assert_rendered_instant(case: &str, member: &str, value: &str) {
         !civil.contains('.'),
         "case {case:?}: expected {member} to carry no fractional-second field, got {value:?}"
     );
+}
+
+/// Assert that the validity range the store reports for a license is the range its
+/// create named, rendered in the ONE form this service reports a `DatetimeRange` in.
+///
+/// A bound the create carried is reported as a Z-suffixed UTC instant carrying
+/// exactly [`RANGE_SUBSECOND_DIGITS`] fractional digits and naming the same instant
+/// — to the millisecond — the create wrote, whatever precision or zone offset it was
+/// written in; a bound the create omitted is reported by nothing.
+fn assert_reported_validity(case: &str, stored: &Value, body: &Value) {
+    let created = &body["Validity"];
+    let reported = stored
+        .get("Validity")
+        .unwrap_or_else(|| panic!("case {case:?}: the stored license carries no Validity: {stored}"));
+    for bound in ["Begin", "End"] {
+        match created.get(bound).and_then(Value::as_str) {
+            None => assert!(
+                reported.get(bound).is_none(),
+                "case {case:?}: the create carried no Validity.{bound}, but the store reports \
+                 {reported}"
+            ),
+            Some(created_bound) => {
+                let reported_bound = reported
+                    .get(bound)
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| {
+                        panic!("case {case:?}: the store reports no Validity.{bound}: {reported}")
+                    });
+                assert_range_bound(case, bound, created_bound, reported_bound);
+            }
+        }
+    }
+}
+
+/// Assert one reported bound of a validity range: its form, and that it names the
+/// instant the create wrote.
+fn assert_range_bound(case: &str, member: &str, created: &str, reported: &str) {
+    assert!(
+        reported.len() <= ISO8601_MAX_LEN,
+        "case {case:?}: Validity.{member} is {} characters, past the modelled \
+         {ISO8601_MAX_LEN}: {reported:?}",
+        reported.len()
+    );
+    let civil = reported.strip_suffix('Z').unwrap_or_else(|| {
+        panic!("case {case:?}: expected Validity.{member} in UTC, got {reported:?}")
+    });
+    let fraction = civil.split_once('.').map_or("", |(_, fraction)| fraction);
+    assert!(
+        fraction.len() == RANGE_SUBSECOND_DIGITS && fraction.bytes().all(|b| b.is_ascii_digit()),
+        "case {case:?}: expected Validity.{member} to carry exactly {RANGE_SUBSECOND_DIGITS} \
+         fractional digits, got {reported:?}"
+    );
+    assert_eq!(
+        epoch_millis(case, member, reported),
+        epoch_millis(case, member, created),
+        "case {case:?}: Validity.{member} {reported:?} does not name the created {created:?}"
+    );
+}
+
+/// `instant` as whole milliseconds since the Unix epoch, the sub-millisecond part
+/// dropped — the precision a reported range is rendered at, so a create written more
+/// precisely is compared at the precision it is reported in.
+/// `instant` as whole milliseconds since the Unix epoch, the sub-millisecond part
+/// dropped — the precision a reported range is rendered at, so a create written more
+/// precisely is compared at the precision it is reported in.
+///
+/// Read through the tree's own date-time reader, the one the handler reads an instant
+/// with, so the test and the handler cannot drift apart over which spellings count.
+fn epoch_millis(case: &str, member: &str, instant: &str) -> i64 {
+    let parsed = service_common::date_time_json::date_time_of(instant).unwrap_or_else(|| {
+        panic!("case {case:?}: {member} {instant:?} is not an ISO8601 instant")
+    });
+    parsed
+        .secs()
+        .saturating_mul(1_000)
+        .saturating_add(i64::from(parsed.subsec_nanos() / 1_000_000))
 }
 
 /// The issuer key fingerprint a license whose create named the issuer `issuer_name`
@@ -566,6 +668,264 @@ async fn a_created_license_is_what_get_license_reports() {
             "case {case:?}: reading a license changed what a later read reports"
         );
     }
+}
+
+/// The validity-range table: one row per precision and zone form the modelled
+/// pattern of `ISO8601DateTime` admits, so the rule is checked over the class rather
+/// than over one recorded spelling.
+fn validity_rows() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "no fractional-second field at all",
+            json!({"Begin": "2026-01-01T00:00:00Z"}),
+        ),
+        (
+            "both bounds at whole seconds",
+            json!({"Begin": "2026-02-01T08:15:30Z", "End": "2027-02-01T08:15:30Z"}),
+        ),
+        (
+            "one fractional digit",
+            json!({"Begin": "2026-03-01T00:00:00.5Z", "End": "2026-03-02T00:00:00.5Z"}),
+        ),
+        (
+            "three fractional digits, the precision the service reports",
+            json!({"Begin": "2026-04-01T00:00:00.500Z", "End": "2026-04-30T23:59:59.999Z"}),
+        ),
+        (
+            "six fractional digits, past the reported precision",
+            json!({"Begin": "2026-05-01T00:00:00.123456Z", "End": "2026-05-02T12:00:00.987654Z"}),
+        ),
+        (
+            "nine fractional digits, past the reported precision",
+            json!({"Begin": "2026-06-01T00:00:00.999999999Z"}),
+        ),
+        (
+            "a positive zone offset rather than UTC",
+            json!({"Begin": "2026-07-01T05:30:00+05:30", "End": "2026-07-02T05:30:00+05:30"}),
+        ),
+        (
+            "a negative zone offset rather than UTC",
+            json!({"Begin": "2026-08-01T19:00:00-05:00"}),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn a_validity_range_is_reported_at_millisecond_precision_whatever_the_create_wrote() {
+    // The rule: the range a read reports names the instants the create named,
+    // rendered in this service's one form for a `DatetimeRange` — UTC, three
+    // fractional digits — whichever precision or zone the create wrote them in. It
+    // is a PER-MEMBER rendering, so `CreateTime`, the instant the service itself
+    // mints, keeps its own form in the same response.
+    let router = emulator();
+    for (n, (case, validity)) in validity_rows().into_iter().enumerate() {
+        let mut body = base_body(&format!("token-validity-{n}"));
+        body["LicenseName"] = json!(format!("validity-{n}"));
+        body["Validity"] = validity;
+
+        let arn = create_ok(&router, case, &body).await;
+        let stored = get_ok(&router, case, &arn).await;
+        assert_reported_validity(case, &stored, &body);
+
+        // The same range on every read of the same record.
+        let again = get_ok(&router, case, &arn).await;
+        assert_eq!(
+            again.get("Validity"),
+            stored.get("Validity"),
+            "case {case:?}: two reads of one license reported different ranges"
+        );
+        // Not a service-wide precision switch: the instant this service mints is
+        // still reported in its own form.
+        let create_time = stored["CreateTime"].as_str().unwrap_or_else(|| {
+            panic!("case {case:?}: the stored license carries no CreateTime: {stored}")
+        });
+        assert_license_create_time(case, create_time);
+    }
+}
+
+/// `DeleteLicense` for `arn` at `source_version`.
+async fn delete_license(
+    router: &MultiServiceRouter,
+    arn: &str,
+    source_version: &str,
+) -> (u16, Value) {
+    call(
+        router,
+        "DeleteLicense",
+        &json!({"LicenseArn": arn, "SourceVersion": source_version}),
+    )
+    .await
+}
+
+/// The license the store reports under `arn`, polled until its `Status` is `status`
+/// or `deadline` passes — the transition a delete owes the clock is due at an instant
+/// rather than after a call, so the confirmation of a deletion waits for the
+/// CONDITION.
+async fn poll_license_status(
+    router: &MultiServiceRouter,
+    case: &str,
+    arn: &str,
+    status: &str,
+    deadline: Instant,
+) -> Value {
+    loop {
+        let stored = get_ok(router, case, arn).await;
+        if stored["Status"].as_str() == Some(status) {
+            return stored;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the license never reached Status {status:?}: {stored}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+#[tokio::test]
+async fn a_deleted_license_is_read_back_as_deleted_at_an_advanced_version() {
+    // The rule: a delete is recorded on the license the read serves — the record is
+    // kept, the delete answers the non-terminal PENDING_DELETE with the date it was
+    // accepted, the clock owes the terminal DELETED, and each transition advances the
+    // version — so the read that confirms a deletion reports DELETED past the version
+    // the create minted. Every license is deleted before any is polled, so the spans
+    // the clock owes run together rather than one after another.
+    let router = emulator();
+    let mut deleted = Vec::new();
+    for (case, body) in round_trip_rows() {
+        let arn = create_ok(&router, case, &body).await;
+        let minted = get_ok(&router, case, &arn).await;
+        assert_eq!(
+            minted["Version"].as_str(),
+            Some("1"),
+            "case {case:?}: expected the minted license at Version 1, got {minted}"
+        );
+
+        let (status, response) = delete_license(&router, &arn, "1").await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected DeleteLicense to answer 200, got {status} {response}"
+        );
+        assert_eq!(
+            response["Status"].as_str(),
+            Some("PENDING_DELETE"),
+            "case {case:?}: expected the delete to answer PENDING_DELETE, got {response}"
+        );
+        let deletion_date = response["DeletionDate"].as_str().unwrap_or_else(|| {
+            panic!("case {case:?}: DeleteLicense answered no DeletionDate: {response}")
+        });
+        assert_rendered_instant(case, "DeletionDate", deletion_date);
+
+        // The record is kept, in the status the delete answered with, one version on
+        // from the one the create minted.
+        let pending = get_ok(&router, case, &arn).await;
+        assert_eq!(
+            pending["Status"].as_str(),
+            Some("PENDING_DELETE"),
+            "case {case:?}: expected the stored license PENDING_DELETE, got {pending}"
+        );
+        assert_eq!(
+            pending["Version"].as_str(),
+            Some("2"),
+            "case {case:?}: expected the pending delete to advance the version to 2, got {pending}"
+        );
+
+        // The delete already moved the record on, so the version it was accepted at
+        // names a state this license is no longer in.
+        let (status, response) = delete_license(&router, &arn, "1").await;
+        assert_eq!(
+            (status, error_code(&response).as_str()),
+            (409, "ConflictException"),
+            "case {case:?}: expected the repeat of the delete to conflict, got {status} {response}"
+        );
+        deleted.push((case, arn));
+    }
+
+    // Every deletion completes on the clock, with no call needed to make it so.
+    let deadline = Instant::now() + LICENSE_DELETION_SPAN + DELETION_SLACK;
+    for (case, arn) in deleted {
+        let stored = poll_license_status(&router, case, &arn, "DELETED", deadline).await;
+        assert_eq!(
+            stored["Version"].as_str(),
+            Some("3"),
+            "case {case:?}: expected the completed deletion at Version 3, got {stored}"
+        );
+        assert_eq!(
+            stored["LicenseArn"].as_str(),
+            Some(arn.as_str()),
+            "case {case:?}: the deleted license reports another ARN: {stored}"
+        );
+        // A read of a deleted license is still a read: it reports the record, it does
+        // not change it.
+        let again = get_ok(&router, case, &arn).await;
+        assert_eq!(
+            again, stored,
+            "case {case:?}: reading a deleted license changed what a later read reports"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_delete_this_service_cannot_apply_is_refused_and_deletes_nothing() {
+    let router = emulator();
+    let body = base_body("token-delete-refusals");
+    let arn = create_ok(&router, "refused deletes", &body).await;
+    let before = get_ok(&router, "refused deletes", &arn).await;
+
+    let rows: Vec<(&str, Value, u16, &str)> = vec![
+        (
+            "a license ARN the store does not hold",
+            json!({
+                "LicenseArn": "arn:aws:license-manager::000000000000:license:l-00000000000000000000000000000000",
+                "SourceVersion": "1",
+            }),
+            400,
+            "InvalidParameterValueException",
+        ),
+        (
+            "a version the license is not at",
+            json!({"LicenseArn": arn, "SourceVersion": "2"}),
+            409,
+            "ConflictException",
+        ),
+        (
+            "a version that is not a version at all",
+            json!({"LicenseArn": arn, "SourceVersion": "not-a-version"}),
+            409,
+            "ConflictException",
+        ),
+    ];
+
+    for (case, request, expected_status, expected_code) in rows {
+        let (status, response) = call(&router, "DeleteLicense", &request).await;
+        assert_eq!(
+            (status, error_code(&response).as_str()),
+            (expected_status, expected_code),
+            "case {case:?}: expected {expected_status} {expected_code}, got {status} {response}"
+        );
+        // Nothing was recorded: the license is exactly as it was.
+        let after = get_ok(&router, case, &arn).await;
+        assert_eq!(
+            after, before,
+            "case {case:?}: a refused delete changed the stored license"
+        );
+    }
+
+    // The refusal of an unresolvable license names the member it was refused at and
+    // echoes no value.
+    let (_, response) = call(
+        &router,
+        "DeleteLicense",
+        &json!({
+            "LicenseArn": "arn:aws:license-manager::000000000000:license:l-00000000000000000000000000000000",
+            "SourceVersion": "1",
+        }),
+    )
+    .await;
+    assert_eq!(
+        response["Message"].as_str(),
+        Some("Invalid value of licenseArn."),
+        "expected the refusal to name the member it was refused at, got {response}"
+    );
 }
 
 #[tokio::test]

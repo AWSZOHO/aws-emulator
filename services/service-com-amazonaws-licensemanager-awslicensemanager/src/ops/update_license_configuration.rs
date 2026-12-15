@@ -249,7 +249,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             configuration.product_information_list = product_information_list;
         }
         if let Some(disassociate) = input.disassociate_when_not_found {
-            configuration.disassociate_when_not_found = Some(disassociate);
+            configuration.disassociate_when_not_found = disassociate;
         }
         if let Some(license_expiry) = input.license_expiry {
             configuration.license_expiry = Some(license_expiry);

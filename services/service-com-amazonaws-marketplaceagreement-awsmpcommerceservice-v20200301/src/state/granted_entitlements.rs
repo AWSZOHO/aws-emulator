@@ -669,7 +669,9 @@ fn license_record(grant: &Grant) -> license_manager::StoredLicense {
         // when some later call published it, so repeated publications report the
         // same create time.
         create_time: iso8601(grant.start_time),
-        version: license_manager::FIRST_LICENSE_VERSION.to_string(),
+        version: license_manager::FIRST_LICENSE_VERSION,
+        // Nothing has deleted a licence this publication records.
+        deletion: None,
         // No caller sent this licence, so it carries no idempotency token of
         // one; the store keys its token map only on a non-empty one.
         client_token: String::new(),

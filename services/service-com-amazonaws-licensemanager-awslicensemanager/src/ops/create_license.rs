@@ -201,8 +201,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(minted) = store.license_for_client_token(&input.client_token) {
             return Ok(CreateLicenseOutput {
                 license_arn: Some(minted.arn.clone()),
-                status: Some(minted.status.clone()),
-                version: Some(minted.version.clone()),
+                status: Some(minted.current_status()),
+                version: Some(minted.current_version()),
             });
         }
 
@@ -231,11 +231,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             consumption_configuration: input.consumption_configuration,
             license_metadata: input.license_metadata,
             create_time: crate::state::now_license_create_time(),
-            version: crate::state::FIRST_LICENSE_VERSION.to_string(),
+            version: crate::state::FIRST_LICENSE_VERSION,
+            // Nothing has deleted a license this call just minted.
+            deletion: None,
             client_token: input.client_token,
         };
-        let status = license.status.clone();
-        let version = license.version.clone();
+        let status = license.current_status();
+        let version = license.current_version();
         // The store is finite, and `insert_license` is what enforces that: a create
         // that would take it past its cap stores nothing. `CreateLicense` models no
         // resource-limit error, so a store this emulator cannot grow is reported on

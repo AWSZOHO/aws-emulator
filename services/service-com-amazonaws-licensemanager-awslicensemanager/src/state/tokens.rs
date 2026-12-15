@@ -108,8 +108,9 @@ pub const UNEXCHANGEABLE_REFRESH_TOKEN_MESSAGE: &str =
 pub const TOKEN_PROPERTIES_MISMATCH_MESSAGE: &str =
     "TokenProperties do not match the properties present in the token.";
 
-/// The wire name of the member the license a token is for arrives at.
-pub const TOKEN_LICENSE_ARN_MEMBER: &str = "licenseArn";
+/// The wire name of the member the license a token is for arrives at: the same
+/// member name every operation that takes a license ARN refuses one at.
+pub const TOKEN_LICENSE_ARN_MEMBER: &str = super::LICENSE_ARN_MEMBER;
 
 /// The wire name of the member a token's expiration arrives at.
 pub const EXPIRATION_IN_DAYS_MEMBER: &str = "expirationInDays";
