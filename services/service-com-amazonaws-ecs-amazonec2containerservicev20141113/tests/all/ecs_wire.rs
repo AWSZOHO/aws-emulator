@@ -1152,6 +1152,49 @@ pub(crate) async fn ecr(
     body: Value,
     case: &str,
 ) -> Value {
+    let (status, parsed) = ecr_call(router, operation, body).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected Amazon ECR {operation} to answer 200, got {status} with \
+         {parsed}"
+    );
+    parsed
+}
+
+/// One call to the Amazon ECR service that must be REFUSED with HTTP 400, returning the
+/// modelled error code (the short shape name its `__type` carries) and the `message` the
+/// refusal reports — the two things a client enumerating a revision's image references keys
+/// on.
+pub(crate) async fn ecr_refusal(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: Value,
+    case: &str,
+) -> (String, String) {
+    let (status, parsed) = ecr_call(router, operation, body).await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected Amazon ECR {operation} to answer 400, got {status} with \
+         {parsed}"
+    );
+    let code = parsed["__type"]
+        .as_str()
+        .unwrap_or_default()
+        .rsplit('#')
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    let message = parsed["message"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a message, got {parsed}"))
+        .to_string();
+    (code, message)
+}
+
+/// One `awsJson1_1` call to the Amazon ECR service, returning the HTTP status and the parsed
+/// response body — the one place such a call is built, so an answered and a refused call take
+/// exactly the same path to the registry.
+async fn ecr_call(router: &MultiServiceRouter, operation: &str, body: Value) -> (u16, Value) {
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
@@ -1180,12 +1223,7 @@ pub(crate) async fn ecr(
         serde_json::from_slice(&payload)
             .unwrap_or_else(|_| json!({ "__unparsed": String::from_utf8_lossy(&payload) }))
     };
-    assert_eq!(
-        status, 200,
-        "case {case:?}: expected Amazon ECR {operation} to answer 200, got {status} with \
-         {parsed}"
-    );
-    parsed
+    (status, parsed)
 }
 
 /// A router carrying this service AND the two stores the image PULL of a launched task is
