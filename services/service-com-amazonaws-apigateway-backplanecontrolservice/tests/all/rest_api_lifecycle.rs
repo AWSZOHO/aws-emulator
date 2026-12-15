@@ -418,9 +418,26 @@ pub(crate) fn gateway_with_acm_s3_and_dns() -> Gateway {
 
 /// `CreateRestApi` for `name`, returning the API id and its root resource id.
 pub(crate) async fn create_api(gateway: &Gateway, name: &str) -> (String, String) {
-    let answer = gateway
-        .call("POST", "/restapis", Some(json!({ "name": name })))
-        .await;
+    create_api_with_policy(gateway, name, None).await
+}
+
+/// `CreateRestApi` for `name` carrying `policy` — the document `RestApi$policy` holds, as the
+/// stringified JSON that member takes — where the api is created with one; the id and the root
+/// resource id, as [`create_api`] answers them.
+///
+/// `pub(crate)` and shared because a resource policy "applies to this RestApi regardless of the
+/// caller", so every suite that drives a document through a deployed stage has to attach it to
+/// the api the same way (`stage_serves_the_deployed_snapshot`, `served_refusal_on_a_socket`).
+pub(crate) async fn create_api_with_policy(
+    gateway: &Gateway,
+    name: &str,
+    policy: Option<&Value>,
+) -> (String, String) {
+    let mut request = json!({ "name": name });
+    if let Some(policy) = policy {
+        request["policy"] = Value::String(policy.to_string());
+    }
+    let answer = gateway.call("POST", "/restapis", Some(request)).await;
     assert_eq!(
         answer.status, 201,
         "case CreateRestApi({name:?}): expected 201, got {} with {:?}",

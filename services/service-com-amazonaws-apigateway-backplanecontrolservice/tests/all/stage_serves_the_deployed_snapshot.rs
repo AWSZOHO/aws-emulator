@@ -42,7 +42,7 @@ use crate::execute_api_data_plane::{
     deploy, integration_response, invoke, json_template, method_response, put_integration,
     put_method, Invoked,
 };
-use crate::rest_api_lifecycle::{resource_under, string_member, Gateway};
+use crate::rest_api_lifecycle::{resource_under, Gateway};
 
 /// The Region the control-plane calls of this suite create their api in, which is the Region
 /// every `execute-api` ARN of it names — the same Region the sibling
@@ -115,21 +115,7 @@ fn reported_resource(api: &str) -> String {
 /// `CreateRestApi` for `name`, carrying `policy` where a row sets its document at create
 /// time; answers the api id and its root resource id.
 async fn create_api_with(gateway: &Gateway, name: &str, policy: Option<&Value>) -> (String, String) {
-    let mut request = json!({ "name": name });
-    if let Some(policy) = policy {
-        request["policy"] = Value::String(policy.to_string());
-    }
-    let answer = gateway.call("POST", "/restapis", Some(request)).await;
-    assert_eq!(
-        answer.status, 201,
-        "case CreateRestApi({name:?}): expected 201, got {} with {:?}",
-        answer.status, answer.body
-    );
-    let case = format!("CreateRestApi({name:?})");
-    (
-        string_member(&answer.body, "id", &case),
-        string_member(&answer.body, "rootResourceId", &case),
-    )
+    crate::rest_api_lifecycle::create_api_with_policy(gateway, name, policy).await
 }
 
 /// One `GET /{RESOURCE_PATH}` on a `MOCK` integration answering [`SERVED_BODY`], whose method

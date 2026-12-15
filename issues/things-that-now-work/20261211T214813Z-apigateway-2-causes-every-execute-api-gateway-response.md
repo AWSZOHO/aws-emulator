@@ -62,3 +62,23 @@ Not requirements (per-run values): the api id, the account digits, the region, t
 3. Cause 2: CreateRestApi(..., policy=<a document whose single statement is Allow Principal {"AWS":"arn:aws:iam::<account>:root"}, Action execute-api:Invoke, Resource "execute-api:/*">); create a resource 'probe' with PutMethod(GET, authorizationType=NONE) + MOCK integration; CreateDeployment(stageName=live).
 4. GET https://<invoke-url>/live/probe anonymously. Expect 403, header `x-amzn-ErrorType: AccessDeniedException`, body `{"Message":"User: anonymous is not authorized to perform: execute-api:Invoke on resource: arn:aws:execute-api:<region>:********<last4>:<api-id>/live/GET/probe because no resource-based policy allows the execute-api:Invoke action"}`.
 5. Observed: the status and body are correct, but the response has no x-amzn-ErrorType header.
+
+## Resolution
+Cause 1 — FIXED. The data plane sends a refusal as the rendered document and nothing after it,
+under the `Content-Length` the answer announces
+(`src/service/invoke/gateway_refusal.rs::default_refusal_body`,
+`src/service/invoke/wire_response.rs::response_with`). The three checks of this cause replay as
+passed, and `tests/all/served_refusal_on_a_socket.rs` now pins the rule on the bytes read off a
+real socket, in both addressing forms.
+
+Cause 2 — DECLINED, not a defect. The refusal already names its class: `access_denied` carries
+`error_type: Some("AccessDeniedException")` and `refusal_rendering` writes it on every refusal
+whose class is known, so the answer to the anonymous policy-refused invoke leaves the emulator as
+`403` + `x-amzn-errortype: AccessDeniedException` + the single-key `Message` body — asserted on
+raw socket bytes by `tests/all/served_refusal_on_a_socket.rs` and, on the started binary over
+TLS, by `core/router/tests/all/apigateway_started_token_authorizer_gate.rs`. The only difference
+left from the recording is the BYTE CASING of the field NAME (`x-amzn-ErrorType` against
+`x-amzn-errortype`), which HTTP compares case-insensitively and which no service crate can
+change: every response field name goes through `http::HeaderName`, which lowercases it, for every
+response of every service. Spelling it as AWS does would take a change to the read-only data
+listener (`vendor/server/src/lib.rs`) rather than to this service.
