@@ -2,14 +2,17 @@
 
 //! How each SURFACE of this service words a request it refuses at the boundary.
 //!
-//! THE RULE under test, in two halves:
+//! THE RULE under test, in three halves:
 //!
 //! * the service's general envelope states the MEMBER PATH and the REQUIREMENT only — an
 //!   enumerated type's value set listed in the order the front door in front of it
 //!   enumerates that set (ascending bucket of each value's own string hash, the order of a
-//!   hash table keyed on the values themselves), and a `@length` bound broken by a
-//!   COLLECTION stated with no value at all, because a list and a map have no scalar
-//!   rendering to quote;
+//!   hash table keyed on the values themselves), and a `@length` bound stated with no value
+//!   at all whatever shape broke it: a list and a map have no scalar rendering to quote, and
+//!   a string's own characters are withheld too;
+//! * the IDENTITY surface words a `@required` member the request did not carry as its own
+//!   sentence instead: the member and the requirement in prose, with no clause count around
+//!   it;
 //! * the PAYMENTS surface words its own refusals instead: one sentence naming the parameter
 //!   as the request carries it — a header-bound member by its HEADER — and the requirement
 //!   in prose, with no clause count around it.
@@ -254,6 +257,292 @@ async fn a_collection_past_or_below_its_length_states_no_value() {
     refuse_each(&router, cases).await;
 }
 
+/// The whole message a STRING below its `@length` minimum is refused with.
+fn below_the_length(member: &str, min: usize) -> String {
+    format!(
+        "1 validation error detected: Value at '{member}' failed to satisfy constraint: \
+         Member must have length greater than or equal to {min}"
+    )
+}
+
+/// The whole message a STRING past its `@length` maximum is refused with.
+fn above_the_length(member: &str, max: usize) -> String {
+    format!(
+        "1 validation error detected: Value at '{member}' failed to satisfy constraint: \
+         Member must have length less than or equal to {max}"
+    )
+}
+
+/// The clause half this rule drops: whatever the request submitted, the message never opens
+/// a clause with the value the framework would quote there.
+fn quoted_value() -> Option<String> {
+    Some("Value '".to_string())
+}
+
+/// A `@length` bound broken by a STRING states the member and the requirement and no value
+/// either — the same half of the rule a collection's bound is stated with.
+///
+/// The rows span what the rule generalises over: the operation and the surface it belongs to,
+/// the member and the shape that declares its bound, which SIDE of the bound the value fell
+/// outside, how far outside it fell, and the binding the value arrived in (a body member and
+/// a URI label).
+#[tokio::test]
+async fn a_string_past_or_below_its_length_states_no_value() {
+    let router = emulator();
+    // A `userToken` inside `UserTokenType`'s own pattern, so a row about the other member of
+    // that request is refused for that member alone.
+    let user_token = "aaa.bbb.ccc";
+    let cases = vec![
+        Case {
+            // `WorkloadIdentityNameType` admits 3..255 characters (source: smithy_query
+            // query="operation" operation="GetWorkloadAccessToken").
+            name: "GetWorkloadAccessToken with a workload name one character short",
+            method: "POST",
+            path: "/identities/GetWorkloadAccessToken".to_string(),
+            headers: Vec::new(),
+            body: Some(json!({"workloadName": "ab"})),
+            expected: below_the_length("workloadName", 3),
+            withheld: quoted_value(),
+        },
+        Case {
+            name: "GetWorkloadAccessToken with a one-character workload name",
+            method: "POST",
+            path: "/identities/GetWorkloadAccessToken".to_string(),
+            headers: Vec::new(),
+            body: Some(json!({"workloadName": "a"})),
+            expected: below_the_length("workloadName", 3),
+            withheld: quoted_value(),
+        },
+        Case {
+            // The far side of the same bound.
+            name: "GetWorkloadAccessToken with a workload name one character too long",
+            method: "POST",
+            path: "/identities/GetWorkloadAccessToken".to_string(),
+            headers: Vec::new(),
+            body: Some(json!({"workloadName": "w".repeat(256)})),
+            expected: above_the_length("workloadName", 255),
+            withheld: quoted_value(),
+        },
+        Case {
+            // Another operation declaring the same shape: the rule is the service's.
+            name: "GetWorkloadAccessTokenForJWT with a workload name below the minimum",
+            method: "POST",
+            path: "/identities/GetWorkloadAccessTokenForJWT".to_string(),
+            headers: Vec::new(),
+            body: Some(json!({"workloadName": "ab", "userToken": user_token})),
+            expected: below_the_length("workloadName", 3),
+            withheld: quoted_value(),
+        },
+        Case {
+            // `UserIdType` admits 1..128 characters.
+            name: "GetWorkloadAccessTokenForUserId with a user id past its maximum",
+            method: "POST",
+            path: "/identities/GetWorkloadAccessTokenForUserId".to_string(),
+            headers: Vec::new(),
+            body: Some(json!({"workloadName": "demo.agent", "userId": "u".repeat(129)})),
+            expected: above_the_length("userId", 128),
+            withheld: quoted_value(),
+        },
+        Case {
+            name: "GetWorkloadAccessTokenForUserId with an empty user id",
+            method: "POST",
+            path: "/identities/GetWorkloadAccessTokenForUserId".to_string(),
+            headers: Vec::new(),
+            body: Some(json!({"workloadName": "demo.agent", "userId": ""})),
+            expected: below_the_length("userId", 1),
+            withheld: quoted_value(),
+        },
+        Case {
+            // `CredentialProviderName` admits 1..128 characters.
+            name: "GetResourceApiKey with a provider name past its maximum",
+            method: "POST",
+            path: "/identities/api-key".to_string(),
+            headers: Vec::new(),
+            body: Some(json!({
+                "workloadIdentityToken": "a-presented-token",
+                "resourceCredentialProviderName": "p".repeat(129),
+            })),
+            expected: above_the_length("resourceCredentialProviderName", 128),
+            withheld: quoted_value(),
+        },
+        Case {
+            name: "GetResourcePaymentToken with a provider name far past its maximum",
+            method: "POST",
+            path: "/identities/payment/token".to_string(),
+            headers: Vec::new(),
+            body: Some(json!({
+                "workloadIdentityToken": "a-presented-token",
+                "resourceCredentialProviderName": "p".repeat(400),
+                "paymentTokenRequest": {
+                    "coinbaseCdpTokenRequest": {
+                        "requestMethod": "GET",
+                        "requestPath": "/v2/accounts",
+                    },
+                },
+            })),
+            expected: above_the_length("resourceCredentialProviderName", 128),
+            withheld: quoted_value(),
+        },
+        Case {
+            // Another surface of this service, and the value in a URI LABEL rather than in
+            // the body: `MemoryRecordId` admits 40..50 characters and the expression
+            // `^mem-[a-zA-Z0-9-_]*$`, so a short id inside that expression breaks the bound
+            // alone.
+            name: "DeleteMemoryRecord with a record id below its minimum",
+            method: "DELETE",
+            path: "/memories/demo-memory-0123456789/memoryRecords/mem-short".to_string(),
+            headers: Vec::new(),
+            body: None,
+            expected: below_the_length("memoryRecordId", 40),
+            withheld: quoted_value(),
+        },
+    ];
+    refuse_each(&router, cases).await;
+}
+
+/// The IDENTITY surface states its own sentence for a `@required` member the request did not
+/// carry: the member as the model spells it and the requirement in prose, with no clause
+/// count and no constraint sentence around it.
+///
+/// The rows span the operations of that surface, the members (a name, a token, a user id, a
+/// union and an enumerated member) and — as the contrast that bounds the rule — a required
+/// member of ANOTHER surface, which keeps the service's general envelope.
+#[tokio::test]
+async fn an_absent_required_member_of_the_identity_surface_names_the_member() {
+    let router = emulator();
+    // The envelope the identity sentence replaces: no row of that surface may carry it.
+    let no_envelope = Some("validation error".to_string());
+    let cases = vec![
+        Case {
+            name: "GetWorkloadAccessToken carrying no workload name at all",
+            method: "POST",
+            path: "/identities/GetWorkloadAccessToken".to_string(),
+            headers: Vec::new(),
+            body: Some(json!({})),
+            expected: "workloadName must not be null".to_string(),
+            withheld: no_envelope.clone(),
+        },
+        Case {
+            name: "GetWorkloadAccessTokenForJWT carrying only the user token",
+            method: "POST",
+            path: "/identities/GetWorkloadAccessTokenForJWT".to_string(),
+            headers: Vec::new(),
+            body: Some(json!({"userToken": "aaa.bbb.ccc"})),
+            expected: "workloadName must not be null".to_string(),
+            withheld: no_envelope.clone(),
+        },
+        Case {
+            // The other member of the same request: the sentence names whichever member is
+            // absent.
+            name: "GetWorkloadAccessTokenForJWT carrying only the workload name",
+            method: "POST",
+            path: "/identities/GetWorkloadAccessTokenForJWT".to_string(),
+            headers: Vec::new(),
+            body: Some(json!({"workloadName": "demo.agent"})),
+            expected: "userToken must not be null".to_string(),
+            withheld: no_envelope.clone(),
+        },
+        Case {
+            name: "GetWorkloadAccessTokenForUserId carrying no user id",
+            method: "POST",
+            path: "/identities/GetWorkloadAccessTokenForUserId".to_string(),
+            headers: Vec::new(),
+            body: Some(json!({"workloadName": "demo.agent"})),
+            expected: "userId must not be null".to_string(),
+            withheld: no_envelope.clone(),
+        },
+        Case {
+            name: "GetResourceApiKey presenting no workload identity token",
+            method: "POST",
+            path: "/identities/api-key".to_string(),
+            headers: Vec::new(),
+            body: Some(json!({"resourceCredentialProviderName": "demo-provider"})),
+            expected: "workloadIdentityToken must not be null".to_string(),
+            withheld: no_envelope.clone(),
+        },
+        Case {
+            // A member modelled as a UNION rather than a string.
+            name: "GetResourcePaymentToken carrying no payment token request",
+            method: "POST",
+            path: "/identities/payment/token".to_string(),
+            headers: Vec::new(),
+            body: Some(json!({
+                "workloadIdentityToken": "a-presented-token",
+                "resourceCredentialProviderName": "demo-provider",
+            })),
+            expected: "paymentTokenRequest must not be null".to_string(),
+            withheld: no_envelope.clone(),
+        },
+        Case {
+            // Another operation of the same surface, and an enumerated member.
+            name: "GetResourceOauth2Token naming no OAuth2 flow",
+            method: "POST",
+            path: "/identities/oauth2/token".to_string(),
+            headers: Vec::new(),
+            body: Some(json!({
+                "workloadIdentityToken": "a-presented-token",
+                "resourceCredentialProviderName": "demo-provider",
+                "scopes": ["read"],
+            })),
+            expected: "oauth2Flow must not be null".to_string(),
+            withheld: no_envelope,
+        },
+        Case {
+            // The contrast: another surface's absent required member keeps the envelope, so
+            // the sentence above is the identity surface's and not the service's.
+            name: "GetBrowserSession naming no session, another surface",
+            method: "GET",
+            path: format!("/browsers/{}/sessions/get", label("aws.browser.v1")),
+            headers: Vec::new(),
+            body: None,
+            expected: "1 validation error detected: Value at 'sessionId' failed to satisfy \
+                       constraint: Member must not be null"
+                .to_string(),
+            withheld: None,
+        },
+    ];
+    refuse_each(&router, cases).await;
+}
+
+/// A parameter of that surface the request carried EMPTY is reported as a parameter that was
+/// not PROVIDED — by the name the API spells it with — rather than as a value below the
+/// `@length` minimum its shape declares.
+///
+/// The contrast that bounds it: a member the same surface refuses against a length minimum of
+/// its own keeps the service's general envelope, so the sentence belongs to the parameter and
+/// not to every empty value.
+#[tokio::test]
+async fn an_empty_identity_parameter_is_reported_as_one_that_was_not_provided() {
+    let router = emulator();
+    let cases = vec![
+        Case {
+            name: "GetWorkloadAccessTokenForJWT carrying an empty user token",
+            method: "POST",
+            path: "/identities/GetWorkloadAccessTokenForJWT".to_string(),
+            headers: Vec::new(),
+            body: Some(json!({"workloadName": "demo.agent", "userToken": ""})),
+            expected: "Missing required UserToken parameter".to_string(),
+            withheld: Some("validation error".to_string()),
+        },
+        Case {
+            // The same request's other member, left empty: `workloadName` is not one of
+            // those parameters, so its own constraints are stated in the envelope.
+            name: "GetWorkloadAccessTokenForJWT carrying an empty workload name",
+            method: "POST",
+            path: "/identities/GetWorkloadAccessTokenForJWT".to_string(),
+            headers: Vec::new(),
+            body: Some(json!({"workloadName": "", "userToken": "aaa.bbb.ccc"})),
+            expected: "2 validation errors detected: Value at 'workloadName' failed to \
+                       satisfy constraint: Member must have length greater than or equal to \
+                       3; Value at 'workloadName' failed to satisfy constraint: Member must \
+                       satisfy regular expression pattern: [A-Za-z0-9_.-]+"
+                .to_string(),
+            withheld: Some("Missing required".to_string()),
+        },
+    ];
+    refuse_each(&router, cases).await;
+}
+
 /// The PAYMENTS surface states its own sentence: the parameter as the request carries it and
 /// the requirement in prose, for every operation of that surface and for the member that
 /// addresses the payment manager as well as the two the caller's identity arrives in.
@@ -338,7 +627,7 @@ async fn the_payments_surface_states_its_own_refusal_sentence() {
 
 /// A member of ANOTHER surface whose name the payments surface also uses keeps the service's
 /// general envelope: the payments sentence belongs to that surface's own parameters, and
-/// `userId` on the identity plane is refused against its own bound.
+/// `userId` on the identity plane is refused against its own bound, in that envelope.
 #[tokio::test]
 async fn another_surfaces_member_of_the_same_name_keeps_the_general_envelope() {
     let router = emulator();
@@ -360,10 +649,10 @@ async fn another_surfaces_member_of_the_same_name_keeps_the_general_envelope() {
         "expected {VALIDATION_EXCEPTION}, got {refused:?}"
     );
     let stated = message(&refused);
-    assert!(
-        stated.starts_with("1 validation error detected: ")
-            && stated.contains("at 'userId'")
-            && stated.contains("Member must have length less than or equal to 128"),
-        "expected the service's general envelope for another surface's member, got {stated:?}"
+    let expected = above_the_length("userId", 128);
+    assert_eq!(
+        stated, expected,
+        "expected the service's general envelope for another surface's member, \
+         got {stated:?} instead of {expected:?}"
     );
 }

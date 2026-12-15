@@ -9,31 +9,44 @@
 //! publishes an order of.
 //!
 //! THE RULE this service states: a refusal of a value outside a modelled `@pattern`, a
-//! modelled `@range` bound or an enumerated type's value set, and a refusal of a `@required`
-//! member the request did not carry, name the MEMBER PATH and the REQUIREMENT only — never
-//! a value — with a `@pattern` requirement quoted WITHOUT the anchors a whole-value
-//! expression wraps it in, and an enumerated type's value set stated in the order the front
-//! door in front of this service enumerates that set in ([`as_this_service_states_it`]). An
-//! absent member carries no value for a message to state, and this service's recordings
-//! state none. A `@length` bound broken by a COLLECTION states no value either — a list and
-//! a map have no scalar rendering to quote — which is the shared rendering
-//! `service_common::validation_message` already owns. The code stays the modelled
-//! `ValidationException` (HTTP 400) — what the framework would have answered — so only the
-//! wording changes.
+//! modelled `@range` bound, a modelled `@length` bound or an enumerated type's value set,
+//! and a refusal of a `@required` member the request did not carry, name the MEMBER PATH
+//! and the REQUIREMENT only — never a value — with a `@pattern` requirement quoted WITHOUT
+//! the anchors a whole-value expression wraps it in, and an enumerated type's value set
+//! stated in the order the front door in front of this service enumerates that set in
+//! ([`as_this_service_states_it`]). An absent member carries no value for a message to
+//! state, and this service's recordings state none. A `@length` bound is stated that way
+//! whatever shape broke it: a COLLECTION has no scalar rendering to quote, and a STRING's
+//! own characters are withheld too — which is what this service's recorded refusals of a
+//! name below its minimum and of an identifier past its maximum state. The code stays the
+//! modelled `ValidationException` (HTTP 400) — what the framework would have answered — so
+//! only the wording changes.
 //!
 //! A refusal of any other class keeps the framework's own wording, value and all: this
 //! service has no recorded wording to replace it with, and a sentence invented here would
 //! be worse than the framework's consistent default.
 //!
-//! ONE surface of this service words such a refusal its own way rather than in that
-//! envelope: the PAYMENTS plane states one sentence naming the parameter as the request
-//! carries it — a header-bound member by its HEADER — and the requirement in prose
-//! ([`payments_refusal`]), with no clause count around it. And a member of the list in
-//! [`MISSING_FIELD_MEMBERS`] is reported as a missing FIELD naming that member alone
-//! ([`missing_required_field`]): "you did not send this field" and "the value you sent broke
-//! a constraint" are two refusals, and this service words them as two.
+//! Some surfaces of this service word a refusal their own way rather than in that envelope:
 //!
-//! Nothing here is keyed to an operation or to a submitted value, so the rule holds for
+//! * the PAYMENTS plane states one sentence naming the parameter as the request carries it
+//!   — a header-bound member by its HEADER — and the requirement in prose
+//!   ([`payments_refusal`]), with no clause count around it;
+//! * a member of the list in [`MISSING_FIELD_MEMBERS`] is reported as a missing FIELD naming
+//!   that member alone ([`missing_required_field`]): "you did not send this field" and "the
+//!   value you sent broke a constraint" are two refusals, and this service words them as two;
+//! * the IDENTITY plane states one sentence for a `@required` member the request did not
+//!   carry: the member and the requirement in prose and nothing else
+//!   ([`identity_absent_member_refusal`]), and one for each of the parameters LISTED in
+//!   [`EMPTY_IS_NOT_PROVIDED`] that a request carried EMPTY, which it reports as a parameter
+//!   that was not provided ([`identity_empty_parameter_refusal`]) rather than as a value
+//!   below a length bound. That second sentence is the listed parameters' own, not every
+//!   empty value of the surface: a member of it the recordings show refused another way
+//!   keeps the envelope, which is what the suite pins for the empty values beside them.
+//!
+//! The envelope above is what the OTHER surfaces of this service state an absent member in,
+//! so which sentence an absent or empty member earns is read off the member it is about.
+//!
+//! Nothing here is keyed to an operation or to a submitted value, so the rules hold for
 //! every constrained member of every operation of this service — whatever binding carried
 //! the value and at whatever depth — rather than for the members one report happened to
 //! cite. [`stated_envelope`] is the same wording over violations a HANDLER collected, for
@@ -182,6 +195,107 @@ fn payments_refusal(violations: &[Violation]) -> Option<Refused> {
     })
 }
 
+/// The `@required` members of this service's IDENTITY surface, whose own refusal sentence
+/// names a member the request did not carry at all.
+///
+/// Every one of them is a top-level `@required` member of an operation under `/identities`
+/// (source: `smithy_query(query="operation", operation="GetWorkloadAccessToken,\
+/// GetWorkloadAccessTokenForJWT,GetWorkloadAccessTokenForUserId,GetResourceApiKey,\
+/// GetResourcePaymentToken,GetResourceOauth2Token")`), and no other operation of this
+/// service declares a `@required` INPUT member of any of these names, so the member path is
+/// what tells that surface's absent member from another surface's — which is all there is
+/// to key on, for the reason [`PaymentParameter`] gives: the refusal seam sees no operation
+/// and no route.
+///
+/// `userId` is the one name another surface also carries: the PAYMENTS operations bind one
+/// to a header ([`PAYMENT_PARAMETERS`]), and it is NOT `@required` there (source:
+/// `smithy_query(query="operation", operation="ListPaymentSessions,GetPaymentSession")`), so
+/// no request of that surface can be refused for an absent member at that path and the two
+/// surfaces cannot word one path two ways.
+const IDENTITY_REQUIRED_MEMBERS: [&str; 8] = [
+    "workloadName",
+    "userToken",
+    "userId",
+    "workloadIdentityToken",
+    "resourceCredentialProviderName",
+    "paymentTokenRequest",
+    "scopes",
+    "oauth2Flow",
+];
+
+/// How the IDENTITY surface of this service words a member the request did not carry: the
+/// member as the model spells it, and the requirement in prose, with no envelope counting
+/// clauses around it and no constraint sentence.
+fn member_must_not_be_null(member: &str) -> String {
+    format!("{member} must not be null")
+}
+
+/// A parameter of that same surface which the request carrying it EMPTY is refused for as a
+/// parameter that was not PROVIDED, rather than as a value below the `@length` minimum its
+/// shape declares.
+struct IdentityParameter {
+    /// The member path the framework's validating walk reports the violation at, matched
+    /// WHOLE: a member of the same name nested under another member is a different
+    /// parameter.
+    member: &'static str,
+    /// The name that sentence calls it by: the parameter as the API spells it, which is
+    /// UpperCamel rather than the lowerCamel a member path is spelled in.
+    stated: &'static str,
+}
+
+/// The parameters of the identity surface whose refusal reads that way, with the name each
+/// is stated by (source: `smithy_query(query="operation",
+/// operation="GetWorkloadAccessTokenForJWT")`, member `userToken` -> `UserTokenType`, which
+/// is `@required` with `@length` min 1, so a broken minimum there is an EMPTY value and
+/// nothing else).
+///
+/// Only the parameters whose recordings show that sentence are listed: the sibling
+/// credential-provider name of the resource operations is refused its own way, which is not
+/// this sentence, so it stays out of this table and keeps the envelope.
+const EMPTY_IS_NOT_PROVIDED: [IdentityParameter; 1] = [IdentityParameter {
+    member: "userToken",
+    stated: "UserToken",
+}];
+
+/// How that surface words such a parameter: fixed text around the parameter's own name.
+fn missing_required_parameter(stated: &str) -> String {
+    format!("Missing required {stated} parameter")
+}
+
+/// [`missing_required_parameter`] as the answer to a refusal holding an empty value of one of
+/// those parameters, and `None` for a refusal holding none.
+fn identity_empty_parameter_refusal(violations: &[Violation]) -> Option<Refused> {
+    let parameter = violations.iter().find_map(|violation| {
+        if !matches!(violation.kind, ViolationKind::MinLength(1)) {
+            return None;
+        }
+        EMPTY_IS_NOT_PROVIDED
+            .iter()
+            .find(|parameter| parameter.member == violation.path)
+    })?;
+    Some(Refused {
+        code: VALIDATION_EXCEPTION.to_owned(),
+        message: missing_required_parameter(parameter.stated),
+    })
+}
+
+/// [`member_must_not_be_null`] as the answer to a refusal holding an absent `@required`
+/// member of that surface, and `None` for a refusal holding none.
+///
+/// The FIRST such member in the order the framework's walk reported them is the one named,
+/// which is the order the model declares the operation's members in: one sentence names one
+/// member, so a request that carried none of several names the first it was asked for.
+fn identity_absent_member_refusal(violations: &[Violation]) -> Option<Refused> {
+    let offending = violations.iter().find(|violation| {
+        matches!(violation.kind, ViolationKind::MissingRequiredMember)
+            && IDENTITY_REQUIRED_MEMBERS.contains(&violation.path.as_str())
+    })?;
+    Some(Refused {
+        code: VALIDATION_EXCEPTION.to_owned(),
+        message: member_must_not_be_null(&offending.path),
+    })
+}
+
 /// The members of this service whose ABSENCE is reported as a missing FIELD, naming the
 /// member and no requirement at all ([`missing_required_field`]).
 ///
@@ -221,38 +335,33 @@ fn missing_field_refusal(violations: &[Violation]) -> Option<Refused> {
 }
 
 /// Whether `violation` is one of the classes this service states WITHOUT a value: a
-/// `@pattern` miss, a violated numeric `@range` bound, a value outside an enumerated type's
-/// set, or a `@required` member the request did not carry at all. Such a refusal names the
-/// member path and the requirement only.
+/// `@pattern` miss, a violated numeric `@range` bound, a broken `@length` bound, a value
+/// outside an enumerated type's set, or a `@required` member the request did not carry at
+/// all. Such a refusal names the member path and the requirement only.
 ///
 /// An absent member is here because there IS no value to state for it — the member carries
 /// none — and this service's recordings state none: a read refused for a `sessionId` the
 /// request never sent names the member and the requirement alone. The members whose absence
 /// is reported as a missing FIELD instead never reach this rendering
-/// ([`MISSING_FIELD_MEMBERS`]).
+/// ([`MISSING_FIELD_MEMBERS`]), and neither does an absent member of the identity surface
+/// ([`IDENTITY_REQUIRED_MEMBERS`]).
+///
+/// A `@length` bound is here for EITHER shape it reaches: a list or a map has no scalar
+/// rendering, so the walk's own `<n> items` / `<n> entries` summary is nothing a caller
+/// sent, and a string's characters are withheld because that is what this service's
+/// recorded refusals of one state — the remedy is a value of the length the member admits,
+/// and the request already knows what it sent.
 fn withholds_value(violation: &Violation) -> bool {
     matches!(
         violation.kind,
         ViolationKind::MinValue(_)
             | ViolationKind::MaxValue(_)
+            | ViolationKind::MinLength(_)
+            | ViolationKind::MaxLength(_)
             | ViolationKind::Pattern(_)
             | ViolationKind::EnumValue(_)
             | ViolationKind::MissingRequiredMember
     )
-}
-
-/// Whether `violation` is a `@length` bound broken by a COLLECTION — a list or a map, which
-/// the validating walk records its own size summary of in place of a value.
-///
-/// Such a clause states no value at all, which is the rendering
-/// `service_common::validation_message` applies for every caller: this only decides whether
-/// a refusal holding one is restated here rather than left with the framework's own
-/// sentence, which quotes that summary.
-fn states_a_collection_length(violation: &Violation) -> bool {
-    matches!(
-        violation.kind,
-        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
-    ) && validation_message::submitted_collection(violation).is_some()
 }
 
 /// One violation as THIS SERVICE states it: an enumerated type's value set listed in the
@@ -282,14 +391,18 @@ pub(crate) fn refused(refusal: &Refusal) -> Option<Refused> {
     }
     // A member whose absence this service reports as a missing FIELD is stated that way
     // whatever else the same request broke: the field was not carried at all, so there is
-    // nothing of it to judge against a constraint.
+    // nothing of it to judge against a constraint. The identity surface's own two sentences
+    // are asked next, for the same reason.
     if let Some(stated) = missing_field_refusal(violations) {
         return Some(stated);
     }
-    if !violations
-        .iter()
-        .any(|violation| withholds_value(violation) || states_a_collection_length(violation))
-    {
+    if let Some(stated) = identity_absent_member_refusal(violations) {
+        return Some(stated);
+    }
+    if let Some(stated) = identity_empty_parameter_refusal(violations) {
+        return Some(stated);
+    }
+    if !violations.iter().any(withholds_value) {
         return None;
     }
     let stated: Vec<Violation> = violations.iter().map(as_this_service_states_it).collect();
@@ -371,9 +484,9 @@ mod tests {
     }
 
     /// The choices this module makes, stated where a wire case cannot see them: a violated
-    /// numeric bound, a `@pattern` miss and a value outside an enum withhold the value —
-    /// the pattern unanchored and the value set in the enumerated order — and a violation of
-    /// any other class keeps the framework's own clause.
+    /// numeric bound, a broken `@length` bound, a `@pattern` miss and a value outside an enum
+    /// withhold the value — the pattern unanchored and the value set in the enumerated order
+    /// — and a violation of any other class keeps the framework's own clause.
     #[test]
     fn a_withheld_class_states_its_requirement_only_and_no_other_class_does() {
         let role: Vec<String> = ["ASSISTANT", "USER", "TOOL", "OTHER"]
@@ -428,10 +541,24 @@ mod tests {
                 ),
             ),
             (
-                "a member past its length maximum, another class",
+                "a member below its length minimum",
+                violation("workloadName", ViolationKind::MinLength(3), Some("ab")),
+                "Value at 'workloadName' failed to satisfy constraint: Member must have \
+                 length greater than or equal to 3"
+                    .to_string(),
+            ),
+            (
+                "a member past its length maximum",
                 violation("name", ViolationKind::MaxLength(100), Some("n")),
-                "Value 'n' at 'name' failed to satisfy constraint: Member must have length \
+                "Value at 'name' failed to satisfy constraint: Member must have length \
                  less than or equal to 100"
+                    .to_string(),
+            ),
+            (
+                "a repeated element, another class",
+                violation("registryIds", ViolationKind::UniqueItems, Some("2 items")),
+                "Value '2 items' at 'registryIds' failed to satisfy constraint: Member must \
+                 have unique values"
                     .to_string(),
             ),
             (
@@ -510,16 +637,22 @@ mod tests {
         }
 
         // A member of the list that WAS carried, and broke a constraint of its own, is a
-        // different refusal: the field is there, so the clause judges its value.
+        // different refusal: the field is there, so the clause judges its value — in the
+        // shared envelope, which states the member and the requirement and no value.
         let carried = refused(&Refusal::Invalid(vec![violation(
             "searchCriteria.searchQuery",
             ViolationKind::MaxLength(1024),
             Some("a query"),
-        )]));
-        assert!(
-            carried.is_none(),
-            "case \"a carried member breaking its own bound\": expected the framework's own \
-             wording, got {carried:?}"
+        )]))
+        .unwrap_or_else(|| {
+            panic!("case \"a carried member breaking its own bound\": expected the envelope")
+        });
+        let expected = "1 validation error detected: Value at 'searchCriteria.searchQuery' failed \
+                        to satisfy constraint: Member must have length less than or equal to 1024";
+        assert_eq!(
+            carried.message, expected,
+            "case \"a carried member breaking its own bound\": expected {expected:?}, got {:?}",
+            carried.message
         );
     }
 
@@ -530,11 +663,11 @@ mod tests {
             ("an unauthenticated caller", Refusal::Unauthenticated),
             ("no violations at all", Refusal::Invalid(Vec::new())),
             (
-                "a member past its length maximum",
+                "a repeated element of a list",
                 Refusal::Invalid(vec![violation(
-                    "actorId",
-                    ViolationKind::MaxLength(255),
-                    Some("an actor id"),
+                    "registryIds",
+                    ViolationKind::UniqueItems,
+                    Some("2 items"),
                 )]),
             ),
         ] {
@@ -648,7 +781,8 @@ mod tests {
     /// The same surface states its own sentence for a parameter carrying more characters than
     /// it admits, naming the HEADER the request carries it in and the bound it broke — and a
     /// member of the same NAME refused against another operation's bound is not that
-    /// parameter, so it keeps the envelope.
+    /// parameter, so it is stated in the shared envelope, naming the member and the bound and
+    /// no value.
     #[test]
     fn the_payments_surface_names_the_header_a_long_value_arrived_in() {
         // (case, the member path, the bound it broke, the whole message it must be refused
@@ -714,11 +848,146 @@ mod tests {
                         stated.code
                     );
                 }
-                None => assert!(
-                    stated.is_none(),
-                    "case {case:?}: expected the framework's own wording, got {stated:?}"
-                ),
+                None => {
+                    let stated = stated.unwrap_or_else(|| {
+                        panic!("case {case:?}: expected the shared envelope")
+                    });
+                    let expected = format!(
+                        "1 validation error detected: Value at '{member}' failed to satisfy \
+                         constraint: Member must have length less than or equal to {max}"
+                    );
+                    assert_eq!(
+                        stated.message, expected,
+                        "case {case:?}: expected {expected:?}, got {:?}",
+                        stated.message
+                    );
+                }
             }
+        }
+    }
+
+    /// The IDENTITY surface states its own sentence for a `@required` member the request did
+    /// not carry: the member as the model spells it and the requirement in prose, with no
+    /// envelope and no constraint clause around it — and a required member of another
+    /// surface keeps the envelope, which is what tells the two apart.
+    #[test]
+    fn the_identity_surface_names_an_absent_required_member_in_its_own_sentence() {
+        for member in IDENTITY_REQUIRED_MEMBERS {
+            let stated = refused(&Refusal::Invalid(vec![violation(
+                member,
+                ViolationKind::MissingRequiredMember,
+                None,
+            )]))
+            .unwrap_or_else(|| panic!("case {member:?}: expected the identity sentence"));
+            let expected = format!("{member} must not be null");
+            assert_eq!(
+                stated.message, expected,
+                "case {member:?}: expected {expected:?}, got {:?}",
+                stated.message
+            );
+            assert_eq!(
+                stated.code, VALIDATION_EXCEPTION,
+                "case {member:?}: expected {VALIDATION_EXCEPTION}, got {:?}",
+                stated.code
+            );
+        }
+
+        // A member of another surface, and one of an identity member's own CONSTRAINTS,
+        // both stay in the shared envelope: the sentence belongs to an absent member of that
+        // one surface.
+        for (case, offence, expected) in [
+            (
+                "another surface's absent required member",
+                violation("sessionId", ViolationKind::MissingRequiredMember, None),
+                "1 validation error detected: Value at 'sessionId' failed to satisfy \
+                 constraint: Member must not be null"
+                    .to_string(),
+            ),
+            (
+                "an identity member that was carried and broke its bound",
+                violation("workloadName", ViolationKind::MinLength(3), Some("ab")),
+                "1 validation error detected: Value at 'workloadName' failed to satisfy \
+                 constraint: Member must have length greater than or equal to 3"
+                    .to_string(),
+            ),
+            (
+                "an identity member's name one level deep, another member",
+                violation(
+                    "payload.1.member.userId",
+                    ViolationKind::MissingRequiredMember,
+                    None,
+                ),
+                "1 validation error detected: Value at 'payload.1.member.userId' failed to \
+                 satisfy constraint: Member must not be null"
+                    .to_string(),
+            ),
+        ] {
+            let stated = refused(&Refusal::Invalid(vec![offence]))
+                .unwrap_or_else(|| panic!("case {case:?}: expected the shared envelope"));
+            assert_eq!(
+                stated.message, expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                stated.message
+            );
+        }
+    }
+
+    /// A parameter of the identity surface the request carried EMPTY is reported as a
+    /// parameter that was not provided, by the name that surface states it under — and a
+    /// member not in that table, or the same member refused against another constraint,
+    /// keeps the envelope.
+    #[test]
+    fn the_identity_surface_reports_an_empty_parameter_as_one_that_was_not_provided() {
+        for parameter in EMPTY_IS_NOT_PROVIDED {
+            let stated = refused(&Refusal::Invalid(vec![
+                violation(parameter.member, ViolationKind::MinLength(1), Some("")),
+                // The same empty value breaks the member's `@pattern` too, and the
+                // sentence is still the one about the parameter.
+                violation(
+                    parameter.member,
+                    ViolationKind::Pattern("^[A-Za-z0-9]+$".to_owned()),
+                    Some(""),
+                ),
+            ]))
+            .unwrap_or_else(|| panic!("case {:?}: expected the sentence", parameter.member));
+            let expected = format!("Missing required {} parameter", parameter.stated);
+            assert_eq!(
+                stated.message, expected,
+                "case {:?}: expected {expected:?}, got {:?}",
+                parameter.member, stated.message
+            );
+            assert_eq!(
+                stated.code, VALIDATION_EXCEPTION,
+                "case {:?}: expected {VALIDATION_EXCEPTION}, got {:?}",
+                parameter.member, stated.code
+            );
+        }
+
+        // Another member refused against the same bound, and the listed parameter refused
+        // against another one, both keep the shared envelope.
+        for (case, offence, expected) in [
+            (
+                "another member the request left empty",
+                violation("nextToken", ViolationKind::MinLength(1), Some("")),
+                "1 validation error detected: Value at 'nextToken' failed to satisfy \
+                 constraint: Member must have length greater than or equal to 1"
+                    .to_string(),
+            ),
+            (
+                "the listed parameter past its length maximum",
+                violation("userToken", ViolationKind::MaxLength(131_072), Some("a")),
+                "1 validation error detected: Value at 'userToken' failed to satisfy \
+                 constraint: Member must have length less than or equal to 131072"
+                    .to_string(),
+            ),
+        ] {
+            let stated = refused(&Refusal::Invalid(vec![offence]))
+                .unwrap_or_else(|| panic!("case {case:?}: expected the shared envelope"));
+            assert_eq!(
+                stated.message, expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                stated.message
+            );
         }
     }
 
@@ -784,11 +1053,19 @@ mod tests {
                 ),
             ),
             (
-                "a class that keeps the framework's wording",
+                "a broken length bound, withheld as well",
                 violation(
                     "metadata.channel.member.stringValue",
                     ViolationKind::MaxLength(256),
                     Some("web"),
+                ),
+            ),
+            (
+                "a class that keeps the framework's wording",
+                violation(
+                    "metadata.channel.member.stringValue",
+                    ViolationKind::UniqueItems,
+                    Some("2 items"),
                 ),
             ),
         ] {

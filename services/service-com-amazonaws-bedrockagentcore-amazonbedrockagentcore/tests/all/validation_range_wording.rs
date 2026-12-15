@@ -8,10 +8,10 @@
 //! `1 validation error detected: Value at '<member>' failed to satisfy constraint: Member
 //! must have value greater than or equal to <min>` (and `less than or equal to <max>` on
 //! the other side). It is a property of the SERVICE, not of one operation, so every
-//! operation whose model declares such a bound is stated the same way; a refusal of a class
-//! this service states with its value (a `@length` bound) keeps the wording the framework
-//! states. The `@pattern` and enum classes, which this service also states without the
-//! value, are in `validation_constraint_wording`.
+//! operation whose model declares such a bound is stated the same way. The `@pattern` and
+//! enum classes, which this service also states without the value, are in
+//! `validation_constraint_wording`, and the `@length` class is in
+//! `refusal_wording_by_surface`.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -153,12 +153,12 @@ async fn a_violated_numeric_range_is_stated_without_the_rejected_value() {
     }
 }
 
-/// A refusal of another class keeps the framework's wording, value and all: the rule
-/// above is about the classes this service states without a value (a numeric range, a
-/// `@pattern`, an enum's value set), so it must not quietly strip the value from a
-/// `@length` refusal — which still names the value the framework echoes there.
+/// A refusal of a `@length` bound withholds the value as well: the member and the
+/// requirement and nothing of what the request carried, for a member of another surface and
+/// another binding than the rows above. The whole class is tabled in
+/// `refusal_wording_by_surface`.
 #[tokio::test]
-async fn a_refusal_of_another_class_still_states_its_value() {
+async fn a_broken_length_bound_withholds_the_value_too() {
     let router = emulator();
 
     // `MemoryRecordId` is `@length` 40..50 and `^mem-[a-zA-Z0-9-_]*$`, so a short id that
@@ -182,8 +182,8 @@ async fn a_refusal_of_another_class_still_states_its_value() {
     let message = error_message(&refused);
     assert_eq!(
         message,
-        "1 validation error detected: Value 'mem-short' at 'memoryRecordId' failed to satisfy \
+        "1 validation error detected: Value at 'memoryRecordId' failed to satisfy \
          constraint: Member must have length greater than or equal to 40",
-        "expected a length refusal to echo the value it rejected, got {message:?}"
+        "expected the member and the bound and no value, got {message:?}"
     );
 }
