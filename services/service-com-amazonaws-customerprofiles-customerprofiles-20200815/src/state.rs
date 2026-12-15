@@ -196,6 +196,16 @@ pub use profile_attribute_values::{
     PROFILE_ADDRESS_CONTAINERS, STANDARD_PROFILE_ATTRIBUTES,
 };
 
+/// The match groups of a domain: the sets of its profiles the matching the domain is
+/// configured with holds to be the same customer, and the keys one group is addressed by.
+pub mod match_groups;
+
+pub use match_groups::{
+    match_groups, rule_based_matching_not_enabled, similar_profiles_search_key, MatchGroup,
+    SimilarProfilesSearchKey, ATTRIBUTE_MATCHING_MANY_TO_MANY, MATCH_TYPE_ML_BASED,
+    MATCH_TYPE_RULE_BASED, SEARCH_KEY_MATCH_ID, SEARCH_KEY_PROFILE_ID,
+};
+
 /// The segment snapshots a domain holds: the export each `CreateSegmentSnapshot` performed,
 /// the completion the clock owes it, and the sentences the operations addressing one word
 /// their refusals with.
@@ -3129,6 +3139,18 @@ pub fn not_found_without_message() -> crate::ops::types::ResourceNotFoundExcepti
 /// the same absent name reads the same whichever of them was called.
 pub fn domain_not_found(domain_name: &str) -> String {
     format!("Domain {domain_name} is not found")
+}
+
+/// The `BadRequestException` message for a request carrying a value an operation cannot act
+/// on, as the service words that refusal: one fixed sentence whose only variable part is the
+/// OPERATION's own name, and which says nothing of the value — the same form this service
+/// words a pagination argument it did not issue with.
+///
+/// For a value no modelled constraint can refuse, so the handler is the first thing to see
+/// it: a member whose admissible values are the API's own identifiers rather than a modelled
+/// enum, for instance.
+pub fn invalid_input(operation: &str) -> String {
+    format!("{operation} failed due to invalid input")
 }
 
 /// The `ResourceNotFoundException` message the PROFILE-COLLECTION operations word an
