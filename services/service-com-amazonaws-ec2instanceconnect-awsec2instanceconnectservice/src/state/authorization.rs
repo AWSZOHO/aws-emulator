@@ -69,7 +69,10 @@
 //! access to the EC2 instance" (`smithy_query(query="shape",shape="AuthException")`). It is
 //! answered with that modelled shape, carrying the sentence the model documents for it, and
 //! never with the policy refusal, whose message would blame a document that was never read.
-//! Which of the two a decision came to is what [`Refusal`] carries out to the handler.
+//! Which of the two a decision came to is what [`Refusal`] carries out to the handler. A
+//! credential request authentication itself refused, before any handler of the request ran,
+//! is the same failure to a caller and is stated as the same shape, by
+//! `crate::service::authentication_refusal`.
 //!
 //! Either withheld push leaves a structured audit record ([`audit_withheld`]).
 //!

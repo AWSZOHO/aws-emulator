@@ -27,8 +27,9 @@
 //!   service's modelled error; the wrapper hands on every request it does not refuse, so
 //!   the generated operation is still what serves one.
 //! - `override_refusal` — how this service words a request the framework refused
-//!   before any handler ran. The default returns `None`, keeping the framework's
-//!   wording. See the inline note on that method for how to reword.
+//!   before any handler ran. The framework's default keeps its own wording; here both
+//!   refusal classes this service models an error for are stated as the shape the model
+//!   declares for them. See the inline note on that method.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -43,6 +44,7 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
+mod authentication_refusal;
 mod boundary_refusal;
 mod modelled_refusal;
 
@@ -140,8 +142,21 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                 message: crate::state::invalid_args_message(violations)
                     .unwrap_or_else(|| "One of the parameters is not valid.".to_string()),
             }),
-            // Authentication is the framework's own refusal, and this service models no
-            // error that restates it: keep the framework's wording and its 403.
+            // A caller request authentication refused is the OTHER failure this service
+            // models an error for, so the same rule applies to it: `AuthException`
+            // ("Either your AWS credentials are not valid or you do not have access to the
+            // EC2 instance.", `@httpError` 403), which the model declares for a credential
+            // that is not valid and declares on EVERY operation, and which both handlers
+            // answer when the identity store does not hold the request's credential as a
+            // valid one. The framework's own wording for this refusal names a shape this
+            // model does not declare at all, and an awsJson1_1 client reads the error shape
+            // out of the body's `__type`, so it could map such an answer onto no modelled
+            // error. The status stays with the layer that answered, as it does on AWS — see
+            // the `authentication_refusal` module, which also reads the code off the
+            // model's shape.
+            Refusal::Unauthenticated => Some(authentication_refusal::refused_authentication()),
+            // A refusal class this crate does not know: the framework's own wording is the
+            // only thing that can state one, because nothing here knows what it refused.
             _ => None,
         }
     }
