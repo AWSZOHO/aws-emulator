@@ -367,6 +367,73 @@ pub(crate) fn tag_map(case: &str, tags: &Value) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// One `ProductViewAggregations` facet of a search response, as a value -> count map.
+///
+/// `ProductViewAggregations` maps each aggregation type to a list of
+/// `ProductViewAggregationValue{Value, ApproximateCount}`, and what a suite asserts about a
+/// facet is which VALUES it reports and how many products each counts — so the reader that
+/// turns the list into that map lives here, beside the other response readers.
+pub(crate) fn aggregation_facet(
+    case: &str,
+    body: &Value,
+    aggregation: &str,
+) -> BTreeMap<String, i64> {
+    body["ProductViewAggregations"][aggregation]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: no {aggregation} aggregation in {body}"))
+        .iter()
+        .map(|pair| {
+            let value = pair["Value"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: a facet value with no Value: {pair}"))
+                .to_string();
+            let count = pair["ApproximateCount"]
+                .as_i64()
+                .unwrap_or_else(|| panic!("case {case:?}: a facet value with no count: {pair}"));
+            (value, count)
+        })
+        .collect()
+}
+
+/// The ONE `ProductViewSummaries` entry a search response reports for `product_id`.
+///
+/// A search reports products, so a product it matched is reported exactly once however many
+/// portfolios carry it: the reader asserts that before handing the entry back, and every
+/// suite that picks a product out of a search result goes through it.
+pub(crate) fn searched_summary<'a>(case: &str, body: &'a Value, product_id: &str) -> &'a Value {
+    let summaries: Vec<&Value> = body["ProductViewSummaries"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: no ProductViewSummaries in {body}"))
+        .iter()
+        .filter(|summary| summary["ProductId"].as_str() == Some(product_id))
+        .collect();
+    assert_eq!(
+        summaries.len(),
+        1,
+        "case {case:?}: expected {product_id} reported once, got {} entries in {body}",
+        summaries.len()
+    );
+    summaries[0]
+}
+
+/// How many launch paths `ListLaunchPaths` resolves for `product_id` — the paths the calling
+/// principal reaches it through.
+pub(crate) async fn launch_path_count(
+    router: &MultiServiceRouter,
+    case: &str,
+    product_id: &str,
+) -> usize {
+    let (status, listed) = call(router, "ListLaunchPaths", &json!({"ProductId": product_id})).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the launch paths of {product_id}, got {status} with {listed}"
+    );
+    listed["LaunchPathSummaries"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: no LaunchPathSummaries in {listed}"))
+        .len()
+}
+
 /// `pairs` as the modelled `Tags`/`AddTags` list.
 pub(crate) fn tag_list(pairs: &[(&str, &str)]) -> Value {
     Value::Array(

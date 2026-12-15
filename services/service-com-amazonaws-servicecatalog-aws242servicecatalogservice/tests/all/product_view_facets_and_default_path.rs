@@ -26,7 +26,10 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{call, create_portfolio, emulator, error_code, seed_launch_path, ACCOUNT_ID};
+use crate::harness::{
+    aggregation_facet, call, create_portfolio, emulator, error_code, launch_path_count,
+    searched_summary, seed_launch_path, ACCOUNT_ID,
+};
 
 /// Every value the modelled `ProductType` declares
 /// (`smithy_query query="shape" shape="ProductType"`: CLOUD_FORMATION_TEMPLATE |
@@ -116,35 +119,6 @@ async fn search(router: &MultiServiceRouter, case: &str, request: &Value) -> Val
     body
 }
 
-/// One facet of a search, as a value -> count map.
-fn facet(case: &str, body: &Value, aggregation: &str) -> BTreeMap<String, i64> {
-    body["ProductViewAggregations"][aggregation]
-        .as_array()
-        .unwrap_or_else(|| panic!("case {case:?}: no {aggregation} aggregation in {body}"))
-        .iter()
-        .map(|pair| {
-            let value = pair["Value"]
-                .as_str()
-                .unwrap_or_else(|| panic!("case {case:?}: a facet value with no Value: {pair}"))
-                .to_string();
-            let count = pair["ApproximateCount"]
-                .as_i64()
-                .unwrap_or_else(|| panic!("case {case:?}: a facet value with no count: {pair}"));
-            (value, count)
-        })
-        .collect()
-}
-
-/// The summary a search reports for `product_id`.
-fn summary_of<'a>(case: &str, body: &'a Value, product_id: &str) -> &'a Value {
-    body["ProductViewSummaries"]
-        .as_array()
-        .unwrap_or_else(|| panic!("case {case:?}: no ProductViewSummaries in {body}"))
-        .iter()
-        .find(|summary| summary["ProductId"].as_str() == Some(product_id))
-        .unwrap_or_else(|| panic!("case {case:?}: no summary for {product_id} in {body}"))
-}
-
 /// RULE 1: the `Owner` facet is the owning account id and the `ProductType` facet is the
 /// catalog the product came from, for every product type the model declares — while the
 /// product's own summary keeps the owner string and the modelled type the create supplied.
@@ -182,19 +156,19 @@ async fn the_search_facets_group_by_owning_account_and_product_source() {
         )
         .await;
         assert_eq!(
-            facet(&case, &found, "Owner"),
+            aggregation_facet(&case, &found, "Owner"),
             BTreeMap::from([(ACCOUNT_ID.to_string(), 1)]),
             "case {case:?}: the Owner facet is the owning account id, got {found}"
         );
         assert_eq!(
-            facet(&case, &found, "ProductType"),
+            aggregation_facet(&case, &found, "ProductType"),
             BTreeMap::from([((*expected_facet).to_string(), 1)]),
             "case {case:?}: the ProductType facet is the catalog the product came from, got \
              {found}"
         );
         // The product's own members are untouched by the facets: the summary still carries
         // the owner string the create supplied and the modelled product type.
-        let summary = summary_of(&case, &found, product_id);
+        let summary = searched_summary(&case, &found, product_id);
         assert_eq!(
             summary["Type"].as_str(),
             Some(*product_type),
@@ -214,7 +188,7 @@ async fn the_search_facets_group_by_owning_account_and_product_source() {
     let case = "the whole faceted catalog";
     let found = search(&router, case, &json!({})).await;
     assert_eq!(
-        facet(case, &found, "Owner"),
+        aggregation_facet(case, &found, "Owner"),
         BTreeMap::from([(ACCOUNT_ID.to_string(), 5)]),
         "case {case:?}: every product of the account counts under its account id, got {found}"
     );
@@ -225,7 +199,7 @@ async fn the_search_facets_group_by_owning_account_and_product_source() {
             .or_default() += 1;
     }
     assert_eq!(
-        facet(case, &found, "ProductType"),
+        aggregation_facet(case, &found, "ProductType"),
         expected_types,
         "case {case:?}: each product counts under the catalog it came from, got {found}"
     );
@@ -331,23 +305,17 @@ async fn no_product_has_a_default_path_however_many_paths_reach_it() {
         );
 
         let found = search(&router, &case, &json!({})).await;
-        let summary = summary_of(&case, &found, &product_id);
+        let summary = searched_summary(&case, &found, &product_id);
         assert_eq!(
             summary["HasDefaultPath"].as_bool(),
             Some(false),
             "case {case:?}: the search reports no default path, got {summary}"
         );
 
-        let (status, listed) =
-            call(&router, "ListLaunchPaths", &json!({"ProductId": product_id})).await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: expected the launch paths, got {status} with {listed}"
-        );
-        assert_eq!(
-            listed["LaunchPathSummaries"].as_array().map(Vec::len),
-            Some(paths),
-            "case {case:?}: expected {paths} path summary/summaries in {listed}"
+            launch_path_count(&router, &case, &product_id).await,
+            paths,
+            "case {case:?}: expected {paths} path summary/summaries for {product_id}"
         );
     }
 }

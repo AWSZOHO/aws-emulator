@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    call, create_portfolio, emulator, error_code, grant_principal_on_portfolio,
+    aggregation_facet, call, create_portfolio, emulator, error_code, grant_principal_on_portfolio,
     harness_principal_arn, message, seed_launch_path, ACCOUNT_ID,
 };
 
@@ -249,28 +249,6 @@ fn reported_names(case: &str, body: &Value) -> Vec<String> {
                 .as_str()
                 .unwrap_or_else(|| panic!("case {case:?}: a summary with no Name: {summary}"))
                 .to_string()
-        })
-        .collect()
-}
-
-/// One aggregation of a search, as a value -> count map.
-fn aggregation(case: &str, body: &Value, aggregation_type: &str) -> BTreeMap<String, i64> {
-    let values = body["ProductViewAggregations"][aggregation_type]
-        .as_array()
-        .unwrap_or_else(|| {
-            panic!("case {case:?}: no {aggregation_type} aggregation in {body}")
-        });
-    values
-        .iter()
-        .map(|pair| {
-            let value = pair["Value"]
-                .as_str()
-                .unwrap_or_else(|| panic!("case {case:?}: an aggregation with no Value: {pair}"))
-                .to_string();
-            let count = pair["ApproximateCount"].as_i64().unwrap_or_else(|| {
-                panic!("case {case:?}: an aggregation with no ApproximateCount: {pair}")
-            });
-            (value, count)
         })
         .collect()
 }
@@ -900,7 +878,7 @@ async fn aggregations_count_the_whole_matched_result() {
             ("ProductType", row.product_types),
             ("Vendor", row.vendors),
         ] {
-            let reported = aggregation(case, &found, aggregation_type);
+            let reported = aggregation_facet(case, &found, aggregation_type);
             assert_eq!(
                 reported, expected,
                 "case {case:?}: unexpected {aggregation_type} aggregation, got {found}"
