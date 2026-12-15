@@ -21,7 +21,10 @@
 //! operation can take an environment out of. A version whose pre-processing has not
 //! succeeded carries no validated manifest either, and is refused as the
 //! configuration failure it is. Nothing is composed before every label has
-//! resolved.
+//! resolved, and a label set whose manifests span SEVERAL environment tiers is
+//! composed in no part: a group is composed only while its components all run in
+//! one tier (`crate::state::spans_several_environment_tiers`), so such a request
+//! is accepted, launches and updates nothing, and answers an empty list.
 //! A manifest whose environment does not exist yet is LAUNCHED, through the one
 //! launch this service performs (`crate::state::EnvironmentLaunch`), so a composed
 //! environment carries the same status, address, resources and move to `Ready` a
@@ -416,6 +419,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ComposeEnvironmen
                 group_name: input.group_name.clone(),
                 manifest,
             });
+        }
+
+        // The GROUP the call composes is the set of manifests its labels
+        // resolved to, and a group is composed only while its components all run
+        // in ONE environment tier. A set spanning several tiers — a web server
+        // component beside a worker component — is accepted and composed in no
+        // part: no environment of it is launched, updated or recorded, and the
+        // call answers the empty list of environments it composed
+        // ([`crate::state::spans_several_environment_tiers`]). Taken after every
+        // label has resolved, so a request whose labels name no version of the
+        // application, or a version nothing pre-processed, is still refused for
+        // that rather than answered as a composition of nothing.
+        if crate::state::spans_several_environment_tiers(
+            resolved.iter().map(|component| &component.manifest),
+        ) {
+            return Ok(Composed::default());
         }
 
         let mut composed = Composed::default();

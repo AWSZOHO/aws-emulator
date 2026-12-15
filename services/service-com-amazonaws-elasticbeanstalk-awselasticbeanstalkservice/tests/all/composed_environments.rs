@@ -23,8 +23,10 @@
 //! The table spans what a composition is decided by: how many version labels one
 //! call names, whether a label is repeated, whether the request names a group and
 //! whether the manifest's own name is a group template the group completes, which
-//! tier each manifest declares (and whether it declares one), and whether a manifest
-//! declares links to the other environments of its group.
+//! tier the manifests of one call declare (and whether they declare one), and
+//! whether a manifest declares links to the other environments of its group. A
+//! call whose manifests span SEVERAL tiers composes no environment at all, which
+//! the `composed_group_tiers` suite holds in place.
 //!
 //! This file owns the manifest writer, the version upload and the composition call
 //! the other `composed_*` suites share. The harness (the router, the form encoder,
@@ -296,8 +298,7 @@ const NO_SUCH_COMPOSED_APPLICATION: &str = eb::state::COMPOSE_MISSING_APPLICATIO
 const WEB_SERVER_TIER: Option<(&str, &str)> = Some((
     eb::state::TIER_NAME_WEB_SERVER,
     eb::state::TIER_TYPE_STANDARD,
-));/// The worker tier, beside [`WEB_SERVER_TIER`].
-const WORKER_TIER: Option<(&str, &str)> = Some((eb::state::TIER_NAME_WORKER, WORKER_TIER_TYPE));
+));
 
 /// One manifest a row uploads: the version label whose source bundle carries it,
 /// the `EnvironmentName` it declares, the tier it declares (none where it is
@@ -331,7 +332,7 @@ fn rows() -> Vec<Row> {
             composed: &["ce-solo"],
         },
         Row {
-            case: "a two-tier manifest set whose names a group completes, linked to each other",
+            case: "a manifest set of one tier whose names a group completes, linked to each other",
             manifests: &[
                 (
                     "ce-v-front",
@@ -339,7 +340,7 @@ fn rows() -> Vec<Row> {
                     WEB_SERVER_TIER,
                     &[("WORKERQUEUE", "ce-worker+")],
                 ),
-                ("ce-v-worker", "ce-worker+", WORKER_TIER, &[]),
+                ("ce-v-worker", "ce-worker+", WEB_SERVER_TIER, &[]),
             ],
             group_name: Some("dev"),
             labels: &["ce-v-front", "ce-v-worker"],
@@ -725,7 +726,7 @@ async fn a_manifest_that_associates_no_instance_profile_cannot_be_provisioned() 
 /// them.
 #[tokio::test]
 async fn a_composition_records_an_event_for_every_environment_it_composed() {
-    let case = "a two-tier manifest set";
+    let case = "a manifest set of one tier";
     let emulator = Emulator::with_object_storage();
     given_application(&emulator, case).await;
     let stack = SOLUTION_STACK.as_str().to_string();
@@ -751,7 +752,7 @@ async fn a_composition_records_an_event_for_every_environment_it_composed() {
         "ce-ev-worker",
         &[(
             "env.yaml",
-            &manifest("ce-ev-worker+", Some(&stack), WORKER_TIER, &[], &[]),
+            &manifest("ce-ev-worker+", Some(&stack), WEB_SERVER_TIER, &[], &[]),
         )],
     )
     .await;

@@ -184,6 +184,45 @@ pub fn composed_environment_name(manifest_name: &str, group_name: Option<&str>) 
     }
 }
 
+/// The TIER the environment a manifest describes runs in, by the name that tier
+/// carries (`EnvironmentTier$Name`): the web server tier for a manifest that
+/// declares no tier at all, since that is the member's own default
+/// ([`environment_tier_with_defaults`]).
+///
+/// The NAME alone identifies the tier — "for Standard-mode EC2-based web server
+/// — `WebServer`", "for Standard-mode EC2-based backend application with Amazon
+/// SQS — `Worker`" — while `Type` carries the mode a tier runs in, so two
+/// manifests naming one tier describe components of the same tier whatever
+/// transport each states.
+pub fn manifest_tier_name(manifest: &EnvironmentManifest) -> String {
+    environment_tier_with_defaults(manifest.tier.as_ref())
+        .name
+        .unwrap_or_default()
+}
+
+/// Whether `manifests` describe components of MORE THAN ONE environment tier —
+/// a web server component beside a worker component, say — rather than the
+/// components of one tier.
+///
+/// RECORDED BEHAVIOUR, which the model does not state: a group whose manifests
+/// all name one tier is composed, one environment per manifest, and a group
+/// whose manifests span several tiers is not composed at all. The decision is
+/// taken over the SET of manifests one call names, since that set is the group
+/// the call composes; how many manifests it carries, which tier they name and
+/// what each links to decide nothing on their own.
+pub fn spans_several_environment_tiers<'a>(
+    manifests: impl IntoIterator<Item = &'a EnvironmentManifest>,
+) -> bool {
+    let mut tiers: Vec<String> = Vec::new();
+    for manifest in manifests {
+        let tier = manifest_tier_name(manifest);
+        if !tiers.contains(&tier) {
+            tiers.push(tier);
+        }
+    }
+    tiers.len() > 1
+}
+
 /// The value of `key` in a manifest mapping.
 fn manifest_get<'a>(
     manifest: &'a ::yaml_rust2::yaml::Hash,
