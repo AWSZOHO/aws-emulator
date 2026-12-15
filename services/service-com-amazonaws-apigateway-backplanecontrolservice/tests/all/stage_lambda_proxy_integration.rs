@@ -156,7 +156,9 @@ def lambda_handler(event, context):
                 "pathParameters": event.get("pathParameters"),
                 "query": event.get("queryStringParameters"),
                 "multiQuery": event.get("multiValueQueryStringParameters"),
-                "trace": event.get("multiValueHeaders", {}).get("x-trace"),
+                # Under the name THE CLIENT SENT the header: the event names a field the way
+                # the request wrote it, which is the canonical spelling of the name.
+                "trace": event.get("multiValueHeaders", {}).get("X-Trace"),
                 "stage": event["requestContext"]["stage"],
                 "apiId": event["requestContext"]["apiId"],
                 "requestId": event["requestContext"]["requestId"],

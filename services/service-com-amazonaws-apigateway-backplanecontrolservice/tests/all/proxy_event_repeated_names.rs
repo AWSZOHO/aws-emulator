@@ -8,9 +8,13 @@
 //! `multiValueQueryStringParameters` and `multiValueHeaders` carry every value a name
 //! carries, in the order sent, while `queryStringParameters` and `headers` carry one value
 //! per name, the LAST of them — and every header name is reported under the name THE REQUEST
-//! CARRIED IT: a proxy integration passes the client request through as-is, and API Gateway
-//! canonicalises no field name, so the event names a header as the request named it rather
-//! than under a capitalisation the service invented.
+//! SENT IT: a proxy integration passes the client request through as-is, and API Gateway
+//! canonicalises no field name, so the event names a header as the client named it. The wire
+//! layer this emulator is reached over folds every field name to lower case before a request
+//! gets here, so the spelling reported for a call that arrived over it is the CANONICAL one for
+//! each name — each `-`-separated token capitalized, the form a client writes a field name in —
+//! which is the same reconstruction a mapping template reads the request's header lines under,
+//! so one call's headers are named one way wherever this plane reports them.
 //!
 //! RULE: `requestContext.identity.sourceIp` is the address the call came from: the first hop
 //! a forwarder recorded where the request reached the emulator through one, and the loopback
@@ -183,9 +187,9 @@ async fn a_proxy_event_carries_every_value_a_repeated_name_sent_and_the_last_of_
         // The LAST value of a repeated name, in both single-valued maps.
         ("query", "twice", json!("2")),
         ("query", "thrice", json!("c")),
-        ("headers", "x-multi", json!("two")),
-        ("headers", "x-single-header", json!("only")),
-        ("headers", "accept", json!("application/json")),
+        ("headers", "X-Multi", json!("two")),
+        ("headers", "X-Single-Header", json!("only")),
+        ("headers", "Accept", json!("application/json")),
     ];
     for (member_name, name, expected) in single {
         let read = event
@@ -203,8 +207,8 @@ async fn a_proxy_event_carries_every_value_a_repeated_name_sent_and_the_last_of_
         ("multiQuery", "single", json!(["x"])),
         ("multiQuery", "twice", json!(["1", "2"])),
         ("multiQuery", "thrice", json!(["a", "b", "c"])),
-        ("multiHeaders", "x-multi", json!(["one", "two"])),
-        ("multiHeaders", "x-single-header", json!(["only"])),
+        ("multiHeaders", "X-Multi", json!(["one", "two"])),
+        ("multiHeaders", "X-Single-Header", json!(["only"])),
     ];
     for (member_name, name, expected) in every {
         let read = event
@@ -218,14 +222,17 @@ async fn a_proxy_event_carries_every_value_a_repeated_name_sent_and_the_last_of_
         );
     }
 
-    // The credential the event withholds is withheld from both header maps.
+    // The credential the event withholds is withheld from both header maps, under every
+    // spelling of the name it could be reported under.
     for member_name in ["headers", "multiHeaders"] {
         let carried = event.get(member_name).cloned().unwrap_or(Value::Null);
-        assert!(
-            carried.get("authorization").is_none(),
-            "case {member_name:?}: expected the caller's credential to be withheld, got \
-             {carried}"
-        );
+        for spelling in ["authorization", "Authorization"] {
+            assert!(
+                carried.get(spelling).is_none(),
+                "case {member_name:?}.{spelling:?}: expected the caller's credential to be \
+                 withheld, got {carried}"
+            );
+        }
     }
 
     // The address the call came from, over the two cases a request off the wire takes: one

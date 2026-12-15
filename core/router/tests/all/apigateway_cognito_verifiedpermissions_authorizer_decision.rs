@@ -6,11 +6,18 @@
 //! RULE, one level above the recorded case: **a running function's AWS SDK call to Verified
 //! Permissions is dispatched to this emulator's own Verified Permissions and answered by it,
 //! whichever of that service's operations the handler calls, so a `CUSTOM`-gated method whose
-//! TOKEN authorizer returns `Allow` on an `ALLOW` decision and `Deny` otherwise is served the
-//! integration's own `200` for a call the policy store permits and refused `403` with API
-//! Gateway's explicit-deny sentence for one it does not.** A service the SDK can name is
-//! reached on the wire its own model declares, and a refusal of such a call is raised as the
-//! exception class that model declares for it.
+//! Lambda authorizer — of either Lambda type — returns `Allow` on an `ALLOW` decision and
+//! `Deny` otherwise is served the integration's own `200` for a call the policy store permits
+//! and refused `403` with API Gateway's explicit-deny sentence for one it does not.** A service
+//! the SDK can name is reached on the wire its own model declares, and a refusal of such a call
+//! is raised as the exception class that model declares for it.
+//!
+//! Two things the gated routes turn on, each read off state rather than off the call's shape:
+//! a `REQUEST` authorizer's function is handed the method request itself, so an action id it
+//! builds from the request's own verb and the RESOURCE TEMPLATE that request matched names the
+//! route the client addressed; and a user pool's group reaches the policy store as the entity
+//! the identity source maps it to — the group's id under that pool — so a `permit` naming that
+//! id covers its members and one naming the group's bare name covers nobody.
 //!
 //! The decision is never guessed at either end: the policy store's own `permit` is what makes
 //! one route's call `ALLOW` and another's `DENY`, the function's return value is what the gate
@@ -28,7 +35,12 @@
 //!   and the same action id in another case, which is a different action id — so a row is
 //!   `ALLOW` or `DENY` because of the store's policies rather than because of the call's shape;
 //! * which ROUTE of the deployed stage the client addresses, each with its own integration
-//!   body, so the admitted and the refused leg are two routes of one api.
+//!   body, so the admitted and the refused leg are two routes of one api;
+//! * which AUTHORIZER of the api gates a route — `TOKEN`, handed the presented token and the
+//!   method ARN, and `REQUEST`, handed the whole method request — and so which event the
+//!   deciding function reads the action id off;
+//! * how the `permit` covering a route NAMES the group its member is in: by the entity id the
+//!   identity source maps a pool group to, or by the group's bare name.
 //!
 //! Four services have to agree for that to hold — Amazon Cognito mints and signs the identity
 //! token, Verified Permissions decides it against the identity source and the policies, Lambda
@@ -68,6 +80,7 @@ const CREATE_COMPLETE: &str = "CREATE_COMPLETE";
 
 /// The logical ids the template declares, which the physical names are read back by.
 const GATE_RESOURCE: &str = "Gate";
+const REQUEST_GATE_RESOURCE: &str = "RequestGate";
 const PROBE_RESOURCE: &str = "Probe";
 
 /// The stage the api is deployed to, and the verb its gated methods are put under.
@@ -114,9 +127,11 @@ const ANSWER_DEADLINE: Duration = Duration::from_secs(60);
 /// The member an authorization refusal states its sentence under.
 const MESSAGE_MEMBER: &str = "Message";
 
-/// The member the integration's response template renders the verdict under, and the decisions
-/// the authorization service answers with.
+/// The member the integration's response template renders the verdict under, the member a
+/// `REQUEST`-gated route's own template renders the action its gate derived under, and the
+/// decisions the authorization service answers with.
 const DECISION_MEMBER: &str = "decision";
+const ACTION_MEMBER: &str = "action";
 const ALLOW: &str = "ALLOW";
 const DENY: &str = "DENY";
 
@@ -170,6 +185,54 @@ def handler(event, context):
             ],
         },
         "context": {"decision": decision},
+    }
+"#;
+
+/// The authorizer's function for the `REQUEST` gate: the same decision, asked about the action
+/// the METHOD REQUEST itself names — its verb and the resource template it matched, which is
+/// what a `REQUEST` authorizer's event carries and a `TOKEN` authorizer's does not — with the
+/// identity token read off the header the authorizer declares as its identity source.
+const REQUEST_AUTHORIZER_HANDLER: &str = r#"
+import os
+
+import boto3
+
+
+def _header(event, name):
+    for key, value in (event.get("headers") or {}).items():
+        if key.lower() == name:
+            return value
+    return ""
+
+
+def handler(event, context):
+    presented = _header(event, "authorization")
+    token = presented[len("Bearer "):] if presented.startswith("Bearer ") else presented
+    action_id = event["httpMethod"].lower() + " " + event["resource"]
+    answered = boto3.client("verifiedpermissions").is_authorized_with_token(
+        policyStoreId=os.environ["STORE"],
+        identityToken=token,
+        action={"actionType": os.environ["ACTION_TYPE"], "actionId": action_id},
+        resource={
+            "entityType": os.environ["RESOURCE_TYPE"],
+            "entityId": os.environ["RESOURCE_ID"],
+        },
+    )
+    decision = answered["decision"]
+    principal = answered.get("principal") or {}
+    return {
+        "principalId": principal.get("entityId") or "unknown",
+        "policyDocument": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Action": "execute-api:Invoke",
+                    "Effect": "Allow" if decision == "ALLOW" else "Deny",
+                    "Resource": event["methodArn"],
+                }
+            ],
+        },
+        "context": {"decision": decision, "action": action_id},
     }
 "#;
 
@@ -450,17 +513,23 @@ fn template(store_arn: &str) -> String {
             },
         })
     };
+    let gate_environment = json!({ "Variables": {
+        "STORE": store_arn.rsplit('/').next().unwrap_or_default(),
+        "ACTION_TYPE": ACTION_TYPE,
+        "RESOURCE_TYPE": RESOURCE_TYPE,
+        "RESOURCE_ID": RESOURCE_ID,
+    } });
     json!({
         "Transform": "AWS::Serverless-2016-10-31",
         "Resources": {
             GATE_RESOURCE: function(
                 AUTHORIZER_HANDLER,
-                json!({ "Variables": {
-                    "STORE": store_arn.rsplit('/').next().unwrap_or_default(),
-                    "ACTION_TYPE": ACTION_TYPE,
-                    "RESOURCE_TYPE": RESOURCE_TYPE,
-                    "RESOURCE_ID": RESOURCE_ID,
-                } }),
+                gate_environment.clone(),
+                granted(json!("verifiedpermissions:IsAuthorizedWithToken")),
+            ),
+            REQUEST_GATE_RESOURCE: function(
+                REQUEST_AUTHORIZER_HANDLER,
+                gate_environment,
                 granted(json!("verifiedpermissions:IsAuthorizedWithToken")),
             ),
             PROBE_RESOURCE: function(
@@ -527,32 +596,138 @@ async fn grant(router: &MultiServiceRouter, name: &str, statement: &str, source_
     );
 }
 
-/// One route of the api: the path part it sits on, whether the policy store permits the action
-/// its method ARN names, and the body its own integration renders.
+/// Which authorizer of the api gates a route, and so which event the deciding function is
+/// handed and what it reads the action id off.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gate {
+    /// The `TOKEN` authorizer: its function is handed the presented token and the ARN of the
+    /// method, and reads the action off that ARN.
+    Token,
+    /// The `REQUEST` authorizer: its function is handed the method request, and reads the
+    /// action off the request's own verb and the resource template it matched.
+    Request,
+}
+
+/// How the `permit` covering a route names the group the signed-in member belongs to.
+#[derive(Clone, Copy)]
+enum Principal {
+    /// No `permit` of the store names this route's action at all.
+    Unnamed,
+    /// The entity id the identity source maps a pool group to, which is the group's id under
+    /// its own pool — the parent the token's membership actually becomes.
+    PoolGroupId,
+    /// The group's BARE name, which no entity of the decision carries.
+    BareGroupName,
+}
+
+/// One route of the api: the path part it sits on, which authorizer gates it, and how the
+/// `permit` that names its action names the group.
 struct Route {
     case: &'static str,
     path: &'static str,
-    permitted: bool,
+    gate: Gate,
+    principal: Principal,
 }
 
-/// The routes the stage serves. Two are permitted by a `permit` of their own and one is named by
-/// no policy at all, so an admitted and a refused leg are two routes of ONE api, each with its
-/// own integration body.
+impl Route {
+    /// The action id a decision for this route is asked about: what the route's own gate
+    /// derives from the event it is handed.
+    fn action_id(&self) -> String {
+        match self.gate {
+            Gate::Token => format!("{VERB} /{}", self.path),
+            Gate::Request => format!("{} /{}", VERB.to_ascii_lowercase(), self.path),
+        }
+    }
+
+    /// The `permit` naming this route's action, written in the form the gate's own recording
+    /// uses: a one-member action SET for one gate and an action EQUALITY for the other, which a
+    /// policy store reads as the same permission either way.
+    fn permit(&self, group_entity_id: &str) -> Option<String> {
+        let named = match self.principal {
+            Principal::Unnamed => return None,
+            Principal::PoolGroupId => group_entity_id.to_string(),
+            Principal::BareGroupName => GROUP.to_string(),
+        };
+        let action_id = self.action_id();
+        Some(match self.gate {
+            Gate::Token => format!(
+                "permit(principal in {GROUP_TYPE}::\"{named}\", \
+                 action in [{ACTION_TYPE}::\"{action_id}\"], resource);"
+            ),
+            Gate::Request => format!(
+                "permit(principal in {GROUP_TYPE}::\"{named}\", \
+                 action == {ACTION_TYPE}::\"{action_id}\", resource);"
+            ),
+        })
+    }
+
+    /// Whether the store's policies permit this route's action for the signed-in member.
+    fn permitted(&self) -> bool {
+        matches!(self.principal, Principal::PoolGroupId)
+    }
+
+    /// The response template this route's integration renders, over the members its own gate
+    /// published: every route names the path and the decision, and a `REQUEST`-gated one also
+    /// names the ACTION its gate derived from the request.
+    fn response_template(&self) -> String {
+        let mut rendered = format!(
+            "{{\"path\": \"{}\", \"{DECISION_MEMBER}\": \"$context.authorizer.\
+             {DECISION_MEMBER}\"",
+            self.path
+        );
+        if self.gate == Gate::Request {
+            rendered.push_str(&format!(
+                ", \"{ACTION_MEMBER}\": \"$context.authorizer.{ACTION_MEMBER}\""
+            ));
+        }
+        rendered.push('}');
+        rendered
+    }
+
+    /// The body the integration renders for an ADMITTED call to this route.
+    fn served_body(&self) -> Value {
+        let mut body = json!({ "path": self.path, DECISION_MEMBER: ALLOW });
+        if self.gate == Gate::Request {
+            body[ACTION_MEMBER] = json!(self.action_id());
+        }
+        body
+    }
+}
+
+/// The routes the stage serves, each gated by one of the api's two authorizers. Two legs are
+/// permitted by a `permit` naming the pool's group id, one is named by no policy at all and one
+/// is named only by a `permit` written over the group's bare name — so an admitted and a
+/// refused leg are routes of ONE api, each with its own integration body.
 const ROUTES: &[Route] = &[
     Route {
         case: "a route the store's first permit names",
         path: "items",
-        permitted: true,
+        gate: Gate::Token,
+        principal: Principal::PoolGroupId,
     },
     Route {
         case: "a route no policy of the store names",
         path: "users",
-        permitted: false,
+        gate: Gate::Token,
+        principal: Principal::Unnamed,
     },
     Route {
         case: "a second route, named by a permit of its own",
         path: "reports",
-        permitted: true,
+        gate: Gate::Token,
+        principal: Principal::PoolGroupId,
+    },
+    Route {
+        case: "a REQUEST-gated route permitted by the pool's own group id",
+        path: "stock",
+        gate: Gate::Request,
+        principal: Principal::PoolGroupId,
+    },
+    Route {
+        case: "a REQUEST-gated route permitted only over the group's bare name",
+        path: "ledger",
+        gate: Gate::Request,
+        principal: Principal::BareGroupName,
     },
 ];
 
@@ -694,17 +869,16 @@ async fn suite() {
     )
     .await;
     let group_entity_id = format!("{pool}|{GROUP}");
-    for route in ROUTES.iter().filter(|route| route.permitted) {
+    for route in ROUTES {
+        let Some(statement) = route.permit(&group_entity_id) else {
+            continue;
+        };
         avp(
             &router,
             "CreatePolicy",
             json!({
                 "policyStoreId": store,
-                "definition": { "static": { "statement": format!(
-                    "permit(principal in {GROUP_TYPE}::\"{group_entity_id}\", \
-                     action in [{ACTION_TYPE}::\"{VERB} /{}\"], resource);",
-                    route.path
-                ) } },
+                "definition": { "static": { "statement": statement } },
             }),
         )
         .await;
@@ -740,8 +914,10 @@ async fn suite() {
             .unwrap_or_else(|| panic!("setup: no physical id for {logical:?}, got {resources:?}"))
     };
     let gate = named(GATE_RESOURCE);
+    let request_gate = named(REQUEST_GATE_RESOURCE);
     let probe = named(PROBE_RESOURCE);
     let gate_arn = active_function_arn(&router, &gate).await;
+    let request_gate_arn = active_function_arn(&router, &request_gate).await;
     active_function_arn(&router, &probe).await;
 
     // 4. The probe rows: three of the service's operations reached from a running handler, and
@@ -802,9 +978,9 @@ async fn suite() {
         );
     }
 
-    // 5. The api, as a deployment script builds one: the TOKEN authorizer naming the gate's
-    //    function, one `CUSTOM` method per route with a `MOCK` integration of its own, and the
-    //    deployment that mints the stage.
+    // 5. The api, as a deployment script builds one: one authorizer per Lambda authorizer type,
+    //    each naming its own gate function, one `CUSTOM` method per route with a `MOCK`
+    //    integration of its own, and the deployment that mints the stage.
     let api_record = apigw(
         &router,
         "CreateRestApi",
@@ -838,16 +1014,44 @@ async fn suite() {
         201,
     )
     .await;
-    let authorizer_id = as_str("CreateAuthorizer", &authorizer, "id");
-    // Every authorizer of this api, which is the scope a deployment script writes when the api
-    // has more than one and the ids are not known until they are created.
-    grant(
+    let token_authorizer_id = as_str("CreateAuthorizer", &authorizer, "id");
+    let request_authorizer = apigw(
         &router,
-        &gate,
-        "apigw-authorizer",
-        &format!("arn:aws:execute-api:{REGION}:{ACCOUNT}:{api}/authorizers/*"),
+        "CreateAuthorizer",
+        "POST",
+        &format!("/restapis/{api}/authorizers"),
+        Some(json!({
+            "name": "avp-request-gate",
+            "type": "REQUEST",
+            "identitySource": format!("method.request.header.{TOKEN_HEADER}"),
+            "authorizerUri": format!(
+                "arn:aws:apigateway:{REGION}:lambda:path/2015-03-31/functions/\
+                 {request_gate_arn}/invocations"
+            ),
+            "authorizerResultTtlInSeconds": 0,
+        })),
+        201,
     )
     .await;
+    let request_authorizer_id = as_str("CreateAuthorizer", &request_authorizer, "id");
+    // The scope each grant names: every authorizer of this api, which is what a deployment
+    // script writes when the ids are not known until they are created, and ONE authorizer's own
+    // ARN, which is what a script that already holds the id writes. Both have to admit the
+    // invocation the stage makes for the authorizer they cover.
+    for (function, source_arn) in [
+        (
+            &gate,
+            format!("arn:aws:execute-api:{REGION}:{ACCOUNT}:{api}/authorizers/*"),
+        ),
+        (
+            &request_gate,
+            format!(
+                "arn:aws:execute-api:{REGION}:{ACCOUNT}:{api}/authorizers/{request_authorizer_id}"
+            ),
+        ),
+    ] {
+        grant(&router, function, "apigw-authorizer", &source_arn).await;
+    }
     for route in ROUTES {
         let resource = apigw(
             &router,
@@ -865,7 +1069,13 @@ async fn suite() {
             "PutMethod",
             "PUT",
             &method,
-            Some(json!({ "authorizationType": "CUSTOM", "authorizerId": authorizer_id })),
+            Some(json!({
+                "authorizationType": "CUSTOM",
+                "authorizerId": match route.gate {
+                    Gate::Token => &token_authorizer_id,
+                    Gate::Request => &request_authorizer_id,
+                },
+            })),
             201,
         )
         .await;
@@ -898,13 +1108,10 @@ async fn suite() {
             Some(json!({
                 "statusCode": "200",
                 "selectionPattern": "",
-                // The route's own path and the decision the authorizer published, so the body a
-                // client reads names which method answered and the verdict it was admitted by.
-                "responseTemplates": { "application/json": format!(
-                    "{{\"path\": \"{}\", \"{DECISION_MEMBER}\": \
-                     \"$context.authorizer.{DECISION_MEMBER}\"}}",
-                    route.path
-                ) },
+                // The route's own path and what the authorizer published, so the body a client
+                // reads names which method answered, the verdict it was admitted by and — for a
+                // route whose gate derived it — the action the decision was asked about.
+                "responseTemplates": { "application/json": route.response_template() },
             })),
             201,
         )
@@ -942,7 +1149,7 @@ async fn suite() {
     for route in ROUTES {
         let case = route.case;
         let answered = invoke(&router, &api, route.path, &presented).await;
-        match route.permitted {
+        match route.permitted() {
             true => {
                 assert_eq!(
                     answered.status,
@@ -953,7 +1160,7 @@ async fn suite() {
                 );
                 assert_eq!(
                     answered.json(),
-                    json!({ "path": route.path, DECISION_MEMBER: ALLOW }),
+                    route.served_body(),
                     "case {case:?}: expected the integration's body naming the store's verdict, \
                      got {}",
                     answered.summary()

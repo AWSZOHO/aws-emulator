@@ -4355,15 +4355,24 @@ fn canonical_header_name(name: &str) -> String {
     canonical
 }
 
-/// EVERY value `req` carries under each header name, in the order sent.
+/// EVERY value `req` carries under each header name, under the HTTP CANONICAL spelling of each
+/// name, in the order sent.
 ///
-/// The multi-valued view of [`sent_headers`], which is what a PROXY integration's event
-/// carries beside the single-valued one: a name sent twice carries two values, and only this
-/// view has both.
+/// The multi-valued view of [`sent_headers`], which is what a PROXY integration's event and a
+/// `REQUEST` authorizer's event carry beside the single-valued one: a name sent twice carries
+/// two values, and only this view has both.
+///
+/// The NAMES are reconstructed exactly as the single-valued view reconstructs them, and for the
+/// same reason: API Gateway reports a header line under the name the client sent it with, the
+/// transport this emulator is reached over folds every field name to lower case before a request
+/// gets here, and the canonical spelling — each `-`-separated token capitalized — is the form a
+/// client writes a field name in. One call's headers are therefore named ONE way wherever this
+/// plane reports them, so a function handed the event finds a header under the name it was sent
+/// rather than under a spelling the transport left behind.
 fn every_header(req: &RtRequest) -> BTreeMap<String, Vec<String>> {
     let mut sent: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (name, value) in req.headers().iter() {
-        sent.entry(name.to_string())
+        sent.entry(canonical_header_name(name))
             .or_default()
             .push(value.to_string());
     }

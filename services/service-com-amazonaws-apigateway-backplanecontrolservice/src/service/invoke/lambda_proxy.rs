@@ -1660,16 +1660,18 @@ fn withheld<V: Clone>(headers: &BTreeMap<String, V>) -> BTreeMap<String, V> {
 }
 
 /// The request's headers as the EVENT reports them: the ones it carries at all
-/// ([`withheld`]), each under the name THE REQUEST CARRIED IT.
+/// ([`withheld`]), each under the name THE REQUEST SENT IT.
 ///
 /// A proxy integration passes "the client request … through as-is", and that holds of a header
 /// NAME as much as of its value: API Gateway canonicalises none of them — its own documented
 /// example of the input an authorizer is handed reports `X-AMZ-Date` and `HeaderAuth1` beside
 /// `Accept`, spellings no capitalisation rule produces — so the event names a header exactly as
-/// the request named it. What reaches this endpoint is the name the wire layer holds, which
-/// HTTP/2 requires to be lower case, and that is the name the event reports: a function reading
-/// the event by name finds the header under the name the request sent rather than under a
-/// spelling this emulator invented for it.
+/// the request named it. The wire layer this endpoint is reached over folds every field name to
+/// lower case, so the names of a call that ARRIVED over it are reconstructed in the canonical
+/// HTTP spelling where they are read off the request ([`super::every_header`]), while a
+/// SIMULATED call keeps the spelling its caller wrote: either way a function reading the event
+/// by name finds the header under the name the request sent rather than under one the transport
+/// left behind.
 fn event_headers(headers: &BTreeMap<String, Vec<String>>) -> BTreeMap<String, Vec<String>> {
     withheld(headers)
 }
