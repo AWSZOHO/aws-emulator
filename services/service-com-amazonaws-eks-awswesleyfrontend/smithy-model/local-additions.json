@@ -40,6 +40,18 @@
     "com.amazonaws.eks#DescribeAddonVersionsRequestMaxResults": {
       "type": "integer"
     },
+    "com.amazonaws.eks#PodIdentityAssociationSummary": {
+      "type": "structure",
+      "members": {
+        "clusterName": { "target": "com.amazonaws.eks#String" },
+        "namespace": { "target": "com.amazonaws.eks#String" },
+        "serviceAccount": { "target": "com.amazonaws.eks#String" },
+        "roleArn": { "target": "com.amazonaws.eks#String" },
+        "associationArn": { "target": "com.amazonaws.eks#String" },
+        "associationId": { "target": "com.amazonaws.eks#String" },
+        "ownerArn": { "target": "com.amazonaws.eks#String" }
+      }
+    },
     "com.amazonaws.eks#StringList": {
       "type": "list",
       "member": {

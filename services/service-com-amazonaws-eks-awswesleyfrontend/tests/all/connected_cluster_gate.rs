@@ -1198,7 +1198,10 @@ async fn deleting_one_entry_takes_its_policies_and_leaves_the_others() {
         "the policies of a deleted entry are gone with it, got {policies:?}"
     );
 
-    // The cluster's other entry is untouched, and the listing reports exactly it.
+    // The cluster's other entry is untouched, and the listing reports exactly it
+    // beside the entry the cluster holds for Amazon EKS's own service-linked role
+    // (see `service_linked_role_access_entry.rs`), which no delete of the caller's
+    // touched.
     let survived = describe_entry(&router, cluster, &survivor).await;
     assert_eq!(
         survived.status, 200,
@@ -1221,9 +1224,14 @@ async fn deleting_one_entry_takes_its_policies_and_leaves_the_others() {
                 .collect()
         })
         .unwrap_or_default();
+    let mut expected = vec![
+        survivor.clone(),
+        service_com_amazonaws_eks_awswesleyfrontend::state::eks_service_linked_role_arn(),
+    ];
+    expected.sort();
     assert_eq!(
-        entries,
-        vec![survivor.clone()],
-        "expected only the surviving entry to be listed, got {entries:?}"
+        entries, expected,
+        "expected only the surviving entry and the cluster's intrinsic one to be listed, \
+         got {entries:?}"
     );
 }

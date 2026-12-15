@@ -411,7 +411,19 @@ async fn the_bootstrap_access_entry_names_the_principal_the_create_was_signed_by
 
         assert_eq!(
             listed_entries(&router, case, cluster).await,
-            vec![expected_principal.clone()],
+            // The cluster also holds the intrinsic entry for the service-linked role
+            // Amazon EKS reaches it as (pinned in the eks crate's
+            // `tests/all/service_linked_role_access_entry.rs`); what this row is about
+            // is the entry filed for the principal the create was SIGNED by.
+            {
+                let mut expected = vec![
+                    expected_principal.clone(),
+                    service_com_amazonaws_eks_awswesleyfrontend::state::eks_service_linked_role_arn(
+                    ),
+                ];
+                expected.sort();
+                expected
+            },
             "case {case:?}: the bootstrap entry must be filed under {expected_principal:?}, \
              the principal the credential speaks for"
         );

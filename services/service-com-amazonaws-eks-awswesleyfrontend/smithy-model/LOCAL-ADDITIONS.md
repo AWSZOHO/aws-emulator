@@ -5,10 +5,11 @@ Amazon EKS model and is kept EXACTLY as shipped: it is a third-party artefact co
 build time by `#[smithy_macros::smithy]`, so an edit there would be invisible to a reader of
 the crate's source and lost on the next refresh.
 
-One member of this service is held to NO constraint the published snapshot states for it.
-It is declared in this crate's own source instead, from a small overlay model beside the
-snapshot (`local-additions.json`), so the declaration is generated the same way every
-modelled shape is — one member list, one set of constraint traits, no hand-written schema,
+One member of this service is held to NO constraint the published snapshot states for it,
+and one shape carries a member the snapshot does not declare at all. Both are declared in
+this crate's own source instead, from a small overlay model beside the snapshot
+(`local-additions.json`), so each declaration is generated the same way every modelled
+shape is — one member list, one set of constraint traits, no hand-written schema,
 serializer or validator.
 
 ## `DescribeAddonVersionsRequest$maxResults` is not a bound this listing applies
@@ -42,3 +43,26 @@ beside `tests/all/addon_versions.rs`, which holds the catalog to the same answer
 page size. If the snapshot is ever refreshed with the unbounded page size, the local
 declaration should give way to the modelled shape, and the derive in that types module
 should go back to naming the snapshot alone.
+
+## `PodIdentityAssociationSummary` answers with `roleArn`
+
+- **What AWS does**: every recorded 200 `ListPodIdentityAssociations` response carries
+  `associations[].roleArn`, the IAM role of each association — the same role
+  `DescribePodIdentityAssociation` reports for it.
+- **What the snapshot declares**: the shape's six other members, and documentation listing
+  `roleArn` among the members the summary drops compared with the full
+  `PodIdentityAssociation`. Declared that way, a listing reports no role at all, so a
+  client reconciling which role each service account maps to has to describe every row.
+- **Where it is declared**: `src/ops/types/list_pod_identity_associations_types.rs`, which
+  holds this operation's types. It is generated from `local-additions.json`, which
+  restates the structure against the snapshot's own members and targets and adds that one.
+- **What else is in the overlay for it**: nothing — every member targets the plain string
+  the snapshot targets, which the overlay already declares.
+- **Where the value comes from**: `crate::state::PodIdentityAssociationRecord::to_summary`,
+  the one projection the listing runs, off the same field the describe reports, so a list
+  and a describe of one association cannot name different roles.
+
+`tests/all/list_pod_identity_associations.rs` pins it on the wire: every listed row
+carries the role its create named, and it agrees with the describe of the same
+association. If the snapshot is ever refreshed with that member, the local declaration
+should give way to the modelled shape.

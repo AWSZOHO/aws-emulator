@@ -4028,16 +4028,20 @@ impl PodIdentityAssociationRecord {
     /// This record as the modelled `PodIdentityAssociationSummary` shape, which
     /// is what `ListPodIdentityAssociations` reports.
     ///
-    /// The summary is the association "simplified by removing these fields
-    /// compared to the full `PodIdentityAssociation`: the IAM role `roleArn`,
-    /// `createdAt`, `modifiedAt` and `tags`" (`PodIdentityAssociationSummary`) —
-    /// so this projects exactly the six members that shape declares and drops
-    /// the rest.
+    /// Every member that shape declares is projected from this record, including
+    /// the IAM role the association maps its service account to: the shape's own
+    /// documentation lists `roleArn` among the members the summary drops, but
+    /// every recorded listing answer carries it on each row, so the member is
+    /// declared from this crate's overlay model
+    /// (`smithy-model/local-additions.json`, see `smithy-model/LOCAL-ADDITIONS.md`)
+    /// and filled from the same field `DescribePodIdentityAssociation` reports —
+    /// a listing and a describe of one association cannot name different roles.
     pub fn to_summary(&self) -> PodIdentityAssociationSummary {
         PodIdentityAssociationSummary {
             cluster_name: Some(self.cluster_name.clone()),
             namespace: Some(self.namespace.clone()),
             service_account: Some(self.service_account.clone()),
+            role_arn: Some(self.role_arn.clone()),
             association_arn: Some(self.association_arn.clone()),
             association_id: Some(self.association_id.clone()),
             // As on the full association: only an Amazon EKS add-on owns one.
@@ -4818,6 +4822,7 @@ mod control_plane_logs;
 mod control_plane_scaling_tiers;
 mod derived_identifiers;
 mod eks_anywhere_subscriptions;
+mod eks_service_linked_role;
 mod fargate_networking;
 // The slices of the cluster's DATA plane are modules of their own rather
 // than glob re-exports: the Kubernetes API surface names its own `serve` and
@@ -4920,6 +4925,7 @@ pub use container_insights::{
 pub use control_plane_logs::*;
 pub use derived_identifiers::*;
 pub use eks_anywhere_subscriptions::*;
+pub use eks_service_linked_role::*;
 pub use fargate_networking::*;
 pub use kubernetes_api::KubernetesApiPlane;
 // The data plane's helper modules are re-exported by NAME for the same reason: a

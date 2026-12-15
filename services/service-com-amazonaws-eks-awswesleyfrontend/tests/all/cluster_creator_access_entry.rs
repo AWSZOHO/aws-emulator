@@ -6,12 +6,14 @@
 //! RULE: `accessConfig.bootstrapClusterCreatorAdminPermissions` "specifies whether
 //! or not the cluster creator IAM principal was set as a cluster admin access entry
 //! during cluster creation time. The default value is `true`" — so a create for
-//! which the flag holds leaves the cluster carrying ONE access entry for the calling
+//! which the flag holds leaves the cluster carrying an access entry for the calling
 //! IAM principal (type `STANDARD`, `username` that principal, no Kubernetes groups,
 //! with the server-generated ARN and instants) and one cluster-scoped association of
 //! the `cluster-admin` access policy, both readable through the ordinary access-entry
-//! readers; a create that turns the flag off leaves the cluster with no access entry
-//! at all.
+//! readers; a create that turns the flag off leaves the cluster with no entry of the
+//! creator's at all. Beside it either way stands the entry every access-entry-serving
+//! cluster holds for the service-linked role Amazon EKS reaches it as, which is the
+//! subject of `tests/all/service_linked_role_access_entry.rs`.
 //!
 //! The rows span what the rule generalises over: how the flag is expressed (absent
 //! `accessConfig`, an `accessConfig` without the flag, the flag set either way) and
@@ -28,7 +30,7 @@
 //! body comes from `cluster_lifecycle`: no suite grows its own client.
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    access_entry_authentication_mode_refusal, access_policy_arn,
+    access_entry_authentication_mode_refusal, access_policy_arn, eks_service_linked_role_arn,
     ACCESS_ENTRY_AUTHENTICATION_MODES, ACCESS_ENTRY_TYPE_STANDARD, ACCESS_SCOPE_TYPE_CLUSTER,
     CLUSTER_ADMIN_ACCESS_POLICY_NAME,
 };
@@ -43,6 +45,15 @@ use crate::wire::{call, emulator, encode_label, error_code, Answer};
 /// it rather than written out again.
 fn caller_arn() -> String {
     ::service_common::caller_principal::ambient_user_arn()
+}
+
+/// What a cluster serving the access-entry API holds BESIDE the bootstrap entry:
+/// the entry for the service-linked role Amazon EKS assumes to reach the cluster,
+/// which every such cluster has (see
+/// `tests/all/service_linked_role_access_entry.rs`). It sorts before the caller's
+/// own principal, so the listings below name it first.
+fn intrinsic_principal() -> String {
+    eks_service_linked_role_arn()
 }
 
 async fn create_cluster(
@@ -147,9 +158,9 @@ async fn assert_bootstrap_entry(router: &MultiServiceRouter, case: &str, cluster
     let listed = list_entries(router, cluster, "").await;
     assert_eq!(
         (listed.status, listed_principals(&listed)),
-        (200, vec![principal.clone()]),
-        "case {case:?}: the creating principal must be the cluster's one access entry, \
-         got {listed:?}"
+        (200, vec![intrinsic_principal(), principal.clone()]),
+        "case {case:?}: the creating principal must be the cluster's access entry beside \
+         the service-linked role's, got {listed:?}"
     );
 
     let described = describe_entry(router, cluster, &principal).await;
@@ -233,9 +244,9 @@ async fn assert_no_bootstrap_entry(router: &MultiServiceRouter, case: &str, clus
     let listed = list_entries(router, cluster, "").await;
     assert_eq!(
         (listed.status, listed_principals(&listed)),
-        (200, Vec::new()),
-        "case {case:?}: a create that turns the flag off must leave no access entry, \
-         got {listed:?}"
+        (200, vec![intrinsic_principal()]),
+        "case {case:?}: a create that turns the flag off must leave no entry of the \
+         creator's, got {listed:?}"
     );
 
     let described = describe_entry(router, cluster, &principal).await;
@@ -456,8 +467,8 @@ async fn the_bootstrap_entry_is_an_access_entry_like_any_other() {
         "the bootstrap association must name a published access policy, got {published:?}"
     );
 
-    // And it is removable, like any entry: once it is gone the cluster has none, and
-    // the principal can be given an entry again.
+    // And it is removable, like any entry: once it is gone the cluster holds only
+    // its intrinsic entry, and the principal can be given an entry again.
     let deleted = delete_entry(&router, cluster, &principal).await;
     assert_eq!(
         deleted.status, 200,
@@ -466,8 +477,8 @@ async fn the_bootstrap_entry_is_an_access_entry_like_any_other() {
     let listed = list_entries(&router, cluster, "").await;
     assert_eq!(
         (listed.status, listed_principals(&listed)),
-        (200, Vec::new()),
-        "the cluster must hold no entry once the creator's is deleted, got {listed:?}"
+        (200, vec![intrinsic_principal()]),
+        "the cluster must hold no entry of the creator's once it is deleted, got {listed:?}"
     );
     let recreated = create_entry(&router, cluster, &principal).await;
     assert_eq!(

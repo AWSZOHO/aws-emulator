@@ -806,7 +806,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             state::oidc_issuer_authority(ctx.parts(), ctx.endpoint().as_str()).as_deref(),
         );
 
-        let record = ClusterRecord {
+        let mut record = ClusterRecord {
             name: input.name.clone(),
             // The address the cluster's Kubernetes API server answers on, which is
             // published once the listener for it is open (below): a cluster
@@ -956,6 +956,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let key = (region.clone(), input.name.clone());
+        // Amazon EKS reaches the Kubernetes API of the cluster it is provisioning as
+        // its own service-linked role, and a cluster that grants Kubernetes access
+        // through access entries grants that access the same way: so a cluster whose
+        // `authenticationMode` serves the access-entry API holds an access entry for
+        // that role beside whatever this create materialised for the cluster creator
+        // ([`state::ClusterRecord::ensure_service_linked_role_access_entry`]).
+        record.ensure_service_linked_role_access_entry(&region, now);
         // The store's own refusals and the write, under ONE lock — which is released
         // before anything is asked of another service.
         let (mut cluster, log_export) = {

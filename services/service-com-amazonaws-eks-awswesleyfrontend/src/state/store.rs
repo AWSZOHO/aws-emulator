@@ -285,8 +285,19 @@ impl ComAmazonawsEksAwswesleyfrontendState {
         for (key, at, pending) in completed {
             self.complete_addon_update(&key, at, pending);
         }
-        for cluster in self.clusters.values_mut() {
+        for ((region, _), cluster) in self.clusters.iter_mut() {
+            // Whether this cluster served the access-entry API BEFORE the moves
+            // below: a cluster an `UpdateClusterConfig` moves onto an
+            // access-entry-capable `authenticationMode` starts granting Kubernetes
+            // access through access entries when that update completes, and Amazon
+            // EKS's own access is one of them, so the entry for its service-linked
+            // role appears with the mode rather than being re-filed on every pass
+            // (which would undo a caller's `DeleteAccessEntry`).
+            let served_access_entries = cluster.serves_access_entries();
             cluster.materialize_due_transitions(now);
+            if !served_access_entries {
+                cluster.ensure_service_linked_role_access_entry(region, now);
+            }
         }
         // A node group and a Fargate profile whose removal the clock has finished
         // are no longer resources of their cluster, the same way an add-on's

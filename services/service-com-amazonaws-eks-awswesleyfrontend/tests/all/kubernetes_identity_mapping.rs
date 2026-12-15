@@ -468,7 +468,10 @@ async fn a_long_term_credential_resolves_no_session_name() {
 
     // The account's own published credential belongs to an IAM user, and the
     // cluster's creator entry is filed under it: the identity it authenticates as
-    // is that user, with no session in the name.
+    // is that user, with no session in the name. (The cluster also holds an entry
+    // for the service-linked role Amazon EKS reaches it as — a ROLE, which
+    // authenticates as a session of itself — so the creator's entry is picked by
+    // its principal rather than by its position in the listing.)
     let listed = call(
         &router,
         REGION,
@@ -477,10 +480,13 @@ async fn a_long_term_credential_resolves_no_session_name() {
         "",
     )
     .await;
-    let principal = listed.body["accessEntries"][0]
-        .as_str()
-        .unwrap_or_else(|| panic!("the creator's entry must be listed, got {listed:?}"))
-        .to_string();
+    let principal = ::service_common::caller_principal::ambient_user_arn();
+    assert!(
+        listed.body["accessEntries"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(&principal))),
+        "the creator's entry must be listed, got {listed:?}"
+    );
     let described = call(
         &router,
         REGION,

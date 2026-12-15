@@ -27,21 +27,23 @@ const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/pod-identity";
 const TARGET_ROLE_ARN: &str = "arn:aws:iam::111122223333:role/target";
 
 /// The members `PodIdentityAssociationSummary` declares
-/// (`smithy_query query="shape" shape="PodIdentityAssociationSummary"`).
+/// (`smithy_query query="shape" shape="PodIdentityAssociationSummary"`), plus the
+/// one every recorded listing answers with that the published snapshot does not
+/// declare — `roleArn`, declared from this crate's overlay model (see
+/// `smithy-model/LOCAL-ADDITIONS.md`).
 const SUMMARY_MEMBERS: &[&str] = &[
     "clusterName",
     "namespace",
     "serviceAccount",
+    "roleArn",
     "associationArn",
     "associationId",
     "ownerArn",
 ];
 
-/// The members the summary is "simplified by removing ... compared to the full
-/// `PodIdentityAssociation`" (that shape's own documentation names the first
-/// four; the rest are simply not members of the summary).
+/// The members the summary carries none of: the timestamps and tags that shape's
+/// own documentation names, and the ones that are simply not members of it.
 const OMITTED_MEMBERS: &[&str] = &[
-    "roleArn",
     "createdAt",
     "modifiedAt",
     "tags",
@@ -267,7 +269,7 @@ async fn every_created_association_is_listed_once_as_a_summary() {
             summary["ownerArn"]
         );
         // And every member the summary removes is absent — including ones this
-        // very association carries (its role, its tags, its policy).
+        // very association carries (its tags, its policy).
         for member in OMITTED_MEMBERS {
             assert!(
                 summary[member].is_null(),
@@ -313,6 +315,118 @@ async fn every_created_association_is_listed_once_as_a_summary() {
         "an empty cluster lists nothing and offers no nextToken, got {:?}",
         empty.body
     );
+}
+
+// ---------------------------------------------------------------------------
+// RULE: each listed summary names the IAM role its association maps its service
+// account to — the same `roleArn` the create was given and the describe of that
+// association reports — whatever role each association names.
+// ---------------------------------------------------------------------------
+
+/// The table spans what the rule generalises over: the shape of the role each
+/// association maps to (a plain role, a role under a path, one under a deeper
+/// path, a service-role, a long name) and whether the association carries a
+/// `targetRoleArn` beside it, which is a different member and must not displace
+/// the role the listing reports.
+#[tokio::test]
+async fn every_listed_summary_names_the_role_its_association_maps_to() {
+    let router = emulator();
+    create_cluster(&router, REGION, CLUSTER).await;
+
+    let long_name = format!("role-{}", "n".repeat(40));
+    let cases: Vec<(&str, String, bool)> = vec![
+        ("a plain role", ROLE_ARN.to_string(), false),
+        (
+            "a role under a path",
+            "arn:aws:iam::000000000000:role/team/pod-identity".to_string(),
+            false,
+        ),
+        (
+            "a role under a deeper path",
+            "arn:aws:iam::000000000000:role/org/team/dept/pod-identity".to_string(),
+            false,
+        ),
+        (
+            "a service-role",
+            "arn:aws:iam::000000000000:role/service-role/pod-identity".to_string(),
+            false,
+        ),
+        (
+            "a long role name, beside a target role",
+            format!("arn:aws:iam::000000000000:role/{long_name}"),
+            true,
+        ),
+    ];
+
+    for (index, (case, role_arn, with_target)) in cases.iter().enumerate() {
+        let mut request = serde_json::json!({
+            "namespace": format!("ns{index}"),
+            "serviceAccount": format!("sa{index}"),
+            "roleArn": role_arn,
+        });
+        if *with_target {
+            request["targetRoleArn"] = serde_json::json!(TARGET_ROLE_ARN);
+        }
+        let created = create_association(&router, REGION, CLUSTER, &request).await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: the fixture create must succeed, got {:?} {:?}",
+            created.status, created.body
+        );
+        let association_id = created.association()["associationId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+
+        let listed = list_associations(&router, REGION, CLUSTER, "").await;
+        assert_eq!(
+            listed.status, 200,
+            "case {case:?}: expected 200 from the listing, got {:?} {:?}",
+            listed.status, listed.body
+        );
+        let summary = summaries(&listed)
+            .into_iter()
+            .find(|summary| summary["associationId"].as_str() == Some(association_id.as_str()))
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: association {association_id:?} is missing from {:?}",
+                    listed.body
+                )
+            });
+        assert_eq!(
+            summary["roleArn"].as_str(),
+            Some(role_arn.as_str()),
+            "case {case:?}: the summary must name the role the create was given, got {:?}",
+            summary["roleArn"]
+        );
+
+        // The listing and the describe of one association cannot name different
+        // roles: both report the role the create stored.
+        let described = call(
+            &router,
+            REGION,
+            "GET",
+            &format!(
+                "/clusters/{}/pod-identity-associations/{}",
+                encode_label(CLUSTER),
+                encode_label(&association_id)
+            ),
+            "",
+        )
+        .await;
+        assert_eq!(
+            described.status, 200,
+            "case {case:?}: the describe must succeed, got {:?} {:?}",
+            described.status, described.body
+        );
+        assert_eq!(
+            summary["roleArn"], described.association()["roleArn"],
+            "case {case:?}: the listing and the describe must agree on the role, got {:?} \
+             and {:?}",
+            summary["roleArn"],
+            described.association()["roleArn"]
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

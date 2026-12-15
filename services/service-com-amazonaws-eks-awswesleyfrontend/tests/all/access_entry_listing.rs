@@ -23,7 +23,8 @@
 use std::collections::BTreeSet;
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    access_policy_arn, cluster_not_found_message, encode_page_token, ACCESS_POLICY_NAMES,
+    access_policy_arn, cluster_not_found_message, eks_service_linked_role_arn, encode_page_token,
+    ACCESS_POLICY_NAMES,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -35,6 +36,26 @@ const ACCOUNT: &str = "000000000000";
 
 fn role_arn(name: &str) -> String {
     format!("arn:aws:iam::{ACCOUNT}:role/{name}")
+}
+
+/// The principals `cluster` holds BEFORE any `CreateAccessEntry` of this suite's:
+/// a cluster whose `authenticationMode` serves the access-entry API grants Amazon
+/// EKS its own access through an access entry for the service-linked role it
+/// assumes, so that entry is in every listing of such a cluster. Read from the one
+/// definition of it rather than written out again.
+fn intrinsic_principals() -> Vec<String> {
+    vec![eks_service_linked_role_arn()]
+}
+
+/// `principals` as the listing reports them: the cluster's intrinsic entries and
+/// the created ones, in the sorted principal-ARN order the listing walks.
+fn expected_listing(principals: &[String]) -> Vec<String> {
+    intrinsic_principals()
+        .into_iter()
+        .chain(principals.iter().cloned())
+        .collect::<BTreeSet<String>>()
+        .into_iter()
+        .collect()
 }
 
 async fn create_cluster_in(router: &MultiServiceRouter, region: &str, name: &str) -> Answer {
@@ -136,7 +157,8 @@ fn listed(answer: &Answer) -> Vec<String> {
 
 // ---------------------------------------------------------------------------
 // RULE: the listing reports exactly the access entries the store holds for the
-// named cluster — every one that was created, nothing that was not — in sorted
+// named cluster — the ones that were created and the cluster's own intrinsic
+// entry for Amazon EKS's service-linked role, nothing that was not — in sorted
 // principal-ARN order.
 // ---------------------------------------------------------------------------
 
@@ -179,12 +201,7 @@ async fn listing_reports_exactly_the_entries_created_for_that_cluster() {
             );
         }
 
-        let expected: Vec<String> = principals
-            .iter()
-            .cloned()
-            .collect::<BTreeSet<String>>()
-            .into_iter()
-            .collect();
+        let expected = expected_listing(principals);
         let answer = list_entries(&router, cluster, "").await;
         assert_eq!(
             answer.status, 200,
@@ -209,7 +226,7 @@ async fn listing_reports_exactly_the_entries_created_for_that_cluster() {
         let again = list_entries(&router, cluster, "").await;
         assert_eq!(
             listed(&first).len(),
-            principals.len(),
+            principals.len() + intrinsic_principals().len(),
             "case {case:?}: a listing reports only its own cluster's entries, got {first:?}"
         );
         assert_eq!(
@@ -311,7 +328,7 @@ async fn entries_are_scoped_to_the_region_their_cluster_lives_in() {
         let answer = list_entries_in(&router, region, cluster, "").await;
         assert_eq!(
             listed(&answer),
-            vec![principal.clone()],
+            expected_listing(std::slice::from_ref(principal)),
             "case {region:?}: a region lists only its own cluster's entries, got {answer:?}"
         );
     }
@@ -341,6 +358,8 @@ async fn paging_at_any_size_yields_every_entry_exactly_once() {
             "setup CreateAccessEntry {principal:?}: got {answer:?}"
         );
     }
+    // What the cluster holds in all: the created entries and its intrinsic one.
+    let expected = expected_listing(&stored);
 
     // Rows differ along page size: the modelled bounds (1 and 100), the sizes that
     // divide and do not divide the 7 stored entries, and the exact count.
@@ -366,7 +385,7 @@ async fn paging_at_any_size_yields_every_entry_exactly_once() {
             seen.extend(page.clone());
             pages += 1;
             assert!(
-                pages <= stored.len() + 1,
+                pages <= expected.len() + 1,
                 "case maxResults={page_size}: paging did not terminate after {pages} pages"
             );
             match answer.body["nextToken"].as_str() {
@@ -381,7 +400,7 @@ async fn paging_at_any_size_yields_every_entry_exactly_once() {
             }
         }
         assert_eq!(
-            seen, stored,
+            seen, expected,
             "case maxResults={page_size}: paging must yield every principal once, in \
              sorted order; got {seen:?}"
         );
@@ -464,7 +483,7 @@ async fn a_policy_filtered_listing_reports_only_the_associated_entries() {
     let unfiltered = list_entries(&router, cluster, "").await;
     assert_eq!(
         listed(&unfiltered),
-        stored,
+        expected_listing(&stored),
         "the unfiltered listing reports every entry, got {unfiltered:?}"
     );
 
