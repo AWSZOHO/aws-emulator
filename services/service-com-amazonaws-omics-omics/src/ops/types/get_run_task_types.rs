@@ -38,6 +38,8 @@ pub struct GetRunTaskOutput {
     pub failure_reason: Option<String>,
     pub image_details: Option<ImageDetails>,
     pub uuid: Option<String>,
+    pub networking_mode: Option<String>,
+    pub configuration: Option<ConfigurationDetails>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.omics#ImageDetails")]

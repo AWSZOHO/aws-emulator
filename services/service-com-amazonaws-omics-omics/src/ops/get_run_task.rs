@@ -59,6 +59,8 @@
 //! * `cacheS3Uri` (S3UriForBucketOrObject, pattern
 //!   ^s3://([a-z0-9][a-z0-9-.]{1,61}[a-z0-9])(/(.{0,1024}))?$) — The S3 URI of the cache
 //!   location.
+//! * `configuration` (ConfigurationDetails) — Configuration details for the task. Present
+//!   only for tasks of runs that use VPC networking.
 //! * `cpus` (Integer) — The task's CPU usage.
 //! * `creationTime` (TaskTimestamp) — When the task was created.
 //! * `failureReason` (TaskFailureReason, len 1..64, pattern
@@ -71,6 +73,8 @@
 //!   task's log stream.
 //! * `memory` (Integer) — The task's memory use in gigabytes.
 //! * `name` (TaskName, len 1..128) — The task's name.
+//! * `networkingMode` (NetworkingMode, one of: RESTRICTED | VPC) — Configuration for task
+//!   networking behavior.
 //! * `startTime` (TaskTimestamp) — The task's start time.
 //! * `status` (TaskStatus, len 1..64, one of: CANCELLED | COMPLETED | FAILED | PENDING |
 //!   RUNNING | STARTING | STOPPING) — The task's status.
@@ -277,6 +281,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // one, so there is no image to report.
             image_details: None,
             uuid: Some(task.uuid.clone()),
+            // "Configuration for task networking behavior": a task performs part of its run's
+            // work, so it runs under the networking mode the run runs under — resolved once
+            // by the call that started the run, so every run has one to report here.
+            networking_mode: run.networking_mode.clone(),
+            // "Present only for tasks of runs that use VPC networking", and the configuration
+            // resources a run would name are their own slice, which no run here resolves (the
+            // same reason `GetRun` reports none for the run itself).
+            configuration: None,
         })
     }
 }
