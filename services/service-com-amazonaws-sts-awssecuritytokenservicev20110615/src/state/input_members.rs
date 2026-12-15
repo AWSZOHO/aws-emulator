@@ -224,7 +224,16 @@ pub fn names_an_iam_role(arn: &str) -> bool {
 
 /// Whether `arn` names an IAM SAML identity provider: a SAML provider ARN
 /// ([`::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::parse_saml_provider_arn`])
-/// whose provider name is one IAM could hold ([`MAX_SAML_PROVIDER_NAME_CHARS`]).
+/// of an ACCOUNT ([`super::is_account_id`]) whose provider name is one IAM could hold
+/// ([`MAX_SAML_PROVIDER_NAME_CHARS`]).
+///
+/// The account segment is read here because a SAML provider is a resource an account REGISTERS
+/// — "the ARN of the SAML provider in IAM that describes the IdP"
+/// (`AssumeRoleWithSAMLRequest$PrincipalArn`) — so its ARN carries an account id, never the
+/// AWS-owned namespace a published resource lives in that IAM's own parse of the envelope also
+/// admits. Reading it is what keeps a value whose account field is no account id — the class a
+/// character that is no part of an account id puts it in — a defect of the REQUEST rather than
+/// a lookup of a provider no account could hold.
 ///
 /// WHETHER the account registered that provider is a separate question, answered from IAM's own
 /// records (`crate::state::saml::registered_provider`): a value that is no provider ARN at all
@@ -232,7 +241,12 @@ pub fn names_an_iam_role(arn: &str) -> bool {
 /// federation the caller has to establish.
 #[must_use]
 pub fn names_an_iam_saml_provider(arn: &str) -> bool {
-    ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::parse_saml_provider_arn(arn)
+    let names_an_account = ::service_common::arn::parse(arn)
+        .is_some_and(|parsed| super::is_account_id(parsed.account));
+    names_an_account
+        && ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::parse_saml_provider_arn(
+            arn,
+        )
         .is_some_and(|name| {
             name.chars().count() <= MAX_SAML_PROVIDER_NAME_CHARS
                 && saml_provider_name_regex().is_match(name)
