@@ -13,7 +13,9 @@
 //!   created trail does not exist afterwards;
 //! * the documented bounds on a member, and the sentence the service words each refusal
 //!   with: an S3 key prefix past its maximum, and an `S3BucketName` outside the published
-//!   Amazon S3 naming rules, whose refusal states WHICH rule the name broke;
+//!   Amazon S3 naming rules, whose refusal states WHICH rule the name broke — a length
+//!   bound states that bound and the length the request sent, while a rule about the
+//!   SHAPE of the name names the value, and each such rule of the published set is a row;
 //! * a basic event selector's `DataResources.Values`: "an array of Amazon Resource Name
 //!   (ARN) strings or partial ARN strings for the specified resource type", so a value in
 //!   no ARN form is refused and the selectors the trail already carried are left exactly
@@ -26,7 +28,9 @@
 use serde_json::{json, Value};
 
 use service_com_amazonaws_cloudtrail_cloudtrail_20131101::state;
-use service_common::s3_bucket_name::{MAX_BUCKET_NAME_CHARS, MIN_BUCKET_NAME_CHARS};
+use service_common::s3_bucket_name::{
+    MAX_BUCKET_NAME_CHARS, MIN_BUCKET_NAME_CHARS, RESERVED_PREFIXES, RESERVED_SUFFIXES,
+};
 
 use super::emulator::{Emulator, HOME_REGION};
 
@@ -305,6 +309,109 @@ async fn an_invalid_s3_bucket_name_is_refused_with_the_rule_it_broke() {
                 reply.body
             );
         }
+    }
+}
+
+/// Every published naming rule about the SHAPE of a bucket name — the character set, the
+/// first and last character, the IP-address form, and each reserved prefix and suffix —
+/// refuses a trail destination in the one sentence that names the value, from both
+/// operations that set a destination; a name that only comes CLOSE to a reserved affix is
+/// served, and no refused name becomes the destination the trail reports.
+///
+/// The affixes are read from the catalogs the published rules are recorded in
+/// (`service_common::s3_bucket_name::RESERVED_PREFIXES` / `RESERVED_SUFFIXES`), so each
+/// one is a row here by construction rather than by a list written out again — including
+/// the ones no recorded request carries.
+#[tokio::test]
+async fn a_bucket_name_breaking_a_shape_rule_is_refused_naming_the_value() {
+    let emulator = Emulator::new();
+    let held = "bucket-shape-held";
+    // The destination the held trail is configured with, which only a SERVED row moves.
+    let mut destination = trail(&emulator, held).await;
+
+    // (case, the name, whether the request is served) — each reserved affix and a name
+    // that carries all but one character of it, then the rules about the characters
+    // themselves.
+    let mut rows: Vec<(String, String, bool)> = Vec::new();
+    for prefix in RESERVED_PREFIXES {
+        rows.push((
+            format!("the reserved prefix {prefix}"),
+            format!("{prefix}probe-bucket"),
+            false,
+        ));
+        rows.push((
+            format!("a name that only opens like the prefix {prefix}"),
+            format!("{}probe-bucket", &prefix[..prefix.len() - 1]),
+            true,
+        ));
+    }
+    for suffix in RESERVED_SUFFIXES {
+        rows.push((
+            format!("the reserved suffix {suffix}"),
+            format!("probe-bucket{suffix}"),
+            false,
+        ));
+        rows.push((
+            format!("a name that only ends like the suffix {suffix}"),
+            format!("probe-bucket{}", &suffix[1..]),
+            true,
+        ));
+    }
+    for (case, bucket, served) in [
+        ("a name formatted as an IP address", "192.168.5.4", false),
+        ("a name that only looks like one", "192.168.5.4a", true),
+        ("a leading hyphen", "-probe-bucket", false),
+        ("a trailing hyphen", "probe-bucket-", false),
+        ("a leading dot", ".probe-bucket", false),
+        ("a trailing dot", "probe-bucket.", false),
+        ("a character outside the published set", "probe_bucket", false),
+        ("a name every rule admits", "probe-bucket", true),
+    ] {
+        rows.push((case.to_string(), bucket.to_string(), served));
+    }
+
+    for (index, (case, bucket, served)) in rows.into_iter().enumerate() {
+        for operation in ["CreateTrail", "UpdateTrail"] {
+            let case = format!("{operation} with {case}");
+            let request = match operation {
+                "CreateTrail" => json!({
+                    "Name": format!("bucket-shape-create-{index}"),
+                    "S3BucketName": bucket,
+                }),
+                _ => json!({"Name": held, "S3BucketName": bucket}),
+            };
+            let reply = emulator.call(operation, &request).await;
+
+            if served {
+                let body = reply.expect_ok(&case).clone();
+                assert_eq!(
+                    body["S3BucketName"],
+                    json!(bucket),
+                    "case {case}: expected the served destination to be reported, got {body:?}"
+                );
+                if operation == "UpdateTrail" {
+                    destination.clone_from(&bucket);
+                }
+                continue;
+            }
+            reply.expect_error(&case, REFUSED_STATUS, "InvalidS3BucketNameException");
+            assert_eq!(
+                reply.message(),
+                format!("S3 bucket name {bucket} is not valid"),
+                "case {case}: expected the sentence that names the value, got {:?}",
+                reply.body
+            );
+        }
+
+        // Read back: the held trail reports the destination it is configured with, so a
+        // refused name never became one.
+        let read = emulator.call("GetTrail", &json!({"Name": held})).await;
+        let trail = read.expect_ok(&format!("GetTrail after {case}"))["Trail"].clone();
+        assert_eq!(
+            trail["S3BucketName"],
+            json!(destination),
+            "case {case}: expected the trail to keep destination {destination}, got {trail:?}"
+        );
     }
 }
 
