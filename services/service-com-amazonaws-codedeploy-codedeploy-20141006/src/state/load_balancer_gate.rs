@@ -47,15 +47,22 @@
 //!
 //! # The third question this module answers
 //!
-//! Each of the three members has a documented SIZE — up to 10 Classic Load
-//! Balancers in `elbInfoList`, up to 10 target groups in `targetGroupInfoList`, and
-//! "a maximum size of one" for `targetGroupPairInfoList`
-//! (`smithy_query(query="shape",shape="LoadBalancerInfo")`) — so a configuration
-//! that names more of one form than a deployment group may carry is refused with
-//! that member's one error as well ([`load_balancer_list_size_refusal`]). The bounds
-//! are documented; that refusal's WORDING is not recorded anywhere this emulator
-//! could read, so it states the rule in this service's own register and is the one
-//! place to correct if a recording of it appears.
+//! Each of the members a load balancer is named in has a documented SIZE — up to 10
+//! Classic Load Balancers in `elbInfoList` and up to 10 target groups in
+//! `targetGroupInfoList` (`smithy_query(query="shape",shape="LoadBalancerInfo")`) —
+//! so a configuration that names more of one form than a deployment group may carry
+//! is refused with that member's one error as well
+//! ([`load_balancer_list_size_refusal`]). The bounds are documented; that refusal's
+//! WORDING is not recorded anywhere this emulator could read, so it states the rule
+//! in this service's own register and is the one place to correct if a recording of
+//! it appears.
+//!
+//! `targetGroupPairInfoList`'s own size — "a maximum size of one" — is NOT read
+//! here: the pair is the move an Amazon ECS deployment makes rather than one more
+//! way of naming a load balancer, and both how many pairs a configuration may carry
+//! and what one pair has to hold are answered, with the two errors the model binds
+//! for them and the sentences AWS states them in, by
+//! [`super::target_group_pair_gate`].
 
 use ::service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10 as elbv2;
 
@@ -169,22 +176,19 @@ const MAX_ELB_INFO: usize = 10;
 /// (`smithy_query(query="shape",shape="LoadBalancerInfo")`, `targetGroupInfoList`).
 const MAX_TARGET_GROUP_INFO: usize = 10;
 
-/// How many target group PAIRS one `loadBalancerInfo` may name: "an array of
-/// `TargeGroupPairInfo` objects with a maximum size of one"
-/// (`smithy_query(query="shape",shape="LoadBalancerInfo")`,
-/// `targetGroupPairInfoList`).
-const MAX_TARGET_GROUP_PAIR_INFO: usize = 1;
-
 /// The refusal a deployment group earns for naming MORE load balancers of one form
 /// than a `loadBalancerInfo` may carry, or `None` when every list is within its
 /// bound.
 ///
-/// Each of the three members has a documented size, and each is a bound on the
-/// configuration rather than on one value in it, so it is read off the lists the
-/// group would be stored with — before their entries are read, since a list too
-/// long is refused however well formed its entries are — and answered with the one
-/// error this member has, `InvalidLoadBalancerInfoException` (HTTP 400). The lists
-/// are read in the order `LoadBalancerInfo` declares them.
+/// Each of the members a load balancer is NAMED in has a documented size, and each
+/// is a bound on the configuration rather than on one value in it, so it is read off
+/// the lists the group would be stored with — before their entries are read, since a
+/// list too long is refused however well formed its entries are — and answered with
+/// the one error this member has, `InvalidLoadBalancerInfoException` (HTTP 400). The
+/// lists are read in the order `LoadBalancerInfo` declares them.
+///
+/// `targetGroupPairInfoList` is read by [`super::target_group_pair_gate`] instead,
+/// which answers its size with the error the model binds for a pair.
 ///
 /// The sentence states the form that was over-named, the bound it exceeded and the
 /// member that carries it, in the register this service's other quota refusals use
@@ -223,22 +227,13 @@ pub fn load_balancer_list_size_refusal(
                 .map_or(0, <[_]>::len),
             MAX_TARGET_GROUP_INFO,
         ),
-        (
-            "target group pairs",
-            TARGET_GROUP_PAIR_INFO_LIST_MEMBER,
-            load_balancer_info
-                .target_group_pair_info_list
-                .as_deref()
-                .map_or(0, <[_]>::len),
-            MAX_TARGET_GROUP_PAIR_INFO,
-        ),
     ];
     lists
         .into_iter()
         .find(|(_, _, carried, bound)| carried > bound)
         .map(|(subject, member, _, bound)| {
-            // One is the bound of the pair list, so the clause reads for a bound of
-            // one as well as for a bound of ten.
+            // The clause states the bound, so it reads for a bound of one as well as
+            // for a bound of ten.
             let verb = if bound == 1 { "is" } else { "are" };
             format!(
                 "The maximum number of {subject} was exceeded: {bound} {verb} allowed in {member}."

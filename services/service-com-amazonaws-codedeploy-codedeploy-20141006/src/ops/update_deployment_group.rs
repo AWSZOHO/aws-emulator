@@ -681,6 +681,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 );
             }
+            // And the target group PAIR it carries: the move an Amazon ECS
+            // deployment makes is one pair of two target groups reached over one
+            // production listener, beside an optional test listener of its own, so
+            // an update describing no such move is refused rather than stored and
+            // the group keeps the routes it had
+            // ([`crate::state::target_group_pair_gate`]). Only the configuration
+            // the REQUEST names is judged — the one the stored group keeps was
+            // judged when it was set.
+            match crate::state::target_group_pair_gate::target_group_pair_refusal(
+                input.load_balancer_info.as_ref(),
+            ) {
+                None => {}
+                Some(crate::state::target_group_pair_gate::TargetGroupPairRefusal::Pair(
+                    message,
+                )) => {
+                    return Err(
+                        UpdateDeploymentGroupErrorModeled::InvalidTargetGroupPairException(
+                            InvalidTargetGroupPairException {
+                                message: Some(message.to_string()),
+                            },
+                        ),
+                    );
+                }
+                Some(
+                    crate::state::target_group_pair_gate::TargetGroupPairRefusal::TrafficRouting(
+                        message,
+                    ),
+                ) => {
+                    return Err(
+                        UpdateDeploymentGroupErrorModeled::InvalidTrafficRoutingConfigurationException(
+                            InvalidTrafficRoutingConfigurationException {
+                                message: Some(message.to_string()),
+                            },
+                        ),
+                    );
+                }
+            }
             // And the NAMES this update would store: the same reading
             // `CreateDeploymentGroup` applies, so a group may not be moved onto a
             // value that is no target group name either. Only the configuration

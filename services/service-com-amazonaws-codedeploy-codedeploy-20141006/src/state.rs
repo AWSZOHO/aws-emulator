@@ -89,6 +89,11 @@ pub mod ecs_services;
 /// group would run.
 pub mod load_balancer_gate;
 
+/// The target group PAIR an Amazon ECS deployment moves production traffic
+/// between: the one place a group's `targetGroupPairInfoList` is asked whether it
+/// describes a traffic move that can be performed.
+pub mod target_group_pair_gate;
+
 /// The deployment style a deployment group runs by: the one place a group's
 /// `deploymentStyle` is asked whether its compute platform can run deployments of
 /// that kind.

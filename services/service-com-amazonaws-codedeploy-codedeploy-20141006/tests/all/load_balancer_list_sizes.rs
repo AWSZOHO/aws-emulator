@@ -3,17 +3,20 @@
 //! How MANY load balancers of each form a deployment group's `loadBalancerInfo` may
 //! name, driven over the wire through the same front door a client uses.
 //!
-//! RULE: each member of `loadBalancerInfo` has a documented size — "You can add up
-//! to 10 load balancers to the array" (`elbInfoList`), "You can add up to 10 target
-//! groups to the array" (`targetGroupInfoList`) and "an array of
-//! `TargeGroupPairInfo` objects with a maximum size of one"
-//! (`targetGroupPairInfoList`), all from
+//! RULE: each member a load balancer is NAMED in has a documented size — "You can
+//! add up to 10 load balancers to the array" (`elbInfoList`) and "You can add up to
+//! 10 target groups to the array" (`targetGroupInfoList`), both from
 //! `smithy_query(query="shape",shape="LoadBalancerInfo")` — so a configuration that
 //! names more of one form than that is refused with the modelled
 //! `InvalidLoadBalancerInfoException` (HTTP 400) and nothing is stored, while a
 //! configuration AT the bound is stored and reads back. The bound is read off the
 //! list's length, not off its entries: a list that is one too long is refused even
 //! though every name in it is a name.
+//!
+//! How many target group PAIRS a configuration may carry, and what one pair has to
+//! hold, is the same member's other rule and is driven in `target_group_pairs`:
+//! AWS answers it with `InvalidTargetGroupPairException`, so it is not one of the
+//! refusals this suite asserts.
 
 use serde_json::{json, Value};
 
@@ -27,7 +30,8 @@ const SERVICE_ROLE: &str = "arn:aws:iam::123456789012:role/CodeDeployRole";
 /// The documented maximum of `elbInfoList` and of `targetGroupInfoList`.
 const MAX_LIST: usize = 10;
 
-/// The documented maximum of `targetGroupPairInfoList`.
+/// The documented maximum of `targetGroupPairInfoList`, the one pair a
+/// configuration at the bound carries.
 const MAX_PAIR_LIST: usize = 1;
 
 /// `count` Classic Load Balancer names, each one a name.
@@ -155,14 +159,6 @@ async fn each_load_balancer_list_is_bounded_by_its_documented_size() {
             None,
         ),
         (
-            "two target group pairs",
-            json!({"targetGroupPairInfoList": pairs(MAX_PAIR_LIST + 1)}),
-            Some(format!(
-                "The maximum number of target group pairs was exceeded: {MAX_PAIR_LIST} is \
-                 allowed in targetGroupPairInfoList."
-            )),
-        ),
-        (
             // The members are usable in combination, so each within its own bound
             // is stored.
             "both lists, each within its own bound",
@@ -276,9 +272,9 @@ async fn an_update_is_bounded_by_the_same_documented_sizes() {
             true,
         ),
         (
-            "a replacement with two target group pairs",
-            json!({"targetGroupPairInfoList": pairs(MAX_PAIR_LIST + 1)}),
-            true,
+            "a replacement at the target group pair bound",
+            json!({"targetGroupPairInfoList": pairs(MAX_PAIR_LIST)}),
+            false,
         ),
         (
             "a replacement at the target group bound",

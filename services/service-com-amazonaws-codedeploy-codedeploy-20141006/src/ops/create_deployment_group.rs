@@ -633,6 +633,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 );
             }
+            // And the target group PAIR it carries: the move an Amazon ECS
+            // deployment makes is one pair of two target groups reached over one
+            // production listener, beside an optional test listener of its own, so
+            // a configuration describing no such move is refused rather than
+            // stored ([`crate::state::target_group_pair_gate`]).
+            match crate::state::target_group_pair_gate::target_group_pair_refusal(
+                input.load_balancer_info.as_ref(),
+            ) {
+                None => {}
+                Some(crate::state::target_group_pair_gate::TargetGroupPairRefusal::Pair(
+                    message,
+                )) => {
+                    return Err(
+                        CreateDeploymentGroupErrorModeled::InvalidTargetGroupPairException(
+                            InvalidTargetGroupPairException {
+                                message: Some(message.to_string()),
+                            },
+                        ),
+                    );
+                }
+                Some(
+                    crate::state::target_group_pair_gate::TargetGroupPairRefusal::TrafficRouting(
+                        message,
+                    ),
+                ) => {
+                    return Err(
+                        CreateDeploymentGroupErrorModeled::InvalidTrafficRoutingConfigurationException(
+                            InvalidTrafficRoutingConfigurationException {
+                                message: Some(message.to_string()),
+                            },
+                        ),
+                    );
+                }
+            }
             // And the NAMES that configuration carries: a value outside Elastic
             // Load Balancing's grammar for a target group name can never name
             // one, on any compute platform, so it is refused rather than stored
