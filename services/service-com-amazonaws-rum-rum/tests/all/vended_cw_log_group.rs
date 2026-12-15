@@ -3,11 +3,11 @@
 //! The NAME of the vended CloudWatch Logs group an app monitor advertises.
 //!
 //! The rule under test: the `DataStorage.CwLog.CwLogGroup` a read reports is the group
-//! name the SERVICE vended for that monitor — the vended-logs prefix and the monitor's own
-//! name followed by a part the service chose for it, which no caller can rebuild from the
-//! request — minted once when the monitor is created, held in this service's state, stable
-//! across reads and for the life of the monitor, distinct per monitor, and equal to the
-//! name of the log group RUM actually provisions in CloudWatch Logs.
+//! name the SERVICE vended for that monitor — the vended-logs prefix, the monitor's own
+//! name and then the part the service chose for it, which is that monitor's `AppMonitorId`
+//! node field — composed once when the monitor is created, held in this service's state,
+//! stable across reads and for the life of the monitor, distinct per monitor, and equal to
+//! the name of the log group RUM actually provisions in CloudWatch Logs.
 //!
 //! `CwLog$CwLogGroup` is modelled as a plain `String` with no pattern and no length
 //! (`smithy_query(query="shape", shape="CwLog")`, whose doc is only "The name of the log
@@ -22,13 +22,14 @@
 //! call turns delivery on (the create or a later update), how many monitors share a name
 //! prefix or a name across regions, and whether delivery has been toggled since.
 //!
-//! The part the SERVICE chooses is the half of that name no client can predict: it is
-//! drawn by the service for the monitor it vends the group for, so it is a different value
-//! in every run of the same calls and cannot be read back out of anything the request
-//! carried or the read reports (the monitor's name, its `Id` or its `Created` instant). The
-//! last two tests pin that, which is what makes one run's name one run's value: what a
-//! later read of the monitor has to agree with is the name THIS run vended, never a name
-//! recorded from another one.
+//! The part the SERVICE chooses is the half of that name no REQUEST carries: it belongs to
+//! the monitor the group was vended for, and it is the last twelve hex characters of that
+//! monitor's own `Id` — the final node field of the UUID `AppMonitorId` models
+//! (`smithy_query(query="shape", shape="AppMonitor")`: `@length` 36..36 and the pattern
+//! `^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$`). So a
+//! client that holds the monitor's `Name` and the `Id` the create answered addresses the
+//! group RUM vended for it, while two runs of the same calls still vend two different names
+//! because they create two different monitors. The last two tests pin both halves of that.
 
 use bytes::Bytes;
 use serde_json::json;
@@ -46,6 +47,23 @@ const MAX_APP_MONITOR_NAME_LEN: usize = 255;
 /// The bounds `LogGroupName` places on the name the group is created under. Source:
 /// `smithy_query(query="shape", shape="LogGroupName")` of the CloudWatch Logs model.
 const MAX_LOG_GROUP_NAME_LEN: usize = 512;
+
+/// How many hex characters an `AppMonitorId`'s final node field carries: the last group of
+/// its UUID pattern, `[a-fA-F0-9]{12}`. Source:
+/// `smithy_query(query="shape", shape="AppMonitor")`.
+const ID_NODE_FIELD_LEN: usize = 12;
+
+/// The vended group name a monitor with this `Name` and this `Id` is advertised under: the
+/// prefix, the name, and the id's node field in lower case.
+fn vended_name_for(name: &str, id: &str) -> String {
+    let hex: Vec<char> = id
+        .chars()
+        .filter(char::is_ascii_hexdigit)
+        .map(|character| character.to_ascii_lowercase())
+        .collect();
+    let node_field: String = hex[hex.len() - ID_NODE_FIELD_LEN..].iter().collect();
+    format!("{CW_LOG_GROUP_PREFIX}{name}{node_field}")
+}
 
 /// Whether a character may appear in a `LogGroupName`: its pattern is
 /// `^[\.\-_/#A-Za-z0-9]+$`.
@@ -115,13 +133,13 @@ async fn set_delivery_in(
     );
 }
 
-/// The `CwLogGroup` `GetAppMonitor` reports in `region`, or `None` when it reports none.
-async fn advertised_group_in(
+/// The `AppMonitor` structure `GetAppMonitor` reports in `region`.
+async fn monitor_in(
     router: &MultiServiceRouter,
     case: &str,
     region: &str,
     name: &str,
-) -> Option<String> {
+) -> serde_json::Value {
     let reply = call_in(router, region, "GET", &format!("/appmonitor/{name}"), None).await;
     assert_eq!(
         reply.status, 200,
@@ -129,7 +147,27 @@ async fn advertised_group_in(
         reply.status,
         String::from_utf8_lossy(&reply.body)
     );
-    reply.json(case)["AppMonitor"]["DataStorage"]["CwLog"]["CwLogGroup"]
+    reply.json(case)["AppMonitor"].clone()
+}
+
+/// The `Id` a read reports for the monitor named `name` in `region` — the value
+/// `CreateAppMonitor` answered, and the one half of the vended group's name a client does
+/// not supply itself.
+async fn monitor_id_in(router: &MultiServiceRouter, case: &str, region: &str, name: &str) -> String {
+    monitor_in(router, case, region, name).await["Id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: a read reports the monitor's Id"))
+        .to_string()
+}
+
+/// The `CwLogGroup` `GetAppMonitor` reports in `region`, or `None` when it reports none.
+async fn advertised_group_in(
+    router: &MultiServiceRouter,
+    case: &str,
+    region: &str,
+    name: &str,
+) -> Option<String> {
+    monitor_in(router, case, region, name).await["DataStorage"]["CwLog"]["CwLogGroup"]
         .as_str()
         .map(str::to_string)
 }
@@ -202,8 +240,8 @@ async fn log_groups_in(
 }
 
 /// Assert `advertised` is a vended group name for the monitor named `name`: the documented
-/// prefix, that name, and then a non-empty part the service chose — a name a client cannot
-/// rebuild from the request, and one CloudWatch Logs admits.
+/// prefix, that name, and then a non-empty part the service chose — no request carries that
+/// part — in a name CloudWatch Logs admits.
 fn assert_vended_shape(case: &str, name: &str, advertised: &str) {
     let derived_from_the_request = format!("{CW_LOG_GROUP_PREFIX}{name}");
     assert!(
@@ -299,6 +337,18 @@ async fn the_advertised_group_is_the_vended_name_and_the_group_that_exists() {
 
         let advertised = vended_group_in(&router, case, REGION, name).await;
         assert_vended_shape(case, name, &advertised);
+
+        // The whole advertised name is the one a client holding this monitor reconstructs:
+        // the vended-logs prefix, the `Name` it sent, and the node field of the `Id` the
+        // create answered.
+        let id = monitor_id_in(&router, case, REGION, name).await;
+        assert_eq!(
+            advertised,
+            vended_name_for(name, &id),
+            "case {case:?}: expected the group vended for the monitor named {name:?} with Id \
+             {id:?} to be {:?}, got {advertised:?}",
+            vended_name_for(name, &id)
+        );
 
         // The advertised name is the name of the group that EXISTS: CloudWatch Logs reports
         // exactly one group under it, and the client called no `logs:CreateLogGroup`.
@@ -466,8 +516,13 @@ fn service_chosen_part<'a>(case: &str, name: &str, advertised: &'a str) -> &'a s
 }
 
 /// One whole run of the monitor's lifecycle in its own emulator: create it, turn delivery
-/// on the way the row says, and answer the group the read advertises.
-async fn vended_group_of_a_fresh_run(case: &str, name: &str, turned_on_by: TurnedOnBy) -> String {
+/// on the way the row says, and answer the group the read advertises together with the
+/// monitor's `Id`.
+async fn vended_group_of_a_fresh_run(
+    case: &str,
+    name: &str,
+    turned_on_by: TurnedOnBy,
+) -> (String, String) {
     let (router, _engine) = emulator();
     create_in(
         &router,
@@ -480,18 +535,21 @@ async fn vended_group_of_a_fresh_run(case: &str, name: &str, turned_on_by: Turne
     if turned_on_by == TurnedOnBy::AnUpdate {
         set_delivery_in(&router, case, REGION, name, true).await;
     }
-    vended_group_in(&router, case, REGION, name).await
+    let group = vended_group_in(&router, case, REGION, name).await;
+    let id = monitor_id_in(&router, case, REGION, name).await;
+    (group, id)
 }
 
 #[tokio::test]
-async fn the_service_chosen_part_is_drawn_for_the_monitor_not_computed_from_the_request() {
+async fn two_runs_of_the_identical_request_vend_two_different_groups() {
     // Each row drives TWO independent services through byte-identical calls in the same
     // order, so everything a client supplies — the monitor's name, its domain, which call
-    // turns delivery on — is the same on both sides and the only difference is which
-    // service vended the group. The rows span the `AppMonitorName` surface and both calls
+    // turns delivery on — is the same on both sides and the only difference is which monitor
+    // each service vended for. The rows span the `AppMonitorName` surface and both calls
     // that turn delivery on, because the rule holds for every monitor a service vends for.
-    // Each service draws the part from its own state rather than from the request, so the
-    // two draws differ for the same reason two accounts' groups do.
+    // The part the service chooses belongs to the MONITOR, so two monitors — even two
+    // created by the same request — are vended two different groups, the way two accounts'
+    // monitors are.
     let longest = "l".repeat(MAX_APP_MONITOR_NAME_LEN);
     let rows: [(&str, &str, TurnedOnBy); 4] = [
         (
@@ -517,29 +575,44 @@ async fn the_service_chosen_part_is_drawn_for_the_monitor_not_computed_from_the_
     ];
 
     for (case, name, turned_on_by) in rows {
-        let first = vended_group_of_a_fresh_run(case, name, turned_on_by).await;
-        let second = vended_group_of_a_fresh_run(case, name, turned_on_by).await;
+        let (first, first_id) = vended_group_of_a_fresh_run(case, name, turned_on_by).await;
+        let (second, second_id) = vended_group_of_a_fresh_run(case, name, turned_on_by).await;
 
-        // Both are vended names for this monitor...
-        let first_part = service_chosen_part(case, name, &first).to_string();
-        let second_part = service_chosen_part(case, name, &second).to_string();
-        // ...and they differ, which a part computed from the request could not do: the
-        // request was the same one twice.
+        // Both are the vended name of the monitor the run created...
+        assert_eq!(
+            first,
+            vended_name_for(name, &first_id),
+            "case {case:?}: expected the first run's group to be {:?}, got {first:?}",
+            vended_name_for(name, &first_id)
+        );
+        assert_eq!(
+            second,
+            vended_name_for(name, &second_id),
+            "case {case:?}: expected the second run's group to be {:?}, got {second:?}",
+            vended_name_for(name, &second_id)
+        );
+        // ...and the two monitors are two resources, so the two names differ, which a name
+        // built from the request alone could not do: the request was the same one twice.
         assert_ne!(
-            first_part, second_part,
-            "case {case:?}: the part the service chooses is drawn for the monitor it vends \
-             for, so two services driven through the identical request must not both answer \
-             the same name, got {first:?} and {second:?}"
+            first_id, second_id,
+            "case {case:?}: two runs create two monitors, so their Ids must differ, got \
+             {first_id:?} twice"
+        );
+        assert_ne!(
+            first, second,
+            "case {case:?}: the part the service chooses belongs to the monitor it vends for, \
+             so two services driven through the identical request must not both answer the \
+             same name, got {first:?} and {second:?}"
         );
     }
 }
 
 #[tokio::test]
-async fn the_service_chosen_part_cannot_be_read_out_of_the_monitor_a_client_holds() {
+async fn the_service_chosen_part_is_the_node_field_of_the_monitors_own_id() {
     let (router, _engine) = emulator();
     // The monitors compared: a plain name, a name the first is a prefix of, and the
-    // punctuation `AppMonitorName`'s pattern admits — so the rows differ only in what the
-    // client supplied, while the part under test is the service's.
+    // punctuation `AppMonitorName`'s pattern admits — so the rows differ in what the client
+    // supplied, while the part under test is the one the service takes from the monitor.
     let mut chosen: Vec<(String, String)> = Vec::new();
 
     for (case, name) in [
@@ -556,18 +629,41 @@ async fn the_service_chosen_part_cannot_be_read_out_of_the_monitor_a_client_hold
             });
         let part = service_chosen_part(case, name, advertised).to_string();
 
-        // Nothing the client already holds carries that part: not the name it sent, not the
-        // id the create minted for the monitor (with or without the hyphens the
-        // `AppMonitorId` pattern places), not the instant the monitor was created, in the
-        // form a read reports it or as the digits a client would render it from. A client
-        // therefore learns the group's name only by reading it, which is why the one value
-        // a later read has to agree with is the one THIS service vended. This row set rules
-        // out a part lifted out of what the client holds; the test above rules out one
-        // computed from it, by driving two services through the identical request.
+        // That part is the final node field of the monitor's own `Id`: the last twelve hex
+        // characters of the value `CreateAppMonitor` answered, in lower case. So a session
+        // that holds the monitor's `Name` and `Id` reconstructs the whole group name, which
+        // is what lets a client correlate "the group RUM advertises" with "the group RUM
+        // vended" without having read the name first.
         let id = monitor["Id"]
             .as_str()
             .unwrap_or_else(|| panic!("case {case:?}: a read reports the monitor's Id"))
             .to_string();
+        let hex_of_the_id: String = id
+            .chars()
+            .filter(char::is_ascii_hexdigit)
+            .map(|character| character.to_ascii_lowercase())
+            .collect();
+        // Every character left is ASCII hex, so the last ID_NODE_FIELD_LEN bytes are the
+        // last ID_NODE_FIELD_LEN characters.
+        let node_field = &hex_of_the_id[hex_of_the_id.len() - ID_NODE_FIELD_LEN..];
+        assert_eq!(
+            part, node_field,
+            "case {case:?}: the part the service chose must be the node field of the \
+             monitor's Id {id:?}, got {part:?}"
+        );
+        assert_eq!(
+            part.chars().count(),
+            ID_NODE_FIELD_LEN,
+            "case {case:?}: that part is {ID_NODE_FIELD_LEN} hex characters, got {part:?}"
+        );
+        assert!(
+            part.chars()
+                .all(|character| character.is_ascii_hexdigit() && !character.is_ascii_uppercase()),
+            "case {case:?}: that part is lowercase hex, got {part:?}"
+        );
+        // And nothing the CLIENT supplied carries it: the name it sent does not, and neither
+        // does the instant the monitor was created, in the form a read reports it or as the
+        // digits a client would render it from.
         let created = monitor["Created"]
             .as_str()
             .unwrap_or_else(|| panic!("case {case:?}: a read reports the monitor's Created"))
@@ -578,8 +674,6 @@ async fn the_service_chosen_part_cannot_be_read_out_of_the_monitor_a_client_hold
             .collect();
         for (what, held) in [
             ("the name the request carried", name.to_string()),
-            ("the monitor's Id", id.clone()),
-            ("that Id without its hyphens", id.replace('-', "")),
             ("the instant the monitor was created", created),
             ("the digits of that instant", created_digits),
         ] {

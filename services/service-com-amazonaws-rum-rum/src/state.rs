@@ -141,24 +141,28 @@ pub const UNSET_SESSION_SAMPLE_RATE: f64 = 0.0;
 
 /// Prefix of the CloudWatch Logs group an app monitor copies telemetry into when
 /// `CwLogEnabled` is set: RUM is a vended-logs service, so the group lives under
-/// `/aws/vendedlogs/RUMService_`, followed by the app monitor's own name and then by a
-/// suffix the SERVICE chooses for that monitor ([`cw_log_group_name`]).
+/// `/aws/vendedlogs/RUMService_`, followed by the app monitor's own name and then by the
+/// part the SERVICE chooses for that monitor ([`cw_log_group_name`]).
 ///
-/// Recorded behaviour: the group name RUM advertises is not reconstructible from the
-/// request — the prefix and the monitor's name are followed by a per-monitor value only
-/// the service knows — which is why the vended name is MINTED once
-/// ([`ComAmazonawsRumRumState::mint_cw_log_group`]) and then held on the record
-/// ([`AppMonitorRecord::vended_log_group`]) rather than recomputed on every read.
+/// Recorded behaviour: RUM vends exactly ONE group per app monitor under this prefix, and
+/// the whole name is determined by the two values the monitor itself carries — its `Name`
+/// and the `Id` the create answered — so a client that holds the monitor addresses the
+/// group without having to have read it. The name is still composed ONCE, by the call
+/// that creates the monitor, and then held on the record
+/// ([`AppMonitorRecord::vended_log_group`]) rather than recomputed on every read, so the
+/// name advertised and the name provisioned in CloudWatch Logs are one stored value.
 pub const CW_LOG_GROUP_PREFIX: &str = "/aws/vendedlogs/RUMService_";
 
-/// How many characters of the minted token the vended log group's service-chosen suffix
-/// carries ([`cw_log_group_name`]).
+/// How many characters of the app monitor's `Id` the vended log group's service-chosen
+/// part carries ([`cw_log_group_suffix`]).
 ///
-/// The model places no pattern and no length on `CwLog$CwLogGroup`, and the suffix's
-/// literal text is not documented anywhere, so the WIDTH is this emulator's own: twelve
-/// lowercase hex characters, which is wide enough that no caller can guess one monitor's
-/// group from another's and narrow enough to leave the whole name inside a CloudWatch Logs
-/// group name's 512-character bound for every `AppMonitorName` the model admits (1..255).
+/// `AppMonitorId` is modelled as a UUID (`@length` 36..36 and the pattern
+/// `^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$`), whose
+/// final node field is exactly twelve hex characters; that field is the part of the id the
+/// vended name carries. Twelve characters are wide enough that no caller can guess one
+/// monitor's group from another's and narrow enough to leave the whole name inside a
+/// CloudWatch Logs group name's 512-character bound for every `AppMonitorName` the model
+/// admits (1..255).
 pub const CW_LOG_GROUP_SUFFIX_LEN: usize = 12;
 
 /// The `resourceType` this service's `ConflictException` reports for an app monitor.
@@ -912,14 +916,13 @@ pub struct AppMonitorRecord {
     /// Whether RUM copies this monitor's telemetry into CloudWatch Logs; what
     /// `DataStorage.CwLog` reports.
     pub cw_log_enabled: bool,
-    /// The vended CloudWatch Logs group name RUM chose for THIS monitor, minted once by
-    /// the call that created it ([`ComAmazonawsRumRumState::mint_cw_log_group`]) and never
-    /// recomputed.
+    /// The vended CloudWatch Logs group name RUM chose for THIS monitor, composed once by
+    /// the call that created it ([`cw_log_group_name`], from the monitor's `Name` and the
+    /// `Id` that call minted) and never recomputed.
     ///
-    /// It is held on the record because the service-chosen part of the name is STATE and
-    /// not a function of the request: a reader cannot rebuild it from the monitor's name,
-    /// so the name a read advertises ([`Self::cw_log_group`]) is the stored one, which is
-    /// also the one the handlers PROVISION in CloudWatch Logs and deliver copies to. That
+    /// It is held on the record so that the name a read advertises
+    /// ([`Self::cw_log_group`]) is the SAME stored string the handlers PROVISION in
+    /// CloudWatch Logs and deliver copies to, whatever later calls do to the monitor. That
     /// keeps `DataStorage.CwLog.CwLogGroup` stable across reads, equal to the group that
     /// actually exists, and distinct per monitor.
     ///
@@ -1438,9 +1441,10 @@ impl ComAmazonawsRumRumState {
     /// and variant nibbles are forced, as a v4 generator does). The digest gives ids no
     /// caller can guess from a previous one, the seed keeps ids from different runs
     /// apart, the counter keeps ids within one run unique, and the loop re-draws rather
-    /// than ever handing back an id already in use. The caller must store the record
-    /// under the returned id while still holding the same state lock, or the id it
-    /// returned names nothing.
+    /// than ever handing back an id already in use. Each call advances this state's
+    /// counter, so two ids this state hands out are never equal even when the second is
+    /// drawn before the first has been stored; the caller still has to store a record
+    /// under the returned id, or the id it returned names nothing.
     pub fn mint_app_monitor_id(&mut self) -> String {
         loop {
             let candidate = self.mint_id(APP_MONITOR_ID_DOMAIN);
@@ -1448,31 +1452,6 @@ impl ComAmazonawsRumRumState {
                 return candidate;
             }
         }
-    }
-
-    /// Mint the vended CloudWatch Logs group name for the app monitor named
-    /// `app_monitor_name` — the ONE place a monitor's `CwLogGroup` is chosen.
-    ///
-    /// The name is the documented vended-logs prefix and the monitor's name, then a
-    /// service-chosen suffix ([`cw_log_group_name`]): the hex characters of a token drawn
-    /// from this state's own id machinery, so the suffix is a value only the service knows
-    /// and no caller can derive from the request or from another monitor's group. The
-    /// caller stores the result on the record it creates
-    /// ([`AppMonitorRecord::vended_log_group`]); from then on the name is READ, never
-    /// recomputed.
-    ///
-    /// Two monitors cannot be handed one name: the name embeds the monitor's own name,
-    /// which is unique within the region that owns it, and each call advances this state's
-    /// counter, so even two monitors of one name in different regions draw different
-    /// suffixes.
-    pub fn mint_cw_log_group(&mut self, app_monitor_name: &str) -> String {
-        let token = self.mint_id(CW_LOG_GROUP_DOMAIN);
-        let suffix: String = token
-            .chars()
-            .filter(char::is_ascii_hexdigit)
-            .take(CW_LOG_GROUP_SUFFIX_LEN)
-            .collect();
-        cw_log_group_name(app_monitor_name, &suffix)
     }
 
     /// Mint a fresh `MetricDefinitionId`.
@@ -1843,11 +1822,6 @@ const APP_MONITOR_ID_DOMAIN: &str = "rum/appmonitor";
 
 /// The id space [`ComAmazonawsRumRumState::mint_metric_definition_id`] draws from.
 const METRIC_DEFINITION_ID_DOMAIN: &str = "rum/metricdefinition";
-
-/// The value space [`ComAmazonawsRumRumState::mint_cw_log_group`] draws a vended log
-/// group's service-chosen suffix from — its own, so a monitor's group suffix is never a
-/// prefix of an id this state also handed out.
-const CW_LOG_GROUP_DOMAIN: &str = "rum/cwloggroup";
 
 /// One `(domain, seed, sequence)` triple as a canonical, lowercase, version-4-shaped
 /// UUID string.
@@ -2840,17 +2814,40 @@ pub fn metric_definitions_quota_exceeded(destination: &str) -> ServiceQuotaExcee
 }
 
 /// The name of the CloudWatch Logs group an app monitor's telemetry is copied into:
-/// the vended-logs prefix, the app monitor's own name, and the suffix the service chose
-/// for that monitor.
+/// the vended-logs prefix, the app monitor's own name, and the part the service chooses
+/// for that monitor from its `Id` ([`cw_log_group_suffix`]).
 ///
-/// One definition of the SHAPE of the name, used by the mint
-/// ([`ComAmazonawsRumRumState::mint_cw_log_group`]) whose result every reader of the name
-/// then goes through — the record's own [`AppMonitorRecord::cw_log_group`] (what
+/// One definition of the whole name, composed by the call that creates the monitor and
+/// stored on its record ([`AppMonitorRecord::vended_log_group`]), which every reader of
+/// the name then goes through — the record's own [`AppMonitorRecord::cw_log_group`] (what
 /// `GetAppMonitor` reports) and the handlers that PROVISION the group in CloudWatch Logs
 /// when delivery is turned on — so the name RUM advertises and the group it creates cannot
 /// differ.
-pub fn cw_log_group_name(app_monitor_name: &str, suffix: &str) -> String {
-    format!("{CW_LOG_GROUP_PREFIX}{app_monitor_name}{suffix}")
+pub fn cw_log_group_name(app_monitor_name: &str, app_monitor_id: &str) -> String {
+    format!(
+        "{CW_LOG_GROUP_PREFIX}{app_monitor_name}{}",
+        cw_log_group_suffix(app_monitor_id)
+    )
+}
+
+/// The part of a vended log group's name the SERVICE chooses for one app monitor: the
+/// final node field of that monitor's own `AppMonitorId` — its last
+/// [`CW_LOG_GROUP_SUFFIX_LEN`] hex characters, in lower case, with the hyphens the UUID
+/// pattern places taken off.
+///
+/// It is a per-monitor value — two monitors never hold one `Id`, so they never hold one
+/// group name either, not even two monitors of the same name in two regions — and it is a
+/// function of a value the monitor itself reports, so a client holding the monitor's
+/// `Name` and `Id` addresses the group RUM vended for it.
+pub fn cw_log_group_suffix(app_monitor_id: &str) -> String {
+    let hex: Vec<char> = app_monitor_id
+        .chars()
+        .filter(char::is_ascii_hexdigit)
+        .map(|character| character.to_ascii_lowercase())
+        .collect();
+    hex[hex.len().saturating_sub(CW_LOG_GROUP_SUFFIX_LEN)..]
+        .iter()
+        .collect()
 }
 
 /// The ARN of that log group, which is the resource the caller's

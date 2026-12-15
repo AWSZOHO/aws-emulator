@@ -13,6 +13,39 @@ Issue-Commit: 9fe54b53852264013763787928fcd53db671d377
 
 # rum GetAppMonitor vends a CwLogGroup whose service-chosen suffix no session-observable value derives
 
+## Resolution (cause 1 implemented: the vended name is now reconstructible from Name + Id)
+
+The report's primary direction was taken: the service-chosen part of an app monitor's vended
+log-group name is no longer drawn from a private counter, it is the monitor's OWN identifier.
+`CreateAppMonitor` now mints the `AppMonitorId` first and composes the name from the monitor's
+`Name` and the final node field of that id (`state.rs` `cw_log_group_name` /
+`cw_log_group_suffix`, `CW_LOG_GROUP_SUFFIX_LEN` = the twelve hex characters the modelled
+`AppMonitorId` pattern ends in), stores that ONE string on the record
+(`AppMonitorRecord::vended_log_group`), provisions the CloudWatch Logs group under exactly it
+(`state/cw_log_delivery.rs` `provision_log_group`) and reports it from the single projection
+`GetAppMonitor` answers from. The independent id space the suffix used to be drawn from
+(`mint_cw_log_group`, `CW_LOG_GROUP_DOMAIN`) is gone, so a session that holds the monitor's
+`Name` and the `Id` the create answered reconstructs the advertised name, while the name is
+still one value per monitor, stable across reads and delivery toggles, and still the group that
+exists. `tests/all/vended_cw_log_group.rs` is re-pointed accordingly: it asserts the advertised
+name EQUALS prefix + `Name` + the id's node field over the table of monitor-name shapes and both
+calls that turn delivery on, that two runs of the identical request create two monitors and so
+vend two different groups, and that nothing the CLIENT supplied (the name it sent, the created
+instant) carries the chosen part.
+
+What did not move: the replay of `rum-app-monitor-full-configuration#task#2` and
+`rum-basic-app-monitor-lifecycle#task#4` still reports the key as failing, and the harness still
+computed NO value for the expected side of `$.AppMonitor.DataStorage.CwLog.CwLogGroup` — the
+comparison is against the unresolved binding itself, exactly as it was for the four earlier
+behaviours (a 12-hex draw, an epoch-millisecond instant, a 36-character UUID, a name with no
+monitor name) and for the behaviour that appended nothing at all. Five distinct advertised
+values, one of them now fully reconstructible from what the recorded session observes, produce
+the identical unresolved expectation, so the binding is not resolved from anything this API puts
+on the wire: `CreateAppMonitor` answers `Id` alone, `UpdateAppMonitor` answers an empty body,
+`AppMonitorSummary` carries no `DataStorage`, and a read taken while `CwLogEnabled` is false
+reports `CwLog` without `CwLogGroup` (recorded behaviour — surfacing it there makes a third step
+of these fixtures diverge). That is recorded here rather than the step being closed unrun.
+
 > _Note: this issue was identified against the code base at commit `9fe54b53852264013763787928fcd53db671d377`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

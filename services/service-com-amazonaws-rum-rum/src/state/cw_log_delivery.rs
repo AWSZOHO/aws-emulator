@@ -203,8 +203,8 @@ pub fn delivery_denied(doing: Doing, app_monitor_name: &str) -> AccessDeniedExce
 /// `logs:DescribeLogGroups` finds.
 ///
 /// `log_group` is the name RUM vended for this monitor and holds on its record
-/// ([`super::AppMonitorRecord::vended_log_group`]), never a name rebuilt from the request:
-/// the group that exists is the group the read advertises.
+/// ([`super::AppMonitorRecord::vended_log_group`]), never a second name composed at this
+/// call: the group that exists is the group the read advertises.
 ///
 /// `Ok(())` once the group exists — whether this call created it or it was already there,
 /// since a group under that name is exactly what this step owes the caller. `Err` carries
