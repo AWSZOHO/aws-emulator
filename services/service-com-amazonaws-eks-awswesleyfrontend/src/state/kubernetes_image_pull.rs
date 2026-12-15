@@ -294,6 +294,35 @@ impl PullRegistries {
             .as_ref()
             .and_then(published_images::published_image_program)
     }
+
+    /// The ENTRY POINT half of that program: what stands BEFORE the arguments a container
+    /// declares when it declares no command of its own ("the container image's ENTRYPOINT
+    /// is used if this is not provided", `Container$command`, while its own `args` replace
+    /// the image's command).
+    ///
+    /// The private registry answers it off the configuration a push stored
+    /// (`config.Entrypoint`, the half of that document's program the entry point is). The
+    /// public gallery publishes each of its images under the COMMAND that image documents
+    /// for its own container rather than under an entry point
+    /// ([`::service_com_amazonaws_ecrpublic_spencerfrontendservice::state::published_images`]),
+    /// so an image of the gallery puts nothing before those arguments.
+    ///
+    /// EMPTY for every image no registry of this emulator states an entry point for — one it
+    /// knows nothing about included: nothing is known to stand before the words the container
+    /// itself named, so those words are the whole vector, which is what the same reading
+    /// answers for a container of Amazon ECS
+    /// (`::service_com_amazonaws_ecs_amazonec2containerservicev20141113`'s
+    /// `container_runtime::container_program`).
+    #[must_use]
+    pub fn image_declared_entry_point(&self, image: &str, region: &str) -> Vec<String> {
+        use ::service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state::image_program::ImageProgram;
+
+        let addressed = reference_into_this_registry(self, image, region);
+        match self.private.declared_image_entry_point(&addressed) {
+            ImageProgram::Declared(entry_point) => entry_point,
+            ImageProgram::Undeclared | ImageProgram::Unknown => Vec::new(),
+        }
+    }
 }
 
 /// How many of the pulls a request finds DUE it settles before it is answered.

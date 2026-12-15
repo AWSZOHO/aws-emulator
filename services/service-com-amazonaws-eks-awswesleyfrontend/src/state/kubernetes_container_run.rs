@@ -70,14 +70,16 @@
 //! # A container nothing performed CLAIMS NOTHING
 //!
 //! Whether the declared vector is one this emulator can perform at all is decided BEFORE
-//! anything is performed ([`performable_program`]). A container declaring NO part of a
-//! vector of its own runs the program its IMAGE declares — "the container image's
-//! ENTRYPOINT is used if this is not provided" — which the REGISTRY that serves that image
-//! answers ([`DueRun::with_image_programs`]), so such a container is performed exactly like
-//! one whose manifest named that program. A container that declared PART of a vector (its
-//! `args` alone, which replace the image's command rather than its entry point), one whose
-//! image no registry of this emulator states a program for, and one naming a program the
-//! catalog does not hold are all [`ContainerRun::NotPerformed`], which carries no exit
+//! anything is performed ([`performable_program`]). A container overrides the two HALVES of
+//! that vector independently — `command` is the "entrypoint array" and "the container
+//! image's ENTRYPOINT is used if this is not provided", `args` the "arguments to the
+//! entrypoint" and "the container image's CMD is used if this is not provided" — so a
+//! container declaring neither runs the program its IMAGE declares and one declaring `args`
+//! alone runs those arguments after the image's entry point, each half coming from the
+//! REGISTRY that serves that image ([`DueRun::with_image_programs`]). Such a container is
+//! performed exactly like one whose manifest named the whole vector. A container whose image
+//! no registry of this emulator states a program for and one naming a program the catalog
+//! does not hold are [`ContainerRun::NotPerformed`], which carries no exit
 //! status and no output. Nothing ran, so nothing of a run is reported: such a container
 //! reports the runtime's own reason for one it could not start
 //! ([`super::kubernetes_objects::POD_START_ERROR_REASON`]) and the sentence naming that
@@ -470,6 +472,27 @@ impl PodRunRecord {
     }
 }
 
+/// WHICH half of a container's argument vector its IMAGE supplies.
+///
+/// A container overrides the two halves of that vector INDEPENDENTLY: `command` is the
+/// "entrypoint array" and "the container image's ENTRYPOINT is used if this is not
+/// provided", while `args` are the "arguments to the entrypoint" and "the container image's
+/// CMD is used if this is not provided" — so a container that names one half takes the
+/// other from the image, and one that names a `command` runs that command with its own
+/// `args` after it and nothing of the image's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImageHalf {
+    /// Neither: the container named a `command`, so the whole vector is its own.
+    Neither,
+    /// Both halves: the container named neither `command` nor `args`, so it runs the
+    /// program the image declares, whole.
+    WholeProgram,
+    /// The entry point alone: the container named `args` and no `command`, so those
+    /// arguments replace the image's command and the image's entry point stands before
+    /// them.
+    EntryPoint,
+}
+
 /// One container of a pod, as the thing that is to be RUN: its name, the argument vector
 /// it runs and the environment it runs with.
 #[derive(Debug, Clone)]
@@ -480,12 +503,14 @@ struct ContainerProgram {
     /// none ([`DueRun::with_image_programs`]).
     image: String,
     /// The argument vector it runs: `command` followed by `args`, as the container
-    /// runtime exec's them. Empty for a container that declares none, and for a vector
-    /// past this emulator's own ceilings.
+    /// runtime exec's them — and `args` alone for a container that declares no `command`,
+    /// which the image's own entry point goes before ([`DueRun::with_image_programs`]).
+    /// Empty for a container that declares neither, and for a vector past this emulator's
+    /// own ceilings.
     program: Vec<String>,
-    /// Whether the program this container runs is the one its IMAGE declares: it declared
-    /// neither half of a vector of its own ([`declares_no_vector`]).
-    runs_the_images_program: bool,
+    /// WHICH half of the vector it runs comes from its IMAGE rather than from the container
+    /// itself ([`ImageHalf`], [`DueRun::with_image_programs`]).
+    image_half: ImageHalf,
     /// The environment variables the container declares, which are the environment its
     /// program is given.
     variables: BTreeMap<String, String>,
@@ -602,16 +627,20 @@ struct PodLogDestination {
 }
 
 impl DueRun {
-    /// This run with the program its IMAGE declares filled in for every container that
-    /// declares none: "the container image's ENTRYPOINT is used if this is not provided"
-    /// (`Container$command`), so such a container runs what the image states, which the
-    /// registry that serves that image answers
-    /// ([`super::kubernetes_image_pull::PullRegistries::image_declared_program`]).
+    /// This run with the half of its argument vector each container takes from its IMAGE
+    /// filled in ([`ImageHalf`]): the whole program for a container that declared neither
+    /// half of one — "the container image's ENTRYPOINT is used if this is not provided"
+    /// (`Container$command`) — and the entry point alone, before the container's own
+    /// arguments, for one that declared `args` and no `command`. Both come from the
+    /// registry that serves the image
+    /// ([`super::kubernetes_image_pull::PullRegistries::image_declared_program`],
+    /// [`super::kubernetes_image_pull::PullRegistries::image_declared_entry_point`]).
     ///
-    /// A container whose image no registry of this emulator states a program for is left
-    /// with the empty vector it had — and so is one that declared PART of a vector of its
-    /// own ([`declares_no_vector`]): nothing here knows what either runs, so nothing is
-    /// invented for them and they stay containers nothing was performed for.
+    /// A container whose image no registry of this emulator states a PROGRAM for is left
+    /// with the empty vector it had: nothing here knows what it runs, so nothing is
+    /// invented for it and it stays a container nothing was performed for. One that named
+    /// its own arguments is not in that position — it named the words to run — so an image
+    /// no entry point is known for puts nothing before them.
     ///
     /// The vector is held to the SAME ceilings a vector the manifest named is held to
     /// ([`MAX_PROGRAM_WORDS`], [`MAX_PROGRAM_WORD_BYTES`], applied by
@@ -623,13 +652,27 @@ impl DueRun {
     /// held — which is why it happens between reading the due runs and performing them.
     fn with_image_programs(mut self, registries: &PullRegistries) -> Self {
         for container in &mut self.containers {
-            if !container.runs_the_images_program {
-                continue;
-            }
-            if let Some(declared) =
-                registries.image_declared_program(&container.image, &self.region)
-            {
-                container.program = within_program_ceilings(declared);
+            match container.image_half {
+                ImageHalf::Neither => {}
+                ImageHalf::WholeProgram => {
+                    if let Some(declared) =
+                        registries.image_declared_program(&container.image, &self.region)
+                    {
+                        container.program = within_program_ceilings(declared);
+                    }
+                }
+                ImageHalf::EntryPoint => {
+                    // The arguments themselves were already held to the ceilings, so an
+                    // empty vector here is one they were past: nothing is performed for
+                    // such a container, and no entry point is put before nothing.
+                    if container.program.is_empty() {
+                        continue;
+                    }
+                    let mut program =
+                        registries.image_declared_entry_point(&container.image, &self.region);
+                    program.append(&mut container.program);
+                    container.program = within_program_ceilings(program);
+                }
             }
         }
         self
@@ -1033,7 +1076,7 @@ fn pod_container_programs(
                     .unwrap_or_default()
                     .to_string(),
                 program: declared_program(container),
-                runs_the_images_program: declares_no_vector(container),
+                image_half: image_half(container),
                 // The environment the node gives it: what the container declares, with the
                 // value every entry it sourced from elsewhere holds
                 // ([`super::kubernetes_container_sources`]).
@@ -1064,35 +1107,34 @@ fn pod_container_programs(
         .collect()
 }
 
-/// Whether `container` declares NO part of an argument vector of its own — neither
-/// `command` nor `args` — which is the container whose program is the one its IMAGE
-/// declares, whole ([`DueRun::with_image_programs`]).
-///
-/// The two members override different halves of that program: `command` is the
-/// "entrypoint array ... the container image's ENTRYPOINT is used if this is not provided"
-/// and `args` the "arguments to the entrypoint. The container image's CMD is used if this
-/// is not provided". What a registry answers here is the image's program as ONE vector —
-/// its entry point followed by its command — so a container that replaces only the second
-/// half cannot be served out of it: such a container is one nothing was performed for,
-/// rather than one reported as having run the image's own program with the arguments the
-/// manifest declared thrown away.
-fn declares_no_vector(container: &::serde_json::Value) -> bool {
-    ["command", "args"].iter().all(|member| {
+/// WHICH half of its argument vector the container `container` takes from its IMAGE
+/// ([`ImageHalf`]): both halves for one that declares neither `command` nor `args`, the
+/// entry point alone for one that declares `args` and no `command`, and neither for one
+/// that declares a `command` of its own.
+fn image_half(container: &::serde_json::Value) -> ImageHalf {
+    let declares = |member: &str| -> bool {
         container
-            .get(*member)
+            .get(member)
             .and_then(::serde_json::Value::as_array)
-            .is_none_or(|declared| declared.is_empty())
-    })
+            .is_some_and(|declared| !declared.is_empty())
+    };
+    match (declares("command"), declares("args")) {
+        (true, _) => ImageHalf::Neither,
+        (false, true) => ImageHalf::EntryPoint,
+        (false, false) => ImageHalf::WholeProgram,
+    }
 }
 
-/// The argument vector a container runs: its `command` ("entrypoint array") followed by
-/// its `args` ("arguments to the entrypoint"), which is the order the container runtime
-/// exec's them in.
+/// The argument vector a container runs, as far as the container itself states it: its
+/// `command` ("entrypoint array") followed by its `args` ("arguments to the entrypoint"),
+/// which is the order the container runtime exec's them in.
 ///
-/// Empty when it declares no `command` — a container running the program its IMAGE
-/// declares, which the registry serving that image answers for
-/// ([`DueRun::with_image_programs`]) — and empty too for a vector past this
-/// emulator's own ceilings ([`MAX_PROGRAM_WORDS`], [`MAX_PROGRAM_WORD_BYTES`]).
+/// A container that declares no `command` states only the SECOND half, so what comes back is
+/// its `args` alone and the image's own entry point goes before them
+/// ([`DueRun::with_image_programs`]). Empty when it declares neither — a container running
+/// the program its IMAGE declares, which the registry serving that image answers for — and
+/// empty too for a vector past this emulator's own ceilings ([`MAX_PROGRAM_WORDS`],
+/// [`MAX_PROGRAM_WORD_BYTES`]).
 fn declared_program(container: &::serde_json::Value) -> Vec<String> {
     let words = |member: &str| -> Vec<String> {
         container
@@ -1107,13 +1149,6 @@ fn declared_program(container: &::serde_json::Value) -> Vec<String> {
             .collect()
     };
     let mut program = words("command");
-    // `args` are the arguments of an entry point, so a container that declares none has
-    // no program of its own whatever its `args` say: "the container image's ENTRYPOINT is
-    // used if this is not provided", which the registry serving the image answers for
-    // ([`DueRun::with_image_programs`]).
-    if program.is_empty() {
-        return Vec::new();
-    }
     program.extend(words("args"));
     within_program_ceilings(program)
 }

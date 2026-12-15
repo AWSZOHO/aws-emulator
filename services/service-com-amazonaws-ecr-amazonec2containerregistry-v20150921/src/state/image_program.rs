@@ -44,13 +44,18 @@ pub enum ImageProgram {
     Unknown,
 }
 
+/// The member of an image configuration that declares its ENTRY POINT, spelled as the
+/// image-configuration specifications spell it — the Docker image specification's
+/// `config.Entrypoint`, which the OCI image configuration carries under the same name.
+const ENTRY_POINT_MEMBER: &str = "Entrypoint";
+
 /// The members of an image configuration that declare its program, in the order a container
 /// runtime exec's them: the entry point, then the command passed to it as its arguments.
 ///
 /// Spelled as the image-configuration specifications spell them — the Docker image
 /// specification's `config.Entrypoint` and `config.Cmd`, which the OCI image configuration
 /// carries under the same two names.
-const PROGRAM_MEMBERS: [&str; 2] = ["Entrypoint", "Cmd"];
+const PROGRAM_MEMBERS: [&str; 2] = [ENTRY_POINT_MEMBER, "Cmd"];
 
 /// The program the image the reference `image` resolves to declares, for a reference into
 /// THIS registry.
@@ -194,6 +199,25 @@ fn configured_base_image(configuration: &[u8]) -> Option<String> {
 impl registry_pull::PullPlane {
     #[must_use]
     pub fn declared_image_program(&self, image: &str) -> ImageProgram {
+        self.configured(image, &PROGRAM_MEMBERS)
+    }
+
+    /// The ENTRY POINT half of that program ON ITS OWN: `config.Entrypoint`, with the
+    /// image's command left out.
+    ///
+    /// It is what a container declaring arguments of its own and NO command of its own is
+    /// exec'd as: those arguments replace the image's command — "the container image's CMD is
+    /// used if this is not provided" — while what stands before them is still the image's
+    /// entry point. [`ImageProgram::Undeclared`] is an image whose configuration names no
+    /// entry point, which is one whose whole program is its command.
+    #[must_use]
+    pub fn declared_image_entry_point(&self, image: &str) -> ImageProgram {
+        self.configured(image, &[ENTRY_POINT_MEMBER])
+    }
+
+    /// What the configuration of the image `image` declares under `members`, for a reference
+    /// into THIS registry.
+    fn configured(&self, image: &str, members: &[&str]) -> ImageProgram {
         let Some((addressed_registry, reference)) = parse_registry_reference(image) else {
             return ImageProgram::Unknown;
         };
@@ -211,7 +235,7 @@ impl registry_pull::PullPlane {
             stored_configuration(&store, &reference)
         };
         match configuration {
-            Some(configuration) => configured_program(&configuration),
+            Some(configuration) => configured_members(&configuration, members),
             None => ImageProgram::Unknown,
         }
     }
@@ -295,6 +319,16 @@ pub const MAX_PROGRAM_WORD_BYTES: usize = 4 * 1024;
 /// that omits it names neither just as an empty one does — and for one whose vector is past the
 /// ceilings above.
 fn configured_program(configuration: &[u8]) -> ImageProgram {
+    configured_members(configuration, &PROGRAM_MEMBERS)
+}
+
+/// What the bytes of an image CONFIGURATION declare under `members`: [`configured_program`]
+/// over the halves of a program a caller asked for — both of them, or the entry point alone
+/// ([`registry_pull::PullPlane::declared_image_entry_point`]).
+///
+/// The ONE reading of those members, so the whole program and either half of it are read off
+/// one document the same way.
+fn configured_members(configuration: &[u8], members: &[&str]) -> ImageProgram {
     if configuration.len() > MAX_CONFIGURATION_BYTES {
         return ImageProgram::Unknown;
     }
@@ -311,7 +345,7 @@ fn configured_program(configuration: &[u8]) -> ImageProgram {
         .get("config")
         .into_iter()
         .flat_map(|configured| {
-            PROGRAM_MEMBERS
+            members
                 .iter()
                 .filter_map(move |member| configured.get(*member))
         })
@@ -449,6 +483,52 @@ mod tests {
         ] {
             assert_eq!(
                 configured_program(configuration.as_bytes()),
+                expected,
+                "case {case:?}: expected {expected:?} from {configuration}"
+            );
+        }
+    }
+
+    /// RULE: the ENTRY POINT half of that program is read off the same document on its own —
+    /// `config.Entrypoint` with the image's command left out — which is what stands before
+    /// the arguments a container declares when it declares no command of its own, and an
+    /// image whose configuration names no entry point declares none.
+    #[test]
+    fn a_configuration_declares_the_entry_point_half_of_that_program_on_its_own() {
+        for (case, configuration, expected) in [
+            (
+                "a configuration naming both, of which only the entry point is the half",
+                r#"{"config":{"Cmd":["--serve"],"Entrypoint":["/app","--bind"]}}"#,
+                ImageProgram::Declared(vec!["/app".to_string(), "--bind".to_string()]),
+            ),
+            (
+                "a configuration naming an entry point alone",
+                r#"{"config":{"Entrypoint":["/usr/bin/app"]}}"#,
+                ImageProgram::Declared(vec!["/usr/bin/app".to_string()]),
+            ),
+            (
+                "a configuration naming a command alone, which names no entry point",
+                r#"{"config":{"Cmd":["nginx","-g","daemon off;"]}}"#,
+                ImageProgram::Undeclared,
+            ),
+            (
+                "a configuration whose entry point is an empty vector",
+                r#"{"config":{"Cmd":["sh"],"Entrypoint":[]}}"#,
+                ImageProgram::Undeclared,
+            ),
+            (
+                "a configuration document carrying no configuration object",
+                r#"{"architecture":"amd64","os":"linux","rootfs":{"type":"layers"}}"#,
+                ImageProgram::Undeclared,
+            ),
+            (
+                "bytes that are not a document at all",
+                "not json",
+                ImageProgram::Unknown,
+            ),
+        ] {
+            assert_eq!(
+                super::configured_members(configuration.as_bytes(), &[super::ENTRY_POINT_MEMBER]),
                 expected,
                 "case {case:?}: expected {expected:?} from {configuration}"
             );

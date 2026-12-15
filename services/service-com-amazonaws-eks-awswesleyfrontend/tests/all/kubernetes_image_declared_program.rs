@@ -1,23 +1,35 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The program a container runs when its pod declares NONE: the one its IMAGE declares.
+//! The program a container runs when its pod declares NONE of it, or only PART of it.
 //!
 //! The RULE under test: **a container's program is the argument vector its `command` and
-//! `args` declare: `Container$command` is the "entrypoint array ... the container image's
-//! ENTRYPOINT is used if this is not provided" and `Container$args` the "arguments to the
-//! entrypoint. The container image's CMD is used if this is not provided" — so a container
-//! that declares NEITHER runs the program its IMAGE declares, which the REGISTRY serving
-//! that image is what states (the configuration a push stored for a private repository, and
-//! the published image itself for one of the public gallery's). The pod then reports what
-//! running that program did, exactly as it does for a program the manifest named: a
-//! program that exits with the status a completed program exits with leaves the pod
-//! `Succeeded` with `state.terminated.reason` `Completed`, and one that runs a web SERVER in
-//! the foreground does not return at all, so the container is running it and the pod reports
-//! `Running`. A container whose image no
-//! registry of this emulator states a program for, and one that declared PART of a vector
-//! of its own (its `args`, which replace the image's command rather than its entry point),
-//! are containers nothing was performed for: each reports the runtime's own reason for one
-//! it could not start, and no exit status.**
+//! `args` declare, and the two members override DIFFERENT HALVES of it:
+//! `Container$command` is the "entrypoint array ... the container image's ENTRYPOINT is used
+//! if this is not provided" and `Container$args` the "arguments to the entrypoint. The
+//! container image's CMD is used if this is not provided" — so a container that declares
+//! NEITHER runs the program its IMAGE declares, one that declares `args` alone runs those
+//! arguments after the image's own entry point, and one that declares a `command` runs that
+//! command with its own `args` and nothing of the image's. What an image declares is what
+//! the REGISTRY serving it states (the configuration a push stored for a private
+//! repository, and the published image itself for one of the public gallery's). The pod
+//! then reports what running that program did, exactly as it does for a program the
+//! manifest named: a program that exits with the status a completed program exits with
+//! leaves the pod `Succeeded` with `state.terminated.reason` `Completed`, and one that runs
+//! a web SERVER in the foreground does not return at all, so the container is running it and
+//! the pod reports `Running`. A container that declared no part of a vector and whose image
+//! no registry of this emulator states a program for is one nothing was performed for: it
+//! reports the runtime's own reason for a container it could not start, and no exit
+//! status.**
+//!
+//! The rows differ along what the rule generalises over: whether the manifest declares a
+//! command, arguments, both or neither; whether the image is one a registry of this
+//! emulator states a program for; which program that image declares (a shell, and the web
+//! SERVER a server image's own command runs — a program that does not return, so the
+//! container is running it); and WHERE the reference that states no program points (a
+//! repository of the namespace that gallery mirrors whose releases this emulator does not
+//! hold, and a registry it holds nothing of at all). A release the gallery publishes no image
+//! of is refused at the PULL, before a program is in question, so that case belongs to the
+//! pull suites rather than here.
 //!
 //! The rows differ along what the rule generalises over: whether the manifest declares a
 //! command, arguments, both or neither; whether the image is one a registry of this
@@ -74,8 +86,8 @@ struct Row {
     /// `spec.containers[0].command`, and `None` for a container that declares none — the
     /// case the rule is about.
     command: Option<&'static [&'static str]>,
-    /// `spec.containers[0].args`, which replace the image's COMMAND rather than its entry
-    /// point — a container declaring them has part of a vector of its own.
+    /// `spec.containers[0].args`, which replace the image's COMMAND and leave its entry
+    /// point in place — a container declaring them names the second half of its vector.
     args: Option<&'static [&'static str]>,
     ended: Ended,
     phase: &'static str,
@@ -125,17 +137,39 @@ const ROWS: &[Row] = &[
         phase: "Failed",
     },
     Row {
-        // `args` replace the image's COMMAND and leave its entry point in place, which is
-        // not what the registry answers here (one vector, the entry point and the command
-        // together), so nothing is performed for such a container rather than the image's
-        // own program being run with the words the manifest declared thrown away.
+        // `args` replace the image's COMMAND and leave its entry point in place, and the
+        // gallery publishes each of its images under the command that image documents for
+        // its own container, so those arguments are the whole vector here.
         case: "arguments of its own and no command, on that same image",
         pod: "image-args-only",
         image: "public.ecr.aws/docker/library/busybox:1.37",
         command: None,
-        args: Some(&["-c", "exit 0"]),
-        ended: Ended::NeverStarted,
+        args: Some(&["sh", "-c", "exit 6"]),
+        ended: Ended::Exited(6),
         phase: "Failed",
+    },
+    Row {
+        // The same half, on an image whose own program would have run a SERVER: the
+        // arguments replace that command, so the container runs them rather than the
+        // server.
+        case: "arguments of its own and no command, on a server image",
+        pod: "image-args-over-server",
+        image: "public.ecr.aws/docker/library/nginx:1.29",
+        command: None,
+        args: Some(&["sh", "-c", "exit 3"]),
+        ended: Ended::Exited(3),
+        phase: "Failed",
+    },
+    Row {
+        // Nothing states an entry point for this image, so nothing is known to stand before
+        // the words the container itself named: those words are the whole vector.
+        case: "arguments of its own, on an image no registry here states a program for",
+        pod: "image-args-foreign",
+        image: "registry.example.com/probe:1",
+        command: None,
+        args: Some(&["sh", "-c", "exit 0"]),
+        ended: Ended::Exited(0),
+        phase: "Succeeded",
     },
     Row {
         case: "no command, on an image whose declared program runs a server",
