@@ -435,7 +435,10 @@ async fn the_refusal_changes_nothing_a_later_caller_sees() {
 
 /// Every subnet id the account's own Amazon EC2 store holds, read from the shared store
 /// the two services both use.
-fn subnets_in_ec2(router: &Emulator) -> Vec<String> {
+///
+/// Shared with `tests/all/vlan_subnet_release_window.rs`, which judges the same two
+/// stores against each other over the window the accepted deletion opens.
+pub(crate) fn subnets_in_ec2(router: &Emulator) -> Vec<String> {
     let store = ec2::state::service_state(&*router.engine)
         .expect("the in-memory engine carries the account's EC2 store");
     let store = store.lock();

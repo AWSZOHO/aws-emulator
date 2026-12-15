@@ -1725,19 +1725,55 @@ impl StoredVlan {
         outcome
     }
 
+    /// Whether the EC2 subnet this VLAN was provisioned with has been RELEASED from the
+    /// account's own Amazon EC2 store, so the account holds no subnet of
+    /// [`Self::subnet_id`] any more.
+    ///
+    /// "Environment deletion also deletes the associated Amazon EVS VLAN subnets"
+    /// (`DeleteEnvironment` doc), and the call that ACCEPTS the deletion is what removes
+    /// them from that store ([`ec2_resources::release_vlan_subnets`]) — the same call
+    /// that takes every VLAN of the environment out of `CREATED`, and nothing else moves
+    /// a VLAN's state ([`StoredEnvironment::materialise_due_transition`]). So a VLAN
+    /// that is `DELETING`, or that has settled on the `DELETED` the clock then owed it,
+    /// is one whose subnet is gone, from the instant the deletion was accepted rather
+    /// than from the later instant it settles at; a VLAN in any other state still has
+    /// its subnet.
+    pub fn subnet_is_released(&self) -> bool {
+        self.vlan_state == STATE_DELETING || self.vlan_state == STATE_DELETED
+    }
+
     /// This VLAN as the modelled `Vlan` shape.
     ///
     /// `availabilityZone` is the zone of the EC2 subnet this service provisioned for
     /// the VLAN, as that subnet reports it — not a value of this service's own. It is
     /// absent only for a VLAN whose subnet could not be provisioned in an EC2 store at
     /// all, because there is then no subnet to read a zone from.
+    ///
+    /// The members that NAME that subnet are reported only while the account still
+    /// holds it, the same reading [`StoredHost::to_wire`] takes of what a host holds:
+    /// `subnetId` is "The unique ID of the VLAN subnet" and `availabilityZone` is "The
+    /// availability zone of the VLAN", which is that subnet's zone and nothing else, and
+    /// a VLAN whose subnet the environment's deletion has released
+    /// ([`Self::subnet_is_released`]) holds neither. So the record this service keeps
+    /// for reporting while the deletion settles names no resource that is gone: no
+    /// `subnet-` id `ec2:DescribeSubnets` can no longer resolve, and no zone read off a
+    /// subnet the account no longer holds.
+    ///
+    /// What such a VLAN goes on reporting is what it IS rather than what it holds: the
+    /// 802.1Q tag, the CIDR block and traffic type the request gave it, whether it is
+    /// public, the network ACL the caller named — a resource of the caller's own that no
+    /// deletion of this service's touches — and its state and stamps.
     pub fn to_wire(&self) -> Vlan {
+        // Whether the subnet this VLAN was provisioned with is gone from the account's
+        // own Amazon EC2 store, read once for the two members that name it so neither
+        // can be reported without the other.
+        let gone = self.subnet_is_released();
         Vlan {
             vlan_id: Some(self.vlan_id),
             cidr: Some(self.cidr.clone()),
-            availability_zone: self.availability_zone.clone(),
+            availability_zone: self.availability_zone.clone().filter(|_| !gone),
             function_name: Some(self.function_name.clone()),
-            subnet_id: Some(self.subnet_id.clone()),
+            subnet_id: (!gone).then(|| self.subnet_id.clone()),
             created_at: Some(timestamp(self.created_at_ms)),
             modified_at: Some(timestamp(self.modified_at_ms)),
             vlan_state: Some(self.vlan_state.clone()),
