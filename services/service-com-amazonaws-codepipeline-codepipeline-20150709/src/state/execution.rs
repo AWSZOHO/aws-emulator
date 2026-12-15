@@ -522,14 +522,16 @@ pub struct StageRun {
     pub status: Option<String>,
     /// When this execution's ENTRY into the stage becomes due.
     ///
-    /// Being let in past a boundary that HELD the execution is a clock-owed step, a span
-    /// long like every other one ([`ACTION_STEP`]): the turn of a stage another execution
-    /// holds, a disabled transition, a gate a caller overrode each record a fresh instant
-    /// here, so the stage keeps reporting the run that just left it until the next
-    /// execution really enters. `None` enters as soon as its turn comes, which is what a
-    /// plan nothing has held yet carries ([`plan_stage_at`]): entering a stage is not
-    /// work, so a run the pipeline admits is running that stage rather than waiting at its
-    /// boundary.
+    /// CROSSING a stage boundary is a clock-owed step, a span long like every other one
+    /// ([`ACTION_STEP`]), whether or not anything held the execution there: an execution
+    /// the pipeline has just admitted, and one that has just finished the stage before
+    /// this, is AT this stage's inbound boundary until the instant recorded here, and only
+    /// then inside the stage. A boundary that does hold it — the turn of a stage another
+    /// execution holds, a disabled transition, a gate a caller overrode — records a fresh
+    /// instant for every step it stays held, so the stage keeps reporting the run that
+    /// just left it until the next execution really enters. `None` is a boundary this
+    /// execution has not reached yet ([`plan_stage_at`]); the first step that reaches it
+    /// records the instant its crossing falls due.
     pub entry_due: Option<SystemTime>,
     /// This stage's actions, in declaration order.
     pub actions: Vec<ActionRun>,
@@ -693,19 +695,16 @@ pub fn plan_stage(
 
 /// One declared stage, as the engine will run it.
 ///
-/// A stage NOTHING holds the execution out of is entered as soon as the execution's turn
-/// comes, which for the first stage of a fresh plan is the call that started it: entering
-/// a stage is not work, so it owes the clock no span of its own — the span belongs to the
-/// ACTIONS inside the stage, whose first one becomes due [`ACTION_STEP`] after the start
-/// and keeps the execution `InProgress` with nothing of it performed yet. Only a boundary
-/// that really holds the execution out — a stage another execution is running, a disabled
-/// transition, a gate a caller overrode — records an instant it may enter at
-/// (`StageRun::entry_due`), because being let in past a hold IS a step; a plan that is
-/// merely new is held by nothing and records none.
+/// Every stage of the plan starts with no entry instant recorded: the boundary has not
+/// been reached yet. The step that reaches it records when its crossing falls due
+/// (`StageRun::entry_due`), so an execution is AT a stage's inbound boundary for a span
+/// before it is inside the stage — the run the pipeline has just admitted included, and a
+/// boundary that really holds the execution out (a stage another execution is running, a
+/// disabled transition, a gate a caller overrode) records a fresh instant for as long as
+/// it stays held.
 ///
-/// That is what keeps `Superseded` to the runs the status is for: a run the pipeline
-/// admitted is running a stage, not waiting at its boundary, so a start that follows it
-/// does not displace it before it has run anything.
+/// That is what `Superseded` is for: a run at a boundary is waiting there, so a start that
+/// catches up with it before it has crossed takes the stage instead of queueing behind it.
 fn plan_stage_at(
     declaration: &PipelineDeclaration,
     index: usize,

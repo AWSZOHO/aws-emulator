@@ -337,14 +337,14 @@ async fn a_worker_driven_run_settles_and_a_later_stop_is_refused() {
 
         let mut runs = vec![creation_run(&emulator, &pipeline).await];
         for _ in 0..starts {
-            runs.push(start(&emulator, &pipeline).await);
             // Every run in flight runs its SOURCE stage: a start made while another run
-            // holds that stage waits behind it and runs once it has left, and is not
-            // displaced before it has run anything. The next start is made only once that
-            // has happened for all of them, because a run a NEWER start catches still
-            // waiting at a stage it cannot enter IS superseded there — the rule
-            // `tests/all/execution_entry_turn_taking.rs` pins.
+            // holds that stage waits behind it and runs once it has left. So the next
+            // start is made only once the runs before it have CROSSED into that stage,
+            // because a run a newer start catches at a boundary it has not crossed — one
+            // it is held at, or one whose crossing has not fallen due yet — IS superseded
+            // there, the rule `tests/all/execution_entry_turn_taking.rs` pins.
             wait_until_every_run_has_run_its_source_stage(&emulator, &pipeline, &runs, case).await;
+            runs.push(start(&emulator, &pipeline).await);
         }
         wait_until_every_run_has_run_its_source_stage(&emulator, &pipeline, &runs, case).await;
 

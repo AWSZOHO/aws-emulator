@@ -304,17 +304,13 @@ struct StepContext<'a> {
 /// An execution is waiting at a boundary whenever it has not entered the stage beyond it,
 /// whatever keeps it out: another execution holds that stage, the stage's inbound
 /// transition is disabled, it has not entered the pipeline at all
-/// ([`PipelineExecutionRecord::queued`]), or the step that lets it in past a hold like
-/// those has not fallen due yet ([`super::execution::StageRun::entry_due`]). What
+/// ([`PipelineExecutionRecord::queued`]), or the step that CROSSES the boundary has not
+/// fallen due yet ([`super::execution::StageRun::entry_due`]) — which is every execution
+/// that has just reached one, the run the pipeline has only just admitted included. What
 /// supersedes it is a newer execution having caught up with it there, and not what the
 /// boundary happens to be closed by at this instant — so releasing the thing that closed it
 /// (the execution in the stage finishing, an inbound transition being enabled) lets the
 /// NEWEST execution waiting there continue, not the one that reached the boundary first.
-///
-/// A run the pipeline ADMITS is not waiting at all: entering a stage nothing holds it out
-/// of is part of the call that started it ([`super::execution::StageRun::entry_due`]), so a
-/// start that follows such a run finds it running its first stage and waits behind it
-/// instead of displacing it.
 ///
 /// `QUEUED` keeps every waiting execution — they enter in the order they arrived — and a
 /// `PARALLEL` execution waits for no other one at all
@@ -553,13 +549,16 @@ fn step_execution(
                     record.stages[index].entry_due = Some(now + ACTION_STEP);
                     return None;
                 }
-                // The release of a boundary that DID hold this execution is that
-                // clock-owed step: until it falls due the stage still reports the run
-                // that left it.
-                if record.stages[index]
+                // CROSSING the boundary is that same clock-owed step even when nothing
+                // holds the execution there: the step that REACHES the boundary records
+                // when the crossing falls due, and until then the execution is AT the
+                // boundary rather than inside the stage — so the stage still reports the
+                // run that left it, and an execution started behind this one can still
+                // catch up with it there.
+                let entry_due = *record.stages[index]
                     .entry_due
-                    .is_some_and(|due| due > now)
-                {
+                    .get_or_insert(now + ACTION_STEP);
+                if entry_due > now {
                     return None;
                 }
                 // A stage's ENTRY conditions are evaluated at the instant the

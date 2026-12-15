@@ -11,11 +11,11 @@
 //!   as "while this pipeline execution was waiting for the next stage to be completed, a
 //!   newer pipeline execution advanced and continued through the pipeline instead" — and
 //!   an execution waits at a boundary whenever something keeps it out of the stage beyond
-//!   it: another execution holds that stage, or the stage's inbound transition is
-//!   disabled, at the pipeline's first stage as much as at a boundary further in.
-//!   A run the pipeline ADMITTED has entered its stage, waits for nothing and is never
-//!   superseded, and `PipelineDeclaration$executionMode` `QUEUED` supersedes nothing at
-//!   all;
+//!   it: another execution holds that stage, the stage's inbound transition is disabled,
+//!   or the step that CROSSES the boundary has not fallen due yet — at the pipeline's
+//!   first stage as much as at a boundary further in. A run that has CROSSED into its
+//!   stage waits for nothing and is never superseded, and
+//!   `PipelineDeclaration$executionMode` `QUEUED` supersedes nothing at all;
 //! * **an execution that has reached a terminal `PipelineExecutionStatus` reports no
 //!   action of its own as `InProgress`**: `ActionExecution$status` is "the status of the
 //!   action, or for a completed action, the last status of the action", and the last
@@ -182,10 +182,10 @@ async fn the_newest_run_waiting_at_a_boundary_is_the_one_that_continues() {
     #[allow(clippy::type_complexity)]
     let rows: Vec<(&str, Hold, Option<&str>, &str, &str, Option<&str>)> = vec![
         (
-            "both later runs are held out of the pipeline's first stage",
+            "every run is held out of the pipeline's first stage",
             Hold::DisabledTransition("Source"),
             None,
-            "Succeeded",
+            "Superseded",
             "Superseded",
             Some("InProgress"),
         ),
