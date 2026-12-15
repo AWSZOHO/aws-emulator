@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateProjectProfile
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateProjectProfile`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateProjectProfile::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Mints a project profile under a PERSISTED, available domain and stores the whole
+//! record there, so `GetProjectProfile` answers from the stored record and the profile
+//! disappears with its domain.
+//!
+//! The documented prerequisite is enforced against the store, not assumed: the domain the
+//! profile is created in must exist and be available, and a `domainUnitIdentifier` it
+//! holds no unit under is denied.
+//!
+//! `Status` has no in-progress member, so a created profile is settled at once and owes
+//! the clock no transition.
 //!
 //! ## Shape of an operation
 //!
@@ -185,18 +187,185 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateProjectProfile` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateProjectProfileErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateProjectProfile"))
+        let _ = ctx;
+        use crate::state::{
+            caller_user_id, now_ms, stored_environment_configurations, ProjectProfile,
+            DOMAIN_STATUS_AVAILABLE, MAX_PROJECT_PROFILES_PER_DOMAIN,
+            PROJECT_PROFILE_STATUS_ENABLED,
+        };
+
+        // `status` and a configuration's `deploymentMode` target enum SHAPES, whose member
+        // set the request walk does not check, so the members the model declares are
+        // checked here rather than taken: a value neither enum declares is bad input, and
+        // this operation models `ValidationException` for exactly that.
+        if let Some(named) = input.status.as_deref() {
+            if !STATUS_VALUES.contains(&named) {
+                return Err(CreateProjectProfileErrorModeled::ValidationException(
+                    ValidationException {
+                        message: format!("status must be one of {}", STATUS_VALUES.join(", ")),
+                    },
+                )
+                .into());
+            }
+        }
+        for configuration in input.environment_configurations.iter().flatten() {
+            if let Some(named) = configuration.deployment_mode.as_deref() {
+                if !DEPLOYMENT_MODE_VALUES.contains(&named) {
+                    return Err(CreateProjectProfileErrorModeled::ValidationException(
+                        ValidationException {
+                            message: format!(
+                                "environmentConfigurations deploymentMode must be one of {}",
+                                DEPLOYMENT_MODE_VALUES.join(", ")
+                            ),
+                        },
+                    )
+                    .into());
+                }
+            }
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateProjectProfileErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
+        // caller holds none on an identifier this store serves no domain for, and the
+        // request is denied before any resource lookup rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(CreateProjectProfileErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // The profile is created IN a domain, and the check above read this same store
+        // under this same lock, so the domain is there; what is read here is the state it
+        // is in, the unit a profile that names none hangs under, and how many profiles the
+        // domain already holds.
+        let (domain_status, root_domain_unit_id, named_unit_is_stored, profile_count) = store
+            .domains
+            .get(&input.domain_identifier)
+            .map(|domain| {
+                (
+                    domain.status.clone(),
+                    domain.root_domain_unit_id.clone(),
+                    input
+                        .domain_unit_identifier
+                        .as_ref()
+                        .is_none_or(|unit| domain.domain_units.contains_key(unit)),
+                    domain.project_profiles.len(),
+                )
+            })
+            .ok_or_else(|| {
+                CreateProjectProfileErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: "the DataZone store lost the domain mid-request".to_string(),
+                    },
+                )
+            })?;
+        // A domain still being created, or already being deleted, cannot take a project
+        // profile: the request conflicts with the domain's current state.
+        if domain_status != DOMAIN_STATUS_AVAILABLE {
+            return Err(CreateProjectProfileErrorModeled::ConflictException(ConflictException {
+                message: format!(
+                    "Domain {} is {domain_status}, so it cannot accept a project profile",
+                    input.domain_identifier
+                ),
+            })
+            .into());
+        }
+        // A `domainUnitIdentifier` this domain holds no unit under is answered the way
+        // DataZone answers any reference to a domain unit the caller is not shown: the
+        // service will not separate "not permitted" from "does not exist", so both halves
+        // of the question get one denial — the rule `CreateDomainUnit` applies to the
+        // parent a create names.
+        if !named_unit_is_stored {
+            return Err(CreateProjectProfileErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_or_absent_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+        // The store is bounded, so a create loop cannot grow the emulator's heap without
+        // limit; the refusal is the error the operation already models.
+        if profile_count >= MAX_PROJECT_PROFILES_PER_DOMAIN {
+            return Err(CreateProjectProfileErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: format!(
+                        "this emulator stores at most {MAX_PROJECT_PROFILES_PER_DOMAIN} project profiles in one domain"
+                    ),
+                },
+            )
+            .into());
+        }
+
+        let id = store.mint_id(now);
+        let profile = ProjectProfile {
+            id: id.clone(),
+            domain_id: input.domain_identifier.clone(),
+            name: input.name,
+            description: input.description,
+            // A profile a create admits is one a project can be created from, so a
+            // request that names no status stores the member that says so.
+            status: input
+                .status
+                .unwrap_or_else(|| PROJECT_PROFILE_STATUS_ENABLED.to_string()),
+            project_resource_tags: input.project_resource_tags,
+            allow_custom_project_resource_tags: input.allow_custom_project_resource_tags,
+            project_resource_tags_description: input.project_resource_tags_description,
+            environment_configurations: stored_environment_configurations(
+                input.environment_configurations,
+                || store.mint_id(now),
+            ),
+            // The request names no domain unit, so the profile belongs to the domain's
+            // ROOT unit — the unit a resource created without an explicit one hangs under.
+            domain_unit_id: input.domain_unit_identifier.unwrap_or(root_domain_unit_id),
+            created_by: caller_user_id(),
+            created_at_ms: now,
+            // Nothing has updated the profile yet, so its last update IS its creation.
+            last_updated_at_ms: now,
+        };
+
+        let output = CreateProjectProfileOutput {
+            domain_id: profile.domain_id.clone(),
+            id: profile.id.clone(),
+            name: profile.name.clone(),
+            description: profile.description.clone(),
+            status: Some(profile.status.clone()),
+            project_resource_tags: profile.project_resource_tags.clone(),
+            allow_custom_project_resource_tags: profile.allow_custom_project_resource_tags,
+            project_resource_tags_description: profile.project_resource_tags_description.clone(),
+            environment_configurations: profile.environment_configurations.clone(),
+            created_by: profile.created_by.clone(),
+            created_at: Some(profile.created_at()),
+            last_updated_at: Some(profile.last_updated_at()),
+            domain_unit_id: Some(profile.domain_unit_id.clone()),
+        };
+
+        // The domain was read under this same lock a few lines up, so it is still there;
+        // if it somehow were not, the profile would be dropped while the response said it
+        // was created, so that impossible case is answered as a server fault rather than
+        // silently.
+        let Some(stored) = store.domains.get_mut(&input.domain_identifier) else {
+            return Err(CreateProjectProfileErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: format!(
+                        "Domain {} disappeared while the project profile was being stored",
+                        input.domain_identifier
+                    ),
+                },
+            )
+            .into());
+        };
+        stored.project_profiles.insert(id, profile);
+        Ok(output)
     }
 }

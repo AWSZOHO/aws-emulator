@@ -148,6 +148,13 @@ pub use environment_blueprints::*;
 mod notebooks;
 pub use notebooks::*;
 
+/// Project profiles: the record one template a project is created from keeps, and the
+/// environment configurations it describes. A concern of its own, so it lives in its own
+/// module beside this one; everything it declares is re-exported here, so a handler reaches
+/// it as `crate::state::…` like the rest of the store.
+mod project_profiles;
+pub use project_profiles::*;
+
 /// The searchable inventory of a domain: the entries an inventory search reports, the
 /// attributes it matches, filters and sorts them on, and the evaluation of one query over
 /// them. A concern of its own, so it lives in its own module beside this one; everything it
@@ -575,6 +582,12 @@ pub struct Domain {
     /// nothing has written to. A blueprint a caller creates is added beside them, under the
     /// ceiling [`MAX_ENVIRONMENT_BLUEPRINTS_PER_DOMAIN`].
     pub environment_blueprints: BTreeMap<String, EnvironmentBlueprint>,
+    /// The project profiles created in this domain, keyed by their `ProjectProfileId` —
+    /// the identifier `GetProjectProfile` addresses one by and a project names — so they
+    /// go with the domain when it is deleted. A `BTreeMap` so every listing iterates in
+    /// one stable order and a pagination token can resume from a key. Bounded by
+    /// [`MAX_PROJECT_PROFILES_PER_DOMAIN`].
+    pub project_profiles: BTreeMap<String, ProjectProfile>,
 }
 
 impl Domain {
@@ -4188,6 +4201,7 @@ pub enum ResourceKind {
     DataSourceRun,
     Notebook,
     EnvironmentBlueprint,
+    ProjectProfile,
 }
 
 impl ResourceKind {
@@ -4218,6 +4232,7 @@ impl ResourceKind {
             // An environment blueprint, named by its own API type name the way every kind
             // reported with the generic sentence is.
             Self::EnvironmentBlueprint => "Environment blueprint",
+            Self::ProjectProfile => "Project profile",
         }
     }
 
