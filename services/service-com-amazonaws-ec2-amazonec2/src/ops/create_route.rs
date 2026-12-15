@@ -358,32 +358,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // there asks for nothing, while the same destination toward a DIFFERENT target would
         // re-point it, which is refused rather than performed — that is `ReplaceRoute`.
         //
-        // WHICH refusal that is depends on the next-hop CLASS of the route already there: an
-        // IPv6 destination an internet gateway already carries cannot be handed to an
-        // egress-only internet gateway, whose traffic is outbound only, so EC2 refuses the
-        // conflicting class rather than reporting the destination taken — the caller has to
-        // remove the internet-gateway route, not pick another destination
-        // (`state::ipv6_routes_with_internet_gateway_next_hop`, where the rule is worded).
+        // Before that, the rule about what the TABLE as a whole may route IPv6 through: an
+        // egress-only internet gateway carries IPv6 one way only, so a table that routes IPv6
+        // through one cannot also route IPv6 through an internet gateway, and the reverse —
+        // whatever the destinations involved (`state::ipv6_next_hop_class_conflict`, where the
+        // rule is worded). It is asked FIRST because the remediation is to remove the route of
+        // the other class rather than to pick another destination, which is what the duplicate
+        // refusal below would tell the caller instead.
+        if let Some(adding) = spec
+            .destination_ipv6_cidr_block
+            .as_deref()
+            .and_then(|_| store.ipv6_next_hop_of_target(&spec.target))
+        {
+            if let Some(present) =
+                store.conflicting_ipv6_next_hop(&input.route_table_id, adding, None)
+            {
+                return Err(state::ipv6_next_hop_class_conflict(present));
+            }
+        }
         let already_routed = store
             .route_for_destination(&input.route_table_id, spec.destination())
-            .map(|route| {
-                (
-                    state::route_points_at(route, &spec.target),
-                    store.route_next_hop_is_internet_gateway(route),
-                )
-            });
-        let names_egress_only_gateway = matches!(
-            spec.target,
-            state::RouteTarget::EgressOnlyInternetGateway(_)
-        ) && spec.destination_ipv6_cidr_block.is_some();
+            .map(|route| state::route_points_at(route, &spec.target));
         match already_routed {
-            Some((_, true)) if names_egress_only_gateway => {
-                return Err(state::ipv6_routes_with_internet_gateway_next_hop())
-            }
             // "Ensure that the operation is idempotent" is what a converging caller re-asserts
             // its routes for: the route the request asks for is the one the table holds, so the
             // call changes nothing and answers the success a create answers.
-            Some((true, _)) => {
+            Some(true) => {
                 // A dry run of a request that WOULD have succeeded answers `DryRunOperation`,
                 // on exactly the terms the fresh create below answers it.
                 if input.dry_run.unwrap_or(false) {
@@ -393,7 +393,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     r#return: Some(true),
                 });
             }
-            Some((false, _)) => return Err(state::route_already_exists(spec.destination())),
+            Some(false) => return Err(state::route_already_exists(spec.destination())),
             None => {}
         }
         if store.route_count(&input.route_table_id) >= state::MAX_ROUTES_PER_ROUTE_TABLE {

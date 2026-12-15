@@ -497,8 +497,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Guide, "Default security groups for your VPCs") — the same group the seeded
         // default VPC has, so a VPC this operation creates is not missing the one group a
         // caller can launch into without creating anything else. Its ARN names the Region
-        // this request was signed for.
-        store.insert_default_security_group(&vpc_id, &region);
+        // this request was signed for. Written AFTER the IPv6 association below, because the
+        // group's own default outbound rules are one per address family the VPC carries
+        // ([`crate::state::ComAmazonawsEc2Amazonec2State::default_egress_permissions`]): the
+        // block this request asks for is part of the same provision, so the group of a
+        // dual-stack VPC comes with the IPv6 rule rather than with the IPv4 one alone.
+        //
         // What the clock now owes this VPC: `available`, one VPC_PROVISIONING_DELAY from
         // now — a VPC is provisioned inside this call, so the transient state is what this
         // call ANSWERS and the move is owed from the instant it returns. The IPv6
@@ -568,7 +572,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     input
                         .ipv6_cidr_block_network_border_group
                         .clone()
-                        .unwrap_or(region),
+                        .unwrap_or_else(|| region.clone()),
                 ),
                 ipv6_pool: origin.ipv6_pool,
                 ipv6_address_attribute: origin.ipv6_address_attribute,
@@ -588,6 +592,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // budget the check above reserved them in.
             store.add_stored_bytes(ipv6_payload_bytes);
         }
+
+        // The group AWS gives every VPC, seeded now that the VPC's address families are the
+        // ones this request asked for (the comment above the clock entry states why it is
+        // written here).
+        store.insert_default_security_group(&vpc_id, &region);
 
         // The answer is the record as it was stored, so `CreateVpc` and `DescribeVpcs`
         // cannot drift apart.

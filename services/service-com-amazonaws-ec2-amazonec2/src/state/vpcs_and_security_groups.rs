@@ -1406,6 +1406,53 @@ impl ComAmazonawsEc2Amazonec2State {
         }
     }
 
+    /// The all-protocol OUTBOUND rules a new security group in `vpc_id` is seeded with: one
+    /// per address family that VPC carries.
+    ///
+    /// "Allow all outbound IPv4 traffic" is always one of them, and "allow all outbound IPv6
+    /// traffic" is a rule of a new group only "if the VPC has an associated IPv6 CIDR block"
+    /// (Amazon VPC User Guide, "Default security groups for your VPCs"), so the seeding READS
+    /// the VPC's associated blocks rather than fixing one family: a group created in a
+    /// dual-stack VPC comes with [`allow_all_egress`] and [`allow_all_ipv6_egress`], and one
+    /// in an IPv4-only VPC with the first alone. A family is carried when an association
+    /// still HOLDS its block ([`cidr_association_holds_its_block`], the same reading every
+    /// other operation of this crate makes of one), so a block the VPC is letting go of
+    /// seeds nothing.
+    ///
+    /// The ONE place that seeding is decided, so `CreateSecurityGroup` and the default group
+    /// every VPC comes with ([`Self::insert_default_security_group`]) cannot disagree about
+    /// what a new group's outbound rules are. A `vpc_id` the store holds no VPC for carries
+    /// the IPv4 family alone — there is no association set to read, and every VPC of this
+    /// store has an IPv4 block.
+    pub fn default_egress_permissions(&self, vpc_id: &str) -> Vec<IpPermission> {
+        let Some(vpc) = self.vpcs.get(vpc_id) else {
+            return vec![allow_all_egress()];
+        };
+        let holds_ipv6 = vpc
+            .ipv6_cidr_block_association_set
+            .iter()
+            .flatten()
+            .filter(|association| {
+                cidr_association_holds_its_block(
+                    association
+                        .ipv6_cidr_block_state
+                        .as_ref()
+                        .and_then(|state| state.state.as_deref()),
+                )
+            })
+            .any(|association| {
+                association
+                    .ipv6_cidr_block
+                    .as_deref()
+                    .is_some_and(|block| !block.is_empty())
+            });
+        let mut permissions = vec![allow_all_egress()];
+        if holds_ipv6 {
+            permissions.push(allow_all_ipv6_egress());
+        }
+        permissions
+    }
+
     /// Give `vpc_id` the default security group AWS creates with it, and answer its
     /// `GroupId`.
     ///
@@ -1413,11 +1460,13 @@ impl ComAmazonawsEc2Amazonec2State {
     /// inbound traffic from network interfaces … that are assigned to the same security
     /// group" and "allow all outbound … traffic from the instance" (Amazon VPC User Guide,
     /// "Default security groups for your VPCs"), so the inbound rule names this group
-    /// itself and the outbound one names [`ALL_IPV4_ADDRESSES`], both for every protocol.
-    /// The inbound rule can only be written once the id is minted, which is why it is set
-    /// after the insert rather than passed to it.
+    /// itself and the outbound ones name every address family the VPC carries, all for every
+    /// protocol ([`Self::default_egress_permissions`], the one reading of that seeding every
+    /// writer of a group shares). The inbound rule can only be written once the id is minted,
+    /// which is why it is set after the insert rather than passed to it.
     pub fn insert_default_security_group(&mut self, vpc_id: &str, region: &str) -> String {
         let owner_id = ::engine::emulator_account_id().to_string();
+        let ip_permissions_egress = self.default_egress_permissions(vpc_id);
         let group_id = self.insert_security_group(SecurityGroupSpec {
             vpc_id: vpc_id.to_string(),
             group_name: DEFAULT_SECURITY_GROUP_NAME.to_string(),
@@ -1425,7 +1474,7 @@ impl ComAmazonawsEc2Amazonec2State {
             region: region.to_string(),
             tags: Vec::new(),
             ip_permissions: Vec::new(),
-            ip_permissions_egress: vec![allow_all_egress()],
+            ip_permissions_egress,
         });
         self.insert_security_group_rules(
             &group_id,
@@ -2194,6 +2243,10 @@ pub fn security_group_payload_bytes(group: &SecurityGroup) -> usize {
 /// which on the wire is the `-1` protocol over `0.0.0.0/0` — the same rule
 /// [`ComAmazonawsEc2Amazonec2State::insert_default_security_group`] gives the default
 /// group, so one definition serves both writers.
+///
+/// The IPv4 HALF of that default: a group is seeded with one all-protocol outbound rule per
+/// address family its VPC carries ([`ComAmazonawsEc2Amazonec2State::default_egress_permissions`]),
+/// and this is the family every VPC has.
 pub fn allow_all_egress() -> IpPermission {
     IpPermission {
         ip_protocol: Some(ALL_IP_PROTOCOLS.to_string()),
@@ -2207,6 +2260,30 @@ pub fn allow_all_egress() -> IpPermission {
             cidr_ip: Some(ALL_IPV4_ADDRESSES.to_string()),
         }]),
         ipv6_ranges: Some(Vec::new()),
+        prefix_list_ids: Some(Vec::new()),
+    }
+}
+
+/// The IPv6 half of the same default: all-protocol outbound traffic to
+/// [`ALL_IPV6_ADDRESSES`], the rule a group in a VPC that carries IPv6 is seeded with beside
+/// [`allow_all_egress`].
+///
+/// "Allow all outbound IPv6 traffic" is a rule of a default security group only "if the VPC
+/// has an associated IPv6 CIDR block" (Amazon VPC User Guide, "Default security groups for
+/// your VPCs"), so WHICH of the two rules a new group carries is read off the VPC's
+/// associated families rather than fixed
+/// ([`ComAmazonawsEc2Amazonec2State::default_egress_permissions`]).
+pub fn allow_all_ipv6_egress() -> IpPermission {
+    IpPermission {
+        ip_protocol: Some(ALL_IP_PROTOCOLS.to_string()),
+        from_port: None,
+        to_port: None,
+        user_id_group_pairs: Some(Vec::new()),
+        ip_ranges: Some(Vec::new()),
+        ipv6_ranges: Some(vec![Ipv6Range {
+            description: None,
+            cidr_ipv6: Some(ALL_IPV6_ADDRESSES.to_string()),
+        }]),
         prefix_list_ids: Some(Vec::new()),
     }
 }

@@ -11,12 +11,15 @@
 //!   /44 and /64", `CreateSecondarySubnetRequest$Ipv6CidrBlock`, the one sentence this model
 //!   states a subnet-level IPv6 block size in) — so a block of any of those sizes, inside an
 //!   IPv6 block its VPC holds, is served, and one of a size between two of them, or outside
-//!   the bounds, is refused `InvalidSubnet.Range`. The rows span every size between the two
-//!   bounds, each bound, one past each bound and a single address, and they drive BOTH calls
-//!   that give a subnet a block, `CreateSubnet` and `AssociateSubnetCidrBlock`.
+//!   the bounds, is refused: `InvalidSubnet.Range` by the later association of a block, and
+//!   `InvalidParameterValue` about the `ipv6CidrBlock` parameter by the create, each on its
+//!   own recorded refusal. The rows span every size between the two bounds, each bound, one
+//!   past each bound, a size between two of them and a single address, and they drive BOTH
+//!   calls that give a subnet a block, `CreateSubnet` and `AssociateSubnetCidrBlock`.
 //!
 //! * A BLOCK A SUBNET OF THE VPC ALREADY HOLDS CONFLICTS, whichever subnet holds it: the
-//!   refusal is `InvalidSubnet.Conflict` — "The CIDR '<block>' conflicts with another subnet"
+//!   refusal is `InvalidSubnet.Conflict` — "The IPv6 CIDR '<block>' conflicts with another
+//!   subnet", the IPv6 wording of that sentence (the bare "The CIDR …" is the IPv4 one)
 //!   — and it is decided BEFORE the one-block-per-subnet limit, so only a FREE block is
 //!   refused `CidrLimitExceeded`. The rows cover the requesting subnet's own block, another
 //!   subnet's block, a block that contains one and a block inside one, beside the free blocks
@@ -192,7 +195,8 @@ async fn a_subnet_block_takes_one_of_the_published_ipv6_sizes() {
 }
 
 /// The bounds themselves: each published bound is served and one past it is refused, through
-/// `CreateSubnet` as well, so neither call admits a size the other does not.
+/// `CreateSubnet` as well, so neither call admits a size the other does not — each answering
+/// the refusal class its own recorded refusal carries.
 #[tokio::test]
 async fn a_size_past_either_published_bound_is_refused_by_both_calls() {
     let (router, _engine) = super::ec2_query::emulator();
@@ -213,6 +217,11 @@ async fn a_size_past_either_published_bound_is_refused_by_both_calls() {
         (
             "one past the largest published size",
             block_in_region(3, largest + 1),
+            false,
+        ),
+        (
+            "a size between two published sizes",
+            block_in_region(4, largest - 1),
             false,
         ),
         ("a single address", "2001:db8:4040::1/128".to_string(), false),
@@ -243,13 +252,21 @@ async fn a_size_past_either_published_bound_is_refused_by_both_calls() {
             );
             continue;
         }
+        // The create answers about the PARAMETER that carried the block, in its own recorded
+        // class and sentence: a prefix length outside the published sizes is
+        // `InvalidParameterValue` there, while the later association answers the subnet's
+        // `InvalidSubnet.Range`. Which SIZES are admitted is the same for both calls, which is
+        // what this row asserts.
         assert_eq!(
             (error_code(&body).as_str(), error_message(&body)),
             (
-                INVALID_SUBNET_RANGE,
-                format!("The IPv6 CIDR '{block}' is invalid.")
+                "InvalidParameterValue",
+                format!(
+                    "invalid value for parameter {parameter}: {block}",
+                    parameter = ec2::state::IPV6_CIDR_BLOCK_PARAMETER,
+                )
             ),
-            "case {case:?}: expected the range refusal EC2 words, got {body}"
+            "case {case:?}: expected the parameter refusal the create words, got {body}"
         );
         // The same answer from the call that associates a block afterwards.
         let (status, body) = op(
@@ -364,7 +381,7 @@ async fn a_block_already_held_in_the_vpc_conflicts_before_the_single_block_limit
         if expected_code == INVALID_SUBNET_CONFLICT {
             assert_eq!(
                 error_message(&body),
-                format!("The CIDR '{block}' conflicts with another subnet"),
+                format!("The IPv6 CIDR '{block}' conflicts with another subnet"),
                 "case {case:?}: expected the sentence EC2 words for a conflict, got {body}"
             );
         }

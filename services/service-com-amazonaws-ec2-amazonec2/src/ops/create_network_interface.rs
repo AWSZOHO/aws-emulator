@@ -327,6 +327,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let availability_zone_id = subnet.availability_zone_id.clone().unwrap_or_default();
         let cidr_block = subnet.cidr_block.clone().unwrap_or_default();
 
+        // "Indicates whether a network interface created in this subnet (including a network
+        // interface created by RunInstances) receives an IPv6 address"
+        // (`Subnet$AssignIpv6AddressOnCreation`): a request that asks for no IPv6 space of its
+        // own is given the ONE address the subnet says every interface created in it gets, so
+        // the attribute decides for a caller that named nothing. A request that DID ask keeps
+        // what it asked for, and an `efa-only` interface carries no IP address at all, so the
+        // subnet's default does not reach it. Applied before the idempotency comparison below,
+        // which weighs the stored interface against the space the request asks for.
+        let mut requested_ipv6 = requested_ipv6;
+        if !efa_only
+            && !requested_ipv6.asks_for_anything()
+            && store.subnet_assigns_ipv6_on_creation(&subnet_id)
+            // A subnet with the attribute set but no block of its own has no range to take an
+            // address out of, so the default reaches no interface there: the request asked for
+            // nothing and is given nothing, rather than refused for a range it never named.
+            && store.subnet_ipv6_cidr_block(&subnet_id).is_some()
+        {
+            requested_ipv6.wanted_addresses = 1;
+        }
+
         // "The IDs of the security groups" (`Groups`). A group has to exist and has to be a
         // group the interface's own VPC can use — one created in that VPC, or one
         // `AssociateSecurityGroupVpc` has associated with it, which is the crate's one

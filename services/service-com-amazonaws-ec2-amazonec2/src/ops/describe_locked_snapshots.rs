@@ -148,6 +148,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
         use crate::state;
 
+        // "The IDs of the snapshots for which to view the lock status" (`SnapshotIds`):
+        // caller-sized, and every entry is both echoed by the refusal below and resolved
+        // against the store, so the LIST is capped the way every other EC2 operation of this
+        // crate caps a resource-id list — first, before any work or any answer proportional to
+        // its size.
+        let requested: &[String] = input.snapshot_ids.as_deref().unwrap_or_default();
+        if requested.len() > MAX_RESOURCE_IDS {
+            return Err(state::invalid_parameter_value(format!(
+                "SnapshotIds carries {} ids, above the maximum of {MAX_RESOURCE_IDS}",
+                requested.len()
+            )));
+        }
+        // The service itself holds every member to the constraints it publishes for a snapshot
+        // id — the model declares none on `SnapshotIdStringList`'s member, so a malformed entry
+        // is rejected by the service rather than by the SDK — and it does so in the
+        // request-validation layer's own walk, BEFORE the operation runs: ahead of the dry
+        // run, because a request whose shape the service will not read is not a request whose
+        // permissions it reports on, and ahead of the store, because a value that can never
+        // name a snapshot is not a snapshot that is merely absent.
+        if requested
+            .iter()
+            .any(|snapshot_id| !satisfies_snapshot_id_constraints(snapshot_id))
+        {
+            let mut constraints = state::member_length_clauses(
+                *SNAPSHOT_ID_MEMBER_LENGTHS.start(),
+                *SNAPSHOT_ID_MEMBER_LENGTHS.end(),
+            );
+            constraints.push(state::member_pattern_clause(SNAPSHOT_ID_MEMBER_PATTERN));
+            return Err(state::invalid_parameter_constraints(
+                SNAPSHOT_IDS_PARAMETER_PATH,
+                &state::rendered_parameter_list(requested),
+                &constraints,
+            ));
+        }
+
         // "Checks whether you have the required permissions for the action, without actually
         // making the request" (`DryRun`): every caller of this emulator is permitted, so a
         // dry run reports that outcome and reads nothing — not even the snapshot ids the
@@ -210,17 +245,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )));
             }
             compiled.push(CompiledFilter::new(name.to_string(), values.to_vec()));
-        }
-
-        // "The IDs of the snapshots for which to view the lock status" (`SnapshotIds`):
-        // caller-sized, and every entry is resolved against the store, so it is capped the
-        // way every other EC2 operation of this crate caps a resource-id list.
-        let requested: &[String] = input.snapshot_ids.as_deref().unwrap_or_default();
-        if requested.len() > MAX_RESOURCE_IDS {
-            return Err(state::invalid_parameter_value(format!(
-                "SnapshotIds carries {} ids, above the maximum of {MAX_RESOURCE_IDS}",
-                requested.len()
-            )));
         }
 
         // "The maximum number of items to return for this request" (`MaxResults`). A request
@@ -340,6 +364,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// (`DescribeLockedSnapshotsMaxResults`, `range 5..1000`), which is also the most EC2 returns
 /// in one page.
 const DEFAULT_MAX_RESULTS: usize = 1000;
+/// The path the request-validation layer names this operation's `SnapshotIds` member by, as
+/// the recorded clause of that class spells it: the MODEL member's name with a lower-case
+/// initial, which is the name the SDK's own validator states (the member's wire name is the
+/// singular `SnapshotId` the ec2Query body numbers its entries under —
+/// `smithy_query(query="operation",operation="DescribeLockedSnapshots")`).
+const SNAPSHOT_IDS_PARAMETER_PATH: &str = "snapshotIds";
+
+/// The length bounds that layer holds one `SnapshotIds` member to, as the recorded clauses of
+/// the walk state them: at least one character, at most 64.
+const SNAPSHOT_ID_MEMBER_LENGTHS: ::std::ops::RangeInclusive<usize> = 1..=64;
+
+/// The pattern that layer holds one `SnapshotIds` member to, as the recorded clause of the
+/// walk states it: the `snap-` prefix and one or more lowercase hexadecimal digits.
+/// [`satisfies_snapshot_id_constraints`] is the reader that enforces exactly it.
+const SNAPSHOT_ID_MEMBER_PATTERN: &str = "^snap-[0-9a-f]+$";
+
+/// Whether `snapshot_id` satisfies every constraint that layer publishes for a member of this
+/// operation's `SnapshotIds`: its length bounds ([`SNAPSHOT_ID_MEMBER_LENGTHS`]) and its
+/// pattern ([`SNAPSHOT_ID_MEMBER_PATTERN`]).
+///
+/// WIDER than the ids EC2 issues ([`crate::state::snapshot_id_is_well_formed`], which takes
+/// the 8- and 17-digit forms only): this is the request-shape screen, so a readable id naming
+/// no snapshot of the account is left to the not-found classification behind it.
+fn satisfies_snapshot_id_constraints(snapshot_id: &str) -> bool {
+    if !SNAPSHOT_ID_MEMBER_LENGTHS.contains(&snapshot_id.chars().count()) {
+        return false;
+    }
+    let Some(digits) = snapshot_id.strip_prefix("snap-") else {
+        return false;
+    };
+    !digits.is_empty()
+        && digits
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
 
 /// The smallest page this operation will serve: the minimum of the same published range. The
 /// boundary validator refuses anything below it, so this is the floor that keeps a page of

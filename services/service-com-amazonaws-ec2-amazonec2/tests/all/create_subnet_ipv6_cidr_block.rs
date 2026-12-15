@@ -7,8 +7,10 @@
 //! The rule under test is that A SUBNET'S IPv6 CIDR BLOCK IS A BLOCK OF ONE ITS VPC HOLDS: a
 //! create that names one is served when the block is of one of the published subnet block
 //! sizes, inside an IPv6 block the VPC still holds, and overlaps no other subnet of that VPC,
-//! and is refused `InvalidSubnet.Range`
-//! — "The IPv6 CIDR '<block>' is invalid." — when it is not, creating no subnet. A VPC with no
+//! and is refused when it is not, creating no subnet — `InvalidSubnet.Range`, "The IPv6 CIDR
+//! '<block>' is invalid.", for a block outside the VPC's own range, and
+//! `InvalidParameterValue` about the `ipv6CidrBlock` parameter for a block of a SIZE no subnet
+//! block may have, which is the class this create was recorded answering for it. A VPC with no
 //! IPv6 association at all has no block to cut one out of, so every IPv6 block is outside its
 //! range.
 //!
@@ -42,6 +44,16 @@ const INVALID_SUBNET_RANGE: &str = "InvalidSubnet.Range";
 
 /// EC2's code for a subnet CIDR block that overlaps one already in the VPC.
 const INVALID_SUBNET_CONFLICT: &str = "InvalidSubnet.Conflict";
+
+/// The sentence this create words for a block of a size no subnet block may have, as the
+/// recorded refusal spells it: the lower-case parameter sentence, hyphenated parameter name and
+/// the block the request sent.
+fn block_size_message(block: &str) -> String {
+    format!(
+        "invalid value for parameter {parameter}: {block}",
+        parameter = ec2::state::IPV6_CIDR_BLOCK_PARAMETER,
+    )
+}
 
 /// One `action` call carrying `params`, as its HTTP status and XML body.
 async fn op(router: &MultiServiceRouter, action: &str, params: &[Param]) -> (u16, String) {
@@ -213,16 +225,16 @@ async fn an_ipv6_block_outside_the_vpcs_range_is_refused() {
             &dual_stack,
             "10.161.3.0/24",
             "2001:db8::/40",
-            INVALID_SUBNET_RANGE,
-            "The IPv6 CIDR '2001:db8::/40' is invalid.".to_string(),
+            "InvalidParameterValue",
+            block_size_message("2001:db8::/40"),
         ),
         (
             "a block smaller than the smallest published subnet block size",
             &dual_stack,
             "10.161.4.0/24",
             "2001:db8:b::/80",
-            INVALID_SUBNET_RANGE,
-            "The IPv6 CIDR '2001:db8:b::/80' is invalid.".to_string(),
+            "InvalidParameterValue",
+            block_size_message("2001:db8:b::/80"),
         ),
         (
             "a value that is no IPv6 CIDR block",

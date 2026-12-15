@@ -208,17 +208,30 @@ pub fn route_table_limit_exceeded<E>(message: impl Into<String>) -> Scaffolded<E
     Scaffolded::service_error(ROUTE_TABLE_LIMIT_EXCEEDED, 400, message)
 }
 
+/// Refuse an IPv6 route whose next hop is an internet gateway while the route table already
+/// routes IPv6 through an egress-only internet gateway: HTTP 400 `OperationNotPermitted` with
+/// the sentence below.
+///
+/// The OTHER direction of the same rule [`IPV6_ROUTES_WITH_INTERNET_GATEWAY_NEXT_HOP`] states,
+/// worded about the class the table already holds, which is the one a caller has to remove.
+/// The recorded refusal of this direction carries the status and the code; its sentence is this
+/// one's mirror with the other next-hop class named, so a client that branches on the CODE
+/// reads exactly what was recorded and one that reads the text learns which class blocks it.
+pub const IPV6_ROUTES_WITH_EGRESS_ONLY_INTERNET_GATEWAY_NEXT_HOP: &str =
+    "There are existing ipv6 routes with next hop as Egress Only Internet Gateway.";
+
 /// Refuse pointing an IPv6 destination at an egress-only internet gateway while the route
-/// table already routes it through an internet gateway: HTTP 400 `OperationNotPermitted` with
+/// table already routes IPv6 through an internet gateway: HTTP 400 `OperationNotPermitted` with
 /// the sentence below.
 ///
 /// A route table's IPv6 traffic leaves through ONE class of next hop: an internet gateway
 /// carries it both ways, an egress-only internet gateway only outbound ("allows outbound
 /// communication over IPv6 … and prevents hosts outside of your VPC from initiating an IPv6
 /// connection with your instance", Amazon VPC User Guide, "Enable outbound IPv6 traffic using
-/// an egress-only internet gateway"), so the two cannot both serve one destination. EC2
-/// refuses the second one rather than reporting the destination taken, because the remediation
-/// is to remove the internet-gateway route and not to pick another destination — which is what
+/// an egress-only internet gateway"), so the two cannot both serve one TABLE — the one-way
+/// property is a property of the table rather than of one destination. EC2 refuses the second
+/// one rather than reporting the destination taken, because the remediation is to remove the
+/// route of the other class and not to pick another destination — which is what
 /// [`route_already_exists`] tells a caller, and why the two refusals are kept apart.
 ///
 /// The sentence is FIXED text: it names neither the table, the destination nor either gateway,
@@ -226,11 +239,35 @@ pub fn route_table_limit_exceeded<E>(message: impl Into<String>) -> Scaffolded<E
 pub const IPV6_ROUTES_WITH_INTERNET_GATEWAY_NEXT_HOP: &str =
     "There are existing ipv6 routes with next hop as internet Gateway.";
 
-/// Refuse a route whose next-hop class conflicts with the internet-gateway route the table
-/// already holds for that IPv6 destination: HTTP 400 `OperationNotPermitted`, in the one
-/// wording of that rule ([`IPV6_ROUTES_WITH_INTERNET_GATEWAY_NEXT_HOP`]).
-pub fn ipv6_routes_with_internet_gateway_next_hop<E>() -> Scaffolded<E> {
-    Scaffolded::operation_not_permitted(IPV6_ROUTES_WITH_INTERNET_GATEWAY_NEXT_HOP)
+/// Which class of next hop carries a route table's IPv6 traffic.
+///
+/// The two classes a route table cannot MIX ([`IPV6_ROUTES_WITH_INTERNET_GATEWAY_NEXT_HOP`]
+/// states why), as a value: a writer reads the class a target puts a route in
+/// ([`ComAmazonawsEc2Amazonec2State::ipv6_next_hop_of_target`]), asks the table whether it
+/// already holds the other one
+/// ([`ComAmazonawsEc2Amazonec2State::conflicting_ipv6_next_hop`]) and refuses with the
+/// sentence that names the class ALREADY there ([`ipv6_next_hop_class_conflict`]), so the two
+/// directions of one rule are one implementation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ipv6NextHop {
+    /// "The ID of an internet gateway … attached to your VPC"
+    /// (`CreateRouteRequest$GatewayId`) — two-way IPv6.
+    InternetGateway,
+    /// "[IPv6 traffic only] The ID of an egress-only internet gateway"
+    /// (`CreateRouteRequest$EgressOnlyInternetGatewayId`) — outbound IPv6 only.
+    EgressOnlyInternetGateway,
+}
+
+/// Refuse an IPv6 route whose next-hop class conflicts with the class the table already
+/// routes IPv6 through: HTTP 400 `OperationNotPermitted`, in the one wording of that rule for
+/// the class `present` already there.
+pub fn ipv6_next_hop_class_conflict<E>(present: Ipv6NextHop) -> Scaffolded<E> {
+    Scaffolded::operation_not_permitted(match present {
+        Ipv6NextHop::InternetGateway => IPV6_ROUTES_WITH_INTERNET_GATEWAY_NEXT_HOP,
+        Ipv6NextHop::EgressOnlyInternetGateway => {
+            IPV6_ROUTES_WITH_EGRESS_ONLY_INTERNET_GATEWAY_NEXT_HOP
+        }
+    })
 }
 
 /// Refuse a route the table already holds for that destination: HTTP 400
@@ -797,12 +834,74 @@ impl ComAmazonawsEc2Amazonec2State {
     /// is read against the internet gateway STORE rather than off its spelling: only a gateway
     /// this account holds as an internet gateway puts the route in that next-hop class. What a
     /// create asks to tell the next-hop-class conflict an IPv6 destination can carry
-    /// ([`ipv6_routes_with_internet_gateway_next_hop`]) from a duplicate destination.
+    /// ([`ipv6_next_hop_class_conflict`]) from a duplicate destination.
     pub fn route_next_hop_is_internet_gateway(&self, route: &Route) -> bool {
         route
             .gateway_id
             .as_deref()
             .is_some_and(|gateway_id| self.internet_gateways.contains_key(gateway_id))
+    }
+
+    /// The IPv6 next-hop CLASS the stored route `route` is in, or `None` when it is in
+    /// neither — an IPv4 route, a prefix-list route, or an IPv6 route to any other target
+    /// (the table's own `local` route among them).
+    pub fn route_ipv6_next_hop(&self, route: &Route) -> Option<Ipv6NextHop> {
+        route.destination_ipv6_cidr_block.as_deref()?;
+        if route.egress_only_internet_gateway_id.is_some() {
+            return Some(Ipv6NextHop::EgressOnlyInternetGateway);
+        }
+        if self.route_next_hop_is_internet_gateway(route) {
+            return Some(Ipv6NextHop::InternetGateway);
+        }
+        None
+    }
+
+    /// The IPv6 next-hop CLASS the target `target` would put an IPv6 route in, or `None` when
+    /// it is of neither class.
+    ///
+    /// Read against the internet gateway store the way a stored route's class is
+    /// ([`Self::route_ipv6_next_hop`]), so a route being created and a route already in the
+    /// table are classified by one rule.
+    pub fn ipv6_next_hop_of_target(&self, target: &RouteTarget) -> Option<Ipv6NextHop> {
+        match target {
+            RouteTarget::EgressOnlyInternetGateway(_) => {
+                Some(Ipv6NextHop::EgressOnlyInternetGateway)
+            }
+            RouteTarget::Gateway(gateway_id) if self.internet_gateways.contains_key(gateway_id) => {
+                Some(Ipv6NextHop::InternetGateway)
+            }
+            _ => None,
+        }
+    }
+
+    /// The IPv6 next-hop class the table `route_table_id` ALREADY routes through that
+    /// conflicts with `adding`, if it holds one.
+    ///
+    /// The one-way property of an egress-only internet gateway is enforced at the TABLE rather
+    /// than per route ([`IPV6_ROUTES_WITH_INTERNET_GATEWAY_NEXT_HOP`] states the rule), so the
+    /// whole table's IPv6 routes are what an IPv6 route of class `adding` is weighed against —
+    /// an unrelated IPv6 destination of the other class conflicts just as a duplicate one
+    /// does.
+    ///
+    /// `replacing` names the destination whose own route is being REPOINTED, if any: that
+    /// route is about to stop existing, so the class it carries now cannot conflict with the
+    /// class replacing it. A create names none.
+    pub fn conflicting_ipv6_next_hop(
+        &self,
+        route_table_id: &str,
+        adding: Ipv6NextHop,
+        replacing: Option<&str>,
+    ) -> Option<Ipv6NextHop> {
+        self.route_tables
+            .get(route_table_id)?
+            .routes
+            .as_deref()?
+            .iter()
+            .filter(|route| {
+                replacing.is_none_or(|destination| !route_matches_destination(route, destination))
+            })
+            .filter_map(|route| self.route_ipv6_next_hop(route))
+            .find(|present| *present != adding)
     }
 
     /// The VPC the internet gateway `internet_gateway_id` is attached to, if it is attached

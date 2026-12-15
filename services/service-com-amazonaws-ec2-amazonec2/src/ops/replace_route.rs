@@ -391,6 +391,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // The same table-wide rule a CREATE of this route is held to: an egress-only internet
+        // gateway carries IPv6 one way only, so a table cannot route IPv6 through both that
+        // class and an internet gateway
+        // ([`crate::state::ipv6_next_hop_class_conflict`], where the rule is worded). The route
+        // being REPOINTED is left out of the comparison: the class it carries now is the one
+        // this call is replacing.
+        if member == "destinationIpv6CidrBlock" {
+            if let Some(adding) = store.ipv6_next_hop_of_target(&target) {
+                if let Some(present) = store.conflicting_ipv6_next_hop(
+                    &input.route_table_id,
+                    adding,
+                    Some(&destination),
+                ) {
+                    return Err(state::ipv6_next_hop_class_conflict(present));
+                }
+            }
+        }
+
         // The request is one that would have succeeded, so a dry run stops HERE: "If you have
         // the required permissions, the error response is DryRunOperation" (`$DryRun`).
         // Nothing has been written yet, and nothing is.

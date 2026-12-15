@@ -256,11 +256,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.materialize_due_transitions();
 
         // "The ID of the network interface" (`NetworkInterfaceId`): an id the account holds
-        // no interface for is a refusal — there is nothing to assign to.
+        // no interface for is a refusal — there is nothing to assign to. Worded the way this
+        // operation words the resource when it cannot read the id at all, just above: one
+        // operation names one resource one way whether the id is unreadable or merely names
+        // nothing ([`crate::state::invalid_interface_id_not_found`]).
         let Some(interface) = store.network_interfaces.get(network_interface_id) else {
-            return Err(state::invalid_network_interface_id_not_found(
-                network_interface_id,
-            ));
+            return Err(state::invalid_interface_id_not_found(network_interface_id));
         };
         let subnet_id = interface.subnet_id.clone().unwrap_or_default();
         let addresses_held_here = interface.ipv6_addresses.iter().flatten().count();

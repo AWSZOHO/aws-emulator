@@ -140,11 +140,68 @@ pub fn parameter_length_violation_message(
     min: usize,
     max: usize,
 ) -> String {
+    parameter_constraints_violation_message(path, value, &member_length_clauses(min, max))
+}
+
+/// The two clauses that layer states a member's LENGTH BOUNDS in, the upper one first, as the
+/// recorded walks of this class order them.
+pub fn member_length_clauses(min: usize, max: usize) -> Vec<String> {
+    vec![
+        format!("Member must have length less than or equal to {max}"),
+        format!("Member must have length greater than or equal to {min}"),
+    ]
+}
+
+/// The clause that layer states the PATTERN a member's value must satisfy in, as one entry of
+/// the same constraint walk the length clauses sit in.
+///
+/// `pattern` is the regular expression that validator publishes, named by the member's own
+/// module beside the reader that enforces it.
+pub fn member_pattern_clause(pattern: &str) -> String {
+    format!("Member must satisfy regular expression pattern: {pattern}")
+}
+
+/// The sentence that layer refuses a member whose value fails the constraints its validator
+/// publishes for it: the same envelope and the same `Value '<value>' at '<path>'` opening as
+/// [`parameter_format_violation_message`], closed by the fixed `failed to satisfy constraint:
+/// Member must satisfy constraint: ` and every clause the member has to satisfy, in brackets.
+///
+/// The WALK, rather than one clause: AWS states the whole constraint set of the member the
+/// value failed — its length bounds ([`member_length_clauses`]) and its pattern
+/// ([`member_pattern_clause`]) — so a caller is told every rule the value has to meet rather
+/// than the first one it missed. `value` is what the request sent, rendered the way the layer
+/// prints that parameter's value (a list through [`rendered_parameter_list`], a plain member as
+/// itself), so each entry is already bounded by [`echoed_resource_id`].
+pub fn parameter_constraints_violation_message(
+    path: &str,
+    value: &str,
+    constraints: &[String],
+) -> String {
     format!(
         "{ONE_PARAMETER_VALIDATION_ERROR}Value '{value}' at '{path}' failed to satisfy \
-         constraint: Member must satisfy constraint: [Member must have length less than or \
-         equal to {max}, Member must have length greater than or equal to {min}]"
+         constraint: Member must satisfy constraint: [{clauses}]",
+        clauses = constraints.join(", "),
     )
+}
+
+/// Refuse a member whose value fails the constraints that layer publishes for it: HTTP 400
+/// [`INVALID_REQUEST`], with the one walk [`parameter_constraints_violation_message`] words
+/// for it.
+///
+/// The CODE is the layer's own rather than a member-specific one, on exactly the terms
+/// [`invalid_parameter_length`] takes it: the fault is that the request does not satisfy a
+/// constraint the service publishes on the member, which no resource-specific code of the
+/// operation covers.
+pub fn invalid_parameter_constraints<E>(
+    path: &str,
+    value: &str,
+    constraints: &[String],
+) -> Scaffolded<E> {
+    invalid_request(parameter_constraints_violation_message(
+        path,
+        value,
+        constraints,
+    ))
 }
 
 /// Refuse a member whose value is outside the length bounds that layer holds it to: HTTP 400

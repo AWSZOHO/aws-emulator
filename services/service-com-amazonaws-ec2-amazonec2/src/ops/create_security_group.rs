@@ -288,15 +288,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `insert_security_group` derives the id, the ARN and the owning account itself, so
         // this handler never invents one. "When you create a security group, it has no
         // inbound rules" (Amazon VPC User Guide, "Security group rules"), and it carries the
-        // one documented allow-all outbound rule — the same [`state::allow_all_egress`] the
+        // documented allow-all outbound rule of EVERY address family its VPC carries — the
+        // same [`state::ComAmazonawsEc2Amazonec2State::default_egress_permissions`] the
         // default group gets, so one definition serves both writers.
+        let ip_permissions_egress = store.default_egress_permissions(&vpc_id);
         let group_id = store.insert_security_group(state::SecurityGroupSpec {
             group_name: group_name.to_string(),
             description: description.to_string(),
             vpc_id,
             region,
             ip_permissions: Vec::new(),
-            ip_permissions_egress: vec![state::allow_all_egress()],
+            ip_permissions_egress,
             tags,
         });
         // The caller-chosen bytes the record retains, charged against the budget the check

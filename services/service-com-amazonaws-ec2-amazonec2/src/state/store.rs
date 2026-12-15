@@ -1632,6 +1632,11 @@ pub const ALL_IP_PROTOCOLS: &str = "-1";
 /// outbound rule.
 pub const ALL_IPV4_ADDRESSES: &str = "0.0.0.0/0";
 
+/// Every IPv6 address, as a CIDR block — the destination of the outbound rule a security
+/// group in a VPC that carries IPv6 is seeded with, beside the IPv4 one
+/// ([`ALL_IPV4_ADDRESSES`]).
+pub const ALL_IPV6_ADDRESSES: &str = "::/0";
+
 /// VPC Block Public Access turned off — "`off`: VPC BPA is not enabled and traffic is
 /// allowed to and from internet gateways and egress-only internet gateways in this
 /// Region" (`BlockPublicAccessStates$InternetGatewayBlockMode`), which is the state of an

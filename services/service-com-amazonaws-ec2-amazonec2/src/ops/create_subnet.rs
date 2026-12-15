@@ -227,11 +227,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         value = state::echoed_resource_id(requested),
                     )))
                 }
-                // A block of a size an IPv6 subnet block may not have is a RANGE violation,
-                // worded at the one site for that code — which names the address family of
-                // the block it refused.
+                // A block of a size an IPv6 subnet block may not have is refused about the
+                // PARAMETER that carried it rather than as a range violation of the subnet:
+                // this operation was recorded answering HTTP 400 `InvalidParameterValue` with
+                // the lower-case sentence below, which names the parameter in the hyphenated
+                // form and nothing else — unlike the later association of a block, which
+                // answers `InvalidSubnet.Range` ([`crate::state::invalid_subnet_ipv6_range`])
+                // on its own recorded refusal. The one variable part is the block the REQUEST
+                // sent, held to the crate's bound on echoing a caller-chosen value back.
                 Err(state::CidrProblem::PrefixLength) => {
-                    return Err(state::invalid_subnet_ipv6_range(requested))
+                    return Err(state::invalid_parameter_value(format!(
+                        "invalid value for parameter {parameter}: {value}",
+                        parameter = state::IPV6_CIDR_BLOCK_PARAMETER,
+                        value = state::echoed_resource_id(requested),
+                    )))
                 }
             },
         };
@@ -450,7 +459,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .any(|held| state::ipv6_cidr_blocks_overlap(held, block))
                 });
             if overlaps {
-                return Err(state::invalid_subnet_conflict(
+                // The block the REQUEST asked for, named with its address family the way EC2
+                // words this refusal for an IPv6 block.
+                return Err(state::invalid_subnet_ipv6_conflict(
                     requested_ipv6_cidr.unwrap_or(block),
                 ));
             }

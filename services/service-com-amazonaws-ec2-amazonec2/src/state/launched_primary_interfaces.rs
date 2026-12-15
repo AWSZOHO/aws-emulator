@@ -26,8 +26,8 @@ use super::{
     ATTACHMENT_STATUS_ATTACHING, AMAZON_ASSIGNED_IP_OWNER_ID, ComAmazonawsEc2Amazonec2State,
     InstanceStateName, NETWORK_INTERFACE_ATTACHMENT_ID_PREFIX,
     NETWORK_INTERFACE_TYPE_INTERFACE, NetworkInterfaceSpec,
-    PRIMARY_NETWORK_INTERFACE_DEVICE_INDEX, Subnet, region_of_zone_name, system_time_to_date_time,
-    zone_id_for_zone_name,
+    PRIMARY_NETWORK_INTERFACE_DEVICE_INDEX, Subnet, free_subnet_ipv6_addresses,
+    region_of_zone_name, system_time_to_date_time, zone_id_for_zone_name,
 };
 
 impl ComAmazonawsEc2Amazonec2State {
@@ -105,9 +105,36 @@ impl ComAmazonawsEc2Amazonec2State {
         // it is placed in decides, and the address is assigned to the eth0 this mints just
         // as it is for an interface specification that asked.
         let maps_public_ip_on_launch = subnet.map_public_ip_on_launch == Some(true);
+        // "Indicates whether a network interface created in this subnet (including a network
+        // interface created by RunInstances) receives an IPv6 address"
+        // (`Subnet$AssignIpv6AddressOnCreation`): the interface this launch mints is one such
+        // interface, so the subnet decides whether it is given an IPv6 address — the same
+        // attribute `CreateNetworkInterface` reads for an interface created directly in it.
+        let assigns_ipv6_on_creation = subnet.assign_ipv6_address_on_creation == Some(true);
         if !self.has_network_interface_capacity() {
             return;
         }
+        // The one address that attribute gives it, chosen out of the subnet's own IPv6 range
+        // and against the one reading of what the account already holds
+        // ([`free_subnet_ipv6_addresses`] over [`Self::assigned_ipv6_addresses`]), so no two
+        // interfaces of an account can be handed the same IPv6 address. A subnet with the
+        // attribute set but no IPv6 block has no range to take one out of, and a range with
+        // nothing free hands out nothing: the interface is still minted, with no IPv6 address,
+        // rather than the launch failing.
+        let launched_ipv6: Vec<String> = if assigns_ipv6_on_creation {
+            match self.subnet_ipv6_cidr_block(&subnet_id) {
+                None => Vec::new(),
+                Some(block) => free_subnet_ipv6_addresses(
+                    &block,
+                    &self.assigned_ipv6_addresses(),
+                    &self.assigned_ipv6_prefixes(),
+                    1,
+                )
+                .unwrap_or_default(),
+            }
+        } else {
+            Vec::new()
+        };
         // Each group the launch named, completed to the id AND the name a report carries
         // ([`Self::group_identifier_of`]) — or, for a launch that named none, the VPC's own
         // default group, through the one reading of that default
@@ -175,8 +202,11 @@ impl ComAmazonawsEc2Amazonec2State {
             // report and the account's tagged-resource view all report what the launch
             // tagged.
             tags: interface_tags,
-            // A launch of this path asks for no IPv6 space (the launch's own IPv6 members
-            // are read where the launch reads them), so this interface holds none.
+            // The IPv6 address the SUBNET gives every interface created in it, if it gives
+            // one: a launch of this path names no IPv6 space of its own (the launch's own IPv6
+            // members are read where the launch reads them), so this is the whole of what the
+            // interface holds.
+            ipv6_addresses: launched_ipv6,
             ..Default::default()
         });
         // The completion the clock owes that attachment, recorded through the one seam

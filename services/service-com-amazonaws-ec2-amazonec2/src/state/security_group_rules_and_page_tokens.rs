@@ -526,6 +526,12 @@ pub const MAX_SUBNET_IPV6_PREFIX: u8 = 64;
 /// subnet block size than one outside the range is.
 pub const SUBNET_IPV6_PREFIX_INCREMENT: u8 = 4;
 
+/// How a refusal about the IPv6 block a request asked a SUBNET to take names that parameter:
+/// the hyphenated `ipv6-cidr-block`, as the recorded `CreateSubnet` refusal of a block whose
+/// size no subnet block may have spells it — not the lowerCamel wire name the parameter travels
+/// under.
+pub const IPV6_CIDR_BLOCK_PARAMETER: &str = "ipv6-cidr-block";
+
 /// Is `prefix_length` one of the published IPv6 subnet block sizes?
 ///
 /// The ONE reading of that catalogue ([`MIN_SUBNET_IPV6_PREFIX`],
@@ -1267,6 +1273,22 @@ impl ComAmazonawsEc2Amazonec2State {
             .find_map(|association| association.ipv6_cidr_block.clone())
     }
 
+    /// Whether the subnet `subnet_id` gives every network interface created in it an IPv6
+    /// address.
+    ///
+    /// "Indicates whether a network interface created in this subnet (including a network
+    /// interface created by `RunInstances`) receives an IPv6 address"
+    /// (`Subnet$AssignIpv6AddressOnCreation`), so the attribute is a fact of the SUBNET that
+    /// every creator of an interface in it reads — the create of one and the launch that mints
+    /// an instance's primary interface alike. A subnet with the attribute set but no IPv6 block
+    /// of its own has no range to take an address out of, which the callers read through
+    /// [`Self::subnet_ipv6_cidr_block`] beside this.
+    pub fn subnet_assigns_ipv6_on_creation(&self, subnet_id: &str) -> bool {
+        self.subnets
+            .get(subnet_id)
+            .is_some_and(|subnet| subnet.assign_ipv6_address_on_creation == Some(true))
+    }
+
     /// Every IPv6 address the account's network interfaces hold, in store order.
     ///
     /// An assigned IPv6 address lives on the interface record itself
@@ -1907,11 +1929,37 @@ impl ComAmazonawsEc2Amazonec2State {
 /// that already holds an overlapping block is state of the account the refusal does not
 /// report, so a client reading the wording sees the value it sent and no identifier it did
 /// not ask about.
+///
+/// The address FAMILY is named in the sentence where the block refused is an IPv6 one
+/// ([`invalid_subnet_ipv6_conflict`]), the way it is in the range refusal beside it: the bare
+/// `The CIDR …` is the IPv4 wording, so the qualifier is what tells a client which family
+/// conflicted.
 pub fn invalid_subnet_conflict<E>(cidr_block: &str) -> Scaffolded<E> {
+    subnet_conflict_refusal(SUBNET_IPV4_FAMILY, cidr_block)
+}
+
+/// Refuse an IPv6 CIDR block that overlaps one a subnet of the VPC already holds: HTTP 400
+/// `InvalidSubnet.Conflict`, `The IPv6 CIDR '<block>' conflicts with another subnet`.
+///
+/// The IPv6 half of [`invalid_subnet_conflict`], and the same rule: a subnet's block must not
+/// overlap another subnet's block of the SAME family, so every operation that admits an IPv6
+/// block for a subnet — the create and the later association — answers this one for an
+/// overlap of that family.
+pub fn invalid_subnet_ipv6_conflict<E>(ipv6_cidr_block: &str) -> Scaffolded<E> {
+    subnet_conflict_refusal(SUBNET_IPV6_FAMILY, ipv6_cidr_block)
+}
+
+/// The one site that words and codes an `InvalidSubnet.Conflict`, taking the family word the
+/// sentence names the block's address family with ([`SUBNET_IPV4_FAMILY`] /
+/// [`SUBNET_IPV6_FAMILY`]) and the block the REQUEST sent.
+fn subnet_conflict_refusal<E>(family: &str, cidr_block: &str) -> Scaffolded<E> {
     Scaffolded::service_error(
         INVALID_SUBNET_CONFLICT,
         400,
-        format!("The CIDR '{cidr_block}' conflicts with another subnet"),
+        format!(
+            "The {family}CIDR '{block}' conflicts with another subnet",
+            block = echoed_resource_id(cidr_block),
+        ),
     )
 }
 
@@ -1933,7 +1981,7 @@ pub fn invalid_subnet_conflict<E>(cidr_block: &str) -> Scaffolded<E> {
 /// ([`invalid_subnet_ipv6_range`]): EC2 words that refusal `The IPv6 CIDR '<block>' is
 /// invalid.`, so the two families are two sentences around one code and one code site.
 pub fn invalid_subnet_range<E>(cidr_block: &str) -> Scaffolded<E> {
-    subnet_range_refusal(SUBNET_RANGE_IPV4_FAMILY, cidr_block)
+    subnet_range_refusal(SUBNET_IPV4_FAMILY, cidr_block)
 }
 
 /// Refuse an IPv6 CIDR block the subnet's range rules do not admit: HTTP 400
@@ -1945,19 +1993,20 @@ pub fn invalid_subnet_range<E>(cidr_block: &str) -> Scaffolded<E> {
 /// refused here, where the IPv4 sentence names none, so every operation that admits an IPv6
 /// block for a subnet — the create and the later association — answers this one.
 pub fn invalid_subnet_ipv6_range<E>(ipv6_cidr_block: &str) -> Scaffolded<E> {
-    subnet_range_refusal(SUBNET_RANGE_IPV6_FAMILY, ipv6_cidr_block)
+    subnet_range_refusal(SUBNET_IPV6_FAMILY, ipv6_cidr_block)
 }
 
-/// How EC2 names the address family of a block in an `InvalidSubnet.Range` sentence: the
-/// IPv4 one is named by the bare `CIDR`, so the family word is empty for it.
-const SUBNET_RANGE_IPV4_FAMILY: &str = "";
+/// How EC2 names the address family of a block in a subnet refusal sentence — the
+/// `InvalidSubnet.Range` and `InvalidSubnet.Conflict` ones alike: the IPv4 block is named by
+/// the bare `CIDR`, so the family word is empty for it.
+const SUBNET_IPV4_FAMILY: &str = "";
 
-/// The family word of the IPv6 half of the same sentence, `The IPv6 CIDR …`.
-const SUBNET_RANGE_IPV6_FAMILY: &str = "IPv6 ";
+/// The family word of the IPv6 half of those sentences, `The IPv6 CIDR …`.
+const SUBNET_IPV6_FAMILY: &str = "IPv6 ";
 
 /// The one site that words and codes an `InvalidSubnet.Range`, taking the family word the
-/// sentence names the block's address family with ([`SUBNET_RANGE_IPV4_FAMILY`] /
-/// [`SUBNET_RANGE_IPV6_FAMILY`]) and the block the REQUEST sent.
+/// sentence names the block's address family with ([`SUBNET_IPV4_FAMILY`] /
+/// [`SUBNET_IPV6_FAMILY`]) and the block the REQUEST sent.
 fn subnet_range_refusal<E>(family: &str, cidr_block: &str) -> Scaffolded<E> {
     Scaffolded::service_error(
         INVALID_SUBNET_RANGE,
