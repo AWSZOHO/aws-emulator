@@ -10,9 +10,14 @@
 //! rotate set to true" says of it. A call carrying `rotate` true is the one that replaces
 //! it — "Revokes the current authentication token and returns a new depot URL with a new
 //! token" (`rotate` doc) — so this action is both what issues the depot credential and
-//! what rotates it. That is the only thing it writes: it moves no state, consumes no
-//! quota and bumps no counter, and once a token has been issued a non-rotating call
-//! leaves the store exactly as the next caller finds it.
+//! what rotates it. The environment's stored token is the only thing it writes, and a
+//! call that really replaces it — the first call, which issues one, and a call carrying
+//! `rotate` true, which replaces the one it held — is a modification of the environment
+//! itself, so it dates the record at the instant it applied that change
+//! ([`crate::state::note_modified_at`]), exactly as every other change to one of the
+//! environment's own stored fields does. It consumes no quota and bumps no counter, and
+//! once a token has been issued a non-rotating call changes nothing at all: it leaves the
+//! store, that stamp included, exactly as the next caller finds it.
 //!
 //! An environment this service holds no record of at the endpoint the caller addressed,
 //! or one that has reached `DELETED`, is a `ResourceNotFoundException`.
@@ -230,6 +235,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // Stored, so the next call reports this token rather than a fresh one,
                 // and so a rotation revokes the token it replaced.
                 environment.depot_token = Some(minted.clone());
+                // This arm is reached ONLY when the stored token really changed — the
+                // environment either held none or holds a different one now — so the
+                // guard every mutating handler of this crate puts on its re-stamp is the
+                // arm itself, and the record is dated at the instant the change was
+                // applied, through the guard every record of this service is re-stamped
+                // through: a transition the materialisation above had already made due
+                // dates the record at an instant this read can be earlier than, and the
+                // stamp never moves backwards over it.
+                crate::state::note_modified_at(
+                    &mut environment.modified_at_ms,
+                    crate::state::now_ms(),
+                );
                 minted
             }
         };

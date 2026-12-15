@@ -47,7 +47,11 @@ const TOKEN_LENGTH: usize = 40;
 /// A `GetDepotUrl` request for `environment_id`, with `rotate` set as the row asks:
 /// `None` leaves the member out altogether, which is the request a client that never
 /// rotates sends.
-fn request(environment_id: &str, rotate: Option<bool>) -> Value {
+///
+/// Built here for every suite of this target that calls the operation, so the request
+/// form under test is written once: `tests/all/depot_token_rotation_stamp.rs` asks the
+/// same way.
+pub(crate) fn request(environment_id: &str, rotate: Option<bool>) -> Value {
     let mut body = json!({ "environmentId": environment_id });
     if let Some(rotate) = rotate {
         body["rotate"] = json!(rotate);

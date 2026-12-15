@@ -428,7 +428,10 @@ fn rows() -> Vec<Row> {
 
 /// The `modifiedAt` this service's own store holds for one environment, in epoch
 /// milliseconds — the stamp `GetEnvironment` reports.
-fn stored_modified_at(router: &Emulator, case: &str, environment_id: &str) -> i64 {
+///
+/// Reached by `tests/all/depot_token_rotation_stamp.rs` too, which asserts the same stamp
+/// rule for a change to one of the environment's OWN stored fields.
+pub(crate) fn stored_modified_at(router: &Emulator, case: &str, environment_id: &str) -> i64 {
     let state = evs::state::service_state(&*router.engine)
         .expect("the in-memory engine carries this service's store");
     let store = state.lock();
@@ -442,7 +445,7 @@ fn stored_modified_at(router: &Emulator, case: &str, environment_id: &str) -> i6
 /// Move one environment's stamp a known span into the past and answer the instant it now
 /// carries, so a stamp written from the current clock is telling whatever the clock's
 /// resolution.
-fn backdate_modified_at(router: &Emulator, case: &str, environment_id: &str) -> i64 {
+pub(crate) fn backdate_modified_at(router: &Emulator, case: &str, environment_id: &str) -> i64 {
     let state = evs::state::service_state(&*router.engine)
         .expect("the in-memory engine carries this service's store");
     let backdated = evs::state::now_ms() - BACKDATE_MS;
@@ -456,7 +459,11 @@ fn backdate_modified_at(router: &Emulator, case: &str, environment_id: &str) -> 
 }
 
 /// The `modifiedAt` `GetEnvironment` reports for one environment, as the wire carries it.
-async fn reported_modified_at(router: &Emulator, case: &str, environment_id: &str) -> Value {
+pub(crate) async fn reported_modified_at(
+    router: &Emulator,
+    case: &str,
+    environment_id: &str,
+) -> Value {
     let (status, body) = call(
         router,
         "GetEnvironment",
