@@ -256,6 +256,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(state::unresolvable_snapshot_id(snapshot_id));
             }
         }
+        // ... and the subject this report names by id is the LOCK, not the snapshot: "the IDs
+        // of the snapshots for which to view the LOCK STATUS" (`SnapshotIds`). An id the
+        // account holds no lock record for therefore resolves no subject at all, so it is
+        // refused with the lock's own not-found code ([`state::snapshot_lock_not_found`]) — the
+        // same answer `UnlockSnapshot` gives a snapshot nothing has locked — rather than served
+        // a page the row is silently missing from, which a caller probing lock state would read
+        // as a lock it has to honour. A lock the clock has EXPIRED is still a record, and is
+        // reported in its expired state rather than refused. Asked only of the ids the request
+        // NAMED: a report that names none asks about no particular snapshot, and a filter
+        // NARROWS the locks the account holds rather than naming one.
+        for snapshot_id in requested {
+            if store.snapshot_lock(snapshot_id).is_none() {
+                return Err(state::snapshot_lock_not_found(snapshot_id));
+            }
+        }
         // A set, so narrowing below costs one lookup per lock rather than a scan of the
         // asked-for list.
         let wanted: HashSet<&str> = requested.iter().map(String::as_str).collect();
