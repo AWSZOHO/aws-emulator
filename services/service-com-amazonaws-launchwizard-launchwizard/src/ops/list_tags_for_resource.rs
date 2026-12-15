@@ -6,9 +6,8 @@
 //! file to touch for this operation.
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". This operation is implemented, so it answers no 501: the ARN-parse and
-//! not-found refusals below are the tagging layer's own, and the modelled errors are
-//! lifted through the `From` impl further down.
+//! broken". This operation is implemented, so it answers no 501: every refusal it makes
+//! is one of the modelled errors below, lifted through the `From` impl further down.
 //!
 //! ## Shape of an operation
 //!
@@ -145,9 +144,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
 
         // The resource ARN is READ first: an ARN that cannot name a deployment is a
-        // malformed request, and nothing about the store can be decided from it.
-        let deployment_id = crate::state::deployment_id_in_arn(&input.resource_arn)
-            .ok_or_else(crate::state::tagging_invalid_resource_arn)?;
+        // malformed request, and nothing about the store can be decided from it. It is
+        // refused with the modelled `ValidationException` this operation declares, at
+        // its modelled 400, carrying the fixed, identifier-free message
+        // `state::INVALID_RESOURCE_ARN_MESSAGE`.
+        let deployment_id = crate::state::deployment_id_in_arn(&input.resource_arn).ok_or_else(
+            || {
+                ListTagsForResourceErrorModeled::ValidationException(ValidationException {
+                    message: Some(crate::state::INVALID_RESOURCE_ARN_MESSAGE.to_string()),
+                })
+            },
+        )?;
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListTagsForResourceErrorModeled::InternalServerException(InternalServerException {
@@ -159,7 +166,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.materialize_due(now);
 
         let Some(deployment) = store.deployments.get(deployment_id) else {
-            return Err(crate::state::tagging_resource_not_found());
+            // The resource a tagging ARN names is a deployment, so a parseable ARN that
+            // resolves no record answers exactly what every other deployment lookup in
+            // this service answers: the modelled `ResourceNotFoundException` (HTTP 404)
+            // with the fixed, identifier-free message of that kind of resource (see
+            // `state::DEPLOYMENT_NOT_FOUND_MESSAGE`).
+            return Err(ListTagsForResourceErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::DEPLOYMENT_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+            .into());
         };
 
         // The tags come from the stored deployment, which is where every tagging call

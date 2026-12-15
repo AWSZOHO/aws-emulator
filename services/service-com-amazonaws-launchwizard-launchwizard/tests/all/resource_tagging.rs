@@ -8,11 +8,17 @@
 //! than about one recorded call:
 //!
 //! 1. the `resourceArn` is READ first — an ARN that cannot name a resource of this
-//!    service is refused `BadRequestException` (400) before anything is looked up;
-//! 2. then the resource — a parseable ARN that names no deployment is refused
-//!    `NotFoundException` (404) WHATEVER tags or tag keys the request carries;
+//!    service is refused the modelled `ValidationException` (400), carrying the ARN's
+//!    own message, before anything is looked up;
+//! 2. then the resource — a parseable ARN that names no deployment is refused the
+//!    modelled `ResourceNotFoundException` (404) WHATEVER tags or tag keys the request
+//!    carries;
 //! 3. only for a resource that exists is the tag set itself judged against the model
-//!    (`ValidationException`, 400) and written.
+//!    (`ValidationException`, 400, carrying the set's own message) and written.
+//!
+//! Which modelled shape each refusal is answered through is the subject of the sibling
+//! `tagging_error_shapes` suite; here the shapes are what the rows above expect, and the
+//! two 400s are told apart by their message.
 //!
 //! Each step is exercised over a table whose rows differ along what the rule
 //! generalises over: the shape of the ARN, the SIZE of the tag map / key list (at each
@@ -30,6 +36,34 @@ use crate::harness::{Harness, REGION};
 /// A deployment id this service never minted, in the form one takes (a hyphenated
 /// UUID) — so an ARN built from it parses and is merely absent.
 const ABSENT_DEPLOYMENT_ID: &str = "8f1a2b3c-4d5e-6f70-8192-a3b4c5d6e7f8";
+
+/// The modelled error a `resourceArn` this service cannot parse is refused through, and
+/// the fixed message it carries (`state::INVALID_RESOURCE_ARN_MESSAGE`). Both are
+/// declared on all three tagging operations; `tagging_error_shapes` pins that to the
+/// model.
+const INVALID_ARN_CODE: &str = "ValidationException";
+/// See [`INVALID_ARN_CODE`].
+const INVALID_ARN_MESSAGE: &str = "Invalid input resource arn";
+
+/// The modelled error a parseable ARN that names no deployment is refused through, and
+/// the fixed message of a deployment lookup that resolves nothing
+/// (`state::DEPLOYMENT_NOT_FOUND_MESSAGE`, the message the deployment reads carry too).
+const NOT_FOUND_CODE: &str = "ResourceNotFoundException";
+/// See [`NOT_FOUND_CODE`].
+const NOT_FOUND_MESSAGE: &str = "The specified deployment does not exist.";
+
+/// Require the refusal `body` to carry exactly `expected`, so the two 400s a tagging
+/// call can answer — the ARN's and the tag set's — are told apart by what they say.
+fn assert_message(case: &str, body: &Value, expected: &str) {
+    let actual = body["message"]
+        .as_str()
+        .or_else(|| body["Message"].as_str())
+        .unwrap_or_default();
+    assert_eq!(
+        actual, expected,
+        "case {case:?}: expected the fixed message {expected:?}, got {actual:?} (body {body})"
+    );
+}
 
 /// Modelled bounds, from `smithy_query(query="shape", shape="Tags,TagKeyList")`:
 /// `Tags` / `TagKeyList` are `@length(min: 1, max: 200)`, `TagKey` is
@@ -321,43 +355,41 @@ async fn an_arn_that_cannot_name_a_resource_is_refused_before_any_lookup() {
 
     for (reason, arn) in malformed {
         let case = format!("ListTagsForResource with {reason}");
-        harness
-            .expect_refused(
-                &case,
-                "GET",
-                &tags_path(&arn),
-                None,
-                400,
-                "BadRequestException",
-            )
+        let body = harness
+            .expect_refused(&case, "GET", &tags_path(&arn), None, 400, INVALID_ARN_CODE)
             .await;
+        assert_message(&case, &body, INVALID_ARN_MESSAGE);
 
         // An unparseable ARN is refused for being unparseable, whatever else the
         // request carries: a tag map far past the modelled 200-entry cap does not
-        // change the answer, because the ARN is read first.
+        // change the answer, because the ARN is read first. Both refusals are the
+        // modelled `ValidationException`, so it is the MESSAGE that says which rule
+        // refused the request.
         for (size_label, size) in [("one tag", 1), ("one tag past the cap", MAX_TAGS + 1)] {
             let case = format!("TagResource with {reason} and {size_label}");
-            harness
+            let body = harness
                 .expect_refused(
                     &case,
                     "POST",
                     &tags_path(&arn),
                     Some(&json!({"tags": tags("k", size)})),
                     400,
-                    "BadRequestException",
+                    INVALID_ARN_CODE,
                 )
                 .await;
+            assert_message(&case, &body, INVALID_ARN_MESSAGE);
             let case = format!("UntagResource with {reason} and {size_label}");
-            harness
+            let body = harness
                 .expect_refused(
                     &case,
                     "DELETE",
                     &untag_path(&arn, &keys("k", size)),
                     None,
                     400,
-                    "BadRequestException",
+                    INVALID_ARN_CODE,
                 )
                 .await;
+            assert_message(&case, &body, INVALID_ARN_MESSAGE);
         }
     }
 
@@ -377,31 +409,27 @@ async fn a_parseable_arn_naming_no_deployment_is_not_found_whatever_the_tags() {
     deployment_to_tag(&harness, "not-found-neighbour").await;
     let absent = deployment_arn(ABSENT_DEPLOYMENT_ID);
 
-    harness
-        .expect_refused(
-            "ListTagsForResource on a deployment that does not exist",
-            "GET",
-            &tags_path(&absent),
-            None,
-            404,
-            "NotFoundException",
-        )
+    let case = "ListTagsForResource on a deployment that does not exist";
+    let body = harness
+        .expect_refused(case, "GET", &tags_path(&absent), None, 404, NOT_FOUND_CODE)
         .await;
+    assert_message(case, &body, NOT_FOUND_MESSAGE);
 
     // The resource is checked AHEAD of the tag map's own rules, so every size — inside
     // the modelled 1..200 bound, exactly at it, and past it — answers the same.
     for size in [0, 1, 2, MAX_TAGS, MAX_TAGS + 1, MAX_TAGS * 2 + 1] {
         let case = format!("TagResource on a deployment that does not exist with {size} tags");
-        harness
+        let body = harness
             .expect_refused(
                 &case,
                 "POST",
                 &tags_path(&absent),
                 Some(&json!({"tags": tags("k", size)})),
                 404,
-                "NotFoundException",
+                NOT_FOUND_CODE,
             )
             .await;
+        assert_message(&case, &body, NOT_FOUND_MESSAGE);
         // `tagKeys` is `@httpQuery` and `@required`, so a request carrying none names
         // no modelled route at all and never reaches `UntagResource`: the key-list
         // sizes start at one.
@@ -409,16 +437,17 @@ async fn a_parseable_arn_naming_no_deployment_is_not_found_whatever_the_tags() {
             continue;
         }
         let case = format!("UntagResource on a deployment that does not exist with {size} tagKeys");
-        harness
+        let body = harness
             .expect_refused(
                 &case,
                 "DELETE",
                 &untag_path(&absent, &keys("k", size)),
                 None,
                 404,
-                "NotFoundException",
+                NOT_FOUND_CODE,
             )
             .await;
+        assert_message(&case, &body, NOT_FOUND_MESSAGE);
     }
 
     // Nor does a tag whose own key or value breaks the model change the answer: the
@@ -443,27 +472,29 @@ async fn a_parseable_arn_naming_no_deployment_is_not_found_whatever_the_tags() {
     ];
     for (reason, key, value) in out_of_shape {
         let case = format!("TagResource on a deployment that does not exist with {reason}");
-        harness
+        let body = harness
             .expect_refused(
                 &case,
                 "POST",
                 &tags_path(&absent),
                 Some(&json!({"tags": {key.clone(): value}})),
                 404,
-                "NotFoundException",
+                NOT_FOUND_CODE,
             )
             .await;
+        assert_message(&case, &body, NOT_FOUND_MESSAGE);
         let case = format!("UntagResource on a deployment that does not exist with {reason}");
-        harness
+        let body = harness
             .expect_refused(
                 &case,
                 "DELETE",
                 &untag_path(&absent, std::slice::from_ref(&key)),
                 None,
                 404,
-                "NotFoundException",
+                NOT_FOUND_CODE,
             )
             .await;
+        assert_message(&case, &body, NOT_FOUND_MESSAGE);
     }
 }
 

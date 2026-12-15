@@ -1426,38 +1426,17 @@ pub fn deployment_id_in_arn(arn: &str) -> Option<&str> {
     is_deployment_id(id).then_some(id)
 }
 
-/// The wire error code the tagging APIs answer for a resource that does not exist.
+/// The message a tagging call whose `resourceArn` this service cannot parse is refused
+/// with.
 ///
-/// This is the shared tagging layer's own not-found code, which this service's model
-/// does not declare (it declares the operation-specific `ResourceNotFoundException`
-/// the deployment reads raise), so it is answered through
-/// [`crate::scaffolded::Scaffolded::unmodeled`].
-pub const TAGGING_NOT_FOUND_CODE: &str = "NotFoundException";
-
-/// The wire error code the tagging APIs answer for a `resourceArn` they cannot parse.
-/// Unmodeled for the same reason as [`TAGGING_NOT_FOUND_CODE`].
-pub const TAGGING_BAD_REQUEST_CODE: &str = "BadRequestException";
-
-/// The tagging layer's "this resource does not exist" refusal: HTTP 404
-/// `NotFoundException`.
-///
-/// Every tagging operation answers it the same way, and it DOMINATES the shape of the
-/// tags the caller sent: a tag map or key list is only judged once the resource it
-/// would be written to is known to exist.
-pub fn tagging_resource_not_found<E>() -> crate::scaffolded::Scaffolded<E> {
-    crate::scaffolded::Scaffolded::unmodeled(TAGGING_NOT_FOUND_CODE, 404, "Resource was not found")
-}
-
-/// The tagging layer's "this is not a resource ARN" refusal: HTTP 400
-/// `BadRequestException`. Answered BEFORE any lookup — an ARN that cannot be parsed
-/// names no resource whose existence could be decided.
-pub fn tagging_invalid_resource_arn<E>() -> crate::scaffolded::Scaffolded<E> {
-    crate::scaffolded::Scaffolded::unmodeled(
-        TAGGING_BAD_REQUEST_CODE,
-        400,
-        "Invalid input resource arn",
-    )
-}
+/// The refusal itself is the modelled `ValidationException` (HTTP 400) each tagging
+/// operation declares — a `resourceArn` that cannot name a resource of this service is
+/// an input that fails the constraints the service places on it, which is what that
+/// error reports — raised BEFORE any lookup, because an ARN that cannot be parsed names
+/// no resource whose existence could be decided. The message is fixed and
+/// identifier-free like the not-found messages above, so a caller cannot read the ARN it
+/// sent back out of the error channel.
+pub const INVALID_RESOURCE_ARN_MESSAGE: &str = "Invalid input resource arn";
 
 /// The wire error code a `dryRun` pre-flight is answered with when the caller holds
 /// the permissions the operation needs.
@@ -1465,9 +1444,9 @@ pub fn tagging_invalid_resource_arn<E>() -> crate::scaffolded::Scaffolded<E> {
 /// `dryRun` is documented as a pre-flight that "provides an error response": it never
 /// answers success, because a success answer carries no way to tell a checked request
 /// from a performed one. The code is the one that documentation names, which this
-/// service's model declares no shape for, so it is answered through
-/// [`crate::scaffolded::Scaffolded::unmodeled`] — the same channel the tagging codes
-/// above use.
+/// service's model declares no shape for — it is the ONLY answer this service makes that
+/// no modelled error covers — so it is answered through
+/// [`crate::scaffolded::Scaffolded::unmodeled`].
 pub const DRY_RUN_OPERATION_CODE: &str = "DryRunOperation";
 
 /// The HTTP status a dry-run error response carries: the request was refused because

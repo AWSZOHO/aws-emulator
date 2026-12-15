@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::deployment_lifecycle::get;
+use crate::deployment_lifecycle::{get, poll_until_status};
 use crate::deployment_update::{conforming_specifications, pattern_data, update_body};
 use crate::harness::Harness;
 use crate::resource_tagging::{
@@ -302,7 +302,10 @@ async fn a_refused_tagging_call_leaves_modified_at_where_it_was() {
     let harness = Harness::new();
     let id = deployment_to_tag(&harness, "modified-at-on-refusals").await;
     let arn = deployment_arn(&id);
-    std::thread::sleep(CREATE_SETTLE);
+    // A step the clock still owes is itself a change to the record, so the deployment is
+    // waited out to the terminal status its create walks to before the refusals below:
+    // the wait is for the CONDITION, re-read until it holds.
+    poll_until_status(&harness, "before the refusals", &id, "COMPLETED").await;
     let (_, before) = timestamps(&harness, "before the refusals", &id).await;
     let tags_before = deployment_tags(&harness, "before the refusals", &id).await;
 
@@ -349,7 +352,7 @@ async fn a_refused_tagging_call_leaves_modified_at_where_it_was() {
             &tags_path("arn:aws:launchwizard:eu-west-1:000000000000:workload/SAP"),
             Some(&json!({"tags": {"Owner": "someone-else"}})),
             400,
-            "BadRequestException",
+            "ValidationException",
         )
         .await;
 
