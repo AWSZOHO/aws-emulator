@@ -18,10 +18,10 @@
 //! asserted is the rule and not one request.
 //!
 //! RULE 2 — the `Item` member of the `ItemResponse` a transactional read reports per slot is
-//! the MAP that slot's read projected to, and it is there wherever that read came to at least one
-//! name-value pair — a key that retrieved no item and a projection that named no location of the
-//! item it found alike carrying no member at all: one rule for both readers that answer in
-//! that envelope.
+//! the MAP that slot's read projected to, and which reads leave it out is each OPERATION's own
+//! rule: a `TransactGetItems` get leaves it out wherever its read came to no name-value pair — a
+//! key that retrieved no item and a projection that named no location of the item it found alike —
+//! while a statement of a PartiQL read transaction leaves it out only where its key matched no row.
 //! The rows span the slot outcome, the form of a projection that comes to nothing, the
 //! position of such a slot, and both readers that answer in that envelope
 //! (`TransactGetItems` and the PartiQL read transaction), each read beside the single-item
@@ -257,10 +257,13 @@ impl Slot {
             .filter(|map| map.as_object().is_none_or(|pairs| !pairs.is_empty()))
     }
 
-    /// The `Item` member the PartiQL read transaction reports for this slot: the same member, both
-    /// readers of this envelope deciding it on the pairs their read came to.
+    /// The `Item` member the PartiQL read transaction reports for this slot: the single-item
+    /// reader's own member, because `ExecuteTransactionOutput$Responses` documents no clause that
+    /// lets a matched row drop the member — so a projection that named no location of the row it
+    /// matched reports the map with nothing in it, and only a key that matched no row reports no
+    /// member at all.
     fn in_selected_envelope(&self) -> Option<Value> {
-        self.in_envelope()
+        self.reported.clone()
     }
 }
 

@@ -10,7 +10,7 @@
 //! ItemResponse object is Null, or if the requested item has no projected attributes, the
 //! corresponding ItemResponse object is an empty Map" (`TransactGetItems$Responses`) — which is
 //! what a client indexing `Responses` reads a get that reported nothing by
-//! ([`crate::state::item_response_item`], over the map every
+//! ([`crate::state::transact_get_slot_item`], over the map every
 //! read of this service reports an addressed item as, [`crate::state::reported_item`]).
 //!
 //! The items are read against the SAME stored items `GetItem` reads, so a transactional
@@ -383,8 +383,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // retrieved, the corresponding ItemResponse object is Null, or if the requested
                 // item has no projected attributes, the corresponding ItemResponse object is an
                 // empty Map", `TransactGetItems$Responses`), which is the rule
-                // [`crate::state::item_response_item`] states for every slot of this envelope.
-                item: crate::state::item_response_item(item, projected.as_deref()),
+                // [`crate::state::transact_get_slot_item`] states for THIS operation's slots.
+                item: crate::state::transact_get_slot_item(item, projected.as_deref()),
             });
         }
 

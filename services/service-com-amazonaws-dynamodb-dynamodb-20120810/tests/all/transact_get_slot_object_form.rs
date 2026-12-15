@@ -4,10 +4,12 @@
 //! wire.
 //!
 //! RULE under test: the optional `Item` member of an `ItemResponse` holds the map that slot's
-//! read projected to, and both readers of that envelope decide WHEN there is no member at all on
-//! the same fact: the member is carried wherever the slot's read came to at least one name-value
-//! pair, so a get whose projection named no location of the item it FOUND is the object with no
-//! member, exactly as a key that retrieved no item is. One transaction answers every slot shape
+//! read projected to, and each reader of that envelope decides WHEN there is no member at all on
+//! its own operation's output: a `TransactGetItems` get carries it wherever the slot's read came to
+//! at least one name-value pair, so a get whose projection named no location of the item it FOUND
+//! is the object with no member, exactly as a key that retrieved no item is — while a statement of
+//! a PartiQL read transaction carries it wherever its key MATCHED a row, so that same read is the
+//! member holding the map with nothing in it. One transaction answers every slot shape
 //! at once.
 //!
 //! The suites beside this one pin each shape per reader
@@ -86,10 +88,12 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
     let router = seeded().await;
 
     let pairs = json!({"Item": {"note": {"S": "hello"}}});
-    // The slot BOTH readers report for an item they RETRIEVED and projected no location of: no
+    // The slot `TransactGetItems` reports for an item it RETRIEVED and projected no location of: no
     // member at all, because that read came to no name-value pair.
     let unprojected_get = json!({});
-    let unprojected_statement = json!({});
+    // What the PartiQL read transaction reports for the same read: the member holding the map with
+    // nothing in it, because its key MATCHED a row and only the projection came to nothing.
+    let unprojected_statement = json!({"Item": {}});
     // The slot BOTH readers report for a key that holds no item: nothing was retrieved, so neither
     // carries the member.
     let no_item = json!({});

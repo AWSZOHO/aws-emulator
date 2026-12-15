@@ -1,25 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The two readers that report an `ItemResponse` are pinned side by side on the ONE slot rule both
-//! of them keep: a transactional get and a PartiQL read transaction, driven end to end over the
-//! wire.
+//! The two readers that report an `ItemResponse` are pinned side by side on the rule EACH of them
+//! keeps: a transactional get and a PartiQL read transaction, driven end to end over the wire.
 //!
 //! RULE under test: what an `ItemResponse` carries is one optional `Item` member and nothing
 //! else (`smithy_query(query="shape", shape="ItemResponse")`), holding the MAP the read
-//! projected to — and the member is there wherever that slot's read came to at least one
-//! name-value pair, and absent wherever it came to none ("If a requested item could not be
-//! retrieved, the corresponding
-//! ItemResponse object is Null, or if the requested item has no projected attributes, the
-//! corresponding ItemResponse object is an empty Map", `TransactGetItems$Responses`: both
-//! clauses are the object with no member in it). The two
-//! readers therefore AGREE on every outcome — the pairs, the row that matched and projected
-//! nothing, and the key that holds nothing — which is what this suite pins, so neither reader can
-//! drift onto a rule of its own.
+//! projected to — and WHICH reads leave that member out is each operation's own answer. A
+//! `TransactGetItems` get leaves it out wherever its read came to no name-value pair ("If a
+//! requested item could not be
+//! retrieved, the corresponding ItemResponse object is Null, or if the requested item has no
+//! projected attributes, the corresponding ItemResponse object is an empty Map",
+//! `TransactGetItems$Responses`: both clauses are the object with no member in it); a statement of a
+//! PartiQL read transaction leaves it out only where its key matched no row, because
+//! `ExecuteTransactionOutput$Responses` documents no such clause. The two therefore AGREE on the
+//! pairs and on the key that holds nothing, and PART on the row that matched and projected
+//! nothing — which is what this suite pins, so neither reader can drift onto the other's rule.
 //!
-//! Each half is pinned on its own beside this file — `transactional_item_response_presence`
+//! Each half is pinned on its own beside this file — `transactional_slot_is_empty_without_a_pair`
 //! over every reason a GET projects no pair and every position such a get can take, and
 //! `item_response_projected_pairs` over the PartiQL statements — which is what leaves this
-//! one assertion to make: that both readers keep that slot rule over the same reads.
+//! one assertion to make: that each reader keeps its own slot rule over the same reads.
 //!
 //! The rows differ along what the rules generalise over: what the element came to (an
 //! attribute the item does not hold, a key that holds no item), and the case where it does
@@ -101,7 +101,7 @@ async fn each_reader_reports_the_item_response_the_rule_calls_for() {
             "seed",
             "absent",
             json!([{}]),
-            json!([{}]),
+            json!([{"Item": {}}]),
         ),
         (
             "a key the table holds no item for",

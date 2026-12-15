@@ -4,11 +4,14 @@
 //! wire — and what it does NOT say: that the slot's key holds an item.
 //!
 //! RULE under test: an `ItemResponse` carries one optional `Item` and nothing else
-//! (`smithy_query(query="shape", shape="ItemResponse")`), and both readers that answer in that
-//! envelope leave it out on the same fact: it is there exactly where the slot's read came to at
-//! least one name-value PAIR — holding the pairs it projected — and absent where it came to none,
-//! a key that retrieved no item and an item whose projection named no location of it alike. So the
-//! member's presence says that attributes were projected, and not that the key holds an item.
+//! (`smithy_query(query="shape", shape="ItemResponse")`), and the two readers that answer in that
+//! envelope leave it out on DIFFERENT facts. A `TransactGetItems` get carries it exactly where the
+//! slot's read came to at least one name-value PAIR — holding the pairs it projected — and leaves
+//! it out where it came to none, a key that retrieved no item and an item whose projection named no
+//! location of it alike; so for that reader the member's presence says that attributes were
+//! projected, and not that the key holds an item. A statement of a PartiQL read transaction carries
+//! it wherever its key MATCHED a row, holding the map with nothing in it where its projection named
+//! no location of that row; so for that reader the member's presence IS the existence of the row.
 //!
 //! What this suite pins is each of those facts — asserted against the store itself rather
 //! than against a table of expected bodies: each row's key is read with `GetItem` first, both
@@ -302,12 +305,11 @@ async fn a_slot_carries_its_item_member_exactly_where_the_rule_calls_for_it() {
     };
 
     for row in rows() {
-        // What the rule is keyed on, read off the single-item reader rather than assumed: whether
-        // the read came to a PAIR, which is what decides the member. Whether the key HELD an item
-        // is read beside it, because that is the fact the member does NOT follow here.
+        // What each rule is keyed on, read off the single-item reader rather than assumed: whether
+        // the read came to a PAIR, which decides a `TransactGetItems` slot's member, and whether
+        // the key HELD an item, which decides a PartiQL statement's.
         let held = holds_an_item(&router, row.partition).await;
         let productive = comes_to_a_pair(&router, &row).await;
-        let carries = productive;
         assert!(
             held || !productive,
             "case {:?}: a key that holds no item can come to no pair",
@@ -343,12 +345,12 @@ async fn a_slot_carries_its_item_member_exactly_where_the_rule_calls_for_it() {
                 (
                     "TransactGetItems",
                     transacted(&router, elements).await,
-                    carries,
+                    productive,
                 ),
                 (
                     "ExecuteTransaction",
                     selected(&router, statements).await,
-                    carries,
+                    held,
                 ),
             ] {
                 let case = format!("{} ({position}, {reader})", row.case);

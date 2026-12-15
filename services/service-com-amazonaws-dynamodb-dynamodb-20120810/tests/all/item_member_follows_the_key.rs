@@ -5,15 +5,16 @@
 //!
 //! RULE under test: the one optional `Item` member of an `ItemResponse`
 //! (`smithy_query(query="shape",shape="ItemResponse")`) holds the map that slot's read
-//! projected to, and WHEN there is no member at all is ONE rule for both readers of that envelope:
-//! the member is carried wherever the slot's read came to at least one name-value pair, and
-//! omitted wherever it came to none — a key that retrieved no item and a projection that named no
-//! location of the item it found alike. The single-item reader puts its own member on the ITEM
-//! instead, which it
+//! projected to, and WHEN there is no member at all is each OPERATION's own rule: a
+//! `TransactGetItems` get carries it wherever its read came to at least one name-value pair, and
+//! omits it wherever it came to none — a key that retrieved no item and a projection that named no
+//! location of the item it found alike — on the strength of a clause of that operation's own,
+//! while a statement of a PartiQL read transaction carries it wherever its key MATCHED a row. The
+//! single-item reader puts its own member on the ITEM too, which it
 //! carries for every item it FOUND ("If there is no matching item, GetItem does not return any
 //! data and there will be no Item element in the response"), so it is the reference the slots in
-//! every position are held to — and the one row where the two readers part is the item whose
-//! projection came to nothing.
+//! every position are held to — and the one row where the two envelope readers part is the item
+//! whose projection came to nothing.
 //!
 //! The rows differ along what the rule generalises over: what the key holds (an item with the
 //! projected attribute, an item without it, no item at all), the FORM of the projection that
@@ -80,10 +81,12 @@ impl Row {
     }
 
     /// The `Item` member a slot of the PartiQL READ TRANSACTION must report for this row: the
-    /// same slot, both readers of this envelope deciding the member on the pairs their read came
-    /// to.
+    /// single-item reader's own member, because `ExecuteTransactionOutput$Responses` documents no
+    /// clause that lets a matched row drop the member — so a projection that named no location of
+    /// the row it matched reports the map with nothing in it, and only a key that matched no row
+    /// reports no member at all.
     fn in_selected_envelope(&self) -> Option<Value> {
-        self.in_envelope()
+        self.reported.clone()
     }
 }
 
@@ -271,9 +274,9 @@ async fn a_slot_reports_its_own_member_whatever_its_neighbours_report() {
 async fn the_partiql_read_transaction_reports_the_member_its_read_decides() {
     let router = seeded().await;
 
-    // The other reader of this envelope answers on that same slot rule: a statement carries the
-    // member where its read came to at least one pair, and none where it came to none — a row it
-    // projected nothing of and a key that held no item alike.
+    // The other reader of this envelope answers on a rule of its own: a statement carries the
+    // member where its key matched a row — holding the map with nothing in it where its projection
+    // named no location of that row — and none where its key matched none.
     for row in rows() {
         let projection = row.projection.unwrap_or("*");
         let answered = ok(

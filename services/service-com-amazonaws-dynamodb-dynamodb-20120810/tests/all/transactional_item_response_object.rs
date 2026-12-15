@@ -4,15 +4,17 @@
 //! driven end to end over the wire.
 //!
 //! RULE under test: `smithy_query(query="shape", shape="ItemResponse")` is one OPTIONAL `Item`
-//! member and nothing else, and WHICH reads answer with that member is one rule for both
-//! readers: the member is there wherever the slot's read came to at least one name-value pair — so
-//! an item whose projection named no location of it is the object with no member in it, exactly as
-//! a key that retrieved no item is. The two therefore agree on every outcome: the pairs,
-//! the found-but-unprojected read, and the key that holds nothing.
+//! member and nothing else, and WHICH reads answer with that member is each OPERATION's own rule: a
+//! `TransactGetItems` get carries it wherever the slot's read came to at least one name-value pair,
+//! so an item whose projection named no location of it is the object with no member in it, exactly
+//! as a key that retrieved no item is — while a statement of a PartiQL read transaction carries it
+//! wherever its key MATCHED a row, so that same read is the member holding the map with nothing in
+//! it. The two therefore agree on the pairs and on the key that holds nothing, and part on the
+//! found-but-unprojected read.
 //!
 //! Each reader's own axis is driven by a suite of its own — every reason a get comes to no
 //! pair and the position of such a get among its neighbours by
-//! `transactional_item_response_presence`, the PartiQL rows by `item_response_projected_pairs`
+//! `transactional_slot_is_empty_without_a_pair`, the PartiQL rows by `item_response_projected_pairs`
 //! — and what a reader whose answer IS the projected map does instead (`GetItem`,
 //! `BatchGetItem` and the list elements of `Query` and `Scan`) by
 //! `projected_item_member_absence`. What is pinned HERE is only which object each envelope
@@ -68,14 +70,14 @@ fn rows() -> Vec<Row> {
             attributes: "absent",
             partition: "seed",
             got: json!({}),
-            selected: json!({}),
+            selected: json!({"Item": {}}),
         },
         Row {
             case: "none of two named attributes",
             attributes: "absent, vanished",
             partition: "seed",
             got: json!({}),
-            selected: json!({}),
+            selected: json!({"Item": {}}),
         },
         Row {
             case: "an attribute of a key that holds no item",

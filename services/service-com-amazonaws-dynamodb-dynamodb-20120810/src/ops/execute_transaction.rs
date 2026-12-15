@@ -651,13 +651,15 @@ fn read_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         *per_table.entry(name.clone()).or_default() += units;
         responses.push(ItemResponse {
             // What a statement reports is the pairs its read projected, under the one rule THIS
-            // envelope's slots are decided by: the `Item` member is there for every statement that
-            // came to at least one name-value pair, holding the pairs it selected, and absent
-            // where it came to none — a statement that matched no item, and one whose projection
-            // selected nothing of the item it matched, alike
-            // ([`crate::state::item_response_item`], which `TransactGetItems` answers its own
-            // slots with).
-            item: crate::state::item_response_item(
+            // operation's slots are decided by: the `Item` member is there for every statement whose
+            // key MATCHED a row — holding the map its projection came to, the map with nothing in it
+            // where that projection named no location of the row — and absent only where the key
+            // matched no row at all ([`crate::state::statement_slot_item`]). The clause that lets a
+            // slot with no pair in it drop the member belongs to `TransactGetItems$Responses` and to
+            // that operation alone ([`crate::state::transact_get_slot_item`]);
+            // `ExecuteTransactionOutput$Responses` documents none, so a sparse row stays
+            // distinguishable here from a key that holds nothing.
+            item: crate::state::statement_slot_item(
                 found.map(|item| crate::state::project_item(&item, select.projection.as_ref())),
                 None,
             ),

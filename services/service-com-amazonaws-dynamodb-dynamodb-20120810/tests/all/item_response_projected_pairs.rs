@@ -5,18 +5,21 @@
 //!
 //! RULE under test: an `ItemResponse` carries "a Map of the name-value pairs that are the
 //! projected attributes of the requested item" in its one optional `Item` member, and a PartiQL
-//! read transaction carries that member wherever its statement came to at least one such pair.
-//! That is a
-//! fact of the `ItemResponse` SHAPE (`smithy_query(query="shape", shape="ItemResponse")` — one
-//! OPTIONAL `Item` member and nothing else) read under this envelope's slot rule:
-//! `ExecuteTransaction` reports its `SELECT`s in the same list `TransactGetItems` reports its
-//! `Get`s in, so a statement that selected pairs reports the map it projected to, while a
-//! statement whose projection named nothing of the row it matched and one that matched no item at
-//! all alike are the slot with nothing in it.
-//! (`TransactGetItems` answers that same envelope on that same slot rule.)
+//! read transaction carries that member wherever its statement's key MATCHED a row. That member is
+//! OPTIONAL, with no `@required` and no `@default`
+//! (`smithy_query(query="shape", shape="ItemResponse")` — one such member and nothing else), so a
+//! member holding the map with nothing in it and no member at all are two DIFFERENT values on the
+//! wire; and `ExecuteTransactionOutput$Responses` is documented as "The response to a PartiQL
+//! transaction" and nothing more, so nothing here makes those two values one answer. A statement
+//! that selected pairs therefore reports the map it projected to, a statement whose projection
+//! named nothing of the row it matched reports the member holding the map with nothing in it, and
+//! only a statement that matched no row at all reports the slot with nothing in it.
+//! (`TransactGetItems` answers the same envelope on a clause of its own, under which its
+//! found-but-unprojected get reports the bare object instead.)
 //!
-//! The transactional GET surface of the same rule — every reason a get projects no pair, and
-//! the position of such a get among its neighbours — is `transactional_item_response_presence`;
+//! The transactional GET surface of that operation's own rule — every reason a get projects no
+//! pair, and the position of such a get among its neighbours — is
+//! `transactional_slot_is_empty_without_a_pair`;
 //! this suite is the PartiQL half, whose rows differ along what the statement came to (an
 //! attribute the item does not hold, several at once, a key that holds no item),
 //! its position beside a statement that does project one, and how many statements the
@@ -60,14 +63,14 @@ async fn a_statement_reports_the_map_it_projected_and_no_member_only_where_it_ma
         (
             "an attribute the item does not hold",
             vec![format!("SELECT absent FROM {TABLE} WHERE pk = 'seed'")],
-            json!([{}]),
+            json!([{"Item": {}}]),
         ),
         (
             "two such attributes at once",
             vec![format!(
                 "SELECT absent, vanished FROM {TABLE} WHERE pk = 'seed'"
             )],
-            json!([{}]),
+            json!([{"Item": {}}]),
         ),
         (
             "a key that holds no item",
@@ -80,7 +83,7 @@ async fn a_statement_reports_the_map_it_projected_and_no_member_only_where_it_ma
                 format!("SELECT absent FROM {TABLE} WHERE pk = 'seed'"),
                 format!("SELECT note FROM {TABLE} WHERE pk = 'other'"),
             ],
-            json!([{}, {"Item": {"note": {"S": "hello"}}}]),
+            json!([{"Item": {}}, {"Item": {"note": {"S": "hello"}}}]),
         ),
         (
             "such a statement after one that selects a stored attribute",
@@ -88,7 +91,7 @@ async fn a_statement_reports_the_map_it_projected_and_no_member_only_where_it_ma
                 format!("SELECT note FROM {TABLE} WHERE pk = 'other'"),
                 format!("SELECT absent FROM {TABLE} WHERE pk = 'seed'"),
             ],
-            json!([{"Item": {"note": {"S": "hello"}}}, {}]),
+            json!([{"Item": {"note": {"S": "hello"}}}, {"Item": {}}]),
         ),
         (
             "a missed projection and a missing key beside a statement with a pair",
@@ -97,7 +100,7 @@ async fn a_statement_reports_the_map_it_projected_and_no_member_only_where_it_ma
                 format!("SELECT note FROM {TABLE} WHERE pk = 'absent'"),
                 format!("SELECT note FROM {TABLE} WHERE pk = 'other'"),
             ],
-            json!([{}, {}, {"Item": {"note": {"S": "hello"}}}]),
+            json!([{"Item": {}}, {}, {"Item": {"note": {"S": "hello"}}}]),
         ),
         (
             "a statement that selects a stored attribute",

@@ -1,21 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! That the `Item` member of a transactional read's `ItemResponse` follows the ITEM its own
-//! read retrieved, driven end to end over the wire.
+//! That the `Item` member of a `TransactGetItems` get's `ItemResponse` follows the PAIRS its own
+//! read came to, driven end to end over the wire.
 //!
 //! RULE under test: the `Item` member of an `ItemResponse`
 //! (`smithy_query(query="shape", shape="ItemResponse")` — one optional `Item` targeting
-//! `AttributeMap` and nothing else) holds what that read projected, and a slot carries it
-//! exactly where the read came to at least one name-value PAIR — so a get that came to pairs
-//! reports exactly those pairs, while a get whose projection named no location of the item it
+//! `AttributeMap` and nothing else) holds what that read projected, and a `TransactGetItems` slot
+//! carries it exactly where the read came to at least one name-value PAIR — so a get that came to
+//! pairs reports exactly those pairs, while a get whose projection named no location of the item it
 //! FOUND and a get whose key held no item alike are the
 //! `ItemResponse` with no member in it. The two clauses of "If a requested item could not be
 //! retrieved, the corresponding ItemResponse object is Null, or if the requested item has no
 //! projected attributes, the corresponding ItemResponse object is an empty Map"
-//! (`TransactGetItems$Responses`) are therefore two reasons for the one wire shape. The PartiQL
-//! read transaction answers the same envelope on the same rule.
+//! (`TransactGetItems$Responses`) are therefore two reasons for the one wire shape — and that clause
+//! is this operation's own: the PartiQL read transaction answers the same envelope on the member's
+//! bare optionality, carrying it wherever its key MATCHED a row.
 //!
-//! The single-item readers decide their own member on the ITEM instead — `GetItem` reports the
+//! The single-item readers decide their own member on the ITEM too — `GetItem` reports the
 //! item it found whatever the projection came to (`projected_item_member_absence`) — because that
 //! reader's own doc puts its member on the item rather than on the projected attributes.
 //!
@@ -97,8 +98,8 @@ enum Slot {
     /// No member at all: the `ItemResponse` object with nothing in it — what either reader
     /// reports for a read that came to NO name-value pair.
     NoMember,
-    /// The member PRESENT and holding no pair — which no read of this envelope reports under the
-    /// rule, so a slot classified as this one is a regression.
+    /// The member PRESENT and holding no pair — what a PartiQL read transaction reports for a row
+    /// it matched and projected nothing of, and what no `TransactGetItems` get reports.
     EmptyMember,
 }
 
@@ -276,20 +277,20 @@ async fn every_slot_of_a_transaction_is_decided_by_its_own_read() {
 }
 
 #[tokio::test]
-async fn the_partiql_read_transaction_decides_the_member_on_the_pairs_it_came_to() {
+async fn the_partiql_read_transaction_decides_the_member_on_the_row_it_matched() {
     let router = seeded().await;
 
-    // The other reader of this envelope answers on that same slot rule: a statement that came to
-    // at least one pair carries the member holding the pairs it selected, and a statement whose
-    // projection named no location of the row it matched carries none — exactly as a key that
-    // holds no item carries none.
+    // The other reader of this envelope answers on its own slot rule: a statement whose key matched
+    // a row carries the member — holding the pairs it selected, or the map with nothing in it where
+    // its projection named no location of that row — and only a key that matched no row carries
+    // none.
     for (case, projection, partition, expected, shapes) in [
         (
             "an attribute the item does not hold",
             "absent",
             "seed",
-            json!([{}]),
-            &[Slot::NoMember][..],
+            json!([{"Item": {}}]),
+            &[Slot::EmptyMember][..],
         ),
         (
             "a key that holds no item",

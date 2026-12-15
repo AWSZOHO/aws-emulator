@@ -6,18 +6,20 @@
 //!
 //! RULE A — an `ItemResponse` carries one OPTIONAL `Item` member and nothing else
 //! (`smithy_query(query="shape", shape="ItemResponse")`: no `@required`, no `@default`, so the
-//! member holding a map and the member absent are two different wire values), and
-//! WHICH slots carry it is ONE rule for both readers of that envelope. A PartiQL read transaction
-//! carries it for every statement that came to at least one name-value pair — holding the
-//! attributes the `SELECT` projected — and leaves it out where the statement came to none, a row
-//! it projected nothing of and a key it matched no row for alike, so the member is what tells a
-//! read that produced attributes from one that produced none. A `TransactGetItems` get decides the
-//! same member on that same fact ("If a
+//! member holding a map, the member holding the map with nothing in it and the member absent are
+//! three different wire values), and
+//! WHICH slots carry it is each OPERATION's own rule. A PartiQL read transaction
+//! carries it for every statement whose key MATCHED a row — holding the
+//! attributes the `SELECT` projected, the map with nothing in it where it projected none — and
+//! leaves it out only where the statement matched no row, so the member is what tells a
+//! read of an existing row from one of a key that holds nothing, whatever it projected. A
+//! `TransactGetItems` get decides the same member on the PAIRS its read came to instead, on the
+//! strength of a clause of its own ("If a
 //! requested item could not be retrieved, the corresponding ItemResponse object is
 //! Null, or if the requested item has no projected attributes, the corresponding ItemResponse
 //! object is an empty Map", `TransactGetItems$Responses`: both clauses are the object with no
-//! member in it), so one read set answers one body through
-//! both readers.
+//! member in it), which `ExecuteTransactionOutput$Responses` states nothing of — so one read set
+//! answers two bodies, one per reader.
 //!
 //! RULE B — a value nesting past the documented attribute-depth quota ("DynamoDB supports nested
 //! attributes up to 32 levels deep" — "Service, Account, and Table Quotas") is refused with a 400
@@ -94,8 +96,8 @@ struct Row {
     projection: &'static str,
     /// What the PartiQL read transaction answers per slot.
     selected: [Option<Value>; 3],
-    /// What `TransactGetItems` answers per slot for the same three reads — the same members, both
-    /// readers deciding them on the same fact.
+    /// What `TransactGetItems` answers per slot for the same three reads — the same maps, but its
+    /// own rule for which slots carry the member at all.
     got: [Option<Value>; 3],
 }
 
@@ -108,19 +110,19 @@ fn rows() -> Vec<Row> {
         Row {
             case: "one attribute, which only the carrying row holds",
             projection: PROJECTED,
-            selected: [Some(pair.clone()), None, None],
+            selected: [Some(pair.clone()), Some(json!({})), None],
             got: [Some(pair.clone()), None, None],
         },
         Row {
             case: "that attribute beside one no row holds",
             projection: "attr, nowhere",
-            selected: [Some(pair.clone()), None, None],
+            selected: [Some(pair.clone()), Some(json!({})), None],
             got: [Some(pair), None, None],
         },
         Row {
             case: "only attributes no row holds",
             projection: "nowhere",
-            selected: [None, None, None],
+            selected: [Some(json!({})), Some(json!({})), None],
             got: [None, None, None],
         },
         Row {
@@ -251,9 +253,9 @@ async fn a_statement_that_binds_its_key_answers_the_same_three_shapes() {
     .await;
     assert_eq!(
         answered["Responses"],
-        json!([{"Item": {PROJECTED: {"S": "v1"}}}, {}, {}]),
-        "case the keys bound through Parameters: expected the carrying row to report its pair, \
-         and both the sparse row and the missing key no member, got {answered}"
+        json!([{"Item": {PROJECTED: {"S": "v1"}}}, {"Item": {}}, {}]),
+        "case the keys bound through Parameters: expected the carrying row to report its pair, the \
+         sparse row the member holding no pair, and only the missing key no member, got {answered}"
     );
 
     // Those reads reported projections and changed nothing: the sparse row is still whole and the

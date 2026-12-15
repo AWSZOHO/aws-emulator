@@ -4,17 +4,20 @@
 //! wire for every composition of outcomes a three-slot transaction can have.
 //!
 //! RULE under test: the optional `Item` member of an `ItemResponse` holds the map that slot's
-//! read projected to, and which reads leave it out is ONE rule for both readers of that envelope:
-//! the member is carried wherever the slot's read came to at least one name-value pair — so the
-//! sparse hit carries none of it, exactly as the absent key does. A client
+//! read projected to, and which reads leave it out is each OPERATION's own rule: a
+//! `TransactGetItems` get leaves it out wherever its read came to no name-value pair — so its
+//! sparse hit carries none of it, exactly as its absent key does — while a statement of a PartiQL
+//! read transaction carries it wherever its key MATCHED a row, holding the map with nothing in it
+//! for the sparse hit, and leaves it out only where no row matched. A client
 //! indexing `Responses` reads that member as the signal for whether its read projected anything,
 //! and the MAP it carries as what the projection came to. The single-item reader states the same
-//! pairs — `GetItem` is the reference here, though it puts its own member on the ITEM it found.
+//! pairs — `GetItem` is the reference here, and the PartiQL statement's member follows the ITEM it
+//! found exactly as that reader's does.
 //!
 //! What is pinned here is the INVARIANT per slot, over rows that span EVERY composition of
 //! the three outcomes across three slots (27 of them) — so no position, neighbour or count
 //! changes what a slot reports — and both readers that answer in that envelope
-//! (`TransactGetItems` and the PartiQL read transaction). Each slot
+//! (`TransactGetItems` and the PartiQL read transaction), each held to its own rule. Each slot
 //! addresses a key of its own, because "Transaction requests cannot include multiple operations on
 //! one item".
 
@@ -159,10 +162,12 @@ fn in_envelope(reported: &[Option<Value>]) -> Vec<Option<Value>> {
         .collect()
 }
 
-/// What each slot of a PartiQL READ TRANSACTION's answer must carry: the same slots, both readers
-/// of this envelope deciding their member on the pairs the read came to.
+/// What each slot of a PartiQL READ TRANSACTION's answer must carry: the single-item reader's own
+/// member, unchanged — `ExecuteTransactionOutput$Responses` documents no clause that lets a slot
+/// with nothing in its map drop the member, so a statement that MATCHED a row carries it (holding
+/// the map with nothing in it for the sparse hit) and only a key that matched none carries none.
 fn in_selected_envelope(reported: &[Option<Value>]) -> Vec<Option<Value>> {
-    in_envelope(reported)
+    reported.to_vec()
 }
 
 #[tokio::test]

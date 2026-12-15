@@ -5,13 +5,15 @@
 //!
 //! RULE under test: an `ItemResponse` carries one optional `Item` member and nothing else
 //! (`smithy_query(query="shape", shape="ItemResponse")`), holding the pairs that slot's read
-//! projected to, and which reads leave it out is ONE rule for both readers of that envelope: it is
-//! left out wherever the read came to NO name-value pair — a key that holds no item, a statement
-//! that matched no row, and an item that WAS retrieved whose projection named nothing of it alike
-//! ("If a
+//! projected to, and which reads leave it out is each OPERATION's own rule. A `TransactGetItems`
+//! get leaves it out wherever its read came to NO name-value pair — a key that holds no item and an
+//! item that WAS retrieved whose projection named nothing of it alike ("If a
 //! requested item could not be retrieved, the corresponding ItemResponse object is Null, or if the
 //! requested item has no projected attributes, the corresponding ItemResponse object is an empty
-//! Map", `TransactGetItems$Responses`: two clauses, one wire shape).
+//! Map", `TransactGetItems$Responses`: two clauses, one wire shape). A statement of a PartiQL read
+//! transaction leaves it out only where its key matched NO row, and reports the map with nothing in
+//! it for a row it matched and selected nothing of — so for that reader the two reasons are two
+//! different wire values.
 //!
 //! The rows differ along what the rules generalise over: why the read came to no pair (a key that
 //! holds no item, an attribute the item does not hold, that attribute behind an alias, a path
@@ -57,6 +59,9 @@ async fn seeded() -> MultiServiceRouter {
     router
 }
 
+/// The partition the table holds no item under, so a row addressing it matches no row at all.
+const ABSENT: &str = "nothing";
+
 /// One row: the key a read addresses and the projection it states, both written so the read comes
 /// to no pair.
 struct Row {
@@ -75,10 +80,17 @@ impl Row {
         json!({})
     }
 
-    /// The whole `ItemResponse` this row's read earns from the PartiQL read transaction: the same
-    /// slot, both readers deciding the member on the same fact.
+    /// The whole `ItemResponse` this row's read earns from the PartiQL read transaction: the
+    /// member holding the map with nothing in it wherever the key MATCHED a row, and no member at
+    /// all only where it matched none — `ExecuteTransactionOutput$Responses` documents no clause
+    /// that lets a matched row drop the member, so the two reasons a read comes to no pair are two
+    /// DIFFERENT wire values for this reader.
     fn selected_envelope(&self) -> Value {
-        self.envelope()
+        if self.partition == ABSENT {
+            json!({})
+        } else {
+            json!({"Item": {}})
+        }
     }
 }
 
@@ -87,13 +99,13 @@ fn rows() -> Vec<Row> {
     vec![
         Row {
             case: "a key that holds no item",
-            partition: "nothing",
+            partition: ABSENT,
             projection: "note",
             names: None,
         },
         Row {
             case: "a key that holds no item, projected on an attribute no item holds",
-            partition: "nothing",
+            partition: ABSENT,
             projection: "absent",
             names: None,
         },
@@ -234,9 +246,9 @@ async fn such_a_slot_leaves_its_neighbour_its_own_pairs() {
 async fn the_partiql_read_transaction_reports_the_slot_its_match_decides() {
     let router = seeded().await;
 
-    // The other reader of this envelope answers the same reads the same way: the member holding
-    // nothing wherever it matched a row and selected nothing of it, and no member at all wherever
-    // its key matched none.
+    // The other reader of this envelope answers these same reads on a rule of its own: the member
+    // holding nothing wherever it matched a row and selected nothing of it, and no member at all
+    // wherever its key matched none.
     for row in rows() {
         // The aliases a `Get` states are spelled into the statement, which names attributes
         // directly; the projection itself is the same one.
