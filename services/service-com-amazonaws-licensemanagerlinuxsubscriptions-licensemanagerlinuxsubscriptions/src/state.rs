@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
-    Filter, LinuxSubscriptionsDiscoverySettings, RegisteredSubscriptionProvider, OPERATOR_VALUES,
+    Filter, LinuxSubscriptionsDiscoverySettings, RegisteredSubscriptionProvider,
 };
 
 /// The secret a store's pagination cursors are authenticated under, and the width of the
@@ -1453,8 +1453,12 @@ fn addressed_member<T>(
 /// `members` is that list's table of addressed members ([`FilteredMember`]): a filter
 /// naming anything the table does not carry addresses no member, so it can select nothing
 /// and is a `ValidationException` rather than a silently empty page. A filter carrying no
-/// value has nothing to compare against (the modelled `Values` list is `len 1..100`), and
-/// an operator outside the modelled `Operator` set names no comparison.
+/// value has nothing to compare against (the modelled `Values` list is `len 1..100`).
+///
+/// The filter's `Operator` is NOT re-checked here: it targets a modelled enum, so WHICH
+/// values it admits is stated by the generated input schema and enforced by the
+/// framework's boundary walk before any handler runs — a value outside that set never
+/// reaches this function.
 pub fn validate_filters<T>(
     filters: &[Filter],
     members: &[FilteredMember<T>],
@@ -1471,13 +1475,6 @@ pub fn validate_filters<T>(
             return Err(StateError::Validation(format!(
                 "Filters.Values must carry at least one value to filter {name:?} by"
             )));
-        }
-        if let Some(operator) = filter.operator.as_deref() {
-            if !OPERATOR_VALUES.contains(&operator) {
-                return Err(StateError::Validation(format!(
-                    "Filters.Operator must be one of {OPERATOR_VALUES:?}, got {operator:?}"
-                )));
-            }
         }
     }
     Ok(())
