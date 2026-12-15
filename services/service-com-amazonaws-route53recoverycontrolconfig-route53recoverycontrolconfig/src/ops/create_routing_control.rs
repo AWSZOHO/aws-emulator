@@ -10,6 +10,9 @@
 //!
 //! When the request names no `ControlPanelArn` the routing control is attached to the
 //! cluster's default control panel — the one `CreateCluster` created with the cluster.
+//! That resolution happens BEFORE the request a `ClientToken` stands for is fingerprinted,
+//! so a retry that spells the resolved panel out and one that leaves the member off are
+//! the same request and the second answers with the first routing control.
 //!
 //! ## Shape of an operation
 //!
@@ -199,13 +202,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let fingerprint = format!(
-            "{}|{}|{}",
-            input.cluster_arn,
-            input.control_panel_arn.as_deref().unwrap_or_default(),
-            input.routing_control_name
-        );
         let mut guard = state.lock();
+
+        // `ControlPanelArn` is optional: without it the routing control belongs to the
+        // cluster's default control panel — the one `CreateCluster` created with the
+        // cluster. That default is resolved HERE, ahead of the fingerprint, so the
+        // fingerprint stands for the request as this operation RESOLVES it rather than for
+        // the spelling it arrived in: omitting the member and naming the panel it resolves
+        // to denote one routing control in one panel, so under one `ClientToken` they are
+        // one request and the second call is a retry. A cluster the store does not hold
+        // resolves to no panel; such a request is refused on its cluster below, whatever
+        // its token says.
+        let panel_arn = match input.control_panel_arn.clone() {
+            Some(arn) => arn,
+            None => guard
+                .clusters
+                .get(&input.cluster_arn)
+                .map(|cluster| cluster.default_control_panel_arn.clone())
+                .unwrap_or_default(),
+        };
+
+        // The request this `ClientToken` stands for, so a replay of the SAME request
+        // returns the first routing control and a replay with different parameters is
+        // refused.
+        let fingerprint = format!(
+            "{}|{panel_arn}|{}",
+            input.cluster_arn, input.routing_control_name
+        );
 
         match guard.token_outcome(Self::NAME, input.client_token.as_deref(), &fingerprint) {
             crate::state::TokenOutcome::Replay(arn) => {
@@ -232,7 +255,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // rather than addresses, so an ARN holding none makes the request's input wrong
         // — a 400 — where a read addressing the same ARN answers the 404 of the read
         // path.
-        let Some(cluster) = guard.clusters.get(&input.cluster_arn) else {
+        if !guard.clusters.contains_key(&input.cluster_arn) {
             return Err(CreateRoutingControlErrorModeled::ValidationException(
                 ValidationException {
                     message: crate::state::does_not_exist_message(
@@ -242,13 +265,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
-        };
-        // `ControlPanelArn` is optional: without it the routing control belongs to the
-        // cluster's default control panel.
-        let panel_arn = match input.control_panel_arn.clone() {
-            Some(arn) => arn,
-            None => cluster.default_control_panel_arn.clone(),
-        };
+        }
 
         let Some(panel) = guard.control_panels.get(&panel_arn) else {
             return Err(CreateRoutingControlErrorModeled::ValidationException(

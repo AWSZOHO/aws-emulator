@@ -2255,3 +2255,248 @@ async fn the_refusals_state_the_class_of_the_request() {
         );
     }
 }
+
+/// How a create request spells an optional member the create itself defaults.
+#[derive(Debug, Clone, Copy)]
+enum Spelling {
+    /// The member is left off, so the create resolves the default for it.
+    Omitted,
+    /// The member spells out the very value the omitted form resolves to.
+    Default,
+    /// The member names something else, so the request resolves elsewhere.
+    Other,
+}
+
+/// The ARN of the control panel a cluster was created with — the one a routing control
+/// created without a `ControlPanelArn` lands in.
+async fn default_control_panel_arn(router: &MultiServiceRouter, cluster_arn: &str) -> String {
+    let (status, listed) = call(
+        router,
+        "GET",
+        &format!("/controlpanels?ClusterArn={}", enc(cluster_arn)),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case the cluster's panels: expected ListControlPanels 200, got {status} {listed:?}"
+    );
+    let arn = listed["ControlPanels"]
+        .as_array()
+        .and_then(|panels| {
+            panels
+                .iter()
+                .find(|panel| panel["DefaultControlPanel"] == json!(true))
+        })
+        .and_then(|panel| panel["ControlPanelArn"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        !arn.is_empty(),
+        "case the cluster's default panel: expected one in {listed:?}"
+    );
+    arn
+}
+
+/// A `ClientToken` stands for the request as the create RESOLVES it: an optional member
+/// the create defaults is folded into the request before the token is honoured, so the
+/// two spellings of one logical request are ONE request and only a request resolving to
+/// something else is a conflict.
+///
+/// The table spans the pairs of spellings `CreateRoutingControl`'s `ControlPanelArn` can
+/// arrive in — omitted (the cluster's default panel), that same default panel named, and
+/// another panel of the same cluster — in both orders.
+#[tokio::test]
+async fn a_client_token_stands_for_the_request_the_create_resolves() {
+    // (first call, its replay under the same token, whether they are the same request)
+    let rows: &[(Spelling, Spelling, bool)] = &[
+        (Spelling::Omitted, Spelling::Omitted, true),
+        (Spelling::Omitted, Spelling::Default, true),
+        (Spelling::Default, Spelling::Omitted, true),
+        (Spelling::Default, Spelling::Default, true),
+        (Spelling::Other, Spelling::Other, true),
+        (Spelling::Omitted, Spelling::Other, false),
+        (Spelling::Other, Spelling::Omitted, false),
+        (Spelling::Default, Spelling::Other, false),
+        (Spelling::Other, Spelling::Default, false),
+    ];
+
+    for (index, (first_spelling, replay_spelling, same_request)) in rows.iter().enumerate() {
+        let case = format!("{first_spelling:?} then {replay_spelling:?}");
+        let router = router();
+        let cluster = create_cluster(
+            &router,
+            json!({ "ClusterName": format!("idem-rc-{index}") }),
+        )
+        .await;
+        let cluster_arn = cluster["ClusterArn"].as_str().unwrap_or_default().to_string();
+        let default_panel_arn = default_control_panel_arn(&router, &cluster_arn).await;
+        // A second panel of the SAME cluster, so a request that resolves elsewhere is in
+        // the table beside the two spellings of the default one.
+        let other_panel = create_control_panel(
+            &router,
+            json!({
+                "ClusterArn": cluster_arn,
+                "ControlPanelName": format!("idem-rc-{index}-other"),
+            }),
+        )
+        .await;
+        let other_panel_arn = other_panel["ControlPanelArn"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+
+        let request = |spelling: Spelling| {
+            let mut body = json!({
+                "ClusterArn": cluster_arn,
+                "RoutingControlName": "rc-1",
+                "ClientToken": "tok-1",
+            });
+            match spelling {
+                Spelling::Omitted => {}
+                Spelling::Default => body["ControlPanelArn"] = json!(default_panel_arn),
+                Spelling::Other => body["ControlPanelArn"] = json!(other_panel_arn),
+            }
+            body
+        };
+
+        let first = create_routing_control(&router, request(*first_spelling)).await;
+        let first_arn = first["RoutingControlArn"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let panel_arn = first["ControlPanelArn"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let (status, answer) = call(
+            &router,
+            "POST",
+            "/routingcontrol",
+            Some(request(*replay_spelling)),
+        )
+        .await;
+
+        if *same_request {
+            assert_eq!(
+                status, 200,
+                "case {case}: expected the replay served 200, got {status} {answer:?}"
+            );
+            assert_eq!(
+                answer["RoutingControl"]["RoutingControlArn"], json!(first_arn),
+                "case {case}: expected the first routing control back, got {:?}",
+                answer["RoutingControl"]["RoutingControlArn"]
+            );
+            // A retry creates nothing: the panel still holds the one control.
+            let (status, listed) = call(
+                &router,
+                "GET",
+                &format!("/controlpanel/{}/routingcontrols", enc(&panel_arn)),
+                None,
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case}: expected ListRoutingControls 200, got {status} {listed:?}"
+            );
+            let stored = listed["RoutingControls"]
+                .as_array()
+                .map_or(0, std::vec::Vec::len);
+            assert_eq!(
+                stored, 1,
+                "case {case}: expected the replay to store no second control, got {stored} \
+                 in {listed:?}"
+            );
+        } else {
+            assert_eq!(
+                status, 409,
+                "case {case}: expected 409, got {status} {answer:?}"
+            );
+            assert_eq!(
+                error_code(&answer),
+                "ConflictException",
+                "case {case}: expected ConflictException, got {answer:?}"
+            );
+        }
+    }
+}
+
+/// The same rule on the sibling creates' own optional members: `CreateCluster`'s
+/// `NetworkType`, whose default the create resolves, and the `Tags` set a create stores,
+/// whose default is the empty one — each spelled both ways under one `ClientToken`.
+#[tokio::test]
+async fn a_client_token_covers_the_sibling_creates_defaulted_members() {
+    let router = router();
+
+    // `NetworkType` omitted and `NetworkType` spelled as the default are one request.
+    let implicit = create_cluster(
+        &router,
+        json!({ "ClusterName": "idem-net", "ClientToken": "tok-net" }),
+    )
+    .await;
+    let explicit = create_cluster(
+        &router,
+        json!({
+            "ClusterName": "idem-net",
+            "NetworkType": "IPV4",
+            "ClientToken": "tok-net",
+        }),
+    )
+    .await;
+    assert_eq!(
+        explicit["ClusterArn"], implicit["ClusterArn"],
+        "case NetworkType omitted then IPV4: expected the first cluster back, got {:?} \
+         after {:?}",
+        explicit["ClusterArn"], implicit["ClusterArn"]
+    );
+
+    // A network the cluster was NOT created on resolves elsewhere, so it is a conflict.
+    let (status, answer) = call(
+        &router,
+        "POST",
+        "/cluster",
+        Some(json!({
+            "ClusterName": "idem-net",
+            "NetworkType": "DUALSTACK",
+            "ClientToken": "tok-net",
+        })),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&answer).as_str()),
+        (409, "ConflictException"),
+        "case NetworkType omitted then DUALSTACK: expected 409 ConflictException, got \
+         {status} {answer:?}"
+    );
+
+    // `Tags` omitted and an empty `Tags` map are the same tag set, so the same request.
+    let cluster_arn = implicit["ClusterArn"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let untagged = create_control_panel(
+        &router,
+        json!({
+            "ClusterArn": cluster_arn,
+            "ControlPanelName": "idem-tags",
+            "ClientToken": "tok-tags",
+        }),
+    )
+    .await;
+    let empty_tags = create_control_panel(
+        &router,
+        json!({
+            "ClusterArn": cluster_arn,
+            "ControlPanelName": "idem-tags",
+            "Tags": {},
+            "ClientToken": "tok-tags",
+        }),
+    )
+    .await;
+    assert_eq!(
+        empty_tags["ControlPanelArn"], untagged["ControlPanelArn"],
+        "case Tags omitted then an empty map: expected the first panel back, got {:?} \
+         after {:?}",
+        empty_tags["ControlPanelArn"], untagged["ControlPanelArn"]
+    );
+}
