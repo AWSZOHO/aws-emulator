@@ -7,6 +7,10 @@
 //! `PutAccessPointPolicy`, `GetAccessPointPolicy` and `DeleteAccessPoint` all
 //! serve the one record this call stored.
 //!
+//! The bucket it is created over decides the namespace the access point is named
+//! in and whether it may carry a `Scope`: see
+//! [`crate::state::directory_access_points`] for both rules.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -183,16 +187,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // point is created.
         crate::state::resource_tag_text::check(input.tags.as_deref().unwrap_or_default())?;
 
-        // `Scope` filters an access point to prefixes or API operations, and the
-        // model documents it as supported only for access points attached to a
-        // directory bucket. This emulator has no directory buckets, so a request
-        // carrying one is answered 501 rather than silently dropping the member.
-        if input.scope.is_some() {
-            return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "CreateAccessPoint with Scope (directory-bucket access points)",
-            ));
-        }
-
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(crate::state::state_unavailable());
         };
@@ -201,16 +195,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // access point and associates it to a specified bucket" — so the bucket
         // the request names is RESOLVED in the store that owns it before
         // anything is recorded here, and a create that names a bucket no such
-        // store holds records nothing. Resolved by NAME alone: a bucket name is
-        // globally unique and the bucket store keys a bucket by that name, which
-        // is why `BucketAccountId` — the account the request states the bucket
-        // belongs to — is not a second key (the same reading as
+        // store holds records nothing. The same read answers what KIND of bucket
+        // it is, which is what decides the namespace the access point is named
+        // in and whether it may carry a scope at all
+        // ([`crate::state::directory_access_points`]). Resolved by NAME alone: a
+        // bucket name is globally unique and the bucket store keys a bucket by
+        // that name, which is why `BucketAccountId` — the account the request
+        // states the bucket belongs to — is not a second key (the same reading as
         // `crate::state::change_bucket_tags`).
         //
         // LOCK ORDER: read with NO guard of this service's store held, which is
         // the discipline `crate::state::bucket_regions` states.
-        if !crate::state::bucket_regions::bucket_exists(&*self.engine, &input.bucket) {
+        let Some(directory_bucket) =
+            crate::state::bucket_regions::directory_bucket(&*self.engine, &input.bucket)
+        else {
             return Err(crate::state::access_point_bucket_absent());
+        };
+
+        // `Scope` filters an access point to prefixes or API operations, and
+        // "Scope is only supported for access points attached to directory
+        // buckets" (`CreateAccessPointRequest$Scope`) — so a create that asks for
+        // one over a general purpose bucket is refused, and a scope this service
+        // would not store is refused before anything is recorded.
+        if let Some(scope) = input.scope.as_ref() {
+            if !directory_bucket {
+                return Err(crate::state::directory_access_points::scope_unsupported());
+            }
+            if let Some(refusal) = crate::state::directory_access_points::scope_refusal(scope) {
+                return Err(refusal);
+            }
         }
 
         let key = (input.account_id.clone(), input.name.clone());
@@ -238,13 +251,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.bucket_account_id.as_deref(),
                 &input.account_id,
             ),
-            arn: crate::state::access_point_arn(&region, &input.name),
+            // The namespace and the alias of an access point are the bucket
+            // kind's to decide, which is why both are read through the one
+            // module that holds that rule.
+            arn: crate::state::directory_access_points::reported_arn(
+                directory_bucket,
+                &region,
+                &input.name,
+            ),
             region: region.clone(),
-            alias: crate::state::access_point_alias(&input.account_id, &input.name),
-            // What this create makes: an access point over a general-purpose
-            // bucket. The creates that would make another kind do not reach
-            // here — a `Scope` is refused above, and an Outposts or data-source
-            // access point is not served at all.
+            alias: crate::state::directory_access_points::reported_alias(
+                directory_bucket,
+                &input.account_id,
+                &input.name,
+            ),
+            // What this create makes: an access point over a bucket of this
+            // emulator. The creates that would make another kind do not reach
+            // here — an Outposts or data-source access point is not served at
+            // all.
             access_point_type: crate::state::ACCESS_POINT_TYPE_REGULAR.to_string(),
             network_origin: crate::state::network_origin(input.vpc_configuration.as_ref()),
             vpc_configuration: input.vpc_configuration.clone(),
@@ -259,6 +283,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // An access point is created with no policy on it; one arrives only
             // through `PutAccessPointPolicy`.
             policy: None,
+            directory_bucket,
+            // The scope the create asked for, if any; `PutAccessPointScope`
+            // replaces it and `DeleteAccessPointScope` clears it.
+            scope: input.scope.clone(),
         };
 
         let output = CreateAccessPointOutput {

@@ -51,6 +51,26 @@ pub fn bucket_exists<Eng: Send + Sync + 'static>(engine: &Eng, bucket: &str) -> 
     bucket_region(engine, bucket).is_some()
 }
 
+/// Whether the bucket `bucket` is a DIRECTORY bucket (S3 Express One Zone), and
+/// `None` when the object store holds no such bucket (and when this process has
+/// no object store at all).
+///
+/// What KIND of bucket a name holds is the bucket's own fact, recorded by the
+/// create that placed it in a zone, so it is read in the store that owns the
+/// bucket for the same reason its Region is ([`bucket_region`]). The answer is
+/// both halves of what `CreateAccessPoint` needs of a bucket at once — that it
+/// exists, and which namespace the access point over it is named in — so the
+/// create takes one lock rather than two.
+///
+/// Takes the bucket's NAME alone, for the same reason [`bucket_region`] does.
+pub fn directory_bucket<Eng: Send + Sync + 'static>(engine: &Eng, bucket: &str) -> Option<bool> {
+    let state = ::service_com_amazonaws_s3_amazons3::state::service_state(engine)?;
+    let store = state.lock();
+    store
+        .bucket(bucket)
+        .map(::service_com_amazonaws_s3_amazons3::state::Bucket::is_directory)
+}
+
 /// The Regions to report for the buckets a Multi-Region Access Point create
 /// request associated, in the order the request listed them.
 ///

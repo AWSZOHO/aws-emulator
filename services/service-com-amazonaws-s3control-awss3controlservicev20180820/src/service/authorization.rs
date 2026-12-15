@@ -40,12 +40,15 @@ pub const ACCOUNT_ID_HEADER: &str = "x-amz-account-id";
 /// carries no authority of its own.
 const HOST_HEADER: &str = "host";
 
-/// The label this service's own endpoint begins with
+/// The labels an endpoint of this service begins with: the general purpose one
 /// (`smithy_query(query="service_info")`: `awsService.endpointPrefix` =
-/// `s3-control`). The host prefix the account travels in sits immediately ahead
-/// of it, so a label before THIS one is an account whatever it reads as, in
-/// whatever letter case the client wrote the host.
-const ENDPOINT_PREFIX: &str = "s3-control";
+/// `s3-control`) and the S3 Express One Zone one the directory-bucket half of
+/// this model is reached at ("the HTTP Host header syntax is
+/// `s3express-control.region.amazonaws.com`", `PutAccessPointScope`'s own
+/// documentation). The host prefix the account travels in sits immediately ahead
+/// of either, so a label before one of them is an account whatever it reads as,
+/// in whatever letter case the client wrote the host.
+const ENDPOINT_PREFIXES: [&str; 2] = ["s3-control", "s3express-control"];
 
 /// How many digits the account's own host label carries
 /// (`smithy_query(query="shape", shape="AccountId")`: `@pattern ^\d{12}$`).
@@ -80,9 +83,10 @@ fn uri_authority(uri: &str) -> Option<String> {
 /// the bare authority an emulated endpoint is reached at alike.
 ///
 /// Two authorities carry the prefix, because the host is built by prepending
-/// `{AccountId}.` to the endpoint the client resolved: the public endpoint, whose
-/// remainder begins with [`ENDPOINT_PREFIX`] — compared the way a host is, in any
-/// letter case — where the label ahead of it is the account whatever text it
+/// `{AccountId}.` to the endpoint the client resolved: an endpoint of this
+/// service, whose remainder begins with one of [`ENDPOINT_PREFIXES`] — compared
+/// the way a host is, in any letter case — where the label ahead of it is the
+/// account whatever text it
 /// carries; and any OTHER authority this service is
 /// reached at, where the leading label is the account when it is shaped the way
 /// the account's own host label is ([`ACCOUNT_ID_DIGITS`]) — the only thing that
@@ -99,10 +103,11 @@ fn host_prefix_account(authority: &str) -> Option<&str> {
     // the route key this service is claimed by is made with
     // (`super::EmulatedService::can_handle`). Compared over bytes so a host
     // carrying a multi-byte character cannot split one.
-    let ahead_of_this_endpoint = rest
-        .as_bytes()
-        .get(..ENDPOINT_PREFIX.len())
-        .is_some_and(|head| head.eq_ignore_ascii_case(ENDPOINT_PREFIX.as_bytes()));
+    let ahead_of_this_endpoint = ENDPOINT_PREFIXES.iter().any(|prefix| {
+        rest.as_bytes()
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+    });
     if ahead_of_this_endpoint {
         return Some(label);
     }

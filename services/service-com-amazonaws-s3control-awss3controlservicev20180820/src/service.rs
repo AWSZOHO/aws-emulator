@@ -63,6 +63,21 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+/// The SigV4 signing name of the S3 EXPRESS ONE ZONE control endpoint, which is
+/// the OTHER endpoint this one model's operations are addressed at.
+///
+/// The operations that concern a DIRECTORY bucket — its access point and that
+/// access point's scope — are reached at
+/// `s3express-control.<region>.amazonaws.com`, whose signing name is this one
+/// rather than the `s3` the general purpose endpoint is signed for ("the HTTP
+/// Host header syntax is `s3express-control.region.amazonaws.com`",
+/// `PutAccessPointScope`'s own documentation of its directory-bucket endpoint).
+/// Both endpoints bind the SAME model, the same path space and the same
+/// operations, so a request carrying that credential scope is this service's and
+/// is claimed as one: the routing key alone would otherwise name no registered
+/// service at all.
+const S3_EXPRESS_SIGNING_NAME: &str = "s3express";
+
 /// The `com-amazonaws-s3control-awss3controlservicev20180820` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -129,6 +144,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // `crate::ROUTE_PATH_SEGMENTS` (derived from the model at build time),
         // while S3's operations are under `/{Bucket}/{Key}`.
         //
+        // The same path space also claims the S3 EXPRESS control endpoint's
+        // signing name ([`S3_EXPRESS_SIGNING_NAME`]): the directory-bucket half
+        // of this model is addressed there, Amazon S3 claims that signing name
+        // for every path EXCEPT this one, and no other emulated service signs as
+        // it — so the widened claim leaves exactly one claimant for such a
+        // request instead of none.
+        //
         // An EMPTY segment list means the model published no usable path
         // discriminator, and this degrades to matching on the signing name alone
         // — the same rule the framework's own
@@ -137,7 +159,8 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             // Case-insensitively, as the framework's own
             // `can_handle_based_on_route_key` compares it.
             Some(key) => {
-                key.eq_ignore_ascii_case(self.entry.identity().signing_name())
+                (key.eq_ignore_ascii_case(self.entry.identity().signing_name())
+                    || key.eq_ignore_ascii_case(S3_EXPRESS_SIGNING_NAME))
                     && self.claims_path(parts.uri.path())
             }
             None => false,

@@ -1166,8 +1166,12 @@ async fn a_request_the_service_cannot_serve_faithfully_is_refused_rather_than_an
         );
     }
 
-    // `Scope` is modelled for directory-bucket access points, which this
-    // emulator does not have: it answers 501 rather than dropping the member.
+    // `Scope` is "only supported for access points attached to directory
+    // buckets" (`CreateAccessPointRequest$Scope`), and the bucket here is a
+    // general purpose one: the create is refused as a request this service will
+    // not carry out rather than dropping the member. The directory-bucket half
+    // of this surface is driven in
+    // `crate::directory_bucket_access_point_scope`.
     emulator.provision_bucket("a scoped create", "reports");
     let scoped = emulator
         .call(
@@ -1183,8 +1187,8 @@ async fn a_request_the_service_cannot_serve_faithfully_is_refused_rather_than_an
         .await;
     assert_eq!(
         (scoped.status, scoped.code().as_str()),
-        (501, "NotImplemented"),
-        "expected a scoped create to answer 501, got {} with body {}",
+        (400, "InvalidRequest"),
+        "expected a scoped create over a general purpose bucket to be refused, got {} with body {}",
         scoped.status,
         scoped.body
     );

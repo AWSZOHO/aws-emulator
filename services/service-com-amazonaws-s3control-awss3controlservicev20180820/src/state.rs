@@ -20,7 +20,7 @@ use crate::ops::types::{
     MultiRegionAccessPointRoute, MultiRegionAccessPointsAsyncResponse, PolicyStatus,
     ProposedMultiRegionAccessPointPolicy, PublicAccessBlockConfiguration,
     PutMultiRegionAccessPointPolicyInput2, RegionReport, S3GeneratedManifestDescriptor, S3Tag,
-    StorageLensConfiguration, StorageLensGroup, StorageLensTag, Tag, VpcConfiguration,
+    Scope, StorageLensConfiguration, StorageLensGroup, StorageLensTag, Tag, VpcConfiguration,
     ASYNC_OPERATION_NAME_VALUES, JOB_STATUS_VALUES, MULTI_REGION_ACCESS_POINT_STATUS_VALUES,
     NETWORK_ORIGIN_VALUES, OPERATION_NAME_VALUES,
 };
@@ -65,6 +65,10 @@ pub mod batch_job_worker;
 /// Where a bucket this service associates actually lives, read from the object
 /// store that owns the bucket.
 pub mod bucket_regions;
+/// What an access point over a DIRECTORY bucket is: the namespace its ARN and
+/// its alias are named in, the SCOPE it carries, and the refusals the scope
+/// surface answers.
+pub mod directory_access_points;
 /// What the temporary credential `GetDataAccess` vends IS — a session of the
 /// registered location's IAM role, capped by a session policy derived from the
 /// matched grant — held where every service resolves a temporary credential.
@@ -123,6 +127,18 @@ pub struct AccessPointRecord {
     /// `DeleteAccessPointPolicy` removes it, which is what
     /// `GetAccessPointPolicy` reports as `NoSuchAccessPointPolicy`.
     pub policy: Option<String>,
+    /// Whether the bucket this access point fronts is a DIRECTORY bucket (S3
+    /// Express One Zone), read from the store that owns the bucket when the
+    /// create resolved it ([`bucket_regions::directory_bucket`]). It is what
+    /// decides the namespace the access point is named in
+    /// ([`directory_access_points`]) and whether it may carry a scope at all.
+    pub directory_bucket: bool,
+    /// The access point SCOPE — the prefixes and API operations access through
+    /// it is restricted to — as the last `PutAccessPointScope` (or the create)
+    /// stored it; `None` for an access point carrying none, which is what
+    /// `GetAccessPointScope` reports as an empty scope and what
+    /// `DeleteAccessPointScope` returns it to.
+    pub scope: Option<Scope>,
 }
 
 impl AccessPointRecord {
@@ -145,11 +161,11 @@ impl AccessPointRecord {
     }
 }
 
-/// The type an access point over a general-purpose bucket reports, which is
-/// the one kind `CreateAccessPoint` makes here: a create that would make
-/// another — one scoped to a directory bucket, one on an Outpost, one attached
-/// to a data source — is refused rather than served, so no record carries
-/// another type.
+/// The type an access point over a bucket of this emulator reports, which is
+/// the one kind `CreateAccessPoint` makes here — over a general purpose bucket
+/// and over a directory bucket alike: a create that would make another kind
+/// — one on an Outpost, one attached to a data source — is refused rather than
+/// served, so no record carries another type.
 pub const ACCESS_POINT_TYPE_REGULAR: &str = "Regular";
 
 /// The account that owns the bucket an access point fronts: the one the create
@@ -3516,15 +3532,31 @@ pub fn put_policy_details_fingerprint(details: &PutMultiRegionAccessPointPolicyI
 /// request it sent.
 pub fn no_such_access_point<E>(name: &str) -> crate::scaffolded::Scaffolded<E> {
     crate::scaffolded::Scaffolded::service_failure_naming(
-        "NoSuchAccessPoint",
-        404,
-        "The specified accesspoint does not exist",
+        NO_SUCH_ACCESS_POINT_CODE,
+        NO_SUCH_ACCESS_POINT_STATUS,
+        NO_SUCH_ACCESS_POINT_MESSAGE,
         vec![crate::scaffolded::ErrorDetail::new(
             &ACCESS_POINT_NAME_MEMBER,
             name,
         )],
     )
 }
+
+/// The wire `<Code>` of [`no_such_access_point`], which a client branches on.
+///
+/// Named separately because the refusal is answered from two places: the
+/// operations that address an access point by name, and the SCOPE surface, whose
+/// own refusal carries the account beside the name
+/// ([`directory_access_points::no_such_access_point`]) — the same refusal, so it
+/// carries the same code, status and message.
+pub const NO_SUCH_ACCESS_POINT_CODE: &str = "NoSuchAccessPoint";
+
+/// The HTTP status of a [`NO_SUCH_ACCESS_POINT_CODE`] refusal.
+pub const NO_SUCH_ACCESS_POINT_STATUS: u16 = 404;
+
+/// The message of a [`NO_SUCH_ACCESS_POINT_CODE`] refusal: fixed text, naming no
+/// access point.
+pub const NO_SUCH_ACCESS_POINT_MESSAGE: &str = "The specified accesspoint does not exist";
 
 /// `InvalidURI` (HTTP 400): the request path is not one this service can parse,
 /// because the access point name it carries is longer than the wire can address

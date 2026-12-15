@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetAccessPointScope
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetAccessPointScope`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetAccessPointScope::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the scope the access point stored under (account id, name) carries:
+//! the prefixes and API operations the last `PutAccessPointScope` stored, or an
+//! EMPTY scope for an access point carrying none — a present, empty `Scope`
+//! element either way, because the element is the container those restrictions
+//! sit in and it is there whether or not any restriction is. Answers
+//! `NoSuchAccessPoint` when the account owns no access point of that name. A
+//! pure read: it changes nothing a later caller sees.
+//!
+//! A scope is "only supported for access points attached to directory buckets",
+//! so an access point over a general purpose bucket has no scope to report
+//! ([`crate::state::directory_access_points`]).
 //!
 //! ## Shape of an operation
 //!
@@ -134,18 +137,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetAccessPointScope` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetAccessPointScopeErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetAccessPointScope"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::state::state_unavailable());
+        };
+
+        let key = (input.account_id.clone(), input.name.clone());
+        let store = state.lock();
+        let Some(record) = store.access_points.get(&key) else {
+            return Err(crate::state::directory_access_points::no_such_access_point(
+                &input.account_id,
+                &input.name,
+            ));
+        };
+        // "Scope is only supported for access points attached to directory
+        // buckets" (`CreateAccessPointRequest$Scope`), so an access point over a
+        // general purpose bucket has no scope for this call to report.
+        if !record.directory_bucket {
+            return Err(crate::state::directory_access_points::scope_unsupported());
+        }
+
+        Ok(GetAccessPointScopeOutput {
+            // An access point carrying no scope reports an EMPTY scope rather
+            // than none at all.
+            scope: Some(record.scope.clone().unwrap_or_default()),
+        })
     }
 }

@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteAccessPointScope
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteAccessPointScope`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteAccessPointScope::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Clears the scope of the access point held under (account id, name): "when you
+//! delete the scope of an access point, all prefixes and permissions are
+//! deleted", so a later `GetAccessPointScope` reports an empty scope. Answers
+//! `NoSuchAccessPoint` when the account owns no access point of that name.
+//!
+//! A scope is "only supported for access points attached to directory buckets",
+//! so an access point over a general purpose bucket has none to clear
+//! ([`crate::state::directory_access_points`]).
 //!
 //! ## Shape of an operation
 //!
@@ -158,18 +158,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteAccessPointScope` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteAccessPointScopeErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteAccessPointScope"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::state::state_unavailable());
+        };
+
+        let key = (input.account_id.clone(), input.name.clone());
+        let mut store = state.lock();
+        let Some(record) = store.access_points.get_mut(&key) else {
+            return Err(crate::state::directory_access_points::no_such_access_point(
+                &input.account_id,
+                &input.name,
+            ));
+        };
+        // "Scope is only supported for access points attached to directory
+        // buckets" (`CreateAccessPointRequest$Scope`), so an access point over a
+        // general purpose bucket has no scope for this call to clear.
+        if !record.directory_bucket {
+            return Err(crate::state::directory_access_points::scope_unsupported());
+        }
+        // "All prefixes and permissions are deleted": the access point is
+        // returned to carrying no scope at all, which is what a later read
+        // reports as an empty scope. Deleting a scope that is already absent is
+        // the same answer — the access point ends up in the state the caller
+        // asked for either way.
+        record.scope = None;
+        Ok(DeleteAccessPointScopeOutput)
     }
 }
