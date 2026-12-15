@@ -103,6 +103,10 @@
 //!   information for Amazon SageMaker Debugger rules for debugging output tensors.
 //! * `DebugRuleEvaluationStatuses` (DebugRuleEvaluationStatuses, len 0..20) — Evaluation
 //!   status of Amazon SageMaker Debugger rules for debugging on a training job.
+//! * `DetailedObservabilityConfig` (DetailedObservabilityConfig) — The configuration for
+//!   detailed metrics that SageMaker collects from the instances of a training job and
+//!   publishes to Amazon CloudWatch in your account. Each metric group is optional, and
+//!   SageMaker collects only the metric groups that you specify. …
 //! * `EnableInterContainerTrafficEncryption` (Boolean) — To encrypt all communications
 //!   between ML compute instances in distributed training, choose True. Encryption provides
 //!   greater security for distributed training, but training might take longer. How long it
@@ -446,6 +450,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             serverless_job_config: request.serverless_job_config,
             mlflow_config: request.mlflow_config,
             model_package_config: request.model_package_config,
+            // "SageMaker collects only the metric groups that you specify": the metric
+            // groups the create declared, replayed group for group — a job whose create
+            // declared no detailed observability at all reports none.
+            detailed_observability_config: request.detailed_observability_config,
         };
         let job_arn = job.arn.clone();
         drop(store);

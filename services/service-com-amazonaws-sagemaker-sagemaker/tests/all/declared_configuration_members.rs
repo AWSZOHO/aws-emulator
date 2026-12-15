@@ -6,8 +6,9 @@
 //!
 //! The members exercised here are the ones the current model declares and the handlers
 //! had no value for: an endpoint configuration's CloudWatch tracing configuration (which
-//! the endpoint serving that configuration reports too), and an MLflow app's
-//! fine-grained access control configuration.
+//! the endpoint serving that configuration reports too), an MLflow app's fine-grained
+//! access control configuration, and a training job's detailed observability
+//! configuration.
 //!
 //! Every case goes over the wire (`POST /` with `X-Amz-Target: SageMaker.<Op>`,
 //! `awsJson1_1`) through the same `MultiServiceRouter` the production router uses, on the
@@ -20,6 +21,7 @@ use serde_json::{json, Value};
 
 use crate::inference_deployment_lifecycle::{primary_container, str_field, Emulator};
 use crate::mlflow_app_lifecycle::ROLE;
+use crate::training_job_admission::{image_specification, training_body};
 
 /// How long an endpoint is polled for before a case fails, and how often it is looked at.
 /// What is waited for is the CONDITION, re-read in a loop, so a loaded host cannot fail a
@@ -39,6 +41,27 @@ const SAMPLING_CEILING: i64 = 100;
 /// `AccessControlStatus`'s members, from
 /// `smithy_query(query="shape",shape="AccessControlStatus")`.
 const ACCESS_CONTROL_STATUSES: [&str; 2] = ["ENABLED", "DISABLED"];
+
+/// `DcgmMetricLevel`'s and `HostMetricLevel`'s members: a level a caller may ask either
+/// graded metric group for
+/// (`smithy_query(query="shape",shape="DcgmMetricLevel,HostMetricLevel")`).
+const GRADED_METRIC_LEVELS: [&str; 3] = ["DISABLED", "BASIC", "ADVANCED"];
+
+/// `NcclMetricLevel`'s and `NetworkMetricLevel`'s members: a group that is only switched
+/// on or off (`smithy_query(query="shape",shape="NcclMetricLevel,NetworkMetricLevel")`).
+const SWITCHED_METRIC_LEVELS: [&str; 2] = ["DISABLED", "ENABLED"];
+
+/// `DetailedObservabilityConfig`'s metric groups, each beside the levels its own level
+/// enum allows (`smithy_query(query="shape",shape="DetailedObservabilityConfig")`).
+const METRIC_GROUPS: [(&str, &[&str]); 4] = [
+    ("DcgmMetrics", &GRADED_METRIC_LEVELS),
+    ("HostMetrics", &GRADED_METRIC_LEVELS),
+    ("NcclMetrics", &SWITCHED_METRIC_LEVELS),
+    ("NetworkMetrics", &SWITCHED_METRIC_LEVELS),
+];
+
+/// The output location the training jobs of this suite write to.
+const TRAINING_OUTPUT: &str = "s3://demo/output/";
 
 /// The tracing configurations a row of this rule declares, differing along what the rule
 /// generalises over: whether one is declared at all, the required boolean's value, where
@@ -306,6 +329,77 @@ async fn an_mlflow_app_reports_the_access_control_configuration_its_create_decla
             access_control,
             "case {case:?}: a repeated read must report the same \
              AccessControlConfiguration, got {again:?}"
+        );
+    }
+}
+
+/// RULE: a training job reports the detailed observability configuration its create
+/// declared, metric group for metric group, and a job whose create declared none reports
+/// none at all ("Each metric group is optional, and SageMaker collects only the metric
+/// groups that you specify").
+#[tokio::test]
+async fn a_training_job_reports_the_detailed_observability_its_create_declared() {
+    let emulator = Emulator::new();
+
+    // Rows differ along what the rule generalises over: whether a configuration is
+    // declared at all, WHICH metric group carries it, which member of that group's own
+    // level enum it names, and how many groups are declared together.
+    let mut rows: Vec<(String, Option<Value>)> =
+        vec![("no-detailed-observability".to_string(), None)];
+    for (group, levels) in METRIC_GROUPS {
+        for level in levels {
+            rows.push((
+                format!("{group}-at-{level}"),
+                Some(json!({ group: { "MetricLevel": level } })),
+            ));
+        }
+    }
+    rows.push((
+        "every metric group, each switched on as far as its level enum goes".to_string(),
+        Some(json!({
+            "DcgmMetrics": { "MetricLevel": "ADVANCED" },
+            "HostMetrics": { "MetricLevel": "ADVANCED" },
+            "NcclMetrics": { "MetricLevel": "ENABLED" },
+            "NetworkMetrics": { "MetricLevel": "ENABLED" },
+        })),
+    ));
+    rows.push((
+        "some of the metric groups, mixed across their levels".to_string(),
+        Some(json!({
+            "DcgmMetrics": { "MetricLevel": "BASIC" },
+            "HostMetrics": { "MetricLevel": "DISABLED" },
+            "NetworkMetrics": { "MetricLevel": "ENABLED" },
+        })),
+    ));
+
+    for (index, (case, observability)) in rows.into_iter().enumerate() {
+        // `TrainingJobName` is modelled `len 1..63`, pattern
+        // `^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}$`, so the rows are indexed rather than named
+        // out of their labels.
+        let name = format!("observability-{index}");
+        let mut body = training_body(&name, image_specification(), TRAINING_OUTPUT);
+        if let Some(observability) = observability.as_ref() {
+            body["DetailedObservabilityConfig"] = observability.clone();
+        }
+        emulator.ok("CreateTrainingJob", &body).await;
+
+        let read = json!({ "TrainingJobName": name });
+        let described = emulator.ok("DescribeTrainingJob", &read).await;
+        assert_eq!(
+            described.get("DetailedObservabilityConfig").cloned(),
+            observability,
+            "case {case:?}: expected DetailedObservabilityConfig {observability:?}, got \
+             {described}"
+        );
+
+        // A second read answers the same thing: the configuration is stored, not resolved
+        // per read.
+        let again = emulator.ok("DescribeTrainingJob", &read).await;
+        assert_eq!(
+            again.get("DetailedObservabilityConfig").cloned(),
+            observability,
+            "case {case:?}: a repeated read must report the same \
+             DetailedObservabilityConfig, got {again}"
         );
     }
 }

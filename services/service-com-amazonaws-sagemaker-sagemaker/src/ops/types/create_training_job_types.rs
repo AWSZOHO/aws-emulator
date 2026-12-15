@@ -42,6 +42,7 @@ pub struct CreateTrainingJobInput {
     pub serverless_job_config: Option<ServerlessJobConfig>,
     pub mlflow_config: Option<MlflowConfig>,
     pub model_package_config: Option<ModelPackageConfig>,
+    pub detailed_observability_config: Option<DetailedObservabilityConfig>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#SessionChainingConfig")]

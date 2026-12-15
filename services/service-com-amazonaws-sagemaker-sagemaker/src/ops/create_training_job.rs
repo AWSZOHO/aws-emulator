@@ -153,6 +153,10 @@
 //!   Debugger Configuration API Operations to Create, Update, and Debug Your Training Job.
 //! * `DebugRuleConfigurations` (DebugRuleConfigurations, len 0..20) — Configuration
 //!   information for Amazon SageMaker Debugger rules for debugging output tensors.
+//! * `DetailedObservabilityConfig` (DetailedObservabilityConfig) — The configuration for
+//!   detailed metrics that SageMaker collects from the instances of a training job and
+//!   publishes to Amazon CloudWatch in your account. Each metric group is optional, and
+//!   SageMaker collects only the metric groups that you specify. …
 //! * `EnableInterContainerTrafficEncryption` (Boolean) — To encrypt all communications
 //!   between ML compute instances in distributed training, choose True. Encryption provides
 //!   greater security for distributed training, but training might take longer. How long it

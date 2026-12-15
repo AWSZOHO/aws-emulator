@@ -3699,6 +3699,39 @@ pub struct ModelPackageConfig {
     pub source_model_package_arn: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#DetailedObservabilityConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct DetailedObservabilityConfig {
+    pub dcgm_metrics: Option<DcgmMetrics>,
+    pub host_metrics: Option<HostMetrics>,
+    pub nccl_metrics: Option<NcclMetrics>,
+    pub network_metrics: Option<NetworkMetrics>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#DcgmMetrics")]
+#[derive(Debug, Clone, Default)]
+pub struct DcgmMetrics {
+    pub metric_level: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#HostMetrics")]
+#[derive(Debug, Clone, Default)]
+pub struct HostMetrics {
+    pub metric_level: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#NcclMetrics")]
+#[derive(Debug, Clone, Default)]
+pub struct NcclMetrics {
+    pub metric_level: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#NetworkMetrics")]
+#[derive(Debug, Clone, Default)]
+pub struct NetworkMetrics {
+    pub metric_level: String,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#LoraConfig")]
 #[derive(Debug, Clone, Default)]
 pub struct LoraConfig {
@@ -5037,6 +5070,10 @@ pub const DATA_SOURCE_NAME_VALUES: &[&str] = &["SalesforceGenie", "Snowflake"];
 pub const DATABASE_CONFIGURATION_ROLLBACK_STATUS_VALUES: &[&str] = &["NotApplicable", "RevertFailed", "Reverted"];
 
 
+/// The values `DcgmMetricLevel` accepts on the wire.
+pub const DCGM_METRIC_LEVEL_VALUES: &[&str] = &["ADVANCED", "BASIC", "DISABLED"];
+
+
 /// The values `DeepHealthCheckType` accepts on the wire.
 pub const DEEP_HEALTH_CHECK_TYPE_VALUES: &[&str] = &["InstanceConnectivity", "InstanceStress", "MultiNodeTrainingValidation"];
 
@@ -5199,6 +5236,10 @@ pub const GLOBAL_INFERENCE_GATEWAY_STATUS_VALUES: &[&str] = &["ACTIVE", "CREATIN
 
 /// The values `HomeEfsFileSystemCreation` accepts on the wire.
 pub const HOME_EFS_FILE_SYSTEM_CREATION_VALUES: &[&str] = &["Disabled", "Enabled"];
+
+
+/// The values `HostMetricLevel` accepts on the wire.
+pub const HOST_METRIC_LEVEL_VALUES: &[&str] = &["ADVANCED", "BASIC", "DISABLED"];
 
 
 /// The values `HubContentSortBy` accepts on the wire.
@@ -5627,6 +5668,14 @@ pub const MONITORING_TYPE_VALUES: &[&str] = &["DataQuality", "ModelBias", "Model
 
 /// The values `MoveClusterNodesErrorCode` accepts on the wire.
 pub const MOVE_CLUSTER_NODES_ERROR_CODE_VALUES: &[&str] = &["InvalidNodeStatus", "NodeIdInUse", "NodeIdNotFound", "NodeInstanceTypeMismatch"];
+
+
+/// The values `NcclMetricLevel` accepts on the wire.
+pub const NCCL_METRIC_LEVEL_VALUES: &[&str] = &["DISABLED", "ENABLED"];
+
+
+/// The values `NetworkMetricLevel` accepts on the wire.
+pub const NETWORK_METRIC_LEVEL_VALUES: &[&str] = &["DISABLED", "ENABLED"];
 
 
 /// The values `NodeUnavailabilityType` accepts on the wire.

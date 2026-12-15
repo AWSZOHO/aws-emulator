@@ -70,6 +70,7 @@ pub struct DescribeTrainingJobOutput {
     pub mlflow_details: Option<MlflowDetails>,
     pub progress_info: Option<TrainingProgressInfo>,
     pub output_model_package_arn: Option<String>,
+    pub detailed_observability_config: Option<DetailedObservabilityConfig>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#ProfilerRuleEvaluationStatus")]
