@@ -2,7 +2,9 @@
 
 //! End-to-end cover for `GetResourceMetricsConfiguration`: the configuration this service holds
 //! for one resource, the resources that can hold one at all, and the two refusals a read of one
-//! makes.
+//! makes — the resource TYPE no detailed metrics are collected for, refused as a fault of the
+//! request, and the resource the ARN names that nothing is held for, reported under the fault
+//! the API itself declares, named in full in this service's versioned package.
 //!
 //! Every table row is a distinct input along what the rule under test generalises over (the
 //! service and resource type the ARN names, the partition and Region it names them in, which
@@ -18,7 +20,7 @@
 //! the store a read reports from rather than anything the read itself made up.
 
 use crate::harness::{
-    build_router_with_engine, call, call_in_query_mode, call_in_region, error_code, error_message,
+    build_router_with_engine, call, call_in_query_mode, call_in_region, error_message,
 };
 use serde_json::{json, Value};
 use service_com_amazonaws_cloudwatch_graniteserviceversion20100801::ops::types::{
@@ -37,6 +39,17 @@ const QUERY_ERROR_HEADER: &str = "x-amzn-query-error";
 
 /// The legacy report of the request-validation class.
 const VALIDATION_REPORT: &str = "ValidationError;Sender";
+
+/// The shape id a body names the fault this service's own API declares for a resource it did not
+/// find under — the fully qualified id of the modelled `ResourceNotFoundException`, in this
+/// service's versioned package rather than in the one the framework in front of it uses for its
+/// own classes.
+const NOT_FOUND_SHAPE_ID: &str = "com.amazonaws.cloudwatch.v2010_08_01#ResourceNotFoundException";
+
+/// The legacy report of that fault, which is its `awsQueryError` code
+/// (`smithy_query(query="operation",operation="GetResourceMetricsConfiguration")`) and the fault
+/// side of a refusal the caller caused.
+const NOT_FOUND_REPORT: &str = "ResourceNotFoundException;Sender";
 
 /// What a read refuses a resource this service collects no detailed metrics for with.
 ///
@@ -63,6 +76,12 @@ fn ecs_cluster_arn(partition: &str, region: &str, name: &str) -> String {
 /// The ARN of one Amazon EKS cluster, in `region`.
 fn eks_cluster_arn(region: &str, name: &str) -> String {
     format!("arn:aws:eks:{region}:{ACCOUNT}:cluster/{name}")
+}
+
+/// The ARN of one Amazon ElastiCache replication group, in `partition` and `region` — whose
+/// resource part AWS writes with a colon between the type and the id.
+fn replication_group_arn(partition: &str, region: &str, name: &str) -> String {
+    format!("arn:{partition}:elasticache:{region}:{ACCOUNT}:replicationgroup:{name}")
 }
 
 /// Hold a configuration for `resource_arn` in the store, carrying `include_metrics` as its one
@@ -121,7 +140,7 @@ async fn reports_the_configuration_the_store_holds() {
     // modelled maximum of `MetricNameList` — `@length 1..500`,
     // `smithy_query(query="shape",shape="MetricNameList")`).
     let many: Vec<String> = (0..500).map(|index| format!("Metric{index}")).collect();
-    let cases: [(&str, String, Option<Vec<String>>); 5] = [
+    let cases: [(&str, String, Option<Vec<String>>); 6] = [
         (
             "a cluster, collecting every available metric",
             ecs_cluster_arn("aws", "us-east-1", "orders-production"),
@@ -150,6 +169,11 @@ async fn reports_the_configuration_the_store_holds() {
             "a cluster, as many metrics named as one selection holds",
             eks_cluster_arn("sa-east-1", "batch"),
             Some(many),
+        ),
+        (
+            "a cache fleet, whose resource part is written with a colon",
+            replication_group_arn("aws", "us-west-2", "sessions"),
+            Some(vec!["CurrConnections".to_string(), "CacheHits".to_string()]),
         ),
     ];
 
@@ -222,7 +246,7 @@ async fn refuses_a_resource_no_detailed_metrics_are_collected_for() {
     // satisfies the modelled `ResourceArn` pattern
     // (`^arn:[a-zA-Z0-9-]+:[a-zA-Z0-9-]+:[a-zA-Z0-9-]*:\d{12}:.+$`,
     // `smithy_query(query="shape",shape="ResourceArn")`), so each one reaches the handler.
-    let cases: [(&str, String); 10] = [
+    let cases: [(&str, String); 11] = [
         (
             "a queue",
             format!("arn:aws:sqs:us-east-1:{ACCOUNT}:orders"),
@@ -262,6 +286,10 @@ async fn refuses_a_resource_no_detailed_metrics_are_collected_for() {
         (
             "a node group of the same service as a covered one",
             format!("arn:aws:eks:us-east-1:{ACCOUNT}:nodegroup/analytics/workers/abc"),
+        ),
+        (
+            "a single cache cluster, beside the covered type of the same service",
+            format!("arn:aws:elasticache:us-west-2:{ACCOUNT}:cluster:sessions-001"),
         ),
     ];
 
@@ -324,15 +352,16 @@ async fn judges_the_resource_before_looking_a_configuration_up() {
     );
 }
 
-/// A read of a resource that CAN hold a configuration, but holds none, reports that the
-/// configuration does not exist — naming the kind of resource that was looked up and the ARN it
-/// was looked up by.
+/// A read of a resource that CAN hold a configuration, but holds none, reports that the resource
+/// the ARN names was not found — the class named in full, its legacy code, and the sentence
+/// naming the ARN the read was made with.
 #[tokio::test]
 async fn reports_a_configuration_that_does_not_exist() {
     let seeded = ecs_cluster_arn("aws", "us-east-1", "orders-production");
-    // The rows span the resource type, the partition and Region, and whether the store holds a
-    // configuration for ANOTHER resource of the same type.
-    let cases: [(&str, String, bool); 4] = [
+    // The rows span the resource kind (each covered service), the form its resource part is
+    // written in, the partition and Region, and whether the store holds a configuration for
+    // ANOTHER resource of the same kind.
+    let cases: [(&str, String, bool); 6] = [
         (
             "a cluster nothing is held for, with an empty store",
             ecs_cluster_arn("aws", "us-east-1", "staging"),
@@ -344,8 +373,18 @@ async fn reports_a_configuration_that_does_not_exist() {
             true,
         ),
         (
-            "a cluster of the other covered service nothing is held for",
+            "a cluster of another covered service nothing is held for",
             eks_cluster_arn("eu-central-1", "analytics"),
+            true,
+        ),
+        (
+            "a cache fleet nothing is held for, its resource part written with a colon",
+            replication_group_arn("aws", "us-west-2", "sessions"),
+            false,
+        ),
+        (
+            "a cache fleet nothing is held for, beside a configuration of another kind",
+            replication_group_arn("aws", "eu-west-1", "leaderboard"),
             true,
         ),
         (
@@ -360,27 +399,44 @@ async fn reports_a_configuration_that_does_not_exist() {
         if hold_another {
             given_configuration(&engine, &seeded, None);
         }
-        let (status, body) = read(&router, &resource_arn).await;
+        let (status, headers, body) = call_in_query_mode(
+            &router,
+            "GetResourceMetricsConfiguration",
+            &json!({"ResourceArn": resource_arn}),
+        )
+        .await;
         assert_eq!(
             status, 404,
-            "case {case:?}: a configuration that does not exist must be reported with HTTP 404, \
-             got {status} with body {body}"
+            "case {case:?}: a resource that holds no configuration must be reported with HTTP \
+             404, got {status} with body {body}"
         );
         assert_eq!(
-            error_code(&body),
-            "ResourceNotFoundException",
-            "case {case:?}: the refusal must carry the modelled code, got {body}"
+            body.get("__type").and_then(Value::as_str),
+            Some(NOT_FOUND_SHAPE_ID),
+            "case {case:?}: the refusal must name the fault the API declares in full, got {body}"
+        );
+        let reported = headers
+            .get(QUERY_ERROR_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        assert_eq!(
+            reported, NOT_FOUND_REPORT,
+            "case {case:?}: the refusal must report the legacy code a query client branches on, \
+             got {reported:?} with body {body}"
         );
         assert_eq!(
-            body.get("ResourceType").and_then(Value::as_str),
-            Some("ResourceMetricsConfiguration"),
-            "case {case:?}: the refusal must name the kind of resource looked up, got {body}"
+            error_message(&body),
+            format!("Resource with ARN '{resource_arn}' not found"),
+            "case {case:?}: the refusal must name the ARN it was made with, got {body}"
         );
-        assert_eq!(
-            body.get("ResourceId").and_then(Value::as_str),
-            Some(resource_arn.as_str()),
-            "case {case:?}: the refusal must name the resource it was looked up by, got {body}"
-        );
+        for absent in ["ResourceType", "ResourceId"] {
+            assert_eq!(
+                body.get(absent),
+                None,
+                "case {case:?}: the ARN in the sentence is what names the resource, so {absent} \
+                 must be absent, got {body}"
+            );
+        }
         assert_eq!(
             held_configurations(&engine),
             if hold_another {

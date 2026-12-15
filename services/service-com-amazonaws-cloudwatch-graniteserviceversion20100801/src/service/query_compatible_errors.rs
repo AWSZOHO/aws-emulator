@@ -22,8 +22,10 @@
 //! ```
 //!
 //! * the body's `__type` is the FULLY QUALIFIED shape id of the class — the
-//!   request-validation class in one package ([`VALIDATION`]) and this service's own
-//!   modelled faults in another ([`CORAL_SERVICE_PACKAGE`]);
+//!   request-validation class and the other classes of the framework in front of the service in
+//!   that framework's package ([`VALIDATION`], [`CORAL_SERVICE_PACKAGE`]) and the faults this
+//!   service's own API declares in this service's versioned package
+//!   ([`MODELLED_FAULT_PACKAGE`]);
 //! * the `x-amzn-query-error` header carries that class's legacy query code and the FAULT
 //!   side (`Sender` for a refusal the caller caused, `Receiver` for a failure this service
 //!   caused), for a client that opted into the report with `x-amzn-query-mode: true`.
@@ -155,20 +157,67 @@ const ERROR_CLASSES: &[&ErrorClass] = &[
     &MISSING_PARAMETER,
 ];
 
-/// The package this service's own modelled faults are named in.
+/// The package the REQUEST-HANDLING classes of the framework in front of CloudWatch are named
+/// in.
 ///
-/// A fault the model declares is answered by the service framework in front of CloudWatch,
-/// which names its own package rather than the model's — so a body states
-/// `com.amazon.coral.service#ResourceNotFoundException` for the shape the model declares as
-/// `com.amazonaws.cloudwatch#ResourceNotFoundException`. The local name is the model's and is
-/// taken from the response rather than restated here, so this file holds no second copy of
-/// the model's error list.
-///
-/// `pub(super)` because the refusal the layer in FRONT of the service makes about a request's
-/// credentials belongs to no shape of this service's model either, and is named in this same
-/// package on the routes whose body names a class by shape id
-/// (`super::authentication_refusal`): one statement of the package, so the two cannot drift.
+/// A class that framework answers belongs to no shape of the service's API — it is answered
+/// before, or instead of, anything the API says — so a body names it in the framework's own
+/// package: the parameter faults above, the authorization class, and the refusals that layer
+/// makes about a request's CREDENTIALS, which are named in this same package on the routes whose
+/// body names a class by shape id (`super::authentication_refusal`, which reads this constant —
+/// one statement of the package, so the two cannot drift). That is why it is `pub(super)`.
 pub(super) const CORAL_SERVICE_PACKAGE: &str = "com.amazon.coral.service";
+
+/// The package a fault this service's OWN API declares is named in.
+///
+/// It is the model's namespace followed by the version of the service shape with its dashes
+/// written as underscores — `com.amazonaws.cloudwatch` and `2010-08-01` for
+/// `com.amazonaws.cloudwatch#GraniteServiceVersion20100801`
+/// (`smithy_query(query="service_info",model_path="services/service-com-amazonaws-cloudwatch-graniteserviceversion20100801/smithy-model/com-amazonaws-cloudwatch-graniteserviceversion20100801.json")`).
+/// A client resolves an error to an exception class by matching the whole id, so a fault of the
+/// API named in the framework's package resolves to nothing a caller's `catch` can name.
+///
+/// `pub(super)` because the CBOR route names a fault of the API in the same package
+/// (`super::cbor_error_envelope`): the two wires state one package for the API's own faults, as
+/// they already state one for the framework's classes.
+pub(super) const MODELLED_FAULT_PACKAGE: &str = "com.amazonaws.cloudwatch.v2010_08_01";
+
+/// The faults this service's own API declares, each by the LOCAL name a body names it under —
+/// the catalogue that decides which package a class is stated in ([`shape_id_of`]).
+///
+/// Source: the error list of every operation this service binds
+/// (`smithy_query(query="digest",model_path="services/service-com-amazonaws-cloudwatch-graniteserviceversion20100801/smithy-model/com-amazonaws-cloudwatch-graniteserviceversion20100801.json")`),
+/// less the three the class table above already names: `InvalidParameterValueException`,
+/// `MissingRequiredParameterException` and `ValidationException` are declared by the API AND
+/// answered by the framework in front of it, and the recordings show them named in that
+/// framework's packages — so they are stated by their [`ErrorClass`], which is read first, and
+/// listing them here would say the opposite.
+///
+/// Sorted, and read with a binary search, so the set is a fact about the model's error list
+/// rather than about the order a failure arrives in.
+const MODELLED_FAULTS: &[&str] = &[
+    "ConcurrentModificationException",
+    "ConflictException",
+    "DashboardInvalidInputError",
+    "DashboardNotFoundError",
+    "InternalServiceFault",
+    "InvalidFormatFault",
+    "InvalidNextToken",
+    "InvalidParameterCombinationException",
+    "KmsAccessDeniedException",
+    "KmsKeyDisabledException",
+    "KmsKeyNotFoundException",
+    "LimitExceededException",
+    "LimitExceededFault",
+    "ResourceConflict",
+    "ResourceNotFound",
+    "ResourceNotFoundException",
+];
+
+/// Whether `named` is a fault this service's own API declares ([`MODELLED_FAULTS`]).
+pub(super) fn is_a_modelled_fault(named: &str) -> bool {
+    MODELLED_FAULTS.binary_search(&named).is_ok()
+}
 
 /// The names that are NOT classes of this service's API, and so are stated under no package.
 ///
@@ -266,6 +315,9 @@ fn shape_id_of(named: &str, class: Option<&ErrorClass>) -> Option<String> {
     }
     if NOT_A_SERVICE_CLASS.contains(&named) {
         return None;
+    }
+    if is_a_modelled_fault(named) {
+        return Some(format!("{MODELLED_FAULT_PACKAGE}#{named}"));
     }
     Some(format!("{CORAL_SERVICE_PACKAGE}#{named}"))
 }
@@ -444,11 +496,13 @@ mod tests {
     }
 
     /// Every name a layer of this service renders a class under resolves to the SAME
-    /// qualified shape id, and a modelled fault is stated in this service's own package.
+    /// qualified shape id: a class of the framework in front of the service in that
+    /// framework's package, and a fault the API itself declares in this service's versioned
+    /// one.
     #[test]
     fn a_class_is_named_in_full_whichever_layer_named_it() {
         // (case, the local name a layer below rendered, the shape id a body then states)
-        let rows: [(&str, &str, Option<&str>); 6] = [
+        let rows: [(&str, &str, Option<&str>); 9] = [
             (
                 "the constraint walk's own refusal",
                 VALIDATION.shape_name,
@@ -460,14 +514,29 @@ mod tests {
                 Some(VALIDATION.shape_id),
             ),
             (
-                "the modelled parameter-value fault",
+                "the modelled parameter-value fault, answered by the framework",
                 PARAMETER_VALUE.shape_name,
                 Some(PARAMETER_VALUE.shape_id),
             ),
             (
-                "another modelled fault, stated in the service package",
+                "a fault of the API, stated in this service's versioned package",
+                "ResourceNotFoundException",
+                Some("com.amazonaws.cloudwatch.v2010_08_01#ResourceNotFoundException"),
+            ),
+            (
+                "another fault of the API, under a shorter name",
                 "ResourceNotFound",
-                Some("com.amazon.coral.service#ResourceNotFound"),
+                Some("com.amazonaws.cloudwatch.v2010_08_01#ResourceNotFound"),
+            ),
+            (
+                "a fault of the API this issue did not cite",
+                "LimitExceededFault",
+                Some("com.amazonaws.cloudwatch.v2010_08_01#LimitExceededFault"),
+            ),
+            (
+                "a class of the framework the API declares no shape for",
+                "UnrecognizedClientException",
+                Some("com.amazon.coral.service#UnrecognizedClientException"),
             ),
             ("the scaffold's own signal", "NotImplemented", None),
             ("the authorization layer's refusal", "AccessDenied", None),
@@ -478,6 +547,32 @@ mod tests {
                 actual.as_deref(),
                 expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// The catalogue of the API's own faults is read with a binary search, so it has to be
+    /// sorted — and a duplicate entry would mean the same fault was listed twice. The three
+    /// faults the class table names are deliberately NOT in it: the table is read first.
+    #[test]
+    fn the_catalogue_of_the_apis_faults_is_sorted_and_names_no_framework_class() {
+        for pair in super::MODELLED_FAULTS.windows(2) {
+            assert!(
+                pair[0] < pair[1],
+                "case {:?}: the catalogue must be sorted and hold each fault once, got {:?} \
+                 after it",
+                pair[0],
+                pair[1]
+            );
+        }
+        for class in [
+            VALIDATION.shape_name,
+            PARAMETER_VALUE.shape_name,
+            super::MISSING_PARAMETER.shape_name,
+        ] {
+            assert!(
+                !super::is_a_modelled_fault(class),
+                "case {class:?}: a class the table names must not be in the catalogue too"
             );
         }
     }

@@ -26,10 +26,24 @@ use crate::ops::types::ResourceMetricsConfiguration;
 /// same refusal differently.
 pub const UNSUPPORTED_RESOURCE_TYPE: &str = "Unsupported resource type";
 
-/// The `ResourceNotFoundException$ResourceType` a refusal names a resource metrics configuration
-/// that does not exist by — the kind of resource that was looked up, as the shape the model
-/// declares for it is named.
-pub const RESOURCE_METRICS_CONFIGURATION: &str = "ResourceMetricsConfiguration";
+/// How a resource metrics configuration operation states that the ARN it was given resolved to
+/// nothing: fixed text naming what was looked for and not found, with the ARN exactly as the
+/// request spelled it as its ONE variable part.
+///
+/// The refusal is the modelled `ResourceNotFoundException` (HTTP 404) and the sentence is every
+/// member it carries: the ARN the request supplied is what names the resource, so the shape's
+/// `ResourceType` and `ResourceId` members state nothing beside it and are absent.
+///
+/// "If the Amazon Web Services resource that you specify in `ResourceArn` does not exist, this
+/// operation returns a `ResourceNotFoundException`. Verify that the resource ARN is correct and
+/// that the resource exists before you retry the request."
+/// (`smithy_query(query="doc",shape="CreateResourceMetricsConfiguration")`) — so what the
+/// sentence is about is the RESOURCE the ARN names, which is also the key a configuration of it
+/// is held under, and one sentence serves every operation that resolves such an ARN.
+#[must_use]
+pub fn resource_not_found_message(resource_arn: &str) -> String {
+    format!("Resource with ARN '{resource_arn}' not found")
+}
 
 /// The resource types this service collects DETAILED metrics for, each as the
 /// `(vendor, resource type)` pair the ARN of one such resource carries — the service namespace
@@ -41,9 +55,16 @@ pub const RESOURCE_METRICS_CONFIGURATION: &str = "ResourceMetricsConfiguration";
 /// CloudWatch is to gather for it ("The names of the metrics to collect for the resource. Amazon
 /// CloudWatch collects only the metrics that you list here.",
 /// `smithy_query(query="shape",shape="ResourceMetricSelection",member="IncludeMetrics")`) — so a
-/// resource that can hold one is a resource CLOUDWATCH ITSELF collects metrics for when asked,
+/// resource that can hold one is a resource CLOUDWATCH ITSELF collects metrics for when asked:
 /// the container clusters whose per-cluster detailed metric collection is turned on through
-/// CloudWatch: an Amazon ECS cluster and an Amazon EKS cluster.
+/// CloudWatch (an Amazon ECS cluster and an Amazon EKS cluster) and the cache fleets whose
+/// per-fleet collection is (an Amazon ElastiCache replication group).
+///
+/// The replication group is the pinned INCLUDED half of this set: the service is observed
+/// answering a well-formed ARN of one, for which neither a configuration nor a replication group
+/// exists, about the resource it did not find rather than refusing its TYPE
+/// ([`resource_not_found_message`]) — so a replication group is a resource CloudWatch collects
+/// detailed metrics for when asked.
 ///
 /// A resource whose extra metric collection is switched on where the resource LIVES rather than
 /// through a CloudWatch configuration — the per-resource one-minute monitoring an Amazon EC2
@@ -65,8 +86,11 @@ pub const RESOURCE_METRICS_CONFIGURATION: &str = "ResourceMetricsConfiguration";
 /// given about a type at all. An entry is added when a type's coverage is observed, and removed
 /// when a refusal of it is — one edit here, which every operation that reports, writes or removes
 /// a configuration follows.
-pub const DETAILED_METRIC_RESOURCE_TYPES: [(&str, &str); 2] =
-    [("ecs", "cluster"), ("eks", "cluster")];
+pub const DETAILED_METRIC_RESOURCE_TYPES: [(&str, &str); 3] = [
+    ("ecs", "cluster"),
+    ("eks", "cluster"),
+    ("elasticache", "replicationgroup"),
+];
 
 /// Whether this service collects detailed metrics for the resource `value` names — the one
 /// question every resource metrics configuration operation asks about the ARN it was given,

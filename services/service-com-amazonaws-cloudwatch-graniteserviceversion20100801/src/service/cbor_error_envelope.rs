@@ -77,26 +77,16 @@ use smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, Servic
 
 use super::query_compatible_errors::{
     class_of, local_name, restated_body, ErrorClass, FIRST_FAILURE_STATUS,
-    FIRST_SERVER_FAULT_STATUS, NOT_A_SERVICE_CLASS, TYPE_MEMBER,
+    FIRST_SERVER_FAULT_STATUS, MODELLED_FAULT_PACKAGE, NOT_A_SERVICE_CLASS, TYPE_MEMBER,
 };
 
-/// The package a fault this service's own API declares is named in on this route.
-///
-/// It is the model's namespace followed by the version of the service shape with its dashes
-/// written as underscores — `com.amazonaws.cloudwatch` and `2010-08-01` for
-/// `com.amazonaws.cloudwatch#GraniteServiceVersion20100801`
-/// (`smithy_query(query="service_info",model_path="services/service-com-amazonaws-cloudwatch-graniteserviceversion20100801/smithy-model/com-amazonaws-cloudwatch-graniteserviceversion20100801.json")`)
-/// — which is a DIFFERENT package from the one the request-handling classes of the framework in
-/// front of the service are named in. The local name is the model's and is taken from the
-/// answer rather than restated here, so this file holds no second copy of the model's error
-/// list.
-///
-/// It is also a different package from the one the `awsJson` route names this service's OWN
-/// faults in (`super::query_compatible_errors`'s `CORAL_SERVICE_PACKAGE`): the two wires are
-/// recorded naming a modelled fault differently, so these two constants are deliberately
-/// separate and must not be unified. What the two wires DO share is the package of the
-/// request-handling classes, which both read off the one class table.
-const MODELLED_FAULT_PACKAGE: &str = "com.amazonaws.cloudwatch.v2010_08_01";
+// The package a fault this service's own API declares is named in on this route is the ONE
+// statement of it (`super::query_compatible_errors`'s `MODELLED_FAULT_PACKAGE`), which the
+// `awsJson` route states such a fault in too, so the two wires cannot name one fault two ways. It
+// is a DIFFERENT package from the one the request-handling classes of the framework in front of
+// the service are named in, and that framework's package is shared by both wires as well, read
+// off the one class table. The local name is the model's and is taken from the answer rather than
+// restated here, so this file holds no second copy of the model's error list.
 
 /// The status a failure the CALLER caused is answered with on this route, whatever `httpError`
 /// its own shape binds.

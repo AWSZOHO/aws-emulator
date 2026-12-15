@@ -73,7 +73,10 @@
 //!
 //! A request naming a resource whose detailed metrics this service collects none of is refused
 //! with the request-validation class in this service's own wording (HTTP 400 `ValidationError`,
-//! [`crate::state::UNSUPPORTED_RESOURCE_TYPE`]), which the model declares no shape for.
+//! [`crate::state::UNSUPPORTED_RESOURCE_TYPE`]), which the model declares no shape for. A request
+//! naming a resource of a kind it DOES collect them for, that nothing is held for, is the
+//! modelled `ResourceNotFoundException` naming the ARN it was made with
+//! ([`crate::state::resource_not_found_message`]).
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -189,19 +192,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .resource_metrics_configuration(&input.resource_arn)
             .ok_or_else(|| {
                 // "This operation returns a ResourceNotFoundException if no resource metrics
-                // configuration exists for the specified resource ARN." The refusal carries NO
-                // message: the resource is named by the two members that carry it — the type of
-                // resource and the id it was looked up by, which for a configuration is the ARN
-                // of the resource it would apply to — so `message` is absent rather than present
-                // and empty, exactly as every other read of this service states a resource it
-                // does not hold.
+                // configuration exists for the specified resource ARN." The refusal names the
+                // ARN the request was made with, in the sentence AWS states a resource metrics
+                // ARN that resolved to nothing in ([`crate::state::resource_not_found_message`],
+                // shared by every operation that resolves one) — and nothing else: the ARN is
+                // what names the resource, so the shape's `ResourceType` and `ResourceId`
+                // members state nothing beside it and are absent.
                 GetResourceMetricsConfigurationErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        resource_type: Some(
-                            crate::state::RESOURCE_METRICS_CONFIGURATION.to_string(),
-                        ),
-                        resource_id: Some(input.resource_arn.clone()),
-                        message: None,
+                        resource_type: None,
+                        resource_id: None,
+                        message: Some(crate::state::resource_not_found_message(
+                            &input.resource_arn,
+                        )),
                     },
                 )
             })?;
