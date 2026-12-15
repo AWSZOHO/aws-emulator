@@ -238,6 +238,8 @@ fn stored_pool(
         instances: Vec::new(),
         unplaced_reported: 0,
         prepare_due: None,
+        // No delete is taking this pool down: what the rows below read is the size rule.
+        delete_due: None,
     }
 }
 

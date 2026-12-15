@@ -16,10 +16,9 @@
 //!   it names no page, which is the READ's own verdict on the token it was handed: the
 //!   `InvalidNextToken` the operation models — HTTP 400, awsQuery code `InvalidNextToken` —
 //!   in the sentence that read states, for every read whose recorded refusal shows it, and the
-//!   service-common `ValidationError` naming the member and the value submitted for the two
-//!   whose recorded refusals show that instead (`DescribeTags`,
-//!   `DescribeLoadBalancerTargetGroups`). The token the caller sent is the only variable part
-//!   of either.
+//!   service-common `ValidationError` naming the member and the value submitted for the one
+//!   whose recorded refusal shows that instead (`DescribeTags`). The token the caller sent is
+//!   the only variable part of either.
 //!
 //! The two verdicts must not be swapped: a client branches on the code, where
 //! `InvalidNextToken` says "restart the walk" and `ValidationError` says "fix the request".
@@ -89,8 +88,8 @@ enum Unissued {
     PastTense,
     /// The modelled fault, with the token stated in the present tense:
     /// `DescribeNotificationConfigurations`, `DescribeScheduledActions`,
-    /// `DescribeAutoScalingInstances`, `DescribeWarmPool`, `DescribeLoadBalancers` and
-    /// `DescribeTrafficSources`.
+    /// `DescribeAutoScalingInstances`, `DescribeWarmPool`, `DescribeLoadBalancers`,
+    /// `DescribeTrafficSources` and `DescribeLoadBalancerTargetGroups`.
     PresentTense,
     /// The modelled fault, with that present-tense sentence closed by a period:
     /// `DescribeInstanceRefreshes`.
@@ -98,7 +97,7 @@ enum Unissued {
     /// The modelled fault, with the member named by its ROLE: `DescribePolicies`.
     PaginationToken,
     /// The service-common refusal of a bad member VALUE, naming the member and the value
-    /// submitted for it: `DescribeTags` and `DescribeLoadBalancerTargetGroups`.
+    /// submitted for it: `DescribeTags`.
     ValueViolation,
 }
 
@@ -219,7 +218,7 @@ fn reads() -> Vec<Read> {
             action: "DescribeLoadBalancerTargetGroups",
             required: group(),
             page_size: None,
-            unissued: Unissued::ValueViolation,
+            unissued: Unissued::PresentTense,
         },
         Read {
             action: "DescribeLoadBalancers",

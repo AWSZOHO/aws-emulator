@@ -40,6 +40,20 @@ use super::{ec2_instances, AutoScalingState, LIFECYCLE_TERMINATING};
 /// every group — nothing of the request or of the group is in it.
 pub const DELETE_IN_PROGRESS: &str = "Delete in progress";
 
+/// The sentence a request to SUSPEND one of a group's scaling processes is refused with while
+/// that group's delete is in progress.
+///
+/// Amazon EC2 Auto Scaling's own sentence for that state, and entirely fixed text: the refusal
+/// is about the phase the group is in rather than about anything the request carried, so
+/// neither the group's name nor the processes the request named appears in it.
+///
+/// A group whose delete has started maintains no capacity and holds no outstanding lifecycle
+/// action ([`AutoScalingState::begin_group_deletion`]), so there is nothing left for a
+/// suspension to govern: the call could have no effect, and a client reconciling a group
+/// another actor has already deleted is told that rather than answered success.
+pub const PROCESSES_PENDING_DELETE_MESSAGE: &str =
+    "Processes may not be suspended while the AutoScaling group is pending delete";
+
 impl super::StoredGroup {
     /// Whether this group's delete is in progress: it is being taken down and is reported
     /// only until the instances it is ending have ended.

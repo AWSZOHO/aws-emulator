@@ -7,8 +7,8 @@
 //! account's own Amazon EC2 instances: a scale-out launches them from the group's
 //! launch source in the account's Amazon EC2 store and a scale-in terminates them
 //! there ([`crate::state::ec2_instances`]), so every id the group reports is one
-//! Amazon EC2 resolves. With `HonorCooldown` the change waits for the group's cooldown
-//! to elapse, as the model documents, instead of being applied at once.
+//! Amazon EC2 resolves. With `HonorCooldown` the change is REFUSED while the cooldown
+//! that followed the group's last scaling activity is still running, and moves nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -210,7 +210,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
         let (min_size, max_size, current) = (group.min_size, group.max_size, group.desired_capacity);
-        let cooldown_until = group.cooldown_until;
         let in_cooldown = group.in_cooldown(now);
 
         // A capacity is a COUNT of instances, so a negative one is not a capacity at all:
@@ -270,42 +269,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // `HonorCooldown` asks the service NOT to scale while the cooldown that followed the
+        // group's last scaling activity is still running, so a call that carries it inside one
+        // is REFUSED with the error the model declares for an activity of the group blocking
+        // the action, and nothing is moved: the capacity, the instances and the activity log
+        // are left exactly as they stand, and the caller retries on the code. The blocking
+        // thing here is the cooldown itself rather than any one activity — the cooldown
+        // FOLLOWS the activity that started it — so the sentence names no activity
+        // ([`crate::state::activity_blocks_action_message`]).
+        if honor_cooldown && in_cooldown {
+            crate::state::audit(
+                ctx.parts(),
+                "SetDesiredCapacity",
+                &name,
+                "refused: the group's cooldown is still running",
+            );
+            return Err(
+                SetDesiredCapacityErrorModeled::ScalingActivityInProgressFault(
+                    ScalingActivityInProgressFault {
+                        message: Some(crate::state::activity_blocks_action_message("")),
+                    },
+                )
+                .into(),
+            );
+        }
+
         let cause = crate::state::AutoScalingState::capacity_change_cause(
             now,
             "a user request explicitly set group desired capacity",
             current,
             desired_capacity,
         );
-
-        // `HonorCooldown` asks the service to wait for the cooldown period to
-        // complete before initiating the scaling activity, so the change is held
-        // until the cooldown's own end instant and materialised then.
-        if honor_cooldown && in_cooldown {
-            let due = cooldown_until.expect("in_cooldown implies a cooldown end instant");
-            let group = state
-                .groups
-                .get_mut(&name)
-                .expect("the group was present a moment ago");
-            group.pending_capacity = Some(crate::state::PendingCapacity {
-                desired_capacity,
-                due,
-                cause,
-                // A capacity set outright carries no cooldown of its own, so the group's
-                // `DefaultCooldown` is the one this change leaves behind.
-                cooldown_override: None,
-            });
-            crate::state::audit(
-                ctx.parts(),
-                "SetDesiredCapacity",
-                &name,
-                "capacity change deferred until the cooldown has elapsed",
-            );
-            // The deferred change falls due on the clock, so the pump is what applies it
-            // and publishes what it moves.
-            drop(state);
-            crate::state::drive_lifecycle_clock(ctx, &self.engine);
-            return Ok(SetDesiredCapacityOutput);
-        }
         state.apply_capacity(&*self.engine, &name, desired_capacity, &cause, now);
 
         crate::state::audit(ctx.parts(), "SetDesiredCapacity", &name, "capacity set");

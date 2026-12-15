@@ -831,15 +831,18 @@ async fn scaling_in_terminates_the_surplus_instances() {
     );
 }
 
-/// `HonorCooldown` makes the service wait for the cooldown period to complete
-/// before initiating the scaling activity, as the model documents; without it a
-/// manual capacity change is applied at once.
+/// `HonorCooldown` says "do not scale while a cooldown is in effect", so a capacity change
+/// carrying it inside one is REFUSED with the error the model declares for a scaling activity
+/// of the group blocking the action, and moves nothing; once the cooldown has elapsed the same
+/// call is served, and a call that does not carry the member is served cooldown or not.
 #[tokio::test]
-async fn honoring_the_cooldown_defers_the_capacity_change() {
+async fn honoring_the_cooldown_refuses_the_capacity_change() {
     let engine = new_engine();
     let router = router_with(engine.clone());
 
-    // A one-second cooldown, so the deferral is observable either side of it.
+    // The group the refusal is shown on: a cooldown long enough that it is certainly still
+    // running whatever the host is doing, since what this half of the case is about is the
+    // refusal rather than the cooldown elapsing.
     let (status, body) = query(
         &router,
         "CreateAutoScalingGroup",
@@ -849,13 +852,17 @@ async fn honoring_the_cooldown_defers_the_capacity_change() {
             ("MinSize", "0"),
             ("MaxSize", "4"),
             ("DesiredCapacity", "1"),
-            ("DefaultCooldown", "1"),
+            ("DefaultCooldown", "100000"),
             ("AvailabilityZones.member.1", "us-west-2a"),
         ],
     )
     .await;
     assert_eq!(status, 200, "CreateAutoScalingGroup: got {status}: {body}");
 
+    // The create moved the group's capacity, so the group is inside its cooldown: the change
+    // that asks for the cooldown to be honoured is refused with the modelled code, in the
+    // sentence that error class states, and the slot the blocking activity's id would fill is
+    // empty — a cooldown FOLLOWS an activity rather than being one.
     let (status, body) = query(
         &router,
         "SetDesiredCapacity",
@@ -866,8 +873,23 @@ async fn honoring_the_cooldown_defers_the_capacity_change() {
         ],
     )
     .await;
-    assert_eq!(status, 200, "SetDesiredCapacity: got {status}: {body}");
+    assert_eq!(
+        status, 400,
+        "a change honouring a running cooldown must be refused: got {status}: {body}"
+    );
+    assert_eq!(
+        (
+            tag_value(&body, "Code"),
+            crate::support::xml_unescape(&tag_value(&body, "Message"))
+        ),
+        (
+            "ScalingActivityInProgress".to_string(),
+            "Scaling activity  is in progress and blocks this action".to_string()
+        ),
+        "unexpected refusal of a change honouring the cooldown, got {body}"
+    );
 
+    // The refusal is INERT: the capacity the group holds is the one it held.
     let (_, body) = query(
         &router,
         "DescribeAutoScalingGroups",
@@ -877,10 +899,21 @@ async fn honoring_the_cooldown_defers_the_capacity_change() {
     assert_eq!(
         tag_value(&body, "DesiredCapacity"),
         "1",
-        "a change that honours the cooldown waits for it, got {body}"
+        "a refused change must leave the capacity where it was, got {body}"
     );
 
-    std::thread::sleep(Duration::from_millis(1100));
+    // The same call without HonorCooldown is applied at once, cooldown or not — this group's
+    // cooldown is certainly still running.
+    let (status, body) = query(
+        &router,
+        "SetDesiredCapacity",
+        &[
+            ("AutoScalingGroupName", "asg-cooldown"),
+            ("DesiredCapacity", "3"),
+        ],
+    )
+    .await;
+    assert_eq!(status, 200, "SetDesiredCapacity: got {status}: {body}");
     let (_, body) = query(
         &router,
         "DescribeAutoScalingGroups",
@@ -890,63 +923,58 @@ async fn honoring_the_cooldown_defers_the_capacity_change() {
     assert_eq!(
         tag_value(&body, "DesiredCapacity"),
         "3",
-        "once the cooldown has elapsed the deferred change is applied, got {body}"
-    );
-
-    // A deferred change is brought inside the bounds in force when it is applied:
-    // an update that narrows them while the change waits is not overridden by it.
-    let (status, body) = query(
-        &router,
-        "SetDesiredCapacity",
-        &[
-            ("AutoScalingGroupName", "asg-cooldown"),
-            ("DesiredCapacity", "4"),
-            ("HonorCooldown", "true"),
-        ],
-    )
-    .await;
-    assert_eq!(status, 200, "a second deferred change: got {status}: {body}");
-    let (status, body) = query(
-        &router,
-        "UpdateAutoScalingGroup",
-        &[("AutoScalingGroupName", "asg-cooldown"), ("MaxSize", "2")],
-    )
-    .await;
-    assert_eq!(status, 200, "narrowing the bounds: got {status}: {body}");
-    std::thread::sleep(Duration::from_millis(1100));
-    let (_, body) = query(
-        &router,
-        "DescribeAutoScalingGroups",
-        &[("AutoScalingGroupNames.member.1", "asg-cooldown")],
-    )
-    .await;
-    assert_eq!(
-        tag_value(&body, "DesiredCapacity"),
-        "2",
-        "a deferred change must not take the group outside its own bounds, got {body}"
-    );
-
-    // The same call without HonorCooldown is applied immediately, cooldown or not.
-    let (status, body) = query(
-        &router,
-        "SetDesiredCapacity",
-        &[
-            ("AutoScalingGroupName", "asg-cooldown"),
-            ("DesiredCapacity", "1"),
-        ],
-    )
-    .await;
-    assert_eq!(status, 200, "SetDesiredCapacity: got {status}: {body}");
-    let (_, body) = query(
-        &router,
-        "DescribeAutoScalingGroups",
-        &[("AutoScalingGroupNames.member.1", "asg-cooldown")],
-    )
-    .await;
-    assert_eq!(
-        tag_value(&body, "DesiredCapacity"),
-        "1",
         "a manual change does not honour the cooldown by default, got {body}"
+    );
+
+    // And a group whose cooldown is a short one serves the identical honoured call once that
+    // cooldown has elapsed: the call is looked for again until the service serves it, with a
+    // generous deadline rather than a wait of this test's own.
+    let (status, body) = query(
+        &router,
+        "CreateAutoScalingGroup",
+        &[
+            ("AutoScalingGroupName", "asg-cooldown-short"),
+            LAUNCH_SOURCE,
+            ("MinSize", "0"),
+            ("MaxSize", "4"),
+            ("DesiredCapacity", "1"),
+            ("DefaultCooldown", "1"),
+            ("AvailabilityZones.member.1", "us-west-2a"),
+        ],
+    )
+    .await;
+    assert_eq!(status, 200, "CreateAutoScalingGroup: got {status}: {body}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let (status, body) = query(
+            &router,
+            "SetDesiredCapacity",
+            &[
+                ("AutoScalingGroupName", "asg-cooldown-short"),
+                ("DesiredCapacity", "3"),
+                ("HonorCooldown", "true"),
+            ],
+        )
+        .await;
+        if status == 200 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the same call must be served once the cooldown has elapsed, got {status}: {body}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let (_, body) = query(
+        &router,
+        "DescribeAutoScalingGroups",
+        &[("AutoScalingGroupNames.member.1", "asg-cooldown-short")],
+    )
+    .await;
+    assert_eq!(
+        tag_value(&body, "DesiredCapacity"),
+        "3",
+        "the change served after the cooldown must be applied, got {body}"
     );
 }
 

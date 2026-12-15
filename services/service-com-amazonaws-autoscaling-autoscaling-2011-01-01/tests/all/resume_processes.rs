@@ -627,19 +627,20 @@ async fn resuming_a_process_that_moves_instances_brings_the_group_to_its_capacit
     }
 }
 
-/// A capacity change the group is already waiting on is left waiting by a resumption: the
-/// resumption does not apply the capacity the group currently holds over it, and the
-/// deferred change converges the group itself — through the process the resumption gave
-/// back — when it falls due.
+/// A resumption applies no capacity of its own: the capacity the group holds is the one its
+/// served change left it with, and the resumption converges the group onto it through the
+/// process it gave back. A change the service REFUSED, because the caller asked for the
+/// group's running cooldown to be honoured, left nothing at all — not the capacity, and
+/// nothing for the resumption to apply.
 #[tokio::test]
-async fn a_resumption_leaves_a_deferred_capacity_change_waiting() {
+async fn a_resumption_converges_the_capacity_the_served_change_left() {
     let engine = new_engine();
     let router = router_with(engine.clone());
     let subnets = seed_subnets(&engine, 1);
 
-    // A one-second cooldown, so the change deferred until the cooldown has elapsed falls
-    // due on the clock rather than at the group's documented five-minute default. The
-    // condition this test waits for is the group settling, never a fixed wait.
+    // A cooldown long enough that the change asking for it to be honoured below certainly
+    // meets one that is still running, whatever the host is doing. The condition this test
+    // waits for is the group settling, never a fixed wait.
     let (status, body) = query(
         &router,
         "CreateAutoScalingGroup",
@@ -649,7 +650,7 @@ async fn a_resumption_leaves_a_deferred_capacity_change_waiting() {
             ("MinSize", "0"),
             ("MaxSize", "3"),
             ("DesiredCapacity", "0"),
-            ("DefaultCooldown", "1"),
+            ("DefaultCooldown", "100000"),
             ("VPCZoneIdentifier", subnets[0].id.as_str()),
         ],
     )
@@ -671,8 +672,8 @@ async fn a_resumption_leaves_a_deferred_capacity_change_waiting() {
     )
     .await;
     assert_eq!(status, 200, "the first capacity change: got {status}: {body}");
-    // Deferred: the caller asked for the cooldown to be honoured, so this capacity is
-    // applied when the cooldown has elapsed rather than now.
+    // Refused: the caller asked for the group's cooldown to be honoured, and the change above
+    // left one running, so this capacity never reaches the group at all.
     let (status, body) = query(
         &router,
         "SetDesiredCapacity",
@@ -684,28 +685,29 @@ async fn a_resumption_leaves_a_deferred_capacity_change_waiting() {
     )
     .await;
     assert_eq!(
-        status, 200,
-        "the deferred capacity change: got {status}: {body}"
+        status, 400,
+        "the capacity change honouring the cooldown: got {status}: {body}"
     );
 
     let (status, body) =
         process_call(&router, "ResumeProcesses", "deferred", &["Launch".to_string()]).await;
     assert_eq!(status, 200, "resuming Launch: got {status}: {body}");
 
-    // The deferred change is the only thing that asked for three, so a group that reaches
-    // three — with three instances, which only the resumed `Launch` process can place — is
-    // one whose deferred change the resumption neither discarded nor overrode.
+    // The capacity the group holds is the one the served change left it with, and the
+    // resumption converges it: two instances, which only the resumed `Launch` process can
+    // place. The refused change neither moved the capacity nor left anything behind for the
+    // resumption to apply.
     let deadline = std::time::Instant::now() + DEADLINE;
     loop {
         let (active, terminating, desired) = reported_instances(&router, "deferred").await;
-        if desired == "3" && active == 3 && terminating == 0 {
+        if desired == "2" && active == 2 && terminating == 0 {
             break;
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "the deferred capacity change must still converge the group once it falls due: \
-             the group reports DesiredCapacity {desired:?} with {active} active and \
-             {terminating} terminating instance(s)"
+            "the resumption must converge the capacity the group holds: the group reports \
+             DesiredCapacity {desired:?} with {active} active and {terminating} terminating \
+             instance(s)"
         );
         tokio::time::sleep(POLL_INTERVAL).await;
     }

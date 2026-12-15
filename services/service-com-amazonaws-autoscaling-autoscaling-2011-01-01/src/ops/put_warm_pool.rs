@@ -213,6 +213,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::warm_pools::WARM_POOL_MIXED_INSTANCES_MESSAGE,
             ));
         }
+        // ...and one no delete is already taking down: the pool a forced delete marked is
+        // reported `PendingDelete` while the instances it is ending end
+        // ([`crate::state::warm_pools::StoredWarmPool::is_deleting`]), and a put cannot
+        // reconfigure a pool that is on its way out — the caller is told to come back once the
+        // delete has finished, which is when the identical put creates a fresh pool. Taken
+        // against the stored pool before any member of the request is applied, so the pool
+        // being deleted keeps the sizes and the state it was deleted with.
+        if group.warm_pool().is_some_and(|pool| pool.is_deleting()) {
+            crate::state::audit(
+                ctx.parts(),
+                "PutWarmPool",
+                &group_name,
+                "refused: the group's warm pool is being deleted",
+            );
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                crate::state::warm_pools::WARM_POOL_DELETING_MESSAGE,
+            ));
+        }
         // The sizes a warm pool is bounded by are RELATIVE to the group's own capacity, so
         // neither of them bounds the absolute size: every instance the pool maintains is a
         // stored instance, and the service has a quota for exactly that reason. Refuse

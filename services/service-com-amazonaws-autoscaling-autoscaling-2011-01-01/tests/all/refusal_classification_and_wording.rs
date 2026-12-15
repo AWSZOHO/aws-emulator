@@ -870,14 +870,14 @@ async fn a_resumption_token_is_refused_for_the_members_the_read_pages_on() {
             unissued("next-0"),
         ),
         // The sibling target-group read states no such pair, so it reads the token whether or
-        // not the page size is stated — and answers for the token's own value, which is that
-        // read's own recorded fact.
+        // not the page size is stated — and a legal token it never issued names no page of
+        // ITS listing, which is the modelled fault in that read's own sentence.
         (
             "DescribeLoadBalancerTargetGroups",
             "not-a-token",
             None,
-            VALIDATION_ERROR,
-            "NextToken: not-a-token".to_string(),
+            INVALID_NEXT_TOKEN,
+            unissued("not-a-token"),
         ),
         // `DescribeTrafficSources` pages on the pair the same way `DescribeLoadBalancers`
         // does, and reads the token itself once the page size is stated.

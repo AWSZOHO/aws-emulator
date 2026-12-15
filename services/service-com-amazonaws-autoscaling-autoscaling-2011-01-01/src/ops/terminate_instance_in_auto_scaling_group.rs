@@ -270,6 +270,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // An instance a launch lifecycle hook is holding mid-launch is OWNED by the activity
+        // that is still running that launch: the step is not a fact until the hold resolves,
+        // so the instance cannot be taken out of service under it, and the refusal names the
+        // activity this store itself holds for that launch
+        // ([`crate::state::AutoScalingState::unfinished_launch_activity`]). Checked for every
+        // named instance before anything is terminated, so no activity is recorded and no
+        // instance moved for a request this refuses.
+        if let Some(activity_id) = requested
+            .iter()
+            .find_map(|instance_id| state.unfinished_launch_activity(&group_name, instance_id))
+        {
+            let message = crate::state::activity_in_progress_message(activity_id);
+            crate::state::audit(
+                ctx.parts(),
+                "TerminateInstanceInAutoScalingGroup",
+                &group_name,
+                "refused: a launch activity of the instance is still in progress",
+            );
+            return Err(
+                TerminateInstanceInAutoScalingGroupErrorModeled::ScalingActivityInProgressFault(
+                    ScalingActivityInProgressFault {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // The decrement a request asks for is a change to the group's SIZE, and a group's
         // desired capacity never goes below the `MinSize` it is configured with: a
         // request that would take it under is refused, rather than terminating the

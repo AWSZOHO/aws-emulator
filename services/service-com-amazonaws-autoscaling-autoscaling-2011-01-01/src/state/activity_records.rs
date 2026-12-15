@@ -105,6 +105,41 @@ pub fn user_requested_instance_move_cause(
     )
 }
 
+/// The sentence Amazon EC2 Auto Scaling states for `ScalingActivityInProgressFault` when an
+/// activity of the group BLOCKS the action the caller asked for.
+///
+/// THE ONE wording of that class in this crate for the operations that act on a group's
+/// capacity: the activity's id is its only variable part and comes from this store's own
+/// record of the blocking activity. A block with no one activity behind it — the group's
+/// COOLDOWN, which follows the activity that started it rather than being one — names none,
+/// and the sentence reads with that slot empty.
+#[must_use]
+pub fn activity_blocks_action_message(activity_id: &str) -> String {
+    format!("Scaling activity {activity_id} is in progress and blocks this action")
+}
+
+/// Whether an activity in this `ScalingActivityStatusCode` has FINISHED.
+///
+/// The terminal codes of that vocabulary — the activity did what it set out to, did not, or
+/// was called off — against which every other code is one the activity is still at
+/// ([`ActivityMilestone`]). THE ONE reading of "is this activity over", so an operation that
+/// may not act while one is running and the reader that reports it agree.
+#[must_use]
+pub fn activity_has_finished(status_code: &str) -> bool {
+    [ACTIVITY_SUCCESSFUL, ACTIVITY_FAILED, ACTIVITY_CANCELLED].contains(&status_code)
+}
+
+/// The sentence that error class states when the activity itself is what the caller is told
+/// about: the activity the group is still running, named.
+///
+/// A separate sentence from the one above because it reports a different thing — the activity
+/// in progress rather than the action it blocked — and the id is its only variable part,
+/// taken from this store's own record of that activity.
+#[must_use]
+pub fn activity_in_progress_message(activity_id: &str) -> String {
+    format!("Activity {activity_id} is in progress.")
+}
+
 /// The milestone a scaling activity that is still running has reached.
 ///
 /// WHICH milestone is a fact of the transition the activity records, so the door that
@@ -182,6 +217,41 @@ pub struct ActivityRecord<'a> {
 }
 
 impl AutoScalingState {
+    /// The id of the activity that is still RUNNING the launch of `instance_id` into
+    /// `group_name`, if one is.
+    ///
+    /// An instance a launch lifecycle hook is holding is mid-way through its own launch: the
+    /// step the group took for it is not a fact until the hold resolves, so the activity that
+    /// recorded it stays unfinished ([`super::lifecycle_actions::HeldStep`]) and the instance
+    /// belongs to that activity until `CompleteLifecycleAction` or the heartbeat timeout
+    /// releases it. THE ONE reading of that, so every operation that may not act on such an
+    /// instance names the activity this store actually holds rather than one of its own.
+    ///
+    /// `None` for an instance no group of this store holds, for one no hook is holding
+    /// mid-launch, and for one whose recorded activity has already reached a terminal status
+    /// — there is then nothing in progress to name.
+    #[must_use]
+    pub fn unfinished_launch_activity(
+        &self,
+        group_name: &str,
+        instance_id: &str,
+    ) -> Option<&str> {
+        let activity_id = self
+            .groups
+            .get(group_name)?
+            .instances
+            .iter()
+            .find(|instance| instance.instance_id == instance_id)
+            .and_then(|instance| instance.held_step.as_ref())
+            .filter(|step| step.kind == InstanceLifecycle::Launched)
+            .map(|step| step.activity_id.as_str())?;
+        self.activities
+            .iter()
+            .find(|activity| activity.activity_id == activity_id)
+            .filter(|activity| !activity_has_finished(&activity.status_code))
+            .map(|activity| activity.activity_id.as_str())
+    }
+
     /// The `Activity$AutoScalingGroupState` of the group one activity belongs to: "The
     /// state of the Auto Scaling group, which is either InService or Deleted"
     /// (`smithy_query(query="doc",shape="Activity",member="AutoScalingGroupState")`).

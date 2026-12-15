@@ -256,6 +256,46 @@ pub const WARM_POOL_IN_USE_MESSAGE: &str =
     "You cannot delete a warm pool while there are instances still in it unless you use the \
      force delete option.";
 
+/// How long a pool whose delete is in progress goes on being reported before its record goes
+/// away: the span this service owes an instance it has asked Amazon EC2 to terminate
+/// ([`super::MEMBER_TERMINATION`]).
+///
+/// A pool deleted along with the instances it holds is not gone when the call that deleted it
+/// answers — "without waiting for all instances to be terminated"
+/// (`DeleteWarmPoolType$ForceDelete`) says the delete RETURNS first and the instances end
+/// after it — so the pool is reported [`WARM_POOL_PENDING_DELETE`] until the instances it is
+/// taking down have ended, which is the same span and the same order the forced delete of a
+/// GROUP keeps between the two ([`super::group_deletion`]). Never slept for: the instant is
+/// stored on the pool ([`StoredWarmPool::delete_due`]) and the clock retires it.
+pub const WARM_POOL_DELETION: Duration = super::MEMBER_TERMINATION;
+
+/// The `WarmPoolConfiguration$Status` of a pool a delete is taking down: "the status of a warm
+/// pool that is marked for deletion"
+/// (`smithy_query(query="shape",shape="WarmPoolConfiguration")`), which the model's own
+/// `WarmPoolStatus` enum publishes exactly one value for.
+///
+/// Read off the generated catalogue of that enum rather than written out, so the status this
+/// service reports is the one the model declares.
+#[must_use]
+pub fn warm_pool_pending_delete_status() -> &'static str {
+    crate::ops::types::WARM_POOL_STATUS_VALUES
+        .first()
+        .copied()
+        .unwrap_or(WARM_POOL_PENDING_DELETE)
+}
+
+/// The one value the model's `WarmPoolStatus` enum publishes, as the floor under the
+/// catalogue read above.
+pub const WARM_POOL_PENDING_DELETE: &str = "PendingDelete";
+
+/// The sentence a `PutWarmPool` against a pool that is being deleted is refused with.
+///
+/// Amazon EC2 Auto Scaling's own sentence for that state, and entirely fixed text: the
+/// refusal is about the phase the stored pool is in rather than about anything the request
+/// carried, so neither the group nor any member of the put appears in it.
+pub const WARM_POOL_DELETING_MESSAGE: &str =
+    "You cannot update a warm pool while it is deleting.";
+
 /// The sentence a call addressed at the warm pool of a group that holds none is refused
 /// with.
 ///
@@ -345,6 +385,16 @@ pub struct StoredWarmPool {
     /// The span is [`WARM_POOL_PREPARATION`]: the launch itself has not been made yet, so
     /// this is work the pool owes rather than a move it has already decided.
     pub prepare_due: Option<SystemTime>,
+    /// When this pool's RECORD goes away, for a pool a delete is taking down: the instant the
+    /// instances it is terminating have ended ([`WARM_POOL_DELETION`]), recorded by the
+    /// delete that marked it. `None` for a pool no delete has marked, which is every pool a
+    /// put stores.
+    ///
+    /// A pool carrying one is reported [`warm_pool_pending_delete_status`] and maintains
+    /// nothing: it is being taken down rather than kept at a size, and the put that would
+    /// reconfigure it is refused ([`WARM_POOL_DELETING_MESSAGE`]) until the clock has retired
+    /// it ([`AutoScalingState::reconcile_warm_pools`]).
+    pub delete_due: Option<SystemTime>,
 }
 
 impl StoredWarmPool {
@@ -352,16 +402,29 @@ impl StoredWarmPool {
     ///
     /// THE ONE projection of a stored warm pool onto the wire shape, so the pool
     /// `DescribeWarmPool` answers with and the one the group's own reader reports are
-    /// identical. `Status` is left unfilled: it "[reports] the status of a warm pool that
-    /// is marked for deletion", and a stored pool is not.
+    /// identical. `Status` "[reports] the status of a warm pool that is marked for deletion",
+    /// so it is filled exactly for a pool a delete is taking down ([`Self::is_deleting`]) and
+    /// left unfilled for every other.
     pub fn to_configuration(&self) -> WarmPoolConfiguration {
         WarmPoolConfiguration {
             max_group_prepared_capacity: self.max_group_prepared_capacity,
             min_size: Some(self.min_size),
             pool_state: Some(self.pool_state.clone()),
-            status: None,
+            status: self
+                .is_deleting()
+                .then(|| warm_pool_pending_delete_status().to_string()),
             instance_reuse_policy: self.instance_reuse_policy.clone(),
         }
+    }
+
+    /// Whether a delete is taking this pool down: it is reported until the instances it is
+    /// terminating have ended, and nothing reconfigures it in the meantime.
+    ///
+    /// THE ONE reading of that phase, so the put that is refused for it, the reader that
+    /// reports it and the clock that retires it all ask the same question.
+    #[must_use]
+    pub fn is_deleting(&self) -> bool {
+        self.delete_due.is_some()
     }
 
     /// `WarmPoolSize`: "the current size of the warm pool"
@@ -534,11 +597,17 @@ impl StoredGroup {
 
     /// How many more instances this group's warm pool can take before it holds everything it
     /// maintains ([`Self::warm_pool_target_size`]), counted over the instances it holds that
-    /// are not on their way out; 0 for a group with no warm pool and for a pool already at
-    /// its size.
+    /// are not on their way out; 0 for a group with no warm pool, for a pool already at its
+    /// size, and for one a delete is taking down — such a pool maintains nothing at all
+    /// ([`StoredWarmPool::is_deleting`]).
     pub fn warm_pool_room(&self) -> usize {
-        let held = self.warm_pool.as_ref().map_or(0, StoredWarmPool::live_size);
-        usize::try_from(self.warm_pool_target_size() - held).unwrap_or(0)
+        let Some(pool) = self.warm_pool.as_ref() else {
+            return 0;
+        };
+        if pool.is_deleting() {
+            return 0;
+        }
+        usize::try_from(self.warm_pool_target_size() - pool.live_size()).unwrap_or(0)
     }
 
     /// The instant this group's warm pool owes the preparation of its shortfall at
@@ -552,6 +621,9 @@ impl StoredGroup {
     /// by the reconcile of whichever change makes room for it.
     pub fn warm_pool_preparation_due_at(&self) -> Option<SystemTime> {
         let pool = self.warm_pool.as_ref()?;
+        if pool.is_deleting() {
+            return None;
+        }
         let due = pool.prepare_due?;
         let owed = self.warm_pool_target_size() - pool.live_size();
         (owed > 0 && !self.availability_zones.is_empty() && self.launch_headroom() > 0)
@@ -634,6 +706,7 @@ impl StoredGroup {
                     instances: Vec::new(),
                     unplaced_reported: 0,
                     prepare_due: None,
+                    delete_due: None,
                 });
             }
         }
@@ -643,15 +716,21 @@ impl StoredGroup {
 }
 
 impl AutoScalingState {
-    /// Remove the warm pool of `group_name`, taking the instances it holds with it, and
-    /// answer whether a pool was there to remove.
+    /// Start the delete of the warm pool of `group_name`, taking the instances it holds with
+    /// it, and answer whether a pool was there to delete.
     ///
-    /// "The warm pool is to be deleted along with all of its associated instances"
-    /// (`DeleteWarmPoolType$ForceDelete`): the instances the pool holds are the account's own
-    /// Amazon EC2 instances, so they are shut down where they live — on Amazon EC2's own
-    /// clock, exactly as a pool that SHRINKS takes its surplus out
-    /// ([`AutoScalingState::resize_warm_pool`]) — and the pool's record goes with them, so no
-    /// later reconcile launches into a pool the group no longer has.
+    /// "The warm pool is to be deleted along with all of its associated instances, without
+    /// waiting for all instances to be terminated" (`DeleteWarmPoolType$ForceDelete`): the
+    /// instances the pool holds are the account's own Amazon EC2 instances, so they are shut
+    /// down where they live — on Amazon EC2's own clock, exactly as a pool that SHRINKS takes
+    /// its surplus out ([`AutoScalingState::resize_warm_pool`]) — and the delete ANSWERS
+    /// before they have ended. So a pool that still holds instances is not gone when the call
+    /// returns: it is marked for deletion, reported
+    /// [`warm_pool_pending_delete_status`] with the sizes it was configured with, and its
+    /// record goes away once those instances have ended
+    /// ([`WARM_POOL_DELETION`], retired by [`AutoScalingState::reconcile_warm_pools`]) — after
+    /// which no reconcile launches into a pool the group no longer has. A pool holding nothing
+    /// has nothing to wait for and is removed by the delete itself.
     ///
     /// `false` for a group this store holds nothing for and for one with no warm pool —
     /// neither of which a caller reaches through `DeleteWarmPool`, whose handler refuses both
@@ -666,7 +745,7 @@ impl AutoScalingState {
         let Some(group) = self.groups.get_mut(group_name) else {
             return false;
         };
-        let Some(pool) = group.warm_pool.take() else {
+        let Some(pool) = group.warm_pool.as_mut() else {
             return false;
         };
         let instance_ids: Vec<String> = pool
@@ -674,6 +753,23 @@ impl AutoScalingState {
             .iter()
             .map(|instance| instance.instance_id.clone())
             .collect();
+        // A pool with nothing left to end is removed by the delete itself: there is no
+        // instance for the status to be reported while — the same reading the forced delete of
+        // a GROUP takes of a group with no member to wait for ([`super::group_deletion`]).
+        if instance_ids.is_empty() {
+            group.warm_pool = None;
+            return true;
+        }
+        // The instances the pool holds are on their way out from here, and the pool's own
+        // record goes when they have gone: until then it is reported `PendingDelete`, holds
+        // the members it is ending, and maintains nothing.
+        let due = now + WARM_POOL_DELETION;
+        pool.delete_due = Some(due);
+        pool.prepare_due = None;
+        for instance in &mut pool.instances {
+            instance.lifecycle_state = WARMED_TERMINATING.to_string();
+            instance.transition_due = Some(due);
+        }
         super::ec2_instances::terminate(engine, &instance_ids, now);
         true
     }
@@ -895,6 +991,25 @@ impl AutoScalingState {
             .map(|group| group.name.clone())
             .collect();
         for name in names {
+            // A pool a delete is taking down is not maintained at any size: its instances are
+            // ending, so this pass only settles them, and the pool's own record goes at the
+            // instant the delete recorded ([`Self::delete_warm_pool`]) — a change the CLOCK
+            // owes, so it happens at the same instant for every reader whether or not anybody
+            // called.
+            let deleting_due = self
+                .groups
+                .get(&name)
+                .and_then(|group| group.warm_pool.as_ref())
+                .and_then(|pool| pool.delete_due);
+            if let Some(due) = deleting_due {
+                self.settle_warm_pool(engine, &name, now);
+                if due <= now {
+                    if let Some(group) = self.groups.get_mut(&name) {
+                        group.warm_pool = None;
+                    }
+                }
+                continue;
+            }
             self.settle_warm_pool(engine, &name, now);
             self.resize_warm_pool(engine, &name, now);
         }

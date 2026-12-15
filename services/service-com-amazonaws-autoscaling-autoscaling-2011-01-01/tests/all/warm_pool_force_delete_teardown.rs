@@ -8,9 +8,12 @@
 //! wire code `ResourceInUse`) and that refusal's one fixed sentence, whatever the pool holds
 //! and however the request spells "no force", leaving the pool and its instances where they
 //! are; the same call carrying the force delete the model publishes for it is accepted with
-//! an empty result, the pool and the Amazon EC2 instances it held are taken down where they
-//! live, and the teardown holds nothing on the group — another operation on it, such as
-//! starting an instance refresh, is accepted while the instances are still settling.**
+//! an empty result and the Amazon EC2 instances the pool held are taken down where they live
+//! — the delete answering "without waiting for all instances to be terminated", so the pool
+//! is reported marked for deletion in the status the model publishes until they have ended
+//! and its record goes with them — and the teardown holds nothing on the group: another
+//! operation on it, such as starting an instance refresh, is accepted while the instances are
+//! still settling.**
 //!
 //! Why it matters: these are the only two answers a client can branch on. A call that is
 //! neither the documented safety refusal nor the documented success (a 501, say) is a code no
@@ -40,7 +43,10 @@ use crate::support::{
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 fn poll_budget() -> Duration {
-    autoscaling::state::LIFECYCLE_TRANSITION.max(ec2::TRANSITION_DELAY) + Duration::from_secs(10)
+    autoscaling::state::LIFECYCLE_TRANSITION
+        .max(ec2::TRANSITION_DELAY)
+        .max(autoscaling::state::warm_pools::WARM_POOL_DELETION)
+        + Duration::from_secs(10)
 }
 
 /// The zone the groups of this suite place instances in, in the Region the harness signs for.
@@ -60,6 +66,13 @@ const UNFORCED: &[(&str, Option<&str>)] = &[
 
 /// ...and the spellings that DO ask for the force delete.
 const FORCED: &[(&str, &str)] = &[("the word true", "true"), ("the numeral one", "1")];
+
+/// The `WarmPoolConfiguration$Status` a pool a delete is taking down is reported in, from the
+/// model's own `WarmPoolStatus` enum
+/// (`smithy_query(query="shape",shape="WarmPoolStatus")`, which publishes exactly this one
+/// value). Written out here rather than taken from the crate, so a wrong status in the
+/// implementation cannot make a row pass.
+const PENDING_DELETE: &str = "PendingDelete";
 
 /// Create one group placed by Availability Zone alone, holding no instances of its own, with
 /// room for `max_size` warmed ones beside it.
@@ -148,6 +161,23 @@ async fn delete_warm_pool(
         params.push(p("ForceDelete", force));
     }
     query(router, "DeleteWarmPool", &borrowed(&params)).await
+}
+
+/// Look again until the group reports NO warm pool at all, or a generous deadline passes;
+/// answers what it reported last.
+async fn pool_gone(
+    case: &str,
+    router: &MultiServiceRouter,
+    group: &str,
+) -> (Option<String>, Vec<String>) {
+    let deadline = Instant::now() + poll_budget();
+    loop {
+        let reported = reported_pool(case, router, group).await;
+        if reported.0.is_none() || Instant::now() >= deadline {
+            return reported;
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// What Amazon EC2 reports one instance's state as, read through that service's own
@@ -266,13 +296,16 @@ async fn the_forced_delete_tears_the_pool_down_and_leaves_the_group_refreshable(
                     .is_empty(),
             "case {case:?}: expected an empty DeleteWarmPoolResult, got {body}"
         );
-        // The pool is gone from the group's own reader at once: the record the delete removed
-        // is what a later caller reads.
+        // The delete ANSWERS before the instances it took down have ended — "without waiting
+        // for all instances to be terminated" — so the pool it marked is reported in the one
+        // status the model publishes for a pool marked for deletion, still carrying the sizes
+        // it was configured with and the members it is ending.
         let (configuration, instances) = reported_pool(&case, &router, &group).await;
-        assert_eq!(
-            (configuration, instances),
-            (None, Vec::new()),
-            "case {case:?}: expected the group to report no pool and no warmed instance"
+        let marked = configuration.clone().unwrap_or_default();
+        assert!(
+            marked.contains(&format!("<Status>{PENDING_DELETE}</Status>")) && instances == held,
+            "case {case:?}: expected the pool to be reported {PENDING_DELETE} holding {held:?}, \
+             got {configuration:?} with {instances:?}"
         );
 
         // The teardown holds nothing on the group: a refresh started while the pool's
@@ -328,6 +361,16 @@ async fn the_forced_delete_tears_the_pool_down_and_leaves_the_group_refreshable(
                 .iter()
                 .all(|state| state.as_deref() == Some("terminated")),
             "case {case:?}: expected Amazon EC2 to terminate {held:?}, it reports {states:?}"
+        );
+
+        // ...and once they have ended the pool's own record goes with them, with no further
+        // call about the pool from anybody.
+        let (configuration, instances) = pool_gone(&case, &router, &group).await;
+        assert_eq!(
+            (configuration, instances),
+            (None, Vec::new()),
+            "case {case:?}: expected the group to report no pool and no warmed instance once the \
+             delete had finished"
         );
     }
 }

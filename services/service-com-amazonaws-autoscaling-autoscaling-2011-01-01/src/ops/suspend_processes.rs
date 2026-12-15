@@ -202,6 +202,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ));
             };
 
+            // A group whose delete is in progress is being taken down
+            // ([`crate::state::group_deletion`]): it maintains no capacity and holds no
+            // outstanding lifecycle action, so there is nothing left for a suspension to
+            // govern and the request is refused before any process is suspended — the group
+            // keeps exactly the suspensions it carried into its delete.
+            if group.is_deleting() {
+                crate::state::audit(
+                    ctx.parts(),
+                    "SuspendProcesses",
+                    &group_name,
+                    "refused: the group is pending delete",
+                );
+                return Err(crate::scaffolded::Scaffolded::validation_error(
+                    crate::state::group_deletion::PROCESSES_PENDING_DELETE_MESSAGE,
+                ));
+            }
+
             // A process outside this service's own catalog names no process to suspend,
             // which is about what the request carries rather than about the group — so it
             // is answered `ValidationError`, and nothing is written.

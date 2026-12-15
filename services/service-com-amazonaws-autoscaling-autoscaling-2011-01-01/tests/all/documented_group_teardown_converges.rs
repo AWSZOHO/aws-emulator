@@ -28,8 +28,8 @@
 //!
 //! The rows below it pin the two refusals apart: a member nothing on the clock will take out
 //! (one a termination lifecycle hook is holding) still HOLDS the group, so it is the standing
-//! `ResourceInUse`; a capacity change waiting for a cooldown holds nothing, so it is the
-//! transient `ScalingActivityInProgress`.
+//! `ResourceInUse`; a member the clock IS taking out holds nothing, so it is the transient
+//! `ScalingActivityInProgress`.
 //!
 //! Nothing here waits for a span: every wait looks AGAIN until the condition the clock owes
 //! holds, or a generous deadline turns it into a failure.
@@ -546,11 +546,13 @@ async fn a_member_a_lifecycle_hook_holds_still_holds_the_group() {
     assert_deleted(&router, case, name).await;
 }
 
-/// A capacity change waiting for the group's cooldown holds nothing, so a delete is refused
-/// with the TRANSIENT refusal — and the forcing form of the delete is not held up by it.
+/// A member the clock is still taking OUT of the group holds nothing, so a delete is refused
+/// with the TRANSIENT refusal — and the forcing form of the delete is not held up by it. A
+/// capacity change the caller asked to honour the group's running cooldown is no such change:
+/// it is refused outright and leaves nothing behind.
 #[tokio::test]
-async fn a_capacity_change_waiting_for_a_cooldown_is_a_transient_refusal() {
-    let case = "a capacity change deferred until the cooldown has elapsed";
+async fn a_change_the_clock_is_still_carrying_out_is_a_transient_refusal() {
+    let case = "a member the clock is still taking out of the group";
     let (router, engine) = emulator();
     let subnet = seed_subnets(&engine, 1)
         .first()
@@ -558,8 +560,8 @@ async fn a_capacity_change_waiting_for_a_cooldown_is_a_transient_refusal() {
         .clone();
     create_launch_template(&router, TEMPLATE).await;
     let name = "asg-teardown-cooldown";
-    // A cooldown long enough that the deferred change below is still waiting whatever the host
-    // is doing: what the case is about is the WAIT, so nothing here depends on it elapsing.
+    // A cooldown long enough that the honoured change below certainly meets one that is still
+    // running, whatever the host is doing.
     let params = vec![
         p("AutoScalingGroupName", name),
         p("LaunchTemplate.LaunchTemplateName", TEMPLATE),
@@ -576,36 +578,9 @@ async fn a_capacity_change_waiting_for_a_cooldown_is_a_transient_refusal() {
     );
     let members = settled_members(&router, case, name, 1).await;
 
-    // The member out of the group first, so what is left is the deferred change alone.
-    let (status, body) = query(
-        &router,
-        "DetachInstances",
-        &[
-            ("AutoScalingGroupName", name),
-            ("InstanceIds.member.1", members[0].as_str()),
-            ("ShouldDecrementDesiredCapacity", "true"),
-        ],
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: DetachInstances expected 200, got {status}: {body}"
-    );
-    let deadline = Instant::now() + DEADLINE;
-    loop {
-        let body = describe(&router, name).await;
-        if tag_values(&body, "InstanceId").is_empty() {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: expected {name} to hold no instance, got {body}"
-        );
-        tokio::time::sleep(LOOK_AGAIN).await;
-    }
-
-    // A capacity change the caller asked to honour the cooldown: the group is inside one, so
-    // the change waits for it rather than being applied.
+    // A capacity change asking for the group's cooldown to be honoured is REFUSED while that
+    // cooldown runs, so it is not a change the group is then waiting on: the group keeps the
+    // capacity and the member it had.
     let (status, body) = query(
         &router,
         "SetDesiredCapacity",
@@ -617,8 +592,39 @@ async fn a_capacity_change_waiting_for_a_cooldown_is_a_transient_refusal() {
     )
     .await;
     assert_eq!(
+        status, 400,
+        "case {case:?}: a change honouring a running cooldown must be refused, got {status}: \
+         {body}"
+    );
+    assert_eq!(
+        refusal(&body).0,
+        SCALING_ACTIVITY_IN_PROGRESS,
+        "case {case:?}: expected {SCALING_ACTIVITY_IN_PROGRESS}, got {body}"
+    );
+    let body = describe(&router, name).await;
+    assert_eq!(
+        (
+            tag_value(&body, "DesiredCapacity"),
+            tag_values(&body, "InstanceId")
+        ),
+        ("1".to_string(), members.clone()),
+        "case {case:?}: a refused change must leave the group where it was, got {body}"
+    );
+
+    // The member taken out of service WITH the decrement: the group then asks for no capacity
+    // and the only thing left is the member the clock is releasing.
+    let (status, body) = query(
+        &router,
+        "TerminateInstanceInAutoScalingGroup",
+        &[
+            ("InstanceId", members[0].as_str()),
+            ("ShouldDecrementDesiredCapacity", "true"),
+        ],
+    )
+    .await;
+    assert_eq!(
         status, 200,
-        "case {case:?}: SetDesiredCapacity expected 200, got {status}: {body}"
+        "case {case:?}: TerminateInstanceInAutoScalingGroup expected 200, got {status}: {body}"
     );
 
     let (status, body) = delete(&router, name, false).await;
@@ -642,11 +648,24 @@ async fn a_capacity_change_waiting_for_a_cooldown_is_a_transient_refusal() {
         "case {case:?}: a refused delete leaves the group where it was, got {body}"
     );
 
-    // And the forcing form is not held up by a change the group is waiting on.
+    // And the forcing form is not held up by a change the group is waiting on: it STARTS the
+    // delete, and the group's record goes once the member it is ending has ended.
     let (status, body) = delete(&router, name, true).await;
     assert_eq!(
         status, 200,
         "case {case:?}: a forced delete expected 200, got {status}: {body}"
     );
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let body = describe(&router, name).await;
+        if tag_values(&body, "AutoScalingGroupName").is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the forced delete must take the group, got {body}"
+        );
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
     assert_deleted(&router, case, name).await;
 }

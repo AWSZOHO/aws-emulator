@@ -752,16 +752,16 @@ fn refusal_rows(stored_group: &'static str) -> Vec<RefusalRow> {
             group: "stored",
             extra: vec![p("NextToken", "not-a-token")],
             status: 400,
-            code: "ValidationError",
-            message: "NextToken: not-a-token".to_string(),
+            code: "InvalidNextToken",
+            message: "The token 'not-a-token' is invalid".to_string(),
         },
         RefusalRow {
             case: "a token naming a page past the attachments the group holds",
             group: "stored",
             extra: vec![p("NextToken", "next-9")],
             status: 400,
-            code: "ValidationError",
-            message: "NextToken: next-9".to_string(),
+            code: "InvalidNextToken",
+            message: "The token 'next-9' is invalid".to_string(),
         },
     ]
     .into_iter()

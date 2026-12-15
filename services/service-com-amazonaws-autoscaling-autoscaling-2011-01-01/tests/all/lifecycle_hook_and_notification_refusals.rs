@@ -79,10 +79,11 @@ fn absent_group_named(name: &str) -> String {
 /// Four forms, one per group of reads: the modelled `InvalidNextToken` stating the token
 /// in the past tense (`DescribeAutoScalingGroups`, `DescribeScalingActivities`), the same
 /// error stating it in the present tense (`DescribeNotificationConfigurations`,
-/// `DescribeScheduledActions`, `DescribeAutoScalingInstances`, `DescribeWarmPool`), that
+/// `DescribeScheduledActions`, `DescribeAutoScalingInstances`, `DescribeWarmPool`,
+/// `DescribeLoadBalancerTargetGroups`), that
 /// present-tense sentence terminated by a period (`DescribeInstanceRefreshes`), and the
 /// service-common `ValidationError` naming the member and the value submitted for it
-/// (`DescribeTags`, `DescribeLoadBalancerTargetGroups`).
+/// (`DescribeTags`).
 #[derive(Debug, Clone, Copy)]
 enum TokenRefusal {
     PastTense,
@@ -790,7 +791,7 @@ async fn an_unusable_next_token_is_refused_in_the_refusal_the_read_serves() {
         (
             "DescribeLoadBalancerTargetGroups",
             vec![("AutoScalingGroupName", group)],
-            TokenRefusal::ValueViolation,
+            TokenRefusal::PresentTense,
         ),
         ("DescribeTags", vec![], TokenRefusal::ValueViolation),
     ];

@@ -20,8 +20,8 @@
 //!   leaves the group — each owed from the instant the call that decided it answers
 //!   ([`LIFECYCLE_TRANSITION`], [`LAUNCH_TRANSITION`]), so the transient state is that
 //!   call's own and the request that follows it reads the move already made;
-//! * a capacity change that asked to honour the group's cooldown waits for that
-//!   cooldown to elapse before it is applied (`HonorCooldown`);
+//! * a capacity change that an unplaced launch left owed is applied when the clock makes
+//!   it due ([`PendingCapacity`]);
 //! * a running instance refresh replaces the instances of its group ONE at a time, each
 //!   replacement made in two moves a span apart — the window it runs under deciding
 //!   whether the replacement is launched before the instance it replaces goes out of
@@ -451,6 +451,7 @@ mod reference_catalogs;
 pub use reference_catalogs::*;
 
 pub use activity_records::{
+    activity_blocks_action_message, activity_has_finished, activity_in_progress_message,
     user_requested_instance_move_cause, ActivityMilestone, ActivityRecord, AnsweredTermination,
     TAKEN_OUT_OF_SERVICE,
 };

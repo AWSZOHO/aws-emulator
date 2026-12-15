@@ -17,9 +17,9 @@
 //! `DescribeScheduledActions` or `DescribeWarmPool` answers nothing for tells the client the
 //! deploy produced nothing, while the stack claims success.
 //!
-//! Nothing here waits out a span: the pools prepare no instance and the groups launch none, so
-//! what each row observes is the stack's own settled status and the owning service's answer,
-//! never how fast the host runs.
+//! Nothing here waits out a span: what each row observes is the stack's own settled status and
+//! the owning service's answer, each looked for AGAIN until it holds, never how fast the host
+//! runs.
 //!
 //! The rows differ along what the rule generalises over: WHICH of the three types the resource
 //! is, whether its declaration NAMES it or leaves the name to CloudFormation, which group of
@@ -606,12 +606,23 @@ async fn every_child_a_stack_declares_on_a_group_is_the_one_that_service_reports
         "case {case:?}: expected the kept pool to carry the revised state, got {pool_a}"
     );
     // The pool the revision dropped is gone from the group it was beside, and that group — which
-    // the revision keeps — still answers the read.
-    assert_eq!(
-        reported_pool(case, &router, &group_b).await,
-        None,
-        "case {case:?}: expected the dropped pool to be gone from {group_b}"
-    );
+    // the revision keeps — still answers the read. The pool held an instance, so the delete that
+    // dropped it ANSWERED while that instance was still ending — Amazon EC2 Auto Scaling reports
+    // such a pool marked for deletion until it has — and the record goes away on that service's
+    // own clock, which this looks for again rather than waiting out.
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let reported = reported_pool(case, &router, &group_b).await;
+        if reported.is_none() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected the dropped pool to be gone from {group_b}, it reports \
+             {reported:?}"
+        );
+        tokio::time::sleep(SETTLE_POLL).await;
+    }
 
     // The DELETE: the stack takes its whole estate down, children included.
     let case = "the delete";

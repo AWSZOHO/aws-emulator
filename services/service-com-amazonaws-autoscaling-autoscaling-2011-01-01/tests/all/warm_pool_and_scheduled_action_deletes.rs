@@ -36,7 +36,10 @@ use crate::support::{borrowed, emulator, p, query, tag_value, tag_values, xml_un
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 fn poll_budget() -> Duration {
-    autoscaling::state::LIFECYCLE_TRANSITION.max(ec2::TRANSITION_DELAY) + Duration::from_secs(10)
+    autoscaling::state::LIFECYCLE_TRANSITION
+        .max(ec2::TRANSITION_DELAY)
+        .max(autoscaling::state::warm_pools::WARM_POOL_DELETION)
+        + Duration::from_secs(10)
 }
 
 /// The zone the groups of this suite place instances in, in the Region the harness signs for.
@@ -396,7 +399,9 @@ async fn a_warm_pool_is_deleted_with_its_instances_only_when_the_request_forces_
          {configuration:?}"
     );
 
-    // With the force, the same delete is accepted and the pool is gone — instances included.
+    // With the force, the same delete is accepted; the pool it marked is reported in the one
+    // status the model publishes for a pool marked for deletion while the instances it is
+    // ending end, and its record goes with them — instances included.
     let case = "the same pool, deleted with the force";
     let (status, body) = query(
         &router,
@@ -411,10 +416,26 @@ async fn a_warm_pool_is_deleted_with_its_instances_only_when_the_request_forces_
         status, 200,
         "case {case:?}: expected the forced delete to be accepted, got {status} with {body}"
     );
+    let (configuration, _) = reported_pool(case, &router, warmed).await;
+    assert!(
+        configuration
+            .as_deref()
+            .is_some_and(|held| tag_value(held, "Status") == "PendingDelete"),
+        "case {case:?}: expected the pool to be reported PendingDelete, got {configuration:?}"
+    );
+    let deadline = Instant::now() + poll_budget();
+    let gone = loop {
+        let reported = reported_pool(case, &router, warmed).await;
+        if reported.0.is_none() || Instant::now() >= deadline {
+            break reported;
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    };
     assert_eq!(
-        reported_pool(case, &router, warmed).await,
+        gone,
         (None, Vec::new()),
-        "case {case:?}: expected the pool and its instances to be gone"
+        "case {case:?}: expected the pool and its instances to be gone once the delete had \
+         finished"
     );
 
     // A group this service holds nothing for has no pool to delete, which is refused for the

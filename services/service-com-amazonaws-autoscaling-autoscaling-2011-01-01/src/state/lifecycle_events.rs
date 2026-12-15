@@ -1163,6 +1163,16 @@ fn group_due_instants(group: &StoredGroup) -> Vec<SystemTime> {
             // nothing can be launched into names no instant to wait on.
             group.warm_pool_preparation_due_at(),
         )
+        .chain(
+            // And the instant a pool a delete is TAKING DOWN stops being reported, which the
+            // same clock owes: the delete answered before the instances it is ending had
+            // ended ([`super::warm_pools::WARM_POOL_DELETION`]), so the pool's record goes
+            // away at its own instant whether or not anybody calls — a client that deleted a
+            // pool and then left the group alone still finds it gone.
+            group
+                .warm_pool()
+                .and_then(|pool| pool.delete_due),
+        )
         .collect()
 }
 

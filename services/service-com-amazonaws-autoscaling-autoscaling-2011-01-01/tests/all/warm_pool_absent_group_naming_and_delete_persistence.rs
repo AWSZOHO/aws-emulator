@@ -15,7 +15,9 @@
 //! 2. **A warm pool holds the instances it has actually PREPARED, so the pool a put stores
 //!    reports its configuration with an EMPTY instance list and gains instances only
 //!    afterwards, as the size rule has it maintain them.**
-//! 3. **A `DeleteWarmPool` the service accepts REMOVES the pool: the group then reports no
+//! 3. **A `DeleteWarmPool` the service accepts REMOVES the pool: a pool holding instances is
+//!    reported in the one status the model publishes for a pool marked for deletion while the
+//!    instances it is ending end, and once they have the group reports no
 //!    `WarmPoolConfiguration` and no instance, through the pool's own reader and through the
 //!    group's, and it stays that way on the clock — nothing a later reconcile does brings the
 //!    deleted pool back, however much the group's own capacity would have the pool maintain.**
@@ -53,7 +55,10 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// loaded machine. Derived from the services' own spans rather than written out, so they cannot
 /// drift apart.
 fn poll_budget() -> Duration {
-    autoscaling::state::LIFECYCLE_TRANSITION.max(ec2::TRANSITION_DELAY) * 4
+    autoscaling::state::LIFECYCLE_TRANSITION
+        .max(ec2::TRANSITION_DELAY)
+        .max(autoscaling::state::warm_pools::WARM_POOL_DELETION)
+        * 4
         + Duration::from_secs(20)
 }
 
@@ -379,8 +384,20 @@ async fn a_deleted_warm_pool_is_gone_from_both_readers_and_stays_gone() {
             status, 200,
             "case {case:?}: DeleteWarmPool expected 200, got {status} with {body}"
         );
+        // A pool that held instances answers before they have ended, so it is reported marked
+        // for deletion until they have; one that held none had nothing to wait for and is gone
+        // already. Either way the pool's record goes away on the clock, with no further call
+        // about it.
+        let deadline = Instant::now() + poll_budget();
+        let gone = loop {
+            let reported = describe_pool(case, &router, row.group).await;
+            if !reported.held || Instant::now() >= deadline {
+                break reported;
+            }
+            tokio::time::sleep(POLL_INTERVAL).await;
+        };
         assert_eq!(
-            describe_pool(case, &router, row.group).await,
+            gone,
             Reported::default(),
             "case {case:?}: expected the deleted pool to be gone from the pool's own reader"
         );
