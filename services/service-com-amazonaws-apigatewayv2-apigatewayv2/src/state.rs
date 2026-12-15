@@ -2336,42 +2336,38 @@ pub fn validate_route_target(target: Option<&str>, route: Option<&str>) -> Resul
     Err(malformed_route_target_message(route))
 }
 
-/// The name of the path variable a route-key path segment declares, or `None` for a
-/// literal segment. `{id}` names `id` and the greedy `{proxy+}` names `proxy+`.
-fn route_key_path_variable(segment: &str) -> Option<&str> {
-    segment.strip_prefix('{')?.strip_suffix('}')
-}
-
-/// The method and the path segments of a route key of the `METHOD /path` form, or `None`
-/// for a key of any other form — a WebSocket key (`$connect`, `$default`,
-/// `sendmessage`) names no path, so it declares no path variables at all.
-fn route_key_parts(route_key: &str) -> Option<(&str, Vec<&str>)> {
-    let (method, path) = route_key.split_once(' ')?;
-    let path = path.strip_prefix('/')?;
-    Some((method, path.split('/').collect()))
-}
-
 /// `Ok(())`, or why this route key cannot live beside the api's existing ones — the
-/// message for the operation's `BadRequestException`.
+/// message for the operation's `ConflictException`.
 ///
-/// One rule: within a method's path space a position that is a path VARIABLE has ONE
-/// name. Two route keys of the same method that agree on every earlier segment therefore
-/// cannot declare differently named variables at the same position, because a request
-/// matching both would have to bind two different path parameters at once. A literal
-/// beside a variable is not a conflict (the more specific key simply wins), and the two
+/// One rule: two route keys conflict only where ONE REQUEST could match both of them and
+/// they would bind that request's path differently. A request is matched by a key of the
+/// same method whose path has the same number of parts, so those are the keys compared;
+/// among them, two that agree on every earlier part but declare differently NAMED variables
+/// at one position cannot both stand, because the request matching both would have to bind
+/// two different path parameters at once. Everything else coexists: a key of another method
+/// or of another length is matched by its own requests, a literal beside a variable is a
+/// precedence case rather than a conflict (the more specific key simply wins), and the two
 /// keys part company there, so nothing deeper can conflict either.
 ///
+/// A key is read into its method and its path parts by the ONE reading of a route key
+/// ([`route_key::route_key_method_and_parts`]), so a position here is the position the key's
+/// own validation weighed. The KEY'S OWN rules — every part a path part, a greedy variable
+/// last, a name declared once — are weighed before this, by [`validate_route_key`]: a key
+/// that is no route key at all is refused as such rather than compared with the api's.
+///
 /// Shared by every writer of a route key, so the requirement cannot differ between the
-/// create and a later update. A duplicate key is a different refusal, `ConflictException`.
+/// create and a later update. A duplicate key is a different refusal, `ConflictException`
+/// with its own sentence.
 pub fn validate_route_key_variables<'a>(
     route_key: &str,
     existing_keys: impl Iterator<Item = &'a str>,
 ) -> Result<(), String> {
-    let Some((method, segments)) = route_key_parts(route_key) else {
+    let Some((method, segments)) = route_key::route_key_method_and_parts(route_key) else {
         return Ok(());
     };
     for existing in existing_keys {
-        let Some((other_method, other_segments)) = route_key_parts(existing) else {
+        let Some((other_method, other_segments)) = route_key::route_key_method_and_parts(existing)
+        else {
             continue;
         };
         // One method's path space at a time: two methods are routed separately, so each
@@ -2379,10 +2375,16 @@ pub fn validate_route_key_variables<'a>(
         if method != other_method {
             continue;
         }
+        // And one path LENGTH at a time: a request carries the parts it carries, so a key
+        // of another length is matched by requests this one never sees and binds their
+        // paths on its own.
+        if segments.len() != other_segments.len() {
+            continue;
+        }
         for (segment, other) in segments.iter().zip(other_segments.iter()) {
             match (
-                route_key_path_variable(segment),
-                route_key_path_variable(other),
+                route_key::route_key_path_variable_name(segment),
+                route_key::route_key_path_variable_name(other),
             ) {
                 (Some(name), Some(other_name)) if name != other_name => {
                     // The message is built from the request: the key it asked for and
@@ -4766,9 +4768,10 @@ pub use paging::CreatedInOrder;
 /// The grammar a route key of an api of each protocol is written in, and the form the
 /// service stores an accepted one in — see [`route_key`].
 pub use route_key::{
-    normalized_route_key, route_key_grammar_message, undefined_route_target_message,
-    validate_route_key, DEFAULT_ROUTE_KEY, DISCONNECT_ROUTE_KEY, GREEDY_VARIABLE_POSITION,
-    RESERVED_WEBSOCKET_ROUTE_KEYS, ROUTE_KEY_NOT_FORMATTED_PROPERLY,
+    invalid_route_key_path_parts_message, normalized_route_key, reused_route_key_variable_message,
+    route_key_grammar_message, undefined_route_target_message, validate_route_key,
+    DEFAULT_ROUTE_KEY, DISCONNECT_ROUTE_KEY, GREEDY_VARIABLE_POSITION,
+    RESERVED_WEBSOCKET_ROUTE_KEYS, ROUTE_KEY_NOT_FORMATTED_PROPERLY, ROUTE_KEY_PATH_PART_PATTERN,
 };
 
 /// The effective form of a routing rule's actions, with each omitted optional setting

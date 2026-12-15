@@ -95,6 +95,128 @@ fn is_greedy_variable(segment: &str) -> bool {
     segment.starts_with('{') && segment.ends_with("+}")
 }
 
+/// The expression API Gateway validates each PART of a route key's resource path against,
+/// published verbatim in the sentence a key carrying a part outside it is refused with
+/// ([`invalid_route_key_path_parts_message`]).
+///
+/// A part is either a path VARIABLE — a non-empty name between braces, optionally greedy
+/// (`{proxy+}`) — or a literal segment, and the two admit nearly the same characters: word
+/// characters, `.`, `:` and `-` inside a variable name, and alphanumerics, `.`, `:`, `_` and
+/// `-` in a literal. The refusal QUOTES this expression, so the check and the sentence read
+/// this one constant and cannot drift apart.
+pub const ROUTE_KEY_PATH_PART_PATTERN: &str = r"^(\{[\w.:-]+\+?\}|[a-zA-Z0-9.:_-]+)$";
+
+/// [`ROUTE_KEY_PATH_PART_PATTERN`] compiled once, by the maintained engine this crate already
+/// matches caller-stored expressions with, and in ASCII mode: it is the service's own
+/// expression, whose `\w` stands for the ASCII word characters, so a part carrying a
+/// non-ASCII letter is outside it.
+fn path_part_expression() -> &'static ::regex::Regex {
+    static EXPRESSION: ::std::sync::OnceLock<::regex::Regex> = ::std::sync::OnceLock::new();
+    EXPRESSION.get_or_init(|| {
+        ::regex::RegexBuilder::new(ROUTE_KEY_PATH_PART_PATTERN)
+            .unicode(false)
+            .build()
+            .expect("the published route-key path-part expression compiles")
+    })
+}
+
+/// How API Gateway words the refusal of a route key one of whose path parts is neither a
+/// legal literal segment nor a legal path variable.
+///
+/// Fixed text throughout, naming no part of the request: the service states the expression a
+/// part is validated against ([`ROUTE_KEY_PATH_PART_PATTERN`]) and leaves the caller to find
+/// which of its parts failed it.
+pub fn invalid_route_key_path_parts_message() -> String {
+    format!(
+        "One or more path parts appear to be invalid. Parts are validated against this \
+         regular expression: {ROUTE_KEY_PATH_PART_PATTERN}"
+    )
+}
+
+/// How API Gateway words the refusal of a route key whose path declares one variable NAME at
+/// two positions.
+///
+/// The sentence carries the duplicated name, in the braces a variable is written in, read
+/// from the route key the request sent. The apostrophe is the ASCII one the service writes;
+/// both sentences are spelled out as literals by a test below, so their wording is asserted
+/// against the service's rather than against these builders.
+pub fn reused_route_key_variable_message(name: &str) -> String {
+    format!("Route key's path should not reuse the same variable {{{name}}}")
+}
+
+/// The PARTS of a route key's resource `path`: what lies between its separators, with the
+/// ROOT path naming none at all.
+///
+/// One reading of a path, shared by the key's own validation and by the comparison of a key
+/// with the keys an api already holds, so the two cannot disagree on where a part starts. A
+/// path is absolute, so the leading separator opens the first part rather than an empty one —
+/// but only that one: a path with an empty part anywhere else really carries one, and it is
+/// refused by the expression above rather than silently dropped.
+pub(crate) fn route_key_path_parts(path: &str) -> Vec<&str> {
+    let within = path.strip_prefix('/').unwrap_or(path);
+    if within.is_empty() {
+        return Vec::new();
+    }
+    within.split('/').collect()
+}
+
+/// The NAME of the path variable a route-key path part declares, or `None` for a literal
+/// part.
+///
+/// `{id}` and the greedy `{id+}` both name `id`: the `+` says the variable stands for every
+/// remaining part of the path, it is not part of the name a request binds under.
+pub(crate) fn route_key_path_variable_name(part: &str) -> Option<&str> {
+    let name = part.strip_prefix('{')?.strip_suffix('}')?;
+    Some(name.strip_suffix('+').unwrap_or(name))
+}
+
+/// The method and the path parts of a route key written as a request line, or `None` for a
+/// key of any other form — a WebSocket selector key (`$connect`, `sendmessage`) names no path,
+/// so it declares no path variables at all.
+pub(crate) fn route_key_method_and_parts(route_key: &str) -> Option<(&str, Vec<&str>)> {
+    let (method, path) = method_and_path(route_key)?;
+    Some((method, route_key_path_parts(path)))
+}
+
+/// `None`, or why the resource `path` of a route key written as a request line is no resource
+/// path — the sentence an HTTP api refuses the key with.
+///
+/// Three rules over the parts of the path, weighed in this order, because each reads what the
+/// one before it established:
+///
+/// 1. every part is a part at all ([`ROUTE_KEY_PATH_PART_PATTERN`]) — a part that is neither
+///    a literal segment nor a variable cannot be weighed as either;
+/// 2. a GREEDY variable stands for every part after it, so it is only ever the LAST part
+///    ([`GREEDY_VARIABLE_POSITION`]);
+/// 3. a variable NAME is declared at one position only: a request matching a path that bound
+///    one name twice would have to carry two values under it
+///    ([`reused_route_key_variable_message`]). The names already declared are held in a SET,
+///    so the pass over a path is linear in the number of its parts however many a caller
+///    writes.
+fn route_key_path_refusal(path: &str) -> Option<String> {
+    let parts = route_key_path_parts(path);
+    if !parts.iter().all(|part| path_part_expression().is_match(part)) {
+        return Some(invalid_route_key_path_parts_message());
+    }
+    let greedy_before_the_end = parts
+        .iter()
+        .enumerate()
+        .any(|(position, part)| is_greedy_variable(part) && position + 1 < parts.len());
+    if greedy_before_the_end {
+        return Some(GREEDY_VARIABLE_POSITION.to_string());
+    }
+    let mut declared: ::std::collections::BTreeSet<&str> = ::std::collections::BTreeSet::new();
+    for name in parts
+        .iter()
+        .filter_map(|part| route_key_path_variable_name(part))
+    {
+        if !declared.insert(name) {
+            return Some(reused_route_key_variable_message(name));
+        }
+    }
+    None
+}
+
 /// The form this service STORES `route_key` in, for a route of an api of `protocol_type`.
 ///
 /// The method half of an HTTP api's route key is an HTTP method, and a method is upper case
@@ -129,10 +251,11 @@ pub fn normalized_route_key(protocol_type: &str, route_key: &str) -> String {
 ///   the prefix those reserved keys are drawn from, so a key carrying it names a call the
 ///   service makes for no route.
 ///
-/// And one rule over the PATH of every key written as a request line, whatever the api's
-/// protocol, since that is the one form whose path the service parses: a GREEDY variable
-/// stands for every segment that follows it, so it is only ever the LAST segment
-/// ([`GREEDY_VARIABLE_POSITION`]).
+/// And the rules over the PATH of every key written as a request line, whatever the api's
+/// protocol, since that is the one form whose path the service parses: every part is a path
+/// part ([`ROUTE_KEY_PATH_PART_PATTERN`]), a greedy variable is the LAST part
+/// ([`GREEDY_VARIABLE_POSITION`]), and a variable name is declared at one position only
+/// ([`route_key_path_refusal`]).
 ///
 /// Shared by every writer of a route key, so the create and the patch of a route, and the
 /// quick-create key an api is minted with, cannot hold one to a different grammar. A key that
@@ -156,21 +279,16 @@ pub fn validate_route_key(protocol_type: &str, route_key: &str) -> Result<(), St
     let Some((_, path)) = request_line else {
         return Err(route_key_grammar_message(protocol_type));
     };
-    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
-    let greedy_before_the_end = segments
-        .iter()
-        .enumerate()
-        .any(|(position, segment)| is_greedy_variable(segment) && position + 1 < segments.len());
-    if greedy_before_the_end {
+    match route_key_path_refusal(path) {
         // A WEBSOCKET api states ONE sentence for every route key it will not take (see
         // [`route_key_grammar_message`]); an HTTP api, whose keys ARE the request lines its
         // data plane matches, names the rule that failed.
-        if protocol_type == WEBSOCKET_PROTOCOL_TYPE {
-            return Err(route_key_grammar_message(protocol_type));
+        Some(_) if protocol_type == WEBSOCKET_PROTOCOL_TYPE => {
+            Err(route_key_grammar_message(protocol_type))
         }
-        return Err(GREEDY_VARIABLE_POSITION.to_string());
+        Some(message) => Err(message),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// How API Gateway words the refusal of a deployment of an api one of whose routes names no
@@ -190,8 +308,9 @@ pub fn undefined_route_target_message(route_id: &str, route_key: &str) -> String
 #[cfg(test)]
 mod tests {
     use super::{
-        normalized_route_key, route_key_grammar_message, validate_route_key, DEFAULT_ROUTE_KEY,
-        GREEDY_VARIABLE_POSITION,
+        invalid_route_key_path_parts_message, normalized_route_key,
+        reused_route_key_variable_message, route_key_grammar_message, validate_route_key,
+        DEFAULT_ROUTE_KEY, GREEDY_VARIABLE_POSITION,
     };
     use crate::state::{HTTP_PROTOCOL_TYPE, WEBSOCKET_PROTOCOL_TYPE};
 
@@ -320,6 +439,143 @@ mod tests {
                 stored, expected,
                 "case ({protocol_type:?}, {requested:?}): expected the stored key \
                  {expected:?}, got {stored:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_path_part_the_published_expression_admits_is_accepted() {
+        // The rows span what ROUTE_KEY_PATH_PART_PATTERN admits in each of its two
+        // alternatives: a variable name carrying a word character, `.`, `:`, `-` and `_`,
+        // greedy or not, and a literal carrying the same set of punctuation — including
+        // characters the issue's own cases never named.
+        let rows = [
+            "GET /shelves/{shelf.id}",
+            "GET /shelves/{shelf.id}/books/{book.id}",
+            "GET /items/{ns:id}",
+            "GET /items/{item-id}",
+            "GET /items/{item_id}",
+            "GET /items/{Item9}",
+            "GET /a.b/c-d/e_f/g:h",
+            "GET /{proxy+}",
+            "GET /items/{item.id+}",
+            "POST /",
+        ];
+        for route_key in rows {
+            let weighed = validate_route_key(HTTP_PROTOCOL_TYPE, route_key);
+            assert_eq!(
+                weighed,
+                Ok(()),
+                "case {route_key:?}: expected the key accepted, got {weighed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_path_part_outside_the_published_expression_is_refused() {
+        // The rows span the ways a part falls outside the expression: an EMPTY variable, an
+        // empty part (a doubled and a trailing separator), an unclosed and an unopened
+        // brace, a brace that is not the whole part, a `+` that is not the greedy marker's
+        // position, a non-ASCII letter (the service's `\w` is the ASCII one) and a character
+        // neither alternative lists.
+        let rows = [
+            "GET /shelves/{}",
+            "GET /a//b",
+            "GET /items/",
+            "GET /items/{id",
+            "GET /items/id}",
+            "GET /items/{id}x",
+            "GET /items/{id+extra}",
+            "GET /items/{+}",
+            "GET /items/{caf\u{e9}}",
+            "GET /items/a%b",
+        ];
+        for route_key in rows {
+            let weighed = validate_route_key(HTTP_PROTOCOL_TYPE, route_key);
+            assert_eq!(
+                weighed,
+                Err(invalid_route_key_path_parts_message()),
+                "case {route_key:?}: expected the path-part refusal, got {weighed:?}"
+            );
+            // The same key on a WEBSOCKET api is refused too, in the one sentence that api
+            // states for every route key it will not take.
+            let weighed = validate_route_key(WEBSOCKET_PROTOCOL_TYPE, route_key);
+            assert_eq!(
+                weighed,
+                Err(route_key_grammar_message(WEBSOCKET_PROTOCOL_TYPE)),
+                "case {route_key:?}: expected a WEBSOCKET api's own refusal, got {weighed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_path_declaring_one_variable_name_twice_is_refused() {
+        // (the key, the name the refusal reports) — the rows span where the repeat sits:
+        // adjacent, separated by literals, at the root, and under the greedy marker, which
+        // is not part of the name.
+        let refused = [
+            ("GET /shelves/{id}/books/{id}", "id"),
+            ("GET /{id}/{id}", "id"),
+            ("GET /a/{x}/b/{y}/c/{x}", "x"),
+            ("GET /a/{shelf.id}/b/{shelf.id}", "shelf.id"),
+            ("GET /a/{id}/b/{id+}", "id"),
+        ];
+        for (route_key, name) in refused {
+            let weighed = validate_route_key(HTTP_PROTOCOL_TYPE, route_key);
+            assert_eq!(
+                weighed,
+                Err(reused_route_key_variable_message(name)),
+                "case {route_key:?}: expected the reused-variable refusal naming {name:?}, \
+                 got {weighed:?}"
+            );
+        }
+        // Distinct names at every position, and repeated LITERALS, bind unambiguously.
+        let accepted = [
+            "GET /shelves/{shelfId}/books/{bookId}",
+            "GET /a/{x}/b/{y}/c/{z}",
+            "GET /items/items/items",
+            "GET /a/{id}/b/{otherId+}",
+        ];
+        for route_key in accepted {
+            let weighed = validate_route_key(HTTP_PROTOCOL_TYPE, route_key);
+            assert_eq!(
+                weighed,
+                Ok(()),
+                "case {route_key:?}: expected the key accepted, got {weighed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_path_refusals_carry_the_sentences_the_service_sends() {
+        // The two sentences SPELLED OUT, so their wording is pinned to what the service
+        // sends rather than to the builders the handlers call. The apostrophe is the ASCII
+        // one, and the regular expression is quoted whole.
+        assert_eq!(
+            invalid_route_key_path_parts_message(),
+            "One or more path parts appear to be invalid. Parts are validated against this \
+             regular expression: ^(\\{[\\w.:-]+\\+?\\}|[a-zA-Z0-9.:_-]+)$",
+            "expected the published path-part sentence, got {:?}",
+            invalid_route_key_path_parts_message()
+        );
+        // Only the NAME varies, and it is the name the request wrote: the rows span a plain,
+        // a dotted and a dashed one.
+        let rows = [
+            ("id", "Route key's path should not reuse the same variable {id}"),
+            (
+                "shelf.id",
+                "Route key's path should not reuse the same variable {shelf.id}",
+            ),
+            (
+                "item-id",
+                "Route key's path should not reuse the same variable {item-id}",
+            ),
+        ];
+        for (name, expected) in rows {
+            let worded = reused_route_key_variable_message(name);
+            assert_eq!(
+                worded, expected,
+                "case {name:?}: expected {expected:?}, got {worded:?}"
             );
         }
     }

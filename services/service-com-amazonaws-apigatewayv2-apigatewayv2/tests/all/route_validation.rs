@@ -14,12 +14,14 @@
 //!   operation="CreateRoute")`), with nothing created. A value that is not of the target
 //!   FORM at all is refused by the same error with its own sentence; the whole class of
 //!   target forms is `route_target_forms`'s table.
-//! * **A path position that is a variable has one name.** Two route keys of one api and
-//!   method that agree on every earlier segment cannot declare differently named path
-//!   variables at the same position, because a request matching both would have to bind
-//!   two different path parameters at once; such a key "would cause a conflict with the
-//!   current state of a service resource associated with the request" and is refused
-//!   with `ConflictException` (409), the error a duplicate key takes too.
+//! * **Two route keys conflict only where one request could match both.** A request is
+//!   matched by a key of the same method whose path has the same number of parts, and among
+//!   those, two keys of one api that agree on every earlier part cannot declare differently
+//!   named path variables at the same position, because a request matching both would have
+//!   to bind two different path parameters at once; such a key "would cause a conflict with
+//!   the current state of a service resource associated with the request" and is refused
+//!   with `ConflictException` (409), the error a duplicate key takes too. A key of another
+//!   method or of another path length is matched by its own requests, so it coexists.
 //! * **The duplicate-route-key conflict message is built from the request**: `Route with
 //!   key <RouteKey> already exists for this API`, with code `ConflictException` (409).
 //!
@@ -517,6 +519,27 @@ fn key_rows() -> Vec<KeyRow> {
             case: "a greedy variable at the root beside a literal path",
             existing: &["GET /items"],
             requested: "ANY /{proxy+}",
+            accepted: true,
+            conflicts_with: "",
+        },
+        KeyRow {
+            case: "a longer path, which no request matching the shorter one reaches",
+            existing: &["GET /shelves/{shelf.id}"],
+            requested: "GET /shelves/{shelfId}/books/{bookId}",
+            accepted: true,
+            conflicts_with: "",
+        },
+        KeyRow {
+            case: "a differently named variable one part deeper than the existing key",
+            existing: &["GET /items/{id}"],
+            requested: "GET /items/{itemId}/comments",
+            accepted: true,
+            conflicts_with: "",
+        },
+        KeyRow {
+            case: "a differently named variable in a path shorter than the existing key's",
+            existing: &["GET /items/{id}/comments"],
+            requested: "GET /items/{itemId}",
             accepted: true,
             conflicts_with: "",
         },
