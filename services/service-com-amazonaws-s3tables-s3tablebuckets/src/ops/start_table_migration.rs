@@ -499,6 +499,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .as_ref()
                     .map(|scan| scan.columns.clone())
                     .unwrap_or_default(),
+                // The objects that scan found, which the object migration report
+                // this migration writes when it ends carries a row for each
+                // planned one of ([`crate::state::Migration::scanned_objects`]).
+                scanned_objects: scan
+                    .as_ref()
+                    .map(|scan| scan.objects.clone())
+                    .unwrap_or_default(),
+                // The plan has not been run: the migration is at the state it
+                // was accepted in, and running the plan is what `migrating`
+                // stands for.
+                attempted_data_migration: false,
                 // Nothing has been committed into the destination table: the
                 // commit is the work this migration ends in success by doing.
                 committed_at: None,

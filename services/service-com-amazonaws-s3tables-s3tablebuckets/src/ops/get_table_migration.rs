@@ -351,7 +351,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetTableMigrationErrorModeled::InternalServerErrorException(
                 InternalServerErrorException {
@@ -374,13 +373,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        let mut store = state.lock();
         // The states the CLOCK has already made due, materialised before the read
         // answers: they were owed at the same instant whether or not anybody
         // asked, so what this reports is the migration as it stands now and two
-        // reads of a migration nobody updated answer the same.
-        store.advance_migrations_due(::std::time::SystemTime::now());
+        // reads of a migration nobody updated answer the same. The guard lives in
+        // a scope of its own, so the report written below is written with the
+        // store free.
+        {
+            let mut store = state.lock();
+            store.advance_migrations_due(::std::time::SystemTime::now());
+        }
 
+        // The object migration report every migration that has now ENDED owes:
+        // "The migration writes it once, when the migration ends"
+        // (`MigrationOutputOverview$objectMigrationReport`), and this operation
+        // is the one that reports where a report stands — so the object is in
+        // the bucket before this answer names it, and the location it names is
+        // one a client can fetch. Written with the store FREE, since it awaits
+        // the object store, and once: a migration whose report already stands in
+        // the bucket owes none.
+        crate::state::write_due_object_migration_reports(
+            ctx,
+            &crate::state::request_region(ctx.parts()),
+            &state,
+        )
+        .await;
+
+        let store = state.lock();
         let migration = store
             .addressed_migration(&addressed)
             .ok_or_else(migration_not_found)?;

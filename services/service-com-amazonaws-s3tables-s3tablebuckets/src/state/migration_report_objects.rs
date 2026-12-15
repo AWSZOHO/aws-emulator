@@ -24,11 +24,17 @@
 //! * the object migration report, "one row for each source object that the
 //!   migration tried to migrate, with whether it migrated, how it was
 //!   transformed, and why it failed", is written "once, when the migration
-//!   ends". Its rows are the outcome of moving data, which this emulator does not
-//!   run, so there is nothing it could state in them: no object is written for it
-//!   and its overview reports no key, which is the same answer the model
-//!   describes for a report a migration does not write ("A migration doesn't
-//!   always write every report").
+//!   ends". Its rows are the outcome of MOVING the data, which the migration of
+//!   this store really does ([`super::migration_commit`]): the objects it tried
+//!   to migrate are the ones its plan covered
+//!   ([`Migration::scanned_objects`]), and whether each migrated is what the
+//!   state the migration ended in says of them. The migration ends at an instant
+//!   the CLOCK owes rather than in the call that started it, so the report is
+//!   written when that end is materialised
+//!   ([`write_due_object_migration_reports`]). A migration that never ran its
+//!   plan tried to migrate nothing, so nothing is written for it — the model's
+//!   own "It isn't written if planning fails or if a sync has nothing to
+//!   migrate".
 //!
 //! WHEN a written report is reported is the model's own instant: "This value is
 //! returned after the migration writes the report", and the compatibility reports
@@ -63,6 +69,20 @@ const REPORT_MANIFEST_VERSION: u64 = 1;
 /// finding (`MigrationOutputOverview$objectCompatibilityReport`).
 const OBJECT_COMPATIBILITY_COLUMNS: [&str; 3] =
     ["sourceObject", "includedInPlan", "blockingFinding"];
+
+/// The header row of the object migration report: one row for each source object
+/// the migration tried to migrate, "with whether it migrated, how it was
+/// transformed, and why it failed"
+/// (`MigrationOutputOverview$objectMigrationReport`) — the transformation being
+/// the migration policies the object's records were written into the destination
+/// table under, the same two the table compatibility report states per column.
+const OBJECT_MIGRATION_COLUMNS: [&str; 5] = [
+    "sourceObject",
+    "migrated",
+    "unmatchedSourceFieldsPolicy",
+    "incompatibleValuesPolicy",
+    "failureReason",
+];
 
 /// The header row of the table compatibility report: the sample object the
 /// schema is inferred from, and one row per destination column with the policies
@@ -267,20 +287,9 @@ pub async fn written_planning_reports(
     settings: DataMigration,
 ) -> WrittenReports {
     let mut written = WrittenReports::default();
-    // The Region reaches the AUTHORITY of the in-process endpoint, which is the
-    // one place a Region is not just data, so a value that is no Region label
-    // addresses no object store and nothing is written for it.
-    let Some(region) = ::service_common::arn::region_label(region) else {
+    let Some((client, bucket)) = report_object_store(ctx, region, reports) else {
         return written;
     };
-    // "Specify the ARN, not the bucket name" (`MigrationOutputConfiguration$bucket`):
-    // the bucket the reports go to is the resource that ARN names.
-    let Some(bucket) =
-        ::service_common::arn::resource(&reports.bucket).filter(|name| !name.is_empty())
-    else {
-        return written;
-    };
-    let client = ::service_common::s3_client::s3_client(ctx.callback(), region);
 
     // The table compatibility report is the report ITSELF: "for the table
     // compatibility report, it is the report itself" (`ReportOverview$key`), so
@@ -293,7 +302,7 @@ pub async fn written_planning_reports(
             report,
             REPORT_FILE_NAME,
         );
-        if let Some(stored) = stored_report_object(&client, bucket, key, document).await {
+        if let Some(stored) = stored_report_object(&client, &bucket, key, document).await {
             written.set(report, stored);
         }
     }
@@ -303,23 +312,178 @@ pub async fn written_planning_reports(
     // checksum ("For a report that has a manifest, the manifest lists the
     // checksum of each report file", `ReportOverview$checksumCRC64NVME`).
     let report = MigrationReport::ObjectCompatibility;
-    let prefix = report.configured_prefix(reports);
-    let rows = object_compatibility_rows(scan);
-    // The rows of the report are its objects; the header is not one of them.
-    let counted = rows.len().saturating_sub(1);
-    if let Some(document) = csv_document(&rows) {
-        let file_key = report_object_key(prefix, migration_id, report, REPORT_FILE_NAME);
-        let Some(file) = stored_report_object(&client, bucket, file_key, document).await else {
-            return written;
-        };
-        if let Some(manifest) = report_manifest(migration_id, &file, counted) {
-            let key = report_object_key(prefix, migration_id, report, REPORT_MANIFEST_NAME);
-            if let Some(stored) = stored_report_object(&client, bucket, key, manifest).await {
-                written.set(report, stored);
-            }
-        }
+    if let Some(stored) = stored_manifested_report(
+        &client,
+        &bucket,
+        migration_id,
+        report,
+        reports,
+        &object_compatibility_rows(scan),
+    )
+    .await
+    {
+        written.set(report, stored);
     }
     written
+}
+
+/// The OBJECT MIGRATION report of every migration whose ending has made it due,
+/// written into the bucket each migration named and recorded against it.
+///
+/// "The migration writes it once, when the migration ends"
+/// (`MigrationOutputOverview$objectMigrationReport`): the ending falls due on the
+/// clock, so the report is written where that ending is materialised, at the
+/// instant it was owed, and once — a migration whose report already stands in the
+/// bucket is no longer due ([`Migration::owes_an_object_migration_report`]), so
+/// two reads of a migration nobody updated answer the same location.
+///
+/// Call it with NO guard on this service's store held: it awaits the object
+/// store.
+pub async fn write_due_object_migration_reports(
+    ctx: &OperationContext<'_>,
+    region: &str,
+    state: &::engine::ServiceState<ComAmazonawsS3tablesS3tablebucketsState>,
+) {
+    let due = state.lock().object_migration_reports_due();
+    for report in due {
+        let written = written_object_migration_report(ctx, region, &report).await;
+        if !written.is_empty() {
+            state
+                .lock()
+                .record_written_reports(&report.migration_id, written);
+        }
+    }
+}
+
+/// The object migration report one migration owes, and everything the report is
+/// written from: read out of the record under the store's guard, so the write
+/// itself awaits the object store with nothing held.
+#[derive(Debug, Clone)]
+pub struct DueObjectMigrationReport {
+    /// The migration the report belongs to, which is also the path segment its
+    /// objects stand under.
+    migration_id: String,
+    /// Where that migration's reports go: the bucket and the prefix of each one.
+    reports: MigrationReports,
+    /// The objects the scan of the source found, which the rows of the report
+    /// are the planned ones of.
+    objects: Vec<ScannedSourceObject>,
+    /// The migration policies the objects' records were written under.
+    settings: DataMigration,
+    /// Whether the objects the plan covered MIGRATED: "succeeded - Every planned
+    /// object migrated" (`GetTableMigrationResponse$state`), and a migration that
+    /// ended any other way wrote none of them to the destination table.
+    migrated: bool,
+}
+
+impl ComAmazonawsS3tablesS3tablebucketsState {
+    /// The object migration report every resident migration owes, as of the state
+    /// each migration now stands in.
+    ///
+    /// A migration whose `migrationOutput` names no bucket this emulator can
+    /// address is left out by the write itself, not here: this answers what is
+    /// OWED, and what could be stored is what the object store accepted.
+    pub fn object_migration_reports_due(&self) -> Vec<DueObjectMigrationReport> {
+        self.migrations
+            .values()
+            .filter(|migration| migration.owes_an_object_migration_report())
+            .map(|migration| DueObjectMigrationReport {
+                migration_id: migration.id.clone(),
+                reports: migration.reports.clone(),
+                objects: migration.scanned_objects.clone(),
+                settings: migration.data_migration,
+                migrated: migration.state == MigrationState::Succeeded,
+            })
+            .collect()
+    }
+}
+
+/// The object migration report of one migration, WRITTEN into the bucket its
+/// `migrationOutput` names: the rows in a report file and the manifest that names
+/// that file, answered as the location and checksum a read of the migration
+/// reports for it.
+///
+/// A migration whose plan covered no object tried to migrate none, so there are no
+/// rows to state and nothing is written — the report "isn't written if planning
+/// fails or if a sync has nothing to migrate".
+async fn written_object_migration_report(
+    ctx: &OperationContext<'_>,
+    region: &str,
+    due: &DueObjectMigrationReport,
+) -> WrittenReports {
+    let mut written = WrittenReports::default();
+    let rows = object_migration_rows(&due.objects, due.settings, due.migrated);
+    // The header alone is no report: a migration that tried to migrate no object
+    // writes none.
+    if rows.len() < 2 {
+        return written;
+    }
+    let Some((client, bucket)) = report_object_store(ctx, region, &due.reports) else {
+        return written;
+    };
+    let report = MigrationReport::ObjectMigration;
+    if let Some(stored) = stored_manifested_report(
+        &client,
+        &bucket,
+        &due.migration_id,
+        report,
+        &due.reports,
+        &rows,
+    )
+    .await
+    {
+        written.set(report, stored);
+    }
+    written
+}
+
+/// The object store the reports of a migration go to: a client addressed in the
+/// migration's own Region, and the bucket its `migrationOutput` names.
+///
+/// `None` when neither addresses anything — a value that is no Region label, or a
+/// bucket ARN naming no resource — so a migration whose reports could not be
+/// written is a migration that wrote none.
+fn report_object_store(
+    ctx: &OperationContext<'_>,
+    region: &str,
+    reports: &MigrationReports,
+) -> Option<(Client, String)> {
+    // The Region reaches the AUTHORITY of the in-process endpoint, which is the
+    // one place a Region is not just data, so a value that is no Region label
+    // addresses no object store and nothing is written for it.
+    let region = ::service_common::arn::region_label(region)?;
+    // "Specify the ARN, not the bucket name" (`MigrationOutputConfiguration$bucket`):
+    // the bucket the reports go to is the resource that ARN names.
+    let bucket = ::service_common::arn::resource(&reports.bucket).filter(|name| !name.is_empty())?;
+    let client = ::service_common::s3_client::s3_client(ctx.callback(), region);
+    Some((client, bucket.to_string()))
+}
+
+/// One report that has a MANIFEST, stored: the rows go in a report file, and the
+/// object the key names is the manifest that lists that file, its checksum and
+/// how many rows it carries ("For a report that has a manifest, the manifest
+/// lists the checksum of each report file",
+/// `ReportOverview$checksumCRC64NVME`).
+///
+/// `None` when the object store did not accept either object: a report whose rows
+/// are not standing in the bucket has no manifest to report.
+async fn stored_manifested_report(
+    client: &Client,
+    bucket: &str,
+    migration_id: &str,
+    report: MigrationReport,
+    reports: &MigrationReports,
+    rows: &[Vec<String>],
+) -> Option<WrittenReport> {
+    let prefix = report.configured_prefix(reports);
+    // The rows of the report are its objects; the header is not one of them.
+    let counted = rows.len().saturating_sub(1);
+    let document = csv_document(rows)?;
+    let file_key = report_object_key(prefix, migration_id, report, REPORT_FILE_NAME);
+    let file = stored_report_object(client, bucket, file_key, document).await?;
+    let manifest = report_manifest(migration_id, &file, counted)?;
+    let key = report_object_key(prefix, migration_id, report, REPORT_MANIFEST_NAME);
+    stored_report_object(client, bucket, key, manifest).await
 }
 
 /// One report object, STORED: the bytes written to `key` of `bucket`, answered
@@ -368,6 +532,36 @@ fn object_compatibility_rows(scan: &SourceScan) -> Vec<Vec<String>> {
         rows.push(vec![
             object.key.clone(),
             object.planned.to_string(),
+            String::new(),
+        ]);
+    }
+    rows
+}
+
+/// The rows of the object migration report: the header, then one row for each
+/// source object the migration TRIED to migrate — the objects its plan covered —
+/// with whether it migrated, the policies its records were written under, and why
+/// it failed.
+///
+/// `migrated` is the answer for every planned object alike: "succeeded - Every
+/// planned object migrated" (`GetTableMigrationResponse$state`), and a migration
+/// that ended any other way wrote none of them. No object of a migration of this
+/// store fails on its own, so no row states a failure.
+fn object_migration_rows(
+    objects: &[ScannedSourceObject],
+    settings: DataMigration,
+    migrated: bool,
+) -> Vec<Vec<String>> {
+    let mut rows = vec![OBJECT_MIGRATION_COLUMNS
+        .iter()
+        .map(|column| (*column).to_string())
+        .collect()];
+    for object in objects.iter().filter(|object| object.planned) {
+        rows.push(vec![
+            object.key.clone(),
+            migrated.to_string(),
+            settings.unmatched_source_fields.as_wire().to_string(),
+            settings.incompatible_values.as_wire().to_string(),
             String::new(),
         ]);
     }
@@ -657,6 +851,89 @@ mod tests {
             assert_eq!(
                 read, wanted,
                 "case {case:?}: expected the rows {wanted:?}, got {read:?}"
+            );
+        }
+    }
+
+    /// RULE: the object migration report carries one row for each source object
+    /// the migration TRIED to migrate — the objects its plan covered, and no
+    /// other — stating whether it migrated and the policies its records were
+    /// written under; a migration whose plan covered no object writes no report
+    /// at all.
+    #[test]
+    fn the_object_migration_report_carries_one_row_for_each_planned_object() {
+        /// (case, the objects the scan found, whether the migration succeeded,
+        /// the keys the rows must name)
+        type Row<'a> = (&'a str, &'a [(&'a str, bool)], bool, &'a [&'a str]);
+        let rows: &[Row<'_>] = &[
+            ("a source nothing stands under", &[], true, &[]),
+            (
+                "a plan that covers no object of the ones found",
+                &[("data/_SUCCESS", false)],
+                true,
+                &[],
+            ),
+            (
+                "one object the plan covers, migrated",
+                &[("data/part-00000.parquet", true)],
+                true,
+                &["data/part-00000.parquet"],
+            ),
+            (
+                "the markers beside the data, which the migration tried none of",
+                &[
+                    ("data/part-00000.parquet", true),
+                    ("data/part-00001.parquet", true),
+                    ("data/_SUCCESS", false),
+                ],
+                true,
+                &["data/part-00000.parquet", "data/part-00001.parquet"],
+            ),
+            (
+                "a migration that ended without migrating its planned objects",
+                &[("data/part-00000.parquet", true)],
+                false,
+                &["data/part-00000.parquet"],
+            ),
+            (
+                "a key carrying the separator the format states, and a quote",
+                &[("data/odd,name \"quoted\".parquet", true)],
+                true,
+                &["data/odd,name \"quoted\".parquet"],
+            ),
+        ];
+        let settings = DataMigration::default();
+        for (case, objects, migrated, expected) in rows {
+            let scan = scanned(objects, &[]);
+            let written = object_migration_rows(&scan.objects, settings, *migrated);
+            let document = csv_document(&written)
+                .unwrap_or_else(|| panic!("case {case:?}: the report is written"));
+            let read = rows_of(&document);
+            let header: Vec<String> = OBJECT_MIGRATION_COLUMNS
+                .iter()
+                .map(|column| (*column).to_string())
+                .collect();
+            let mut wanted = vec![header];
+            for key in *expected {
+                wanted.push(vec![
+                    (*key).to_string(),
+                    migrated.to_string(),
+                    settings.unmatched_source_fields.as_wire().to_string(),
+                    settings.incompatible_values.as_wire().to_string(),
+                    String::new(),
+                ]);
+            }
+            assert_eq!(
+                read, wanted,
+                "case {case:?}: expected the rows {wanted:?}, got {read:?}"
+            );
+            // A report with no row but the header is one the migration does not
+            // write: it tried to migrate nothing.
+            assert_eq!(
+                written.len() < 2,
+                expected.is_empty(),
+                "case {case:?}: a report is written exactly when the migration tried to migrate \
+                 an object, got {written:?}"
             );
         }
     }

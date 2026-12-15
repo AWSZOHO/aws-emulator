@@ -456,6 +456,25 @@ pub struct Migration {
     /// what the migration infers the destination table's schema from, and empty
     /// for a migration whose source could not be read.
     pub source_columns: Vec<SourceTableColumn>,
+    /// The objects the scan of the source found standing under the source
+    /// table's location, in the order the listing answered them and BOUNDED by
+    /// [`MAX_SOURCE_OBJECTS`] — empty for a migration whose source could not be
+    /// read.
+    ///
+    /// The objects a migration TRIES to migrate are the ones of these its plan
+    /// covers, so the record carries them for the report that has "one row for
+    /// each source object that the migration tried to migrate"
+    /// (`MigrationOutputOverview$objectMigrationReport`), which is written when
+    /// the migration ends rather than by the call that scanned the source.
+    pub scanned_objects: Vec<ScannedSourceObject>,
+    /// Whether this migration ran the plan its planning produced — it entered
+    /// `migrating`, "the migration is running the plan from the planning state"
+    /// (`GetTableMigrationResponse$state`).
+    ///
+    /// A migration that never entered that state tried to migrate no object, so
+    /// the report whose rows are the objects it tried to migrate has none to
+    /// carry ([`Self::owes_an_object_migration_report`]).
+    pub attempted_data_migration: bool,
     /// When the data this migration migrated was COMMITTED into the destination
     /// table ([`super::migration_commit`]), and `None` until it was: the commit
     /// is the work a migration that ends in success owes, materialised once, at
@@ -549,6 +568,11 @@ impl Migration {
         {
             self.has_valid_plan = Some(true);
         }
+        // Entering `migrating` is the migration RUNNING its plan, which is what
+        // makes the objects it tried to migrate a question with an answer.
+        if state == MigrationState::Migrating {
+            self.attempted_data_migration = true;
+        }
         self.state = state;
         self.state_updated_at = at;
     }
@@ -632,6 +656,24 @@ impl Migration {
     /// ([`ComAmazonawsS3tablesS3tablebucketsState::advance_migrations_due`]).
     pub fn owes_a_data_commit(&self) -> bool {
         self.state == MigrationState::Succeeded && self.committed_at.is_none()
+    }
+
+    /// Whether this migration still owes the object migration report its ending
+    /// stands for: it has ended having run its plan, and no object of that
+    /// report stands in the bucket yet.
+    ///
+    /// "The migration writes it once, when the migration ends"
+    /// (`MigrationOutputOverview$objectMigrationReport`), so the report is owed
+    /// at the instant the migration reached an end state, whether or not anybody
+    /// asked — which is why the operation that reports where a report stands
+    /// materialises it ([`super::write_due_object_migration_reports`]). A
+    /// migration that never ran its plan tried to migrate nothing, and one whose
+    /// report already stands in the bucket owes nothing further: the report is
+    /// written once.
+    pub fn owes_an_object_migration_report(&self) -> bool {
+        self.state.has_ended()
+            && self.attempted_data_migration
+            && self.report_objects.object_migration.is_none()
     }
 }
 

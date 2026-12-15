@@ -17,11 +17,12 @@
 //! runs, "including objects that earlier migrations migrated", and the earlier migration's own
 //! counts do not move when it does.
 //!
-//! And the compatibility reports a migration WRITES are objects that really stand in the
-//! bucket its `migrationOutput` names: from the instant its planning has finished, a read
-//! reports, for each report the migration wrote, the key of the object it wrote and the
-//! CRC64NVME checksum of that object's bytes — fetchable and verifiable — and reports neither
-//! for a report nothing wrote.
+//! And the reports a migration WRITES are objects that really stand in the bucket its
+//! `migrationOutput` names: from the instant its planning has finished, a read reports, for
+//! each compatibility report the migration wrote, the key of the object it wrote and the
+//! CRC64NVME checksum of that object's bytes — fetchable and verifiable — and from the instant
+//! the migration ends, the same for the object migration report, whose rows are the objects its
+//! plan covered. A report nothing wrote is reported with neither.
 //!
 //! Three services have to agree for that to hold — Glue holds the table whose location the
 //! source is, Amazon S3 holds the objects standing there, and S3 Tables runs the migration and
@@ -645,7 +646,7 @@ async fn a_syncs_statistics_count_every_object_its_source_holds_when_it_runs() {
 }
 
 /// One case of the report table: a source, the `prefixes` the start names for its reports,
-/// and the prefix each compatibility report must then stand under.
+/// and the prefix each report must then stand under.
 struct ReportCase {
     /// The source table this case migrates, and the objects standing under it.
     source: Row,
@@ -655,6 +656,13 @@ struct ReportCase {
     table_prefix: Option<&'static str>,
     /// The prefix the object compatibility report's objects must stand under.
     object_prefix: Option<&'static str>,
+    /// The prefix the object migration report's objects must stand under.
+    migration_prefix: Option<&'static str>,
+    /// The source objects this case's plan covers, relative to the source table's location:
+    /// the objects the migration tries to migrate, which are the rows of its object
+    /// migration report. Empty for a source whose plan covers none, which writes no such
+    /// report at all.
+    migrated_objects: &'static [&'static str],
 }
 
 /// The report cases: they differ along which prefixes the start names (none, all three, one
@@ -676,6 +684,8 @@ fn report_cases() -> Vec<ReportCase> {
             prefixes: None,
             table_prefix: None,
             object_prefix: None,
+            migration_prefix: None,
+            migrated_objects: &["part-00000.parquet"],
         },
         ReportCase {
             source: Row {
@@ -695,10 +705,13 @@ fn report_cases() -> Vec<ReportCase> {
             })),
             table_prefix: Some("reports"),
             object_prefix: Some("reports"),
+            migration_prefix: Some("reports"),
+            migrated_objects: &["part-00000.parquet", "part-00001.parquet"],
         },
         ReportCase {
             source: Row {
-                case: "a prefix for one report only, and a partitioned source",
+                case: "a prefix for some reports only, one of them spelled with the separator \
+                       at its end, and a partitioned source",
                 table: "hits",
                 partition_keys: &["dt"],
                 trailing_separator: true,
@@ -710,9 +723,17 @@ fn report_cases() -> Vec<ReportCase> {
                 planned: 2,
                 partitions: 2,
             },
-            prefixes: Some(json!({ "objectCompatibilityReport": "audit/objects" })),
+            prefixes: Some(json!({
+                "objectCompatibilityReport": "audit/objects",
+                "objectMigrationReport": "migrated/",
+            })),
             table_prefix: None,
             object_prefix: Some("audit/objects"),
+            migration_prefix: Some("migrated"),
+            migrated_objects: &[
+                "dt=2026-01-01/part-00000.parquet",
+                "dt=2026-01-02/part-00000.parquet",
+            ],
         },
         ReportCase {
             source: Row {
@@ -729,9 +750,12 @@ fn report_cases() -> Vec<ReportCase> {
             prefixes: Some(json!({
                 "tableCompatibilityReport": "tables/",
                 "objectCompatibilityReport": "objects/",
+                "objectMigrationReport": "migrated/",
             })),
             table_prefix: Some("tables"),
             object_prefix: Some("objects"),
+            migration_prefix: Some("migrated"),
+            migrated_objects: &[],
         },
     ]
 }
@@ -764,11 +788,21 @@ fn is_modelled_checksum(value: &str) -> bool {
 
 /// One object of [`REPORT_BUCKET_NAME`], fetched through Amazon S3's own `GetObject`.
 async fn report_object(router: &MultiServiceRouter, case: &str, key: &str) -> Vec<u8> {
+    bucket_object(router, case, REPORT_BUCKET_NAME, key).await
+}
+
+/// One object of `bucket`, fetched through Amazon S3's own `GetObject`.
+async fn bucket_object(
+    router: &MultiServiceRouter,
+    case: &str,
+    bucket: &str,
+    key: &str,
+) -> Vec<u8> {
     let (status, body) = send(
         router,
         "s3",
         "GET",
-        &format!("/{REPORT_BUCKET_NAME}/{key}"),
+        &format!("/{bucket}/{key}"),
         &[],
         Vec::new(),
     )
@@ -776,7 +810,7 @@ async fn report_object(router: &MultiServiceRouter, case: &str, key: &str) -> Ve
     assert_eq!(
         status,
         200,
-        "case {case:?}: the bucket must hold the report object at {key:?}, got {status} {}",
+        "case {case:?}: the bucket must hold the object at {key:?}, got {status} {}",
         String::from_utf8_lossy(&body)
     );
     body
@@ -826,13 +860,13 @@ fn report_lines(body: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// RULE: a migration writes its compatibility reports as objects of the bucket its
-/// `migrationOutput` names, each under the prefix the start named for it, and from the
-/// instant its planning has finished a read reports for each report it wrote the key of that
-/// object and the CRC64NVME checksum of the object's bytes; a report nothing wrote is
-/// reported with neither.
+/// RULE: a migration writes its reports as objects of the bucket its `migrationOutput`
+/// names, each under the prefix the start named for it — the compatibility reports when its
+/// planning finishes and the object migration report when the migration ends — and from that
+/// instant a read reports for each report it wrote the key of that object and the CRC64NVME
+/// checksum of the object's bytes; a report nothing wrote is reported with neither.
 #[tokio::test]
-async fn the_compatibility_reports_a_migration_wrote_name_the_objects_it_stored() {
+async fn the_reports_a_migration_wrote_name_the_objects_it_stored() {
     let router = emulator();
     let cases = report_cases();
     given_source_bucket(&router, "the source bucket").await;
@@ -950,13 +984,294 @@ async fn the_compatibility_reports_a_migration_wrote_name_the_objects_it_stored(
             );
         }
 
-        // And the report nothing wrote names no object at all: the object migration report's
-        // rows are the outcome of moving data, which no migration of this emulator ran.
-        let unwritten = &read["migrationOutput"]["objectMigrationReport"];
+        // And the OBJECT MIGRATION report, which the migration writes when it ends: one row
+        // for each source object its plan covered, under its own prefix, named by the
+        // manifest the key reports — and nothing at all for a migration whose plan covered
+        // no object, which tried to migrate none.
+        let migration_manifest_key = expected_report_key(
+            case.migration_prefix,
+            migration_id,
+            "object-migration-report",
+            "manifest.json",
+        );
+        if case.migrated_objects.is_empty() {
+            let unwritten = &read["migrationOutput"]["objectMigrationReport"];
+            assert_eq!(
+                (unwritten.get("key"), unwritten.get("checksumCRC64NVME")),
+                (None, None),
+                "case {name:?}: a migration that tried to migrate no object writes no object \
+                 migration report, got {unwritten}"
+            );
+            continue;
+        }
+        let manifest = written_report_body(
+            &router,
+            name,
+            &read,
+            "objectMigrationReport",
+            &migration_manifest_key,
+        )
+        .await;
+        let manifest: Value = serde_json::from_slice(&manifest).unwrap_or(Value::Null);
+        let file = &manifest["reportFiles"][0];
+        let migration_file_key = expected_report_key(
+            case.migration_prefix,
+            migration_id,
+            "object-migration-report",
+            "report.csv",
+        );
+        let migrated = i64::try_from(case.migrated_objects.len()).unwrap_or(i64::MAX);
         assert_eq!(
-            (unwritten.get("key"), unwritten.get("checksumCRC64NVME")),
-            (None, None),
-            "case {name:?}: a report nothing wrote names no object, got {unwritten}"
+            (file["key"].as_str(), file["rowCount"].as_i64()),
+            (Some(migration_file_key.as_str()), Some(migrated)),
+            "case {name:?}: the manifest names the report file and the one row per object \
+             the migration tried to migrate, got {manifest}"
+        );
+        let rows = report_object(&router, name, &migration_file_key).await;
+        assert_eq!(
+            s3_state::full_object_checksum("CRC64NVME", rows.as_slice()).as_deref(),
+            file["checksumCRC64NVME"].as_str(),
+            "case {name:?}: the manifest reports the checksum of the report file's own bytes, \
+             got {manifest}"
+        );
+        let migration_rows = report_lines(&rows);
+        assert_eq!(
+            i64::try_from(migration_rows.len()).unwrap_or(i64::MAX),
+            migrated + 1,
+            "case {name:?}: the object migration report carries one row for each object the \
+             plan covered, beside the header, got {migration_rows:?}"
+        );
+        for key in case.migrated_objects {
+            let stated = format!("{}/{key}", case.source.table);
+            let row = migration_rows
+                .iter()
+                .find(|row| row.contains(&stated))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {name:?}: the report has a row for the migrated object \
+                         {stated:?}, got {migration_rows:?}"
+                    )
+                });
+            assert!(
+                row.contains("true"),
+                "case {name:?}: a succeeded migration's row states the object migrated, got \
+                 {row:?}"
+            );
+        }
+        // The objects the plan covered are the only rows: a marker no plan covers is not an
+        // object the migration tried to migrate.
+        for key in case.source.objects {
+            if case.migrated_objects.contains(key) {
+                continue;
+            }
+            let stated = format!("{}/{key}", case.source.table);
+            assert!(
+                !migration_rows.iter().any(|row| row.contains(&stated)),
+                "case {name:?}: the report has no row for {stated:?}, which the plan covers \
+                 not, got {migration_rows:?}"
+            );
+        }
+    }
+}
+
+/// The read of the migration `migration_id` once it stands in `state`, looked for until it
+/// does.
+async fn awaited_state(
+    router: &MultiServiceRouter,
+    case: &str,
+    migration_id: &str,
+    state: &str,
+) -> Value {
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let read = read_migration(router, case, migration_id).await;
+        let reached = read["state"].as_str().unwrap_or_default().to_string();
+        if reached == state {
+            return read;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the migration must reach {state:?}, got {reached:?} with {read}"
+        );
+        ::tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// The `key` the report `member` of `read` names, required to be reported.
+fn reported_report_key(case: &str, read: &Value, member: &str) -> String {
+    let overview = &read["migrationOutput"][member];
+    overview["key"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: {member} names the object the migration wrote, got {overview}")
+        })
+        .to_string()
+}
+
+/// RULE: a migration writes each report when its content is established — the compatibility
+/// reports when planning finishes, so a migration HELD for review reports them while it waits,
+/// and the object migration report when the migration ENDS, so the migration approved out of
+/// that hold reports it once it has succeeded — and every key a read reports names an object a
+/// client can fetch out of the bucket the start named, under the prefix it named for that
+/// report and the migration's own id.
+#[tokio::test]
+async fn a_reviewed_migration_reports_report_objects_a_client_can_fetch() {
+    let case = "a migration held for review, then approved";
+    let router = emulator();
+    let row = Row {
+        case,
+        table: "orders",
+        partition_keys: &[],
+        trailing_separator: true,
+        objects: &["part-00000.parquet"],
+        scanned: 1,
+        planned: 1,
+        partitions: 0,
+    };
+    given_source_bucket(&router, case).await;
+    json_call(
+        &router,
+        case,
+        "glue",
+        "AWSGlue.CreateDatabase",
+        json!({ "DatabaseInput": { "Name": DATABASE } }),
+    )
+    .await;
+    given_source_table(&router, &row).await;
+    given_source_object(
+        &router,
+        case,
+        &format!("{}/part-00000.parquet", row.table),
+        "rows",
+    )
+    .await;
+    let bucket_arn = given_table_bucket(&router, case, "migration-review-reports").await;
+
+    // The reports go to the bucket the source objects stand in, under one prefix spelled with
+    // the layout's own separator at its end — the migration writes them beside the data it
+    // reads, which is a general purpose bucket like any other.
+    let start = json!({
+        "roleARN": migration_role(),
+        "sourceType": "glueTable",
+        "source": { "glueTable": {
+            "catalogId": ACCOUNT,
+            "databaseName": DATABASE,
+            "tableName": row.table,
+        }},
+        "destinationTable": {
+            "tableBucketARN": bucket_arn,
+            "namespace": NAMESPACE,
+            "name": row.table,
+        },
+        "reviewMigrationPlan": true,
+        "migrationOutput": {
+            "bucket": format!("arn:aws:s3:::{SOURCE_BUCKET}"),
+            "prefixes": {
+                "tableCompatibilityReport": "reports/",
+                "objectCompatibilityReport": "reports/",
+                "objectMigrationReport": "reports/",
+            },
+        },
+    });
+    let (status, started) = s3tables(
+        &router,
+        REGION,
+        "POST",
+        "/start-table-migration",
+        Some(&start),
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "case {case:?}: StartTableMigration must answer its modelled 202, got {status} {started}"
+    );
+    let migration_id = started["migrationId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: the start answers a migrationId, got {started}"))
+        .to_string();
+
+    // While the migration WAITS for the review, the compatibility reports it wrote stand in
+    // the bucket, and the object migration report — whose rows are the outcome of moving data
+    // — does not, because the migration has not ended.
+    let held = awaited_state(&router, case, &migration_id, "pendingReview").await;
+    let table_key = reported_report_key(case, &held, "tableCompatibilityReport");
+    let object_key = reported_report_key(case, &held, "objectCompatibilityReport");
+    for (member, key) in [
+        ("tableCompatibilityReport", &table_key),
+        ("objectCompatibilityReport", &object_key),
+    ] {
+        let under = format!("reports/{migration_id}/");
+        assert!(
+            key.starts_with(&under),
+            "case {case:?}: {member} stands under the prefix the start named and the \
+             migration's own id ({under:?}), got {key:?}"
+        );
+        let body = bucket_object(&router, case, SOURCE_BUCKET, key).await;
+        assert!(
+            !body.is_empty(),
+            "case {case:?}: the object {member} names is not empty, got {} bytes",
+            body.len()
         );
     }
+    let waiting = &held["migrationOutput"]["objectMigrationReport"];
+    assert_eq!(
+        waiting.get("key"),
+        None,
+        "case {case:?}: the object migration report is written when the migration ends, so a \
+         migration still waiting for its review names no object for it, got {waiting}"
+    );
+
+    // Approved out of the hold, the migration runs its plan and ends — and from that instant
+    // the object migration report names an object of the bucket too.
+    let (status, approved) = s3tables(
+        &router,
+        REGION,
+        "POST",
+        &format!("/update-table-migration?migrationId={migration_id}"),
+        Some(&json!({ "requestedState": "queued" })),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: UpdateTableMigration must succeed, got {status} {approved}"
+    );
+    let done = awaited_state(&router, case, &migration_id, "succeeded").await;
+    let migration_key = reported_report_key(case, &done, "objectMigrationReport");
+    let under = format!("reports/{migration_id}/");
+    assert!(
+        migration_key.starts_with(&under),
+        "case {case:?}: the object migration report stands under the prefix the start named \
+         and the migration's own id ({under:?}), got {migration_key:?}"
+    );
+    let manifest = bucket_object(&router, case, SOURCE_BUCKET, &migration_key).await;
+    assert!(
+        !manifest.is_empty(),
+        "case {case:?}: the object the object migration report names is not empty, got {} bytes",
+        manifest.len()
+    );
+    let manifest: Value = serde_json::from_slice(&manifest).unwrap_or(Value::Null);
+    let file_key = manifest["reportFiles"][0]["key"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: the manifest names its report file, got {manifest}"))
+        .to_string();
+    let rows = report_lines(&bucket_object(&router, case, SOURCE_BUCKET, &file_key).await);
+    assert_eq!(
+        rows.len(),
+        2,
+        "case {case:?}: the report carries the header and one row for the one object the plan \
+         covered, got {rows:?}"
+    );
+    assert!(
+        rows[1].contains(&format!("{}/part-00000.parquet", row.table)),
+        "case {case:?}: that row names the source object the migration migrated, got {rows:?}"
+    );
+
+    // A second read moves nothing: the report was written once, at the instant the migration
+    // ended, so every later read names the same object.
+    let again = read_migration(&router, case, &migration_id).await;
+    assert_eq!(
+        reported_report_key(case, &again, "objectMigrationReport"),
+        migration_key,
+        "case {case:?}: a later read names the same report object, got {again}"
+    );
 }

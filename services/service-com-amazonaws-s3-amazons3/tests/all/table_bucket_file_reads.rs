@@ -157,6 +157,11 @@ fn migrated_table(
                     data_type: (*declared).to_string(),
                 })
                 .collect(),
+            // No object of the source is named here: this suite arranges the
+            // counts a commit is made from, not the objects a migration's own
+            // report carries a row for.
+            scanned_objects: Vec::new(),
+            attempted_data_migration: false,
             committed_at: None,
             report_objects: tables_store::WrittenReports::default(),
         });

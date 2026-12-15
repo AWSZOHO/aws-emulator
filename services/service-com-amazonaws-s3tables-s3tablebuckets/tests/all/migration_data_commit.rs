@@ -202,6 +202,8 @@ fn seed_start(
         sequence: 0,
         source_objects: Some(source_objects(counts)),
         source_columns: source_columns(columns),
+        scanned_objects: Vec::new(),
+        attempted_data_migration: false,
         committed_at: None,
         report_objects: WrittenReports::default(),
     });
@@ -235,6 +237,8 @@ fn seed_sync(
         sequence: 0,
         source_objects: Some(source_objects(counts)),
         source_columns: source_columns(columns),
+        scanned_objects: Vec::new(),
+        attempted_data_migration: false,
         committed_at: None,
         report_objects: WrittenReports::default(),
         ..latest
@@ -540,6 +544,8 @@ async fn a_migration_whose_source_could_not_be_read_commits_nothing() {
             // counts — there is nothing for the migration to commit.
             source_objects: None,
             source_columns: Vec::new(),
+            scanned_objects: Vec::new(),
+            attempted_data_migration: false,
             committed_at: None,
             report_objects: WrittenReports::default(),
         })

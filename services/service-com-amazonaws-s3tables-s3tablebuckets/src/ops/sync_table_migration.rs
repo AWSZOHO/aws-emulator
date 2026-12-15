@@ -363,6 +363,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .as_ref()
                     .map(|scan| scan.columns.clone())
                     .unwrap_or_default(),
+                // The objects the sync's own scan found, which its object
+                // migration report carries a row for each planned one of.
+                scanned_objects: scan
+                    .as_ref()
+                    .map(|scan| scan.objects.clone())
+                    .unwrap_or_default(),
+                // This sync has not run its plan yet, as a start has not.
+                attempted_data_migration: false,
                 // This sync has committed nothing into the table yet: its commit
                 // lands when it reaches success, as a start's does.
                 committed_at: None,
