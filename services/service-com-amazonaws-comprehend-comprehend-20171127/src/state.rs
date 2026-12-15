@@ -249,6 +249,88 @@ pub fn apply_tags(held: &mut Vec<Tag>, incoming: Vec<Tag>) {
     }
 }
 
+/// The tag-key namespace AWS keeps for the tags the SERVICE applies: a key under it
+/// names a system tag.
+///
+/// AWS's tag restrictions reserve this prefix for its own use — a caller may neither
+/// create nor update a tag whose key carries it — and the reservation is of the
+/// PREFIX rather than of one spelling of it, so it is matched without regard to case
+/// ([`names_a_system_tag`]).
+pub const RESERVED_TAG_KEY_PREFIX: &str = "aws:";
+
+/// The sentence a request that carries a system tag is refused with.
+///
+/// WHOLLY fixed text for the class: the service's own `SYSTEM_TAG_VALIDATION_FAILURE`
+/// reason code followed by the two sentences that state what was found and that it is
+/// not the caller's to write. Nothing of the request reaches it — not the offending
+/// key, not how many of them there were — exactly as
+/// [`RESOURCE_NOT_FOUND_MESSAGE`] carries nothing of the ARN it refused.
+pub const SYSTEM_TAG_MESSAGE: &str = "SYSTEM_TAG_VALIDATION_FAILURE: System tag found in the \
+                                      request. You are not allowed to update a system tag";
+
+/// Whether `key` names a system tag: a key in the namespace AWS reserves for the tags
+/// it applies itself ([`RESERVED_TAG_KEY_PREFIX`]).
+///
+/// The prefix is what is reserved, so a key that merely CARRIES it further along
+/// (`team:aws:owner`) is the caller's own.
+#[must_use]
+pub fn names_a_system_tag(key: &str) -> bool {
+    key.as_bytes()
+        .get(..RESERVED_TAG_KEY_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(RESERVED_TAG_KEY_PREFIX.as_bytes()))
+}
+
+/// The refusal message for a request carrying a tag a caller may not write, or `None`
+/// when every key in `tags` is the caller's own.
+///
+/// A system tag is the service's, so a request that asks for one is refused WHOLE —
+/// the caller's own tags in the same request are not applied either — which is why
+/// every operation that accepts caller-supplied `Tags` asks this BEFORE it writes
+/// anything. The bound and its wording live here, beside
+/// [`too_many_tags_message`], so no two of those operations can refuse the same
+/// request differently.
+#[must_use]
+pub fn system_tag_message(tags: &[Tag]) -> Option<String> {
+    tags.iter()
+        .any(|tag| names_a_system_tag(&tag.key))
+        .then(|| SYSTEM_TAG_MESSAGE.to_string())
+}
+
+/// The sentence a resource ARN whose region segment is not the region serving the
+/// request is refused with.
+///
+/// Fixed text for the class — the `Invalid resource ARN: ` prefix and the three
+/// sentences that follow it — naming the SEGMENT that is at fault rather than the
+/// value the request carried, so nothing of the request reaches it.
+pub const INVALID_ARN_REGION_MESSAGE: &str =
+    "Invalid resource ARN: The ARN in your request contains an invalid region. The region is \
+     either formatted incorrectly or it doesn't match the region in which you're using Amazon \
+     Comprehend. Correct the region, and try again.";
+
+/// The region segment of `arn`, or `None` for a value with no such segment.
+///
+/// An ARN's fourth colon-separated field, as `arn:<partition>:<service>:<region>:…`
+/// lays it out.
+fn arn_region(arn: &str) -> Option<&str> {
+    arn.split(':').nth(3)
+}
+
+/// The refusal message for a resource ARN that names a region other than
+/// `serving_region`, or `None` when the ARN is one this region can resolve.
+///
+/// The modelled ARN patterns admit ANY region token (`[a-zA-Z0-9-]*`), so an ARN
+/// naming another region — or carrying no region at all — is syntactically valid and
+/// reaches the handler: it is the ARN that is wrong rather than the store that is
+/// missing a record, which is a permanent caller-side mistake
+/// ([`INVALID_ARN_REGION_MESSAGE`]) and not the "no such resource" a lookup miss
+/// reports. Asked BEFORE any lookup by every operation that resolves the resource its
+/// request addresses by a caller-supplied ARN, so none of them can disagree about
+/// which ARNs this region answers for.
+#[must_use]
+pub fn invalid_arn_region_message(arn: &str, serving_region: &str) -> Option<String> {
+    (arn_region(arn) != Some(serving_region)).then(|| INVALID_ARN_REGION_MESSAGE.to_string())
+}
+
 /// Remove from `held` every tag whose key `tag_keys` names.
 ///
 /// A key the resource does not hold is removed by having nothing to remove: the

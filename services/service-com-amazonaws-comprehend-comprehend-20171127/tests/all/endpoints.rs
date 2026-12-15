@@ -1003,10 +1003,6 @@ async fn describing_an_endpoint_that_does_not_exist_is_refused() {
             "the other endpoint resource type",
             endpoint_arn(REGION, "entity-recognizer-endpoint", "described-endpoint"),
         ),
-        (
-            "the same name in another Region",
-            endpoint_arn("us-east-2", "document-classifier-endpoint", "described-endpoint"),
-        ),
     ];
 
     for (case, arn) in cases {

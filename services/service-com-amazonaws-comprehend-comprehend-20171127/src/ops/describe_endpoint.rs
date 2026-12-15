@@ -4,9 +4,11 @@
 //!
 //! IMPLEMENTED. Reports the persisted endpoint named by `EndpointArn`, projected into
 //! the modelled `EndpointProperties` by the ONE place that projects it
-//! ([`crate::state::Endpoint::endpoint_properties`]); an ARN no endpoint was created
-//! under is the "specified resource ARN was not found" this operation models. This is
-//! the ONLY file to touch for this operation.
+//! ([`crate::state::Endpoint::endpoint_properties`]); an ARN naming a region other than
+//! the one serving the request is refused as an invalid request before the lookup
+//! ([`crate::state::invalid_arn_region_message`]), and an in-region ARN no endpoint was
+//! created under is the "specified resource ARN was not found" this operation models.
+//! This is the ONLY file to touch for this operation.
 //!
 //! A pure report: it writes nothing a caller can tell apart from the clock's own
 //! work — the only thing it materialises is the status change the endpoint was
@@ -152,12 +154,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DescribeEndpointErrorModeled::InternalServerException(InternalServerException {
                 message: Some("The service store is unavailable. Retry your request.".to_string()),
             })
         })?;
+
+        // The ARN is checked against the region serving this request BEFORE the lookup.
+        // The modelled `ComprehendEndpointArn` pattern admits ANY region token, so an ARN
+        // naming a region other than this one is syntactically valid and reaches here: it
+        // is the ARN that is wrong rather than the store that holds no such endpoint, and
+        // the two mean opposite things to a caller — one is corrected by fixing the ARN,
+        // the other by creating the endpoint. The sentence is the one
+        // [`crate::state::INVALID_ARN_REGION_MESSAGE`] states for every operation that
+        // resolves a resource by ARN, so nothing of the request is echoed into it.
+        let region = crate::state::request_region(ctx.parts());
+        if let Some(message) = crate::state::invalid_arn_region_message(&input.endpoint_arn, &region)
+        {
+            return Err(DescribeEndpointErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(message),
+                    reason: None,
+                    detail: None,
+                },
+            )
+            .into());
+        }
 
         let now = SystemTime::now();
         let mut store = state.lock();

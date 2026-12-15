@@ -163,6 +163,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // A key in the namespace AWS reserves for its own tags names a system tag,
+        // which is not the caller's to create or update: the whole request is refused
+        // and no tag of it is applied, so this is asked before the store is reached at
+        // all. The namespace, and the sentence, are stated once in `crate::state`, so
+        // every operation that accepts caller-supplied `Tags` refuses the same keys the
+        // same way.
+        if let Some(message) = crate::state::system_tag_message(&input.tags) {
+            return Err(TagResourceErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(message),
+                    reason: None,
+                    detail: None,
+                },
+            )
+            .into());
+        }
+
+        // An ARN naming another region is a malformed ARN rather than a resource this
+        // service does not hold, so it is refused before the lookup.
+        let region = crate::state::request_region(ctx.parts());
+        if let Some(message) = crate::state::invalid_arn_region_message(&input.resource_arn, &region)
+        {
+            return Err(TagResourceErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(message),
+                    reason: None,
+                    detail: None,
+                },
+            )
+            .into());
+        }
+
         let now = SystemTime::now();
         let mut store = state.lock();
         // Materialise the changes the clock already owed the classifier records, so a

@@ -57,6 +57,11 @@ use std::sync::Arc;
 /// shared JSON string decoder cannot read such a body into an input at all.
 mod text_encoding;
 
+/// How this service refuses a body value the modelled member it is bound to cannot be read
+/// from: the other question that has to be asked before the walk begins, because the
+/// framework renders a codec failure and a constraint break in the same error class.
+mod unreadable_values;
+
 /// The error code this service answers an input-constraint violation with — the
 /// same code (and HTTP 400) the framework would otherwise have named, restated
 /// here because `override_refusal` replaces the code and the message together.
@@ -65,6 +70,10 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// Every shape of this model a clause's element constraint set may be declared by: all
 /// of its operation INPUT shapes, and the structures those inputs NEST that declare a
 /// collection member, as the generated schema statics.
+///
+/// Read by a second layer as well: [`unreadable_values`] resolves an operation's own input
+/// shape out of this list by NAME, so the operation inputs here are also the shapes a
+/// request body is read against before the walk begins.
 ///
 /// Both groups are needed because codegen attaches a collection member's element
 /// constraints to THAT member's own schema: for a top-level member that schema lives on
@@ -369,8 +378,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // declare, quoting a fragment of a `@sensitive` document. That is this service's
         // own modelled `InvalidRequestException` (see [`text_encoding`]). Every other
         // request resolves through the generated routing table, untouched.
-        text_encoding::refuses(self.definition(), req)
-            .then_some(&text_encoding::UNENCODABLE_TEXT as &dyn ErasedOperation)
+        if text_encoding::refuses(self.definition(), req) {
+            return Some(&text_encoding::UNENCODABLE_TEXT as &dyn ErasedOperation);
+        }
+        // The other pre-walk question: a body value whose JSON class the modelled type of
+        // its member admits no reading of was never converted to anything, which is the
+        // protocol's own deserialization failure rather than the constraint break the
+        // framework would render it as (see [`unreadable_values`]).
+        if unreadable_values::refuses(self.definition(), req) {
+            return Some(&unreadable_values::UNREADABLE_VALUES as &dyn ErasedOperation);
+        }
+        None
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

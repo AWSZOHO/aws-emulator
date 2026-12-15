@@ -153,7 +153,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeleteDocumentClassifierErrorModeled::InternalServerException(
                 InternalServerException {
@@ -163,6 +162,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
         })?;
+
+        // The ARN is checked against the region serving this request BEFORE the lookup:
+        // an ARN naming another region is a well-formed ARN this region cannot resolve,
+        // which is a caller-side mistake rather than the "no such model" a lookup miss
+        // reports.
+        let region = crate::state::request_region(ctx.parts());
+        if let Some(message) =
+            crate::state::invalid_arn_region_message(&input.document_classifier_arn, &region)
+        {
+            return Err(
+                DeleteDocumentClassifierErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(message),
+                        reason: None,
+                        detail: None,
+                    },
+                )
+                .into(),
+            );
+        }
 
         let now = SystemTime::now();
         let mut store = state.lock();

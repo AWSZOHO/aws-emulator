@@ -755,6 +755,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // The reserved-namespace rule every operation that accepts caller-supplied
+        // `Tags` applies: a key in the namespace AWS keeps for its own tags names a
+        // system tag the caller may not write, so the whole request is refused before
+        // anything is created.
+        if let Some(message) = crate::state::system_tag_message(&tags) {
+            return Err(
+                CreateDocumentClassifierErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(message),
+                        reason: None,
+                        detail: None,
+                    },
+                )
+                .into(),
+            );
+        }
 
         // `ModelPolicy` is "the resource-based policy to attach to your custom model":
         // the same document `PutResourcePolicy` attaches, judged by the same rule and

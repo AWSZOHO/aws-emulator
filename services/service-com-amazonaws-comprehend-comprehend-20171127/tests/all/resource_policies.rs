@@ -472,15 +472,17 @@ async fn every_resource_policy_operation_refuses_an_arn_that_names_no_model() {
     let live = create_classifier(&comprehend, "live-model", None, None).await;
 
     // Well-formed `ComprehendModelArn`s that name nothing: both resource types the
-    // modelled pattern admits, a versioned form, another region's model and the live
-    // model's own name with a version it was never created under.
+    // modelled pattern admits, a versioned form, the live model's own name with a
+    // version it was never created under, and another account's. An ARN naming
+    // another REGION is not one of them: it names no model this region could hold, so
+    // it is refused as an invalid ARN rather than as an absent model
+    // (`arn_region_refusals.rs`).
     let unknown = [
         format!("arn:aws:comprehend:{REGION}:{ACCOUNT_ID}:document-classifier/never-created"),
         format!("arn:aws:comprehend:{REGION}:{ACCOUNT_ID}:entity-recognizer/never-created"),
         format!(
             "arn:aws:comprehend:{REGION}:{ACCOUNT_ID}:document-classifier/never-created/version/v1"
         ),
-        format!("arn:aws:comprehend:us-east-1:{ACCOUNT_ID}:document-classifier/live-model"),
         format!("arn:aws:comprehend:{REGION}:{ACCOUNT_ID}:document-classifier/live-model/version/v9"),
         format!("arn:aws:comprehend:{REGION}:210987654321:document-classifier/live-model"),
     ];

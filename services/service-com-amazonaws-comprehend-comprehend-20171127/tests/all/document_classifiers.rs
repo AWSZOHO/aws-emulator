@@ -256,13 +256,13 @@ async fn the_reads_refuse_an_arn_no_classifier_was_created_under() {
         ("DeleteDocumentClassifier", MODEL_NOT_FOUND_MESSAGE),
     ] {
         // Rows that differ along what is wrong with the ARN: an unknown name, a
-        // version of a classifier that has none, another region, another account.
+        // version of a classifier that has none, another account. An ARN naming
+        // another REGION is not among them: it names no classifier this region could
+        // hold, so it is refused as an invalid ARN rather than as an absent resource
+        // (`arn_region_refusals.rs`).
         for arn in [
             format!("arn:aws:comprehend:{REGION}:{ACCOUNT_ID}:document-classifier/does-not-exist"),
             format!("{live}/version/v9"),
-            format!(
-                "arn:aws:comprehend:us-east-2:{ACCOUNT_ID}:document-classifier/minimal-classifier"
-            ),
             format!("arn:aws:comprehend:{REGION}:111122223333:document-classifier/minimal-classifier"),
         ] {
             let (status, body) = comprehend

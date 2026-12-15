@@ -18,9 +18,14 @@
 //! rows differ along the operation, the plane it belongs to, the error shape it
 //! raises and the sentence it words — and every row is tried over a SET of
 //! identifiers that differ along what makes them name nothing: an unknown name, a
-//! version of a model that has none, another Region, another account, another
-//! partition, the shortest name the member's pattern admits, and for a job id its
-//! length and character set. The recorded units are three rows of that table.
+//! version of a model that has none, another account, another partition, the
+//! shortest name the member's pattern admits, and for a job id its length and
+//! character set. The recorded units are three rows of that table.
+//!
+//! An identifier naming another REGION is not one of them: a resource ARN whose
+//! region segment is not the region serving the request names no resource this
+//! region could hold, so it is refused as an invalid ARN rather than as a resource
+//! that is not there (`arn_region_refusals.rs`).
 //!
 //! [`the_sentence_follows_the_operation_not_the_identifier`] then asks two of those
 //! operations about the SAME ARN — one that named a real model until a completed
@@ -99,10 +104,6 @@ fn absent_model_arns() -> Vec<(&'static str, String)> {
             ),
         ),
         (
-            "another Region",
-            format!("arn:aws:comprehend:us-east-2:{ACCOUNT_ID}:document-classifier/never-created"),
-        ),
-        (
             "another account",
             format!("arn:aws:comprehend:{REGION}:111122223333:document-classifier/never-created"),
         ),
@@ -142,13 +143,6 @@ fn absent_endpoint_arns() -> Vec<(&'static str, String)> {
             "a recognizer endpoint nobody created",
             format!(
                 "arn:aws:comprehend:{REGION}:{ACCOUNT_ID}:entity-recognizer-endpoint/never-created"
-            ),
-        ),
-        (
-            "another Region",
-            format!(
-                "arn:aws:comprehend:ap-south-1:{ACCOUNT_ID}:document-classifier-endpoint/\
-                 never-created"
             ),
         ),
         (

@@ -286,6 +286,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // The reserved-namespace rule every operation that accepts caller-supplied
+        // `Tags` applies: a key in the namespace AWS keeps for its own tags names a
+        // system tag the caller may not write, so the whole request is refused before
+        // the job is submitted.
+        if let Some(message) = crate::state::system_tag_message(&tags) {
+            return Err(
+                StartEntitiesDetectionJobErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(message),
+                        reason: None,
+                        detail: None,
+                    },
+                )
+                .into(),
+            );
+        }
 
         // A submission may name the custom model to analyse with — the entity
         // recognizer directly, or the flywheel that holds one — and such a job is

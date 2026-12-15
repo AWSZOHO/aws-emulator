@@ -153,12 +153,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DescribeResourcePolicyErrorModeled::InternalServerException(InternalServerException {
                 message: Some("The service store is unavailable. Retry your request.".to_string()),
             })
         })?;
+
+        // The ARN is checked against the region serving this request BEFORE the lookup:
+        // an ARN naming another region is a well-formed ARN this region cannot resolve,
+        // which is a caller-side mistake rather than the "no such resource" a lookup miss
+        // reports.
+        let region = crate::state::request_region(ctx.parts());
+        if let Some(message) = crate::state::invalid_arn_region_message(&input.resource_arn, &region)
+        {
+            return Err(DescribeResourcePolicyErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(message),
+                    reason: None,
+                    detail: None,
+                },
+            )
+            .into());
+        }
 
         let now = SystemTime::now();
         let mut store = state.lock();

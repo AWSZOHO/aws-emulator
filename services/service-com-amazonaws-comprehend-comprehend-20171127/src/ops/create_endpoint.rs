@@ -225,6 +225,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // The reserved-namespace rule every operation that accepts caller-supplied
+        // `Tags` applies: a key in the namespace AWS keeps for its own tags names a
+        // system tag the caller may not write, so the whole request is refused before
+        // anything is created.
+        if let Some(message) = crate::state::system_tag_message(&tags) {
+            return Err(CreateEndpointErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(message),
+                    reason: None,
+                    detail: None,
+                },
+            )
+            .into());
+        }
 
         let region = crate::state::request_region(ctx.parts());
         let now = SystemTime::now();
