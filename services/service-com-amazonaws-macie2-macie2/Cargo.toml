@@ -44,6 +44,9 @@ aws-sdk-s3 = { version = "1", default-features = false }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# One integration-test target rooted at `tests/all/main.rs`: automod declares a
+# module per `tests/all/<name>.rs`, so a new suite is a new file and nothing else.
+automod = { workspace = true }
 sha2 = { workspace = true }
 # Percent-encoding, to write a Macie resource ARN into the non-greedy `@httpLabel`
 # the tagging operations address one resource by: the ARN carries both `:` and

@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListTagsForResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListTagsForResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListTagsForResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: REPORTS the tag set the addressed resource holds in [`crate::state`] — the
+//! same set that resource's own read reports (`GetCustomDataIdentifier`,
+//! `GetFindingsFilter`, `GetAllowList`, `DescribeClassificationJob`, `GetMember`), because
+//! Macie keeps a resource's tags ON the resource — and changes nothing a later caller sees.
+//! A `resourceArn` that is not an ARN, and one that names no resource of the addressed
+//! region, each earn the refusal the resource-tagging layer in front of this service
+//! answers for itself.
 //!
 //! ## Shape of an operation
 //!
@@ -59,6 +57,26 @@
 //!
 //! * `tags` (TagMap) — A map of key-value pairs that specifies which tags (keys and values)
 //!   are associated with the resource.
+//!
+//! ## Errors
+//!
+//! The model lists NONE for this operation
+//! (`smithy_query(query="operation",operation="ListTagsForResource")` reports `errors: []`),
+//! so each refusal below is the resource-tagging layer's own class — which no model declares,
+//! and which therefore travels through [`crate::scaffolded::Scaffolded`] — or a shape this
+//! SERVICE models, widened onto the error enum through `extra_errors`:
+//!
+//! * `BadRequestException` (HTTP 400) — `resourceArn` is not an ARN at all, which the layer
+//!   refuses in its own fixed sentence before any resource is looked up
+//!   ([`crate::scaffolded::Scaffolded::malformed_resource_arn`]).
+//! * `NotFoundException` (HTTP 404) — `resourceArn` IS an ARN and names no resource this
+//!   service holds in the addressed region, resolved through the one tag-plane resolution
+//!   ([`crate::state::ComAmazonawsMacie2Macie2State::resource_tags`]) and refused as that
+//!   same layer refuses it ([`crate::scaffolded::Scaffolded::tagged_resource_not_found`]). A
+//!   region where Macie was never enabled holds no resource either, so a call addressed
+//!   there is this refusal.
+//! * `InternalServerException` (HTTP 500) — the one server-side failure this handler can
+//!   meet: a store it cannot reach.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -71,12 +89,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-macie2-macie2.json");
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `ListTagsForResourceError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.macie2#ListTagsForResource")]
+// here — hence the `ListTagsForResourceError` alias below. This operation declares NONE
+// of its own, so the one shape this handler needs is widened in through `extra_errors`.
+#[smithy_macros::operation_error(
+    "com.amazonaws.macie2#ListTagsForResource",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum ListTagsForResourceErrorModeled {
+    /// Declared on the service, not on this operation: the store this listing reads could
+    /// not be reached.
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -130,18 +153,410 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListTagsForResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListTagsForResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListTagsForResource"))
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(ListTagsForResourceErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(
+                        "the Macie resource store is unavailable on this engine".to_string(),
+                    ),
+                },
+            )
+            .into());
+        };
+
+        // A `resourceArn` that is not an ARN at all is refused by the layer fronting this
+        // surface in its own fixed sentence, before any resource is looked up — the same
+        // parse, in the same place, as the two tagging calls that write.
+        if ::service_common::arn::parse(&input.resource_arn).is_none() {
+            return Err(crate::scaffolded::Scaffolded::malformed_resource_arn());
+        }
+
+        let region = crate::state::request_region(ctx);
+        let state = store.lock();
+
+        // The listing reports the tag set held ON the resource the ARN names, so it and
+        // that resource's own read can never disagree; an ARN naming no resource of this
+        // region has no such set, which is the layer's other refusal.
+        let Some(held) = state.resource_tags(&region, &input.resource_arn) else {
+            return Err(crate::scaffolded::Scaffolded::tagged_resource_not_found());
+        };
+
+        Ok(ListTagsForResourceOutput {
+            tags: crate::state::reported_tag_map(held),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! `ListTagsForResource` end to end, through the production
+    //! `MultiServiceRouter` with this service mounted on one shared engine:
+    //! every case dispatches a real `restJson1` request, so what is pinned is
+    //! the HTTP behaviour — never a handler called directly.
+    //!
+    //! The rules these tables state, each over a SET of inputs:
+    //!
+    //! * the listing reports the tag set the addressed resource holds, whichever
+    //!   kind of Macie resource the ARN names, and reading it changes nothing a
+    //!   later caller sees;
+    //! * a `resourceArn` the tagging layer cannot read is refused in its
+    //!   bad-request class, and an ARN it reads and resolves to no resource of
+    //!   the addressed region in its not-found class.
+
+    use std::collections::BTreeMap;
+
+    use serde_json::{json, Value};
+    use smithy_server_runtime::MultiServiceRouter;
+
+    use crate::service::test_emulator::{call, emulator, enable, encoded, error_code, error_message};
+
+    /// The region every case signs for; it must reach every minted ARN.
+    const REGION: &str = "us-west-2";
+
+    /// A second region, for the case that pins the per-region scope of a
+    /// resource.
+    const OTHER_REGION: &str = "eu-west-1";
+
+    /// The two fixed sentences the layer fronting this tagging surface refuses
+    /// with, written out here rather than read from the crate so these
+    /// expectations can fail.
+    const NOT_FOUND_MESSAGE: &str = "Resource was not found";
+    const BAD_ARN_MESSAGE: &str = "Invalid input resource arn: bad syntax";
+
+    /// The tags this operation reports for `resource_arn`, with the status it
+    /// answered.
+    async fn list(
+        router: &MultiServiceRouter,
+        region: &str,
+        resource_arn: &str,
+    ) -> (u16, Value) {
+        let uri = format!("/tags/{}", encoded(resource_arn));
+        call(router, region, "GET", &uri, "").await
+    }
+
+    /// The `tags` member of a reported body, as a map — absent counts as empty,
+    /// which is the shape a resource carrying no tag reports.
+    fn map_of(body: &Value, case: &str) -> BTreeMap<String, String> {
+        let Some(tags) = body["tags"].as_object() else {
+            return BTreeMap::new();
+        };
+        tags.iter()
+            .map(|(key, value)| {
+                (
+                    key.clone(),
+                    value
+                        .as_str()
+                        .unwrap_or_else(|| {
+                            panic!("case {case:?}: a tag value is a string, got {value:?}")
+                        })
+                        .to_string(),
+                )
+            })
+            .collect()
+    }
+
+    /// Mint one resource of each kind this service mints an ARN for, carrying
+    /// `tags`, as the (kind, ARN) pairs a tagging call addresses them by.
+    async fn minted(
+        router: &MultiServiceRouter,
+        region: &str,
+        seed: usize,
+        tags: &Value,
+        case: &str,
+    ) -> Vec<(&'static str, String)> {
+        let mut made: Vec<(&'static str, String)> = Vec::new();
+
+        let (status, reply) = call(
+            router,
+            region,
+            "POST",
+            "/custom-data-identifiers",
+            &json!({
+                "name": format!("identifier-{seed}"),
+                "regex": "[0-9]{3}-[0-9]{2}",
+                "tags": tags,
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: minting an identifier must answer 200, got {status} with {reply:?}"
+        );
+        // The create reports no ARN, so the one the resource carries is read off
+        // the resource itself.
+        let id = text(&reply, "customDataIdentifierId", case);
+        let (status, record) = call(
+            router,
+            region,
+            "GET",
+            &format!("/custom-data-identifiers/{id}"),
+            "",
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a read of the identifier must answer 200, got {status} with {record:?}"
+        );
+        made.push(("a custom data identifier", text(&record, "arn", case)));
+
+        let (status, reply) = call(
+            router,
+            region,
+            "POST",
+            "/findingsfilters",
+            &json!({
+                "action": "NOOP",
+                "name": format!("filter-{seed}"),
+                "findingCriteria": { "criterion": {} },
+                "tags": tags,
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: minting a filter must answer 200, got {status} with {reply:?}"
+        );
+        made.push(("a findings filter", text(&reply, "arn", case)));
+
+        let (status, reply) = call(
+            router,
+            region,
+            "POST",
+            "/allow-lists",
+            &json!({
+                "clientToken": format!("token-{seed}"),
+                "name": format!("list-{seed}"),
+                "criteria": { "regex": "[a-z]+" },
+                "tags": tags,
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: minting an allow list must answer 200, got {status} with {reply:?}"
+        );
+        made.push(("an allow list", text(&reply, "arn", case)));
+
+        let (status, reply) = call(
+            router,
+            region,
+            "POST",
+            "/jobs",
+            &json!({
+                "clientToken": format!("token-{seed}"),
+                "jobType": "ONE_TIME",
+                "name": format!("job-{seed}"),
+                "s3JobDefinition": {
+                    "bucketDefinitions": [{
+                        "accountId": ::engine::emulator_account_id(),
+                        "buckets": ["sensitive-data"],
+                    }],
+                },
+                "tags": tags,
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: minting a job must answer 200, got {status} with {reply:?}"
+        );
+        made.push(("a classification job", text(&reply, "jobArn", case)));
+
+        let (status, reply) = call(
+            router,
+            region,
+            "POST",
+            "/members",
+            &json!({
+                "account": {
+                    "accountId": format!("1111222233{seed:02}"),
+                    "email": format!("member-{seed}@example.com"),
+                },
+                "tags": tags,
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: minting a member must answer 200, got {status} with {reply:?}"
+        );
+        made.push(("a member", text(&reply, "arn", case)));
+
+        made
+    }
+
+    /// One string member of a reported body.
+    fn text(body: &Value, member: &str, case: &str) -> String {
+        body[member]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: {member} must be reported, got {body:?}"))
+            .to_string()
+    }
+
+    /// The listing reports the set the addressed resource holds, for every kind
+    /// of resource this service mints an ARN for, and reading it changes nothing
+    /// a later caller sees.
+    ///
+    /// The two passes differ along what the rule generalises over: a resource
+    /// carrying several tags, and one carrying none at all — where the modelled
+    /// map is absent rather than empty.
+    #[tokio::test]
+    async fn the_listing_reports_the_set_the_addressed_resource_holds() {
+        let router = emulator();
+        enable(&router, REGION).await;
+
+        let carried = json!({ "owner": "security", "tier": "1" });
+        for (seed, (case, held)) in [
+            ("a resource carrying several tags", carried.clone()),
+            ("a resource carrying no tag at all", json!({})),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (kind, arn) in minted(&router, REGION, seed, &held, case).await {
+                let expected: BTreeMap<String, String> = map_of(&json!({ "tags": held }), case);
+
+                // Read twice: a reporting operation leaves what a later caller
+                // sees untouched.
+                for attempt in 1..=2 {
+                    let (status, reply) = list(&router, REGION, &arn).await;
+                    assert_eq!(
+                        status, 200,
+                        "case {case:?} on {kind}: attempt {attempt} must answer 200, got \
+                         {status} with {reply:?}"
+                    );
+                    let actual = map_of(&reply, case);
+                    assert_eq!(
+                        actual, expected,
+                        "case {case:?} on {kind}: attempt {attempt} must report the stored \
+                         set, got {actual:?}"
+                    );
+                    if expected.is_empty() {
+                        assert!(
+                            reply["tags"].is_null(),
+                            "case {case:?} on {kind}: a resource carrying no tag reports no \
+                             map at all, got {reply:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Each refusal of this listing answers in the status class of what failed:
+    /// a value the layer cannot read is the bad-request class, and an ARN it
+    /// read and resolved to nothing is the not-found class.
+    ///
+    /// The rows differ along how the value fails: no ARN fields at all, too few,
+    /// an empty required field / an id nothing carries, a resource of another
+    /// region, a resource type this service mints none of, and another service's
+    /// ARN.
+    #[tokio::test]
+    async fn each_refusal_of_the_listing_answers_in_the_status_class_of_what_failed() {
+        let router = emulator();
+        enable(&router, REGION).await;
+        enable(&router, OTHER_REGION).await;
+
+        let held = json!({ "owner": "platform" });
+        let here = minted(&router, REGION, 0, &held, "a refused listing").await;
+        let elsewhere = minted(&router, OTHER_REGION, 1, &held, "a filter elsewhere").await;
+        let (_, other_region_arn) = elsewhere
+            .first()
+            .cloned()
+            .expect("the other region's resources are minted");
+        let account = ::engine::emulator_account_id();
+
+        // (case, the `resourceArn`, the status, the wire code, the sentence)
+        let rows: Vec<(&str, String, u16, &str, &str)> = vec![
+            (
+                "a bare resource id, which is no ARN",
+                "227efdf0-148e-4858-839b-30b9a4d4cf77".to_string(),
+                400,
+                "BadRequestException",
+                BAD_ARN_MESSAGE,
+            ),
+            (
+                "an ARN cut short",
+                "arn:aws:macie2".to_string(),
+                400,
+                "BadRequestException",
+                BAD_ARN_MESSAGE,
+            ),
+            (
+                "an ARN whose resource field is empty",
+                format!("arn:aws:macie2:{REGION}:{account}:"),
+                400,
+                "BadRequestException",
+                BAD_ARN_MESSAGE,
+            ),
+            (
+                "an id no resource of the region carries",
+                format!("arn:aws:macie2:{REGION}:{account}:findings-filter/nothing-here"),
+                404,
+                "NotFoundException",
+                NOT_FOUND_MESSAGE,
+            ),
+            (
+                "a resource of another region",
+                other_region_arn,
+                404,
+                "NotFoundException",
+                NOT_FOUND_MESSAGE,
+            ),
+            (
+                "a resource type this service mints no ARN for",
+                format!("arn:aws:macie2:{REGION}:{account}:nothing-of-the-kind/abc123"),
+                404,
+                "NotFoundException",
+                NOT_FOUND_MESSAGE,
+            ),
+            (
+                "another service's ARN, which parses and names nothing here",
+                "arn:aws:s3:::a-bucket/an-object".to_string(),
+                404,
+                "NotFoundException",
+                NOT_FOUND_MESSAGE,
+            ),
+        ];
+
+        for (case, resource_arn, status_expected, code, sentence) in rows {
+            let (status, reply) = list(&router, REGION, &resource_arn).await;
+            assert_eq!(
+                status, status_expected,
+                "case {case:?}: expected status {status_expected}, got {status} with {reply:?}"
+            );
+            assert_eq!(
+                error_code(&reply),
+                code,
+                "case {case:?}: expected the error code {code:?}, got {reply:?}"
+            );
+            assert_eq!(
+                error_message(&reply),
+                sentence,
+                "case {case:?}: expected the sentence {sentence:?}, got {reply:?}"
+            );
+        }
+
+        // A refused listing is still a read: the resources that DO exist report
+        // exactly what they were created with.
+        for (kind, arn) in here {
+            let (status, reply) = list(&router, REGION, &arn).await;
+            assert_eq!(
+                status, 200,
+                "case {kind:?}: the held resource must still answer 200, got {status} with \
+                 {reply:?}"
+            );
+            let actual = map_of(&reply, kind);
+            assert_eq!(
+                actual,
+                map_of(&json!({ "tags": held }), kind),
+                "case {kind:?}: expected the stored set, got {actual:?}"
+            );
+        }
     }
 }

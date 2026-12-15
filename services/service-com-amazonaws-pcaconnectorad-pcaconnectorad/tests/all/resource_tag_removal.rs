@@ -340,17 +340,22 @@ async fn the_tagging_layer_refuses_a_malformed_arn_and_an_arn_naming_nothing() {
     // empty store.
     let held = given_tagged_resource(&router, Kind::Connector, "dd").await;
 
-    // (case, the ResourceArn, the expected error code, the expected sentence)
-    let rows: Vec<(&str, String, &str, &str)> = vec![
+    // (case, the ResourceArn, the expected status, the expected error code, the expected
+    // sentence) — the status is per row because the two classes are different claims about
+    // the request: a value the layer could not read is a refusal of the input, an ARN it read
+    // and resolved to nothing addresses a resource that is not there.
+    let rows: Vec<(&str, String, u16, &str, &str)> = vec![
         (
             "a word",
             "definitely-not-an-arn".to_string(),
+            400,
             "BadRequestException",
             "Invalid input resource arn: bad syntax",
         ),
         (
             "an ARN missing its resource field",
             format!("arn:aws:pca-connector-ad:{REGION}:{ACCOUNT}:"),
+            400,
             "BadRequestException",
             "Invalid input resource arn: bad syntax",
         ),
@@ -360,38 +365,41 @@ async fn the_tagging_layer_refuses_a_malformed_arn_and_an_arn_naming_nothing() {
                 "arn:aws:pca-connector-ad:{REGION}:{ACCOUNT}:connector/\
                  99999999-8888-7777-6666-555555555555"
             ),
+            404,
             "NotFoundException",
             "Resource was not found",
         ),
         (
             "a well-formed template ARN this service never minted",
             format!("{held}/template/99999999-8888-7777-6666-555555555555"),
+            404,
             "NotFoundException",
             "Resource was not found",
         ),
         (
             "another vendor's ARN, which parses and names nothing here",
             "arn:aws:s3:::not-a-pca-connector-ad-resource".to_string(),
+            404,
             "NotFoundException",
             "Resource was not found",
         ),
     ];
 
-    for (case, resource_arn, expected_code, sentence) in &rows {
+    for (case, resource_arn, expected_status, expected_code, sentence) in &rows {
         let (status, code, parsed) = untag(&router, resource_arn, &["owner"]).await;
         assert_eq!(
             (status, code.as_str(), parsed["message"].as_str()),
-            (400, *expected_code, Some(*sentence)),
-            "case {case:?} on UntagResource: expected 400 / {expected_code} / {sentence:?}, \
-             got {status} / {code:?} / {parsed}"
+            (*expected_status, *expected_code, Some(*sentence)),
+            "case {case:?} on UntagResource: expected {expected_status} / {expected_code} / \
+             {sentence:?}, got {status} / {code:?} / {parsed}"
         );
 
         let (status, code, _, parsed) = list_tags(&router, resource_arn).await;
         assert_eq!(
             (status, code.as_str(), parsed["message"].as_str()),
-            (400, *expected_code, Some(*sentence)),
-            "case {case:?} on ListTagsForResource: expected 400 / {expected_code} / \
-             {sentence:?}, got {status} / {code:?} / {parsed}"
+            (*expected_status, *expected_code, Some(*sentence)),
+            "case {case:?} on ListTagsForResource: expected {expected_status} / \
+             {expected_code} / {sentence:?}, got {status} / {code:?} / {parsed}"
         );
     }
 

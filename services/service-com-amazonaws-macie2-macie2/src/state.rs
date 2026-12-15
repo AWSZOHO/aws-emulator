@@ -111,7 +111,7 @@ pub use allow_lists::{AllowList, AllowListCriterion};
 pub use constraint_refusal::*;
 pub use invitations::*;
 pub use resource_profiles::*;
-pub use tagging::{missing_parameter_message, TAG_KEYS_PARAMETER};
+pub use tagging::{missing_parameter_message, reported_tag_map, TAG_KEYS_PARAMETER};
 
 /// Region used when a request carries no SigV4 credential scope to read one
 /// from (an unsigned in-process call), matching the emulator's default region.
@@ -571,18 +571,10 @@ impl CustomDataIdentifier {
         Some(self.severity_levels.clone())
     }
 
-    /// This identifier's `tags`, as a read reports them: the modelled `TagMap`
-    /// is a hash map, and absent rather than empty when it carries none.
+    /// This identifier's `tags`, as a read reports them: the tag plane's one
+    /// rendering of a stored tag set ([`tagging::reported_tag_map`]).
     pub fn tags_output(&self) -> Option<std::collections::HashMap<String, String>> {
-        if self.tags.is_empty() {
-            return None;
-        }
-        Some(
-            self.tags
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect(),
-        )
+        tagging::reported_tag_map(&self.tags)
     }
 }
 
@@ -633,18 +625,10 @@ impl FindingsFilter {
         })
     }
 
-    /// This filter's `tags`, as a read reports them: the modelled `TagMap` is a
-    /// hash map, and absent rather than empty when it carries none.
+    /// This filter's `tags`, as a read reports them: the tag plane's one
+    /// rendering of a stored tag set ([`tagging::reported_tag_map`]).
     pub fn tags_output(&self) -> Option<std::collections::HashMap<String, String>> {
-        if self.tags.is_empty() {
-            return None;
-        }
-        Some(
-            self.tags
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect(),
-        )
+        tagging::reported_tag_map(&self.tags)
     }
 }
 
@@ -690,18 +674,10 @@ impl Member {
         CURRENT_MEMBER_RELATIONSHIP_STATUSES.contains(&self.relationship_status.as_str())
     }
 
-    /// This member's `tags`, as a read reports them: the modelled `TagMap` is a
-    /// hash map, and absent rather than empty when it carries none.
+    /// This member's `tags`, as a read reports them: the tag plane's one
+    /// rendering of a stored tag set ([`tagging::reported_tag_map`]).
     pub fn tags_output(&self) -> Option<std::collections::HashMap<String, String>> {
-        if self.tags.is_empty() {
-            return None;
-        }
-        Some(
-            self.tags
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect(),
-        )
+        tagging::reported_tag_map(&self.tags)
     }
 }
 

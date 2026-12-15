@@ -78,7 +78,7 @@
 //! * `BadRequestException` (HTTP 400) — `resourceArn` is not an ARN at all, which the
 //!   layer refuses in its own fixed sentence before any resource is looked up
 //!   ([`crate::scaffolded::Scaffolded::malformed_resource_arn`]).
-//! * `NotFoundException` (HTTP 400) — `resourceArn` IS an ARN and names no resource this
+//! * `NotFoundException` (HTTP 404) — `resourceArn` IS an ARN and names no resource this
 //!   service holds in the addressed region, resolved through the one tag-plane resolution
 //!   ([`crate::state::ComAmazonawsMacie2Macie2State::resource_tags_mut`]) and refused as
 //!   that same layer refuses it
@@ -826,8 +826,8 @@ mod tests {
         for (case, arn) in rows {
             let (status, reply) = untag(&router, REGION, &arn, &["owner"]).await;
             assert_eq!(
-                status, 400,
-                "case {case:?}: an ARN naming no resource of this region must be refused 400, \
+                status, 404,
+                "case {case:?}: an ARN naming no resource of this region must be refused 404, \
                  got {status} with {reply:?}"
             );
             assert_eq!(
@@ -945,8 +945,8 @@ mod tests {
         let elsewhere = minted.arn.replace(REGION, OTHER_REGION);
         let (status, reply) = untag(&router, OTHER_REGION, &elsewhere, &["owner"]).await;
         assert_eq!(
-            status, 400,
-            "a call in a region that holds no such resource must be refused 400, got {status} \
+            status, 404,
+            "a call in a region that holds no such resource must be refused 404, got {status} \
              with {reply:?}"
         );
         assert_eq!(
@@ -967,5 +967,149 @@ mod tests {
             expected(&MINTED_TAGS),
             "a refused removal must leave every tag where it was, got {actual:?}"
         );
+    }
+
+    /// Which STATUS CLASS each refusal of this surface belongs to: the layer
+    /// decides it by WHERE the request failed, not by the fact that a caller
+    /// made it.
+    ///
+    /// A `resourceArn` the layer cannot read is a refusal of the value itself,
+    /// so it is the client-input class (400); an ARN it read and resolved to no
+    /// resource is a well-formed request about a resource that is not there, so
+    /// it is the not-found class (404); and an ARN that resolves is served.
+    ///
+    /// The rows span what the rule generalises over — which class the value
+    /// earns, how a value fails (no ARN fields, too few, another scheme, an
+    /// empty field / an id nothing carries, a resource of another region, a type
+    /// this service mints none of, another service's ARN), which kind of Macie
+    /// resource is addressed, and whether the signing region holds a session —
+    /// with the three statuses, the three codes and the two fixed sentences
+    /// written out here rather than read from the crate.
+    #[tokio::test]
+    async fn each_tag_plane_refusal_answers_in_the_status_class_of_what_failed() {
+        let router = emulator();
+        enable(&router, REGION).await;
+        enable(&router, OTHER_REGION).await;
+
+        let served = Kind::CustomDataIdentifier
+            .mint(&router, REGION, 0, &MINTED_TAGS, "an ARN that resolves")
+            .await;
+        let elsewhere = Kind::FindingsFilter
+            .mint(&router, OTHER_REGION, 1, &MINTED_TAGS, "a filter elsewhere")
+            .await;
+        let account = ::engine::emulator_account_id();
+
+        // One addressed `resourceArn`: the status, and the refusal body where the
+        // answer carries one.
+        struct Addressed {
+            case: &'static str,
+            region: &'static str,
+            resource_arn: String,
+            status: u16,
+            refusal: Option<(&'static str, &'static str)>,
+        }
+
+        let rows: Vec<Addressed> = vec![
+            Addressed {
+                case: "an ARN that resolves to a resource of the region",
+                region: REGION,
+                resource_arn: served.arn.clone(),
+                status: 204,
+                refusal: None,
+            },
+            Addressed {
+                case: "a bare resource id, which is no ARN",
+                region: REGION,
+                resource_arn: "227efdf0-148e-4858-839b-30b9a4d4cf77".to_string(),
+                status: 400,
+                refusal: Some(("BadRequestException", BAD_ARN_MESSAGE)),
+            },
+            Addressed {
+                case: "an ARN cut short",
+                region: REGION,
+                resource_arn: "arn:aws:macie2".to_string(),
+                status: 400,
+                refusal: Some(("BadRequestException", BAD_ARN_MESSAGE)),
+            },
+            Addressed {
+                case: "another scheme",
+                region: OTHER_REGION,
+                resource_arn: format!(
+                    "urn:aws:macie2:{OTHER_REGION}:{account}:member/111122223333"
+                ),
+                status: 400,
+                refusal: Some(("BadRequestException", BAD_ARN_MESSAGE)),
+            },
+            Addressed {
+                case: "an ARN whose resource field is empty",
+                region: REGION,
+                resource_arn: format!("arn:aws:macie2:{REGION}:{account}:"),
+                status: 400,
+                refusal: Some(("BadRequestException", BAD_ARN_MESSAGE)),
+            },
+            Addressed {
+                case: "an ARN naming an id no resource of the region carries",
+                region: REGION,
+                resource_arn: format!(
+                    "arn:aws:macie2:{REGION}:{account}:allow-list/nothing-here"
+                ),
+                status: 404,
+                refusal: Some(("NotFoundException", NOT_FOUND_MESSAGE)),
+            },
+            Addressed {
+                case: "an ARN naming a resource of another region",
+                region: REGION,
+                resource_arn: elsewhere.arn.clone(),
+                status: 404,
+                refusal: Some(("NotFoundException", NOT_FOUND_MESSAGE)),
+            },
+            Addressed {
+                case: "an ARN naming a resource type this service mints none of",
+                region: OTHER_REGION,
+                resource_arn: format!(
+                    "arn:aws:macie2:{OTHER_REGION}:{account}:nothing-of-the-kind/abc123"
+                ),
+                status: 404,
+                refusal: Some(("NotFoundException", NOT_FOUND_MESSAGE)),
+            },
+            Addressed {
+                case: "another service's ARN, which parses and names nothing here",
+                region: REGION,
+                resource_arn: "arn:aws:s3:::a-bucket/an-object".to_string(),
+                status: 404,
+                refusal: Some(("NotFoundException", NOT_FOUND_MESSAGE)),
+            },
+            Addressed {
+                case: "an ARN of a region where Macie was never enabled",
+                region: REGION,
+                resource_arn: format!(
+                    "arn:aws:macie2:ap-south-1:{account}:findings-filter/nothing-here"
+                ),
+                status: 404,
+                refusal: Some(("NotFoundException", NOT_FOUND_MESSAGE)),
+            },
+        ];
+
+        for row in rows {
+            let case = row.case;
+            let (status, reply) = untag(&router, row.region, &row.resource_arn, &["owner"]).await;
+            assert_eq!(
+                status, row.status,
+                "case {case:?}: expected status {}, got {status} with {reply:?}",
+                row.status
+            );
+            if let Some((code, sentence)) = row.refusal {
+                assert_eq!(
+                    error_code(&reply),
+                    code,
+                    "case {case:?}: expected the error code {code:?}, got {reply:?}"
+                );
+                assert_eq!(
+                    error_message(&reply),
+                    sentence,
+                    "case {case:?}: expected the sentence {sentence:?}, got {reply:?}"
+                );
+            }
+        }
     }
 }

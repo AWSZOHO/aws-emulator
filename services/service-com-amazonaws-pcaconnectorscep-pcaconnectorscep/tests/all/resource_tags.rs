@@ -4,7 +4,7 @@
 //!
 //! The rule under test: a tag listing reports exactly the tag map stored on the connector or
 //! challenge its `ResourceArn` names — whichever of the two kinds the ARN names — and answers
-//! the tagging layer's own refusal (400 `NotFoundException`, see
+//! the tagging layer's own refusal (404 `NotFoundException`, see
 //! [`harness::assert_tagging_not_found`]) when this service holds no record under that ARN.
 //!
 //! Every case drives the service the way a client does: one HTTP request per call, through the

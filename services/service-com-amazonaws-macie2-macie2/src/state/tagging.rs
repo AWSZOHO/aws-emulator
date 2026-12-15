@@ -40,7 +40,52 @@ pub fn missing_parameter_message(parameter: &str) -> String {
     format!("[{parameter}]")
 }
 
+/// A stored tag set as a READ of it reports it: the modelled `TagMap` is a hash
+/// map, and absent rather than empty when the resource carries no tag.
+///
+/// One rendering for the whole tag plane, so the tag listing and each resource's
+/// own read cannot report one resource's tags two ways.
+pub fn reported_tag_map(
+    tags: &BTreeMap<String, String>,
+) -> Option<std::collections::HashMap<String, String>> {
+    if tags.is_empty() {
+        return None;
+    }
+    Some(
+        tags.iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
+    )
+}
+
 impl ComAmazonawsMacie2Macie2State {
+    /// The tag set of the Macie resource `arn` names in `region`, for a READ, or
+    /// `None` when the ARN names no resource this store holds there.
+    ///
+    /// The same resolution [`Self::resource_tags_mut`] performs — the tag plane
+    /// has ONE answer to "which resource does this ARN name", so a listing and a
+    /// write cannot disagree about which ARNs resolve.
+    pub fn resource_tags(&self, region: &str, arn: &str) -> Option<&BTreeMap<String, String>> {
+        let addressed = ::service_common::arn::parse_of(arn, ARN_SERVICE)?;
+        if addressed.region != region {
+            return None;
+        }
+        let resource_type = addressed.resource_type();
+        let id = ::service_common::arn::resource_id_of_type(arn, resource_type)?;
+        match resource_type {
+            CUSTOM_DATA_IDENTIFIER_RESOURCE_TYPE => {
+                self.identifier(region, id).map(|held| &held.tags)
+            }
+            FINDINGS_FILTER_RESOURCE_TYPE => self.findings_filter(region, id).map(|held| &held.tags),
+            ALLOW_LIST_RESOURCE_TYPE => self.allow_list(region, id).map(|held| &held.tags),
+            CLASSIFICATION_JOB_RESOURCE_TYPE => self.job(region, id).map(|held| &held.tags),
+            MEMBER_RESOURCE_TYPE => self.member(region, id).map(|held| &held.tags),
+            // Every other resource type is one this service mints no ARN for, so
+            // no record of this store carries tags under it.
+            _ => None,
+        }
+    }
+
     /// The tag set of the Macie resource `arn` names in `region`, for a write,
     /// or `None` when the ARN names no resource this store holds there.
     ///

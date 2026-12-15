@@ -12,7 +12,7 @@
 //!    no record is therefore the same 202 with nothing left to schedule — never a refusal.
 //! 2. **The tagging endpoints report absence as the tag subsystem does.** `/tags/{ResourceArn}`
 //!    is served by the resource-tagging layer, which answers an ARN it resolves to no resource
-//!    with its own error class: HTTP 400, error code `NotFoundException`, and a single
+//!    with its own error class: HTTP 404, error code `NotFoundException`, and a single
 //!    lower-case `message` member carrying one fixed sentence that names nothing of the
 //!    request — not the service's 404 `ResourceNotFoundException` with its `Message`,
 //!    `ResourceId` and `ResourceType`.
@@ -226,7 +226,7 @@ impl Tagging {
 }
 
 /// Every tagging operation, on every kind of ARN that resolves to no resource here, answers
-/// the tagging layer's own 400 `NotFoundException` with its one fixed lower-case `message`.
+/// the tagging layer's own 404 `NotFoundException` with its one fixed lower-case `message`.
 #[tokio::test]
 async fn a_tagging_call_about_a_resource_that_is_not_there_is_the_tagging_layers_refusal() {
     let (router, engine) = new_router();

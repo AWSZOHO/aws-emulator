@@ -223,12 +223,18 @@ pub async fn untag_resource<K: AsRef<str>>(
 ///
 /// Those three operations are served by the resource-tagging layer, which reports an ARN it
 /// resolves to nothing with its OWN error class rather than with this service's
-/// `ResourceNotFoundException`: HTTP 400, the `NotFoundException` error code, and a single
+/// `ResourceNotFoundException`: HTTP 404, the `NotFoundException` error code, and a single
 /// lower-case `message` member carrying one fixed sentence. The literals are the recorded
 /// wire values of that refusal, spelled here rather than read back out of the
 /// implementation.
 pub fn assert_tagging_not_found(answer: &Answer, case: &str) {
-    assert_tagging_refusal(answer, "NotFoundException", "Resource was not found", case);
+    assert_tagging_refusal(
+        answer,
+        404,
+        "NotFoundException",
+        "Resource was not found",
+        case,
+    );
 }
 
 /// Assert `answer` is the refusal those same endpoints answer a `ResourceArn` the tagging
@@ -241,6 +247,7 @@ pub fn assert_tagging_not_found(answer: &Answer, case: &str) {
 pub fn assert_tagging_bad_request(answer: &Answer, case: &str) {
     assert_tagging_refusal(
         answer,
+        400,
         "BadRequestException",
         "Invalid input resource arn: bad syntax",
         case,
@@ -257,20 +264,23 @@ pub fn assert_tagging_bad_request(answer: &Answer, case: &str) {
 pub fn assert_tagging_limit_exceeded(answer: &Answer, case: &str) {
     assert_tagging_refusal(
         answer,
+        400,
         "BadRequestException",
         "The resultant tag set must not have more than 50 user tags.",
         case,
     );
 }
 
-/// The shape both of the tagging layer's refusals share: the status, its own error code, one
+/// The shape both of the tagging layer's refusals share: its own error code, one
 /// fixed sentence under the lower-case `message` member — no value of the request, and none of
-/// the service error's `Message` / `ResourceId` / `ResourceType` members.
-fn assert_tagging_refusal(answer: &Answer, code: &str, message: &str, case: &str) {
+/// the service error's `Message` / `ResourceId` / `ResourceType` members. The STATUS differs
+/// by class: a value that layer could not read is a refusal of the input (400), while an ARN
+/// it read and resolved to nothing addresses a resource that is not there (404).
+fn assert_tagging_refusal(answer: &Answer, status: u16, code: &str, message: &str, case: &str) {
     assert_eq!(
         (answer.status, answer.error_type.as_str()),
-        (400, code),
-        "case {case:?}: expected the tagging layer's 400 {code}, got {} / {:?}",
+        (status, code),
+        "case {case:?}: expected the tagging layer's {status} {code}, got {} / {:?}",
         answer.status,
         answer.body
     );

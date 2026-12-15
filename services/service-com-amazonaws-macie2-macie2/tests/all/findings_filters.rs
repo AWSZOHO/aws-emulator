@@ -1023,14 +1023,14 @@ async fn a_refused_removal_states_what_was_wrong_and_writes_nothing() {
         (
             "an ARN naming no filter of this region",
             tags_uri(&expected_arn(REGION, "nothing-here"), &["owner"]),
-            400,
+            404,
             "NotFoundException",
             "Resource was not found",
         ),
         (
             "the filter of another region",
             tags_uri(&expected_arn(OTHER_REGION, &id), &["owner"]),
-            400,
+            404,
             "NotFoundException",
             "Resource was not found",
         ),

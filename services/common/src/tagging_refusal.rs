@@ -14,6 +14,12 @@
 //! * an ARN it parsed and resolved to no resource — [`TAG_NOT_FOUND`], the code
 //!   [`TAG_NOT_FOUND_ERROR_CODE`] with the fixed sentence [`TAG_NOT_FOUND_MESSAGE`].
 //!
+//! The two differ in STATUS as well as in code, because they are different claims about the
+//! request: a value the layer could not read is a refusal of the input itself
+//! ([`TAG_BAD_REQUEST_STATUS`]), while an ARN it read and resolved to nothing addresses a
+//! resource that is not there ([`TAG_NOT_FOUND_STATUS`]) — a well-formed request about a
+//! missing resource.
+//!
 //! Each carries its sentence under the single lower-case `message` member, and each
 //! sentence is FIXED text — the same whichever value was presented — so neither refusal
 //! echoes a value of the request and neither carries the members a service's own
@@ -45,10 +51,11 @@ pub const TAG_NOT_FOUND_MESSAGE: &str = "Resource was not found";
 /// `ResourceNotFoundException`.
 pub const TAG_NOT_FOUND_ERROR_CODE: &str = "NotFoundException";
 
-/// The HTTP status that refusal carries: the layer states an ARN it cannot resolve as a bad
-/// request about the value it was handed, not as a missing resource of the service behind
-/// it.
-pub const TAG_NOT_FOUND_STATUS: u16 = 400;
+/// The HTTP status that refusal carries: an ARN the layer parsed and resolved to NO
+/// resource is a missing resource, which is the not-found status class — the request it
+/// answers was well formed, so it is not the class of a request the layer could not read
+/// (that one is [`TAG_BAD_REQUEST_STATUS`], answered before anything is resolved).
+pub const TAG_NOT_FOUND_STATUS: u16 = 404;
 
 /// The sentence the tagging layer's refusal of an unparseable `ResourceArn` carries: fixed
 /// text, naming neither the value, the member nor any expression.

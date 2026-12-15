@@ -348,18 +348,10 @@ impl ClassificationJob {
         Some(self.managed_data_identifier_ids.clone())
     }
 
-    /// This job's `tags`, as a read reports them: the modelled `TagMap` is a
-    /// hash map, and absent rather than empty when the job carries none.
+    /// This job's `tags`, as a read reports them: the tag plane's one rendering
+    /// of a stored tag set ([`super::tagging::reported_tag_map`]).
     pub fn tags_output(&self) -> Option<std::collections::HashMap<String, String>> {
-        if self.tags.is_empty() {
-            return None;
-        }
-        Some(
-            self.tags
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect(),
-        )
+        super::tagging::reported_tag_map(&self.tags)
     }
 
     /// When the job started, which is what `lastRunTime` reports: its member

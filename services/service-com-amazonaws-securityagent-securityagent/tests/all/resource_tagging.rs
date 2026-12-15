@@ -40,7 +40,7 @@ use crate::support::{call, emulator, encoded_uri_component, member, ok, Answer};
 /// Spelled out here rather than read off the code under test, so a change to either shows
 /// up as a failure. These are the values the shared `service_common::tagging_refusal`
 /// states for every service that layer fronts.
-const NOT_FOUND: (u16, &str, &str) = (400, "NotFoundException", "Resource was not found");
+const NOT_FOUND: (u16, &str, &str) = (404, "NotFoundException", "Resource was not found");
 
 /// What that layer answers for a `resourceArn` it cannot read as an ARN at all — a
 /// different class, so a client can tell "this string is not an ARN" from "that ARN names
