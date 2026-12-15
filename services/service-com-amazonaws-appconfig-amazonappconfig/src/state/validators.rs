@@ -61,18 +61,23 @@
 //!   message — the same way a `LAMBDA` invocation that does not answer inside its budget
 //!   does — rather than letting an unchecked configuration through.
 //!
+//!   Nor is a `Content` that is no JSON Schema document at all — text that does not parse as
+//!   JSON, such as a function ARN pasted into a `JSON_SCHEMA` entry, or a JSON document the
+//!   evaluator cannot build a schema from — a check that admits the configuration: there is
+//!   no schema to apply, so the call it gates is refused with the schema AppConfig could not
+//!   build echoed back to the caller that stored it ([`unbuildable_schema_message`]).
+//!
 //! A `LAMBDA` entry's `Content` is read as an ARN BEFORE the profile that would carry it is
 //! written, which is a rule about the request rather than a verdict about a configuration:
 //! see [`first_content_rejection`]. A profile AppConfig refused to create carries no
 //! validator at all, so nothing here ever runs for it.
 //!
-//! A validator that yields NO verdict — a `LAMBDA` validator whose invocation does not
-//! happen at all as opposed to happening and answering an error, or a `JSON_SCHEMA`
-//! validator whose `Content` is no JSON Schema this evaluator can compile — does not refuse
-//! the call it gates, for the reason
-//! [`super::extension_actions::Failure::refuses_the_call`] gives: nothing is known about
-//! what it would have reported, and a refusal reported for it would be a verdict no
-//! validator gave.
+//! A `LAMBDA` validator whose invocation does not happen at all — as opposed to happening
+//! and answering an error — yields NO verdict and does not refuse the call it gates, for the
+//! reason [`super::extension_actions::Failure::refuses_the_call`] gives: nothing is known
+//! about what the function would have reported, and a refusal reported for it would be a
+//! verdict no validator gave. A `JSON_SCHEMA` validator is not in that position: whether its
+//! `Content` is a schema is decided here, from the stored document alone.
 
 use std::time::Duration;
 
@@ -356,11 +361,12 @@ fn rejection_message(candidate: &Candidate<'_>, validator_type: &str, detail: &s
 /// The verdict a `JSON_SCHEMA` validator gives: whether the candidate configuration
 /// satisfies the JSON Schema document the validator's `Content` holds.
 ///
-/// `None` — no verdict — when the `Content` is not a JSON Schema this evaluator can compile
-/// at all: nothing is then known about the candidate configuration, and a refusal reported
-/// for it would be a verdict no validator gave. A candidate that is not a JSON document is
-/// handed to the schema as the JSON string its text is, so the verdict on it — and the
-/// diagnostic a refusal of it carries — is the schema's own.
+/// A `Content` that is no JSON Schema document — text that does not parse as JSON, or a JSON
+/// document the evaluator cannot build a schema from — leaves the candidate unchecked, so it
+/// refuses the call it gates ([`unbuildable_schema_message`]) rather than reporting a
+/// configuration no schema was ever applied to as valid. A candidate that is not a JSON
+/// document is handed to the schema as the JSON string its text is, so the verdict on it —
+/// and the diagnostic a refusal of it carries — is the schema's own.
 ///
 /// Every bound this check runs under is applied here, in the order that puts the cheapest
 /// first: the schema's own shape ([`MAX_SCHEMA_DEPTH`], [`MAX_SCHEMA_NODES`]), then the
@@ -372,7 +378,18 @@ async fn json_schema_rejection(
     schema_document: &str,
     candidate: &Candidate<'_>,
 ) -> Option<String> {
-    let schema: Value = ::serde_json::from_str(schema_document).ok()?;
+    let schema: Value = match ::serde_json::from_str(schema_document) {
+        Ok(schema) => schema,
+        // The `Content` is not even a JSON document, so there is no schema to build and
+        // nothing to apply: the refusal carries the parser's own account of what it read,
+        // the way a keyword finding carries the evaluator's own.
+        Err(unparseable) => {
+            return Some(unbuildable_schema_message(
+                schema_document,
+                &summarised(&unparseable.to_string()),
+            ))
+        }
+    };
     let shape = measured(&schema);
     if shape.depth > MAX_SCHEMA_DEPTH
         || shape.nodes > MAX_SCHEMA_NODES
@@ -435,7 +452,15 @@ async fn json_schema_rejection(
         Ok(Ok(SchemaVerdict::Violation { finding, node })) => {
             Some(schema_violation_message(schema_document, &finding, &node))
         }
-        Ok(Ok(SchemaVerdict::Compliant | SchemaVerdict::NoVerdict)) => None,
+        Ok(Ok(SchemaVerdict::Compliant)) => None,
+        // The `Content` parses as JSON and still is no schema this evaluator can build one
+        // from, so no schema was applied to the candidate and it was not shown valid: the
+        // call it gates is refused, carrying the evaluator's own account of what it could
+        // not build.
+        Ok(Ok(SchemaVerdict::Unbuildable { original })) => Some(unbuildable_schema_message(
+            schema_document,
+            &summarised(&original),
+        )),
         // The evaluation did not finish inside the budget, or the thread it ran on did not
         // come back with an answer. Either way the configuration was NOT shown valid, so
         // the call it gates is refused — the same reading the `LAMBDA` arm gives an
@@ -456,9 +481,10 @@ enum SchemaVerdict {
     Compliant,
     /// It does not: the finding about the violating node, and the node.
     Violation { finding: String, node: String },
-    /// The `Content` is no JSON Schema this evaluator can compile, so nothing is known
-    /// about the document.
-    NoVerdict,
+    /// The `Content` is no JSON Schema this evaluator can build a schema from, so the
+    /// candidate was never checked against anything. Carries the evaluator's own account of
+    /// why, which the refusal relays.
+    Unbuildable { original: String },
 }
 
 /// Compile `schema` and apply it to `instance`. Synchronous and owned: the caller runs this
@@ -468,12 +494,19 @@ fn evaluate(schema: Value, instance: Value, url: String) -> SchemaVerdict {
     // The only schema resource is the validator's own document; see [`NoSchemaResources`].
     compiler.use_loader(Box::new(NoSchemaResources));
     compiler.set_default_draft(VALIDATOR_SCHEMA_DRAFT);
-    if compiler.add_resource(&url, schema).is_err() {
-        return SchemaVerdict::NoVerdict;
+    if let Err(unbuildable) = compiler.add_resource(&url, schema) {
+        return SchemaVerdict::Unbuildable {
+            original: unbuildable.to_string(),
+        };
     }
     let mut schemas = ::boon::Schemas::new();
-    let Ok(compiled) = compiler.compile(&url, &mut schemas) else {
-        return SchemaVerdict::NoVerdict;
+    let compiled = match compiler.compile(&url, &mut schemas) {
+        Ok(compiled) => compiled,
+        Err(unbuildable) => {
+            return SchemaVerdict::Unbuildable {
+                original: unbuildable.to_string(),
+            }
+        }
     };
     match schemas.validate(&instance, compiled) {
         Ok(()) => SchemaVerdict::Compliant,
@@ -663,10 +696,27 @@ fn finding(kind: &::boon::ErrorKind) -> String {
 /// node itself. Nothing of any one run is written here — both variable parts come from the
 /// stored documents the evaluation was run over.
 fn schema_violation_message(schema_document: &str, finding: &str, node: &str) -> String {
+    unbuildable_schema_message(
+        schema_document,
+        &format!(
+            "[message: \"{}\" - parent node: {node}]",
+            summarised(finding)
+        ),
+    )
+}
+
+/// How AppConfig refuses a call it could not build a JSON schema for: the preamble, the
+/// `Content` the profile's `JSON_SCHEMA` validator carries, echoed back to the caller that
+/// stored it, and the original diagnostic about it.
+///
+/// The same wording carries both readings of "invalid input" this error class covers — a
+/// `Content` that is no schema at all, where the diagnostic is the parser's or the
+/// evaluator's own account of it, and a candidate configuration the schema does not admit,
+/// where it is the bracketed report of the violating node ([`schema_violation_message`]).
+fn unbuildable_schema_message(schema_document: &str, original: &str) -> String {
     format!(
         "Could not build JSON schema from invalid input:\n {schema_document}.\n Original \
-         error message:\n[message: \"{}\" - parent node: {node}]",
-        summarised(finding)
+         error message:\n{original}"
     )
 }
 

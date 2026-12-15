@@ -808,15 +808,18 @@ async fn a_validator_attached_after_a_version_is_stored_gates_the_next_deploymen
     }
 }
 
-/// A `JSON_SCHEMA` validator whose `Content` is no schema this evaluator can compile gives
-/// NO verdict, so it vetoes nothing: a refusal reported for it would be a verdict no
-/// validator gave.
+/// A `JSON_SCHEMA` validator whose `Content` is no schema this evaluator can build one from
+/// never CHECKED the candidate, so the configuration was not shown valid and the deployment
+/// it gates is refused with `BadRequestException` (HTTP 400), carrying the content AppConfig
+/// could not build a schema from and leaving no deployment behind.
+///
 /// Rows differ along why there is no schema to apply: a `Content` that is not a JSON
 /// document, one that is JSON but not a schema this evaluator can build, and one whose
 /// `$ref` names a resource outside its own document — which resolves to nothing, because
-/// this emulator resolves no schema resource beyond the validator's own.
+/// this emulator resolves no schema resource beyond the validator's own. The form the
+/// unbuildable content takes is spanned by `unbuildable_json_schema_validator`.
 #[tokio::test]
-async fn a_content_that_is_no_compilable_schema_gives_no_verdict() {
+async fn a_content_that_is_no_compilable_schema_refuses_the_deployment() {
     let router = router();
     let application = create_application(&router, "uncompilable-schema").await;
     let strategy = given_strategy(&router, "uncompilable-instant").await;
@@ -852,16 +855,31 @@ async fn a_content_that_is_no_compilable_schema_gives_no_verdict() {
         .await;
         assert_eq!(
             answer.status,
-            201,
-            "case {case:?}: no verdict was produced, so nothing may veto the deployment, got \
-             {} / {}",
+            400,
+            "case {case:?}: nothing checked the configuration, so the deployment must answer \
+             the modelled 400, got {} / {}",
             answer.status,
             String::from_utf8_lossy(&answer.body)
         );
-        assert_eq!(
-            deployment_numbers(&router, &application, &environment).await,
-            vec![1],
-            "case {case:?}: the deployment that proceeded belongs in the history"
+        assert!(
+            answer.error_code().contains("BadRequestException"),
+            "case {case:?}: the deployment must be refused with BadRequestException, got {:?}",
+            answer.error_code()
+        );
+        let message = answer.string("Message").unwrap_or_default();
+        assert!(
+            message.starts_with(&format!(
+                "Could not build JSON schema from invalid input:\n {schema}."
+            )),
+            "case {case:?}: the refusal must open with the preamble and the content that could \
+             not be built, got {message:?}"
+        );
+        assert!(
+            deployment_numbers(&router, &application, &environment)
+                .await
+                .is_empty(),
+            "case {case:?}: the refused deployment must leave no record, got {:?}",
+            deployment_numbers(&router, &application, &environment).await
         );
     }
 }
