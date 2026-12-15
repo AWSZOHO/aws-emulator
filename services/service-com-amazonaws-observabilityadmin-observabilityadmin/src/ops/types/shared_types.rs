@@ -250,6 +250,14 @@ pub struct VPCFlowLogParameters {
     pub log_format: Option<String>,
     pub traffic_type: Option<String>,
     pub max_aggregation_interval: Option<i32>,
+    pub tag_field_specifications: Option<Vec<VPCFlowLogTagFieldSpecification>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.observabilityadmin#VPCFlowLogTagFieldSpecification")]
+#[derive(Debug, Clone, Default)]
+pub struct VPCFlowLogTagFieldSpecification {
+    pub resource_type: String,
+    pub tag_keys: Vec<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.observabilityadmin#CloudtrailParameters")]
@@ -684,6 +692,10 @@ pub const THIRD_PARTY_TELEMETRY_ENRICHMENT_STATUS_VALUES: &[&str] = &["Impaired"
 
 /// The values `ThirdPartyTelemetrySource` accepts on the wire.
 pub const THIRD_PARTY_TELEMETRY_SOURCE_VALUES: &[&str] = &["Azure"];
+
+
+/// The values `VPCFlowLogTagFieldResourceType` accepts on the wire.
+pub const V_P_C_FLOW_LOG_TAG_FIELD_RESOURCE_TYPE_VALUES: &[&str] = &["auto-scaling-group", "instance", "network-interface"];
 
 
 /// The values `WAFLogType` accepts on the wire.

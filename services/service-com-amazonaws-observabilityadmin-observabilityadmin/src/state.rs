@@ -81,14 +81,15 @@ use crate::ops::types::{
     CentralizationRule, CentralizationRuleSummary, ConfigurationSummary, DataSource, Encryption,
     IntegrationSummary, RegionStatus, Source, SourceProgress, TelemetryPipeline,
     TelemetryPipelineConfiguration, TelemetryPipelineStatusReason, TelemetryPipelineSummary,
-    TelemetryRule, TelemetryRuleSummary, ACTION_VALUES, DELETION_PROTECTION_VALUES,
+    TelemetryRule, TelemetryRuleSummary, VPCFlowLogTagFieldSpecification, ACTION_VALUES,
+    CENTRALIZE_WITH_DATA_PROTECTION_VALUES, DELETION_PROTECTION_VALUES,
     DESTINATION_TYPE_VALUES,
     ENCRYPTED_LOG_GROUP_STRATEGY_VALUES, ENCRYPTION_CONFLICT_RESOLUTION_STRATEGY_VALUES,
     ENCRYPTION_SCOPE_VALUES, ENCRYPTION_STRATEGY_VALUES, FILTER_BEHAVIOR_VALUES,
     FILTER_REQUIREMENT_VALUES, LOG_TYPE_VALUES, MSK_ENHANCED_MONITORING_LEVEL_VALUES,
     OUTPUT_FORMAT_VALUES, RESOURCE_TYPE_VALUES, S_S_E_ALGORITHM_VALUES,
     TAG_CONFLICT_RESOLUTION_STRATEGY_VALUES, TELEMETRY_SOURCE_TYPE_VALUES, TELEMETRY_TYPE_VALUES,
-    W_A_F_LOG_TYPE_VALUES,
+    V_P_C_FLOW_LOG_TAG_FIELD_RESOURCE_TYPE_VALUES, W_A_F_LOG_TYPE_VALUES,
 };
 
 /// The ARN service namespace for this service (`arnNamespace` / sigv4 name
@@ -2409,7 +2410,11 @@ fn partition_of(region: &str) -> &'static str {
 ///    exclusive", and a named region must be a region of the home region's own
 ///    partition, within [`MAX_REPLICATION_TARGETS`] of them — that text decides how
 ///    many records one request stores and lands in the region field of each
-///    replica's ARN.
+///    replica's ARN;
+/// 3. a list whose entries the model documents as admitting one appearance each
+///    repeats none of them — `uniqueItems` says so where the model carries it, and
+///    the tag field specifications under `VPCFlowLogParameters` say so in prose
+///    instead, for the entries themselves and for the keys inside one entry.
 pub fn telemetry_rule_rejection(rule: &TelemetryRule, home_region: &str) -> Option<String> {
     enum_rejection(
         "Rule.TelemetryType",
@@ -2527,7 +2532,8 @@ fn list_enum_rejection(member: &str, values: Option<&[String]>, catalog: &[&str]
 }
 
 /// The enum members carried under `Rule.DestinationConfiguration`, down to the WAF
-/// logging filter's own conditions.
+/// logging filter's own conditions and the VPC flow log parameters' own tag field
+/// specifications.
 fn destination_rejection(rule: &TelemetryRule) -> Option<String> {
     let destination = rule.destination_configuration.as_ref()?;
     enum_rejection(
@@ -2563,6 +2569,15 @@ fn destination_rejection(rule: &TelemetryRule) -> Option<String> {
                 .as_ref()
                 .and_then(|parameters| parameters.enhanced_monitoring.as_deref()),
             MSK_ENHANCED_MONITORING_LEVEL_VALUES,
+        )
+    })
+    .or_else(|| {
+        tag_field_specification_rejection(
+            destination
+                .vpc_flow_log_parameters
+                .as_ref()
+                .and_then(|parameters| parameters.tag_field_specifications.as_deref())
+                .unwrap_or_default(),
         )
     })
     .or_else(|| {
@@ -2624,6 +2639,63 @@ fn destination_rejection(rule: &TelemetryRule) -> Option<String> {
             })
         })
     })
+}
+
+/// The member path a rule's VPC flow log tag field specifications live under, which
+/// every refusal below names so a client can find the entry on its own payload.
+const TAG_FIELD_SPECIFICATIONS_MEMBER: &str =
+    "Rule.DestinationConfiguration.VPCFlowLogParameters.TagFieldSpecifications";
+
+/// Why the tag field specifications a rule's VPC flow log parameters carry are
+/// unacceptable, or `None` when they are fine.
+///
+/// `ResourceType` targets the `VPCFlowLogTagFieldResourceType` enum
+/// (`smithy_query(query="shape",shape="VPCFlowLogTagFieldResourceType")`, mirrored in
+/// `types::V_P_C_FLOW_LOG_TAG_FIELD_RESOURCE_TYPE_VALUES`), so it carries one of that
+/// enum's values. The other two are rules the two members state in their own words and
+/// the model cannot express as a constraint, so the centralized constraint walk lets
+/// them through: a resource type "can appear only once" across the entries, and inside
+/// one entry "each key must be unique".
+fn tag_field_specification_rejection(
+    specifications: &[VPCFlowLogTagFieldSpecification],
+) -> Option<String> {
+    specifications
+        .iter()
+        .enumerate()
+        .find_map(|(index, specification)| {
+            let at = format!("{TAG_FIELD_SPECIFICATIONS_MEMBER}[{index}]");
+            enum_rejection(
+                &format!("{at}.ResourceType"),
+                Some(specification.resource_type.as_str()),
+                V_P_C_FLOW_LOG_TAG_FIELD_RESOURCE_TYPE_VALUES,
+            )
+            .or_else(|| {
+                specifications[..index]
+                    .iter()
+                    .any(|earlier| earlier.resource_type == specification.resource_type)
+                    .then(|| {
+                        format!(
+                            "{at}.ResourceType repeats '{}'; each resource type can appear only \
+                             once",
+                            specification.resource_type
+                        )
+                    })
+            })
+            .or_else(|| {
+                specification
+                    .tag_keys
+                    .iter()
+                    .enumerate()
+                    .find_map(|(nth, key)| {
+                        specification.tag_keys[..nth].contains(key).then(|| {
+                            format!(
+                                "{at}.TagKeys[{nth}] repeats '{key}'; each key must be unique \
+                                 within the entry"
+                            )
+                        })
+                    })
+            })
+        })
 }
 
 /// Why `rule`'s multi-region scope is unacceptable, or `None` when it is fine.
@@ -2986,6 +3058,13 @@ fn source_logs_rejection(rule: &CentralizationRule) -> Option<String> {
         Some(logs.encrypted_log_group_strategy.as_str()),
         ENCRYPTED_LOG_GROUP_STRATEGY_VALUES,
     )
+    .or_else(|| {
+        enum_rejection(
+            "Rule.Source.SourceLogsConfiguration.CentralizeWithDataProtection",
+            logs.centralize_with_data_protection.as_deref(),
+            CENTRALIZE_WITH_DATA_PROTECTION_VALUES,
+        )
+    })
 }
 
 /// The enum and `Region` members carried under

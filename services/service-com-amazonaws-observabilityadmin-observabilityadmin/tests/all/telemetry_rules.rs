@@ -737,6 +737,108 @@ async fn every_enum_member_accepts_its_own_values_and_refuses_anything_else() {
             }),
             false,
         ),
+        // `VPCFlowLogParameters$TagFieldSpecifications` names one entry per resource
+        // type whose tag fields `LogFormat` uses; `ResourceType` targets
+        // `VPCFlowLogTagFieldResourceType`, whose values are the three below
+        // (`smithy_query(query="shape",shape="VPCFlowLogTagFieldResourceType")`).
+        (
+            "TagFieldSpecifications naming every resource type, the 3-entry upper bound",
+            json!({
+                "TelemetryType": "Logs",
+                "DestinationConfiguration": { "VPCFlowLogParameters": {
+                    "LogFormat": "${interface-tag} ${instance-tag} ${instance-tag-2} ${asg-tag}",
+                    "TagFieldSpecifications": [
+                        { "ResourceType": "network-interface", "TagKeys": ["Name"] },
+                        { "ResourceType": "instance", "TagKeys": ["Name", "Owner"] },
+                        { "ResourceType": "auto-scaling-group", "TagKeys": ["Fleet"] }
+                    ]
+                } }
+            }),
+            true,
+        ),
+        (
+            "TagFieldSpecifications ResourceType=subnet (not a value)",
+            json!({
+                "TelemetryType": "Logs",
+                "DestinationConfiguration": { "VPCFlowLogParameters": {
+                    "TagFieldSpecifications": [
+                        { "ResourceType": "subnet", "TagKeys": ["Name"] }
+                    ]
+                } }
+            }),
+            false,
+        ),
+        (
+            "TagFieldSpecifications ResourceType=Instance (wrong case)",
+            json!({
+                "TelemetryType": "Logs",
+                "DestinationConfiguration": { "VPCFlowLogParameters": {
+                    "TagFieldSpecifications": [
+                        { "ResourceType": "Instance", "TagKeys": ["Name"] }
+                    ]
+                } }
+            }),
+            false,
+        ),
+        (
+            "TagFieldSpecifications names one resource type twice",
+            json!({
+                "TelemetryType": "Logs",
+                "DestinationConfiguration": { "VPCFlowLogParameters": {
+                    "TagFieldSpecifications": [
+                        { "ResourceType": "instance", "TagKeys": ["Name"] },
+                        { "ResourceType": "instance", "TagKeys": ["Owner"] }
+                    ]
+                } }
+            }),
+            false,
+        ),
+        (
+            "TagFieldSpecifications repeats one tag key inside an entry",
+            json!({
+                "TelemetryType": "Logs",
+                "DestinationConfiguration": { "VPCFlowLogParameters": {
+                    "TagFieldSpecifications": [
+                        { "ResourceType": "instance", "TagKeys": ["Name", "Name"] }
+                    ]
+                } }
+            }),
+            false,
+        ),
+        (
+            "TagFieldSpecifications empty, one below its 1-entry lower bound",
+            json!({
+                "TelemetryType": "Logs",
+                "DestinationConfiguration": { "VPCFlowLogParameters": {
+                    "TagFieldSpecifications": []
+                } }
+            }),
+            false,
+        ),
+        (
+            "TagKeys empty, one below its 1-key lower bound",
+            json!({
+                "TelemetryType": "Logs",
+                "DestinationConfiguration": { "VPCFlowLogParameters": {
+                    "TagFieldSpecifications": [
+                        { "ResourceType": "instance", "TagKeys": [] }
+                    ]
+                } }
+            }),
+            false,
+        ),
+        (
+            "TagKeys with three keys, one past its 2-key upper bound",
+            json!({
+                "TelemetryType": "Logs",
+                "DestinationConfiguration": { "VPCFlowLogParameters": {
+                    "TagFieldSpecifications": [
+                        { "ResourceType": "instance", "TagKeys": ["Name", "Owner", "Fleet"] }
+                    ]
+                } }
+            }),
+            false,
+        ),
     ];
 
     for (index, (case, rule, accepted)) in rows.into_iter().enumerate() {

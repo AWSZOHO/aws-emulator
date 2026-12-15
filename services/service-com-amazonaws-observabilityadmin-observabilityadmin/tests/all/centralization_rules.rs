@@ -980,7 +980,7 @@ async fn an_unknown_identifier_is_a_modelled_404() {
 ///
 /// The value catalogs are exactly what
 /// `smithy_query(query="shape",shape="<Enum>")` reports for
-/// `EncryptedLogGroupStrategy`, `EncryptionStrategy`,
+/// `EncryptedLogGroupStrategy`, `CentralizeWithDataProtection`, `EncryptionStrategy`,
 /// `EncryptionConflictResolutionStrategy`, `EncryptionScope`, `DeletionProtection` and
 /// `TagConflictResolutionStrategy`.
 fn enum_members() -> Vec<(&'static str, Vec<&'static str>, &'static [&'static str])> {
@@ -993,6 +993,15 @@ fn enum_members() -> Vec<(&'static str, Vec<&'static str>, &'static [&'static st
                 "EncryptedLogGroupStrategy",
             ],
             &["ALLOW", "SKIP"],
+        ),
+        (
+            "CentralizeWithDataProtection",
+            vec![
+                "Source",
+                "SourceLogsConfiguration",
+                "CentralizeWithDataProtection",
+            ],
+            &["ENABLED", "DISABLED"],
         ),
         (
             "EncryptionStrategy",
