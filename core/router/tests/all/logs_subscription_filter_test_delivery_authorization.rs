@@ -15,9 +15,9 @@
 //! service could not make, followed by the AUTHORIZATION ANSWER the write was refused with where a
 //! document in force JUDGED it — the session the write is made as, the action the destination's
 //! service authorizes it under, the destination resource and the rule that withheld it; a role
-//! whose documents in force mention the write nowhere earns the answer of an implicit deny, while a
-//! role carrying NO permissions document at all has an empty policy set, so nothing judged the
-//! write and the refusal states the stream to check instead
+//! whose documents in force mention the write nowhere earns the answer of an implicit deny, which
+//! is what a role carrying NO permissions document at all earns too, a role this account's IAM
+//! holds being the authority on what may be done under it
 //! (`logs_subscription_filter_refusal_separates_grant_from_stream.rs` is that half of the
 //! rule's own suite). A
 //! configuration the write is allowed for is stored and reported back.
@@ -734,8 +734,9 @@ fn resolved(
 /// is the authorization answer of the service that owns the destination — a row whose role carries
 /// an explicit `Deny` is refused BY that deny, whatever else any document states, and a row whose
 /// documents grant the write nowhere by IAM's default deny, which names the action nothing granted.
-/// A row carrying NO permissions document at all states nothing for anything to judge, so its
-/// refusal is the class's own sentence about the stream to check
+/// A row carrying NO permissions document at all is answered by that default deny as well: its
+/// policy set allows the write nowhere, and a role this account's IAM holds is the authority on
+/// what may be done under it
 /// ([`crate::logs_subscription_filter_refusal_separates_grant_from_stream`] is that half of the
 /// rule's own suite).
 fn refusal_message(row: &Row, target: &str) -> String {
@@ -745,9 +746,6 @@ fn refusal_message(row: &Row, target: &str) -> String {
         .flatten()
         .chain(row.attached.iter().flatten())
         .collect();
-    if documents.is_empty() {
-        return not_deliverable_stream_state(row.vendor.kind());
-    }
     let reason = if documents.iter().any(|(effect, _, _)| *effect == "Deny") {
         IDENTITY_POLICY_EXPLICIT_DENY.to_string()
     } else {
@@ -994,10 +992,16 @@ async fn a_refused_configuration_is_served_once_the_role_is_granted_the_write() 
         "roleArn": role_arn(role),
     });
 
-    // Nothing in force states anything about the write — the role carries no permissions document
-    // at all — so no service judged it: the put is refused with the class's own sentence about the
-    // stream to check, and the group holds no filter.
-    let expected = not_deliverable_stream_state(Vendor::Kinesis.kind());
+    // Nothing in force allows the write — the role carries no permissions document at all — so the
+    // destination's service answers it with its default deny, which names the action nothing
+    // granted, and the group holds no filter.
+    let expected = undeliverable(
+        Vendor::Kinesis.kind(),
+        role,
+        PUT_RECORD,
+        &arn,
+        &no_identity_policy_allows(PUT_RECORD),
+    );
     let (status, body) = aws.logs("PutSubscriptionFilter", &put).await;
     assert_eq!(
         (status, error_code(&body).as_str(), body["message"].as_str()),

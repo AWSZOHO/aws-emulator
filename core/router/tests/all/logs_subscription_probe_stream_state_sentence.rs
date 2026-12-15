@@ -25,7 +25,7 @@
 //! The stream's own state is read FIRST, so a configuration whose stream could not take a record is
 //! answered about the stream whatever its role is allowed: no service judged a write that was never
 //! attempted, so there is no grant to name. A ready stream under a role that states NO permissions
-//! at all is answered about the stream too, nothing having judged that write either.
+//! at all is answered about the GRANT instead, that role's policy set allowing the write nowhere.
 //!
 //! The rows differ along what the rule generalises over: the state the destination stream is in
 //! when the put arrives (never created, deleted and reported gone, still being created, its shard
@@ -117,7 +117,7 @@ impl Stream {
 /// What the row's delivery role is allowed on that stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Grant {
-    /// No permissions document at all, so the role's policy set is empty and judges nothing.
+    /// No permissions document at all, so the role's policy set allows the write nowhere.
     Nothing,
     /// An inline policy allowing another action of that service on the row's own stream: a document
     /// in force, which grants the write nothing.
@@ -194,14 +194,14 @@ fn rows() -> Vec<Row> {
             grant: Grant::Nothing,
             answer: Answer::StreamState,
         },
-        // The stream CAN take a record and nothing in force judged the write either, the role
-        // stating no permissions at all, so the client is sent to the stream here too.
+        // The stream CAN take a record, so what the refusal is about is the write itself: the
+        // role's policy set allows it nowhere, which is the destination service's own default deny.
         Row {
             case: "a ready stream under a role carrying no permissions document",
             name: "ready-and-ungranted",
             stream: Stream::Ready,
             grant: Grant::Nothing,
-            answer: Answer::StreamState,
+            answer: Answer::AuthorizationNothingAllows,
         },
         // The stream CAN take a record and a document in force refused the write, so what the
         // refusal states is the destination service's own authorization answer.

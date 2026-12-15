@@ -12,12 +12,12 @@
 //! so `arn:aws:sts::<account>:assumed-role/<role name>/<session>` of the configuration's own
 //! role), the action that service authorizes the write under, the destination resource the request
 //! named, and which rule withheld it — the statement that said no where one did, and otherwise the
-//! default deny naming the action nothing granted, which is what a role whose own document in
-//! force covers the write nowhere earns. The stream-state wording — the answer a RETRY resolves —
-//! is what every configuration NOTHING judged earns: a destination whose own stream could not take
-//! the record, a role this service cannot assume at all, and a role that states no identity-based
-//! permissions whatever, whose empty policy set is no evidence about the role, so no document was
-//! ever evaluated against the write. Either refusal stores no filter and writes no record. A
+//! default deny naming the action nothing granted, which is what a role whose documents in
+//! force cover the write nowhere earns — an EMPTY policy set included, a role this account's IAM
+//! holds being the authority on what may be done under it. The stream-state wording — the answer a
+//! RETRY resolves — is what a configuration NOTHING judged earns: a destination whose own stream
+//! could not take the record, and a role this service cannot assume at all, where no write was ever
+//! attempted. Either refusal stores no filter and writes no record. A
 //! configuration the write IS allowed for is stored, reported back, and the record reaches the
 //! stream.
 //!
@@ -430,8 +430,7 @@ enum Outcome {
     /// authorization answer, closed by the rule that withheld it.
     WithheldWrite(Rule),
     /// Nothing judged the write — the role is not one this service may assume, so no write was
-    /// attempted, or it states no permissions at all, so no document was ever evaluated — and the
-    /// refusal is the stream-state sentence.
+    /// attempted at all — and the refusal is the stream-state sentence.
     Unjudged,
     /// The write is allowed: the filter is stored and the record reaches the stream.
     Served,
@@ -466,15 +465,15 @@ fn rows() -> Vec<Row> {
     vec![
         // The recorded case: a role created moments earlier, trusted by this service, holding no
         // permissions document at all, against a stream that is demonstrably usable. Its policy
-        // set is EMPTY, so nothing was ever evaluated against the write and no service answered
-        // anything about it: the configuration earns the sentence a client retries on.
+        // set allows the write nowhere, and a role this account's IAM holds is the authority on
+        // what may be done under it, so the destination's service answers with its default deny.
         Row {
             case: "a delivery role carrying no permissions document at all",
             name: "granted-nothing",
             trusted: LOGS_PRINCIPAL,
             inline: None,
             attached: None,
-            outcome: Outcome::Unjudged,
+            outcome: Outcome::WithheldWrite(Rule::NothingAllows),
         },
         // The grant is in force and names ANOTHER row's equally usable stream, so what the refusal
         // names has to be the destination THIS request carried.
