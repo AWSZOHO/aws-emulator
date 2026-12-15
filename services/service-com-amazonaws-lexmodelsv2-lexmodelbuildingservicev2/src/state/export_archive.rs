@@ -152,6 +152,13 @@ pub const EXPORT_ARCHIVE_MEDIA_TYPE: &str = "application/zip";
 /// The file every archive opens with, naming what the archive holds.
 pub const EXPORT_ARCHIVE_MANIFEST: &str = "manifest.json";
 
+/// The member of that file every statement about the archive is written under.
+///
+/// A consumer of a Lex export — the console importer, `StartImport`, a job that re-imports
+/// an archive — reads what the bundle is from this one member, so the archive is only a Lex
+/// export if it carries that name exactly as the format spells it.
+pub const EXPORT_ARCHIVE_MANIFEST_MEMBER: &str = "metaData";
+
 /// The schema version the manifest states for the definition files beside it. One version
 /// is published, and every file in an archive this service assembles is written to it.
 pub const EXPORT_ARCHIVE_SCHEMA_VERSION: &str = "1.0";
@@ -473,14 +480,45 @@ pub fn export_archive_url(
 
 /// What the archive's manifest states: the schema its definition files are written to, the
 /// file format the job was asked for, and the kind of resource the archive holds.
-fn manifest(file_format: &str, resource_type: &str) -> Value {
+///
+/// The one manifest every archive this crate assembles carries, whichever call assembled it
+/// (an export job, or the bot locale a recommendation proposes), so no two of them can come
+/// to state the bundle differently.
+///
+/// `resource_type` is the kind of resource as the API names it — the `ExportResourceType`
+/// values of `ListExports` — and is written in the ARCHIVE FORMAT's own spelling of it
+/// ([`archive_resource_type`]), which is not the API's.
+pub fn manifest(file_format: &str, resource_type: &str) -> Value {
     json!({
-        "metadata": {
+        EXPORT_ARCHIVE_MANIFEST_MEMBER: {
             "schemaVersion": EXPORT_ARCHIVE_SCHEMA_VERSION,
             "fileFormat": file_format,
-            "resourceType": resource_type,
+            "resourceType": archive_resource_type(resource_type),
         }
     })
+}
+
+/// The kind of resource an archive holds, in the spelling the EXPORT FORMAT gives it: the
+/// API's own name for it (`Bot`, `BotLocale`, `CustomVocabulary`) in upper case, with its
+/// words separated by `_` — `BOT`, `BOT_LOCALE`, `CUSTOM_VOCABULARY`.
+///
+/// The manifest of a recorded Lex export of a whole bot states `BOT` where the API's
+/// `ExportResourceType` filter names that same export `Bot`, so the two vocabularies are not
+/// one: a definition file is read by the import side, not by an API client — the same reason
+/// a locale's confidence threshold is written under the export format's own member name (see
+/// [`bot_locale_definition`]). The conversion is stated once here rather than as a second
+/// table of names, so a resource type the API gains is spelled for the archive by the same
+/// rule.
+#[must_use]
+pub fn archive_resource_type(resource_type: &str) -> String {
+    let mut spelled = String::with_capacity(resource_type.len() + 1);
+    for (index, character) in resource_type.char_indices() {
+        if character.is_ascii_uppercase() && index > 0 {
+            spelled.push('_');
+        }
+        spelled.extend(character.to_uppercase());
+    }
+    spelled
 }
 
 /// One bot's definition, as the archive writes it: what it is called, which bot and which
@@ -875,4 +913,55 @@ pub fn export_archive_bytes(
         .finish()
         .map(|written| ::bytes::Bytes::from(written.into_inner()))
         .map_err(|_| ExportArchiveRefused::Unwritable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: the manifest states the bundle under the one member a Lex export carries it
+    /// under, and names the kind of resource in the export format's own spelling of the
+    /// API's resource type.
+    #[test]
+    fn the_manifest_states_the_bundle_the_export_format_names() {
+        // Every kind of export this service records, as the API's own `ExportResourceType`
+        // names it (`crate::state::exports`), and the spelling the archive gives it.
+        let rows: [(&str, &str, &str); 4] = [
+            ("a whole bot", EXPORT_RESOURCE_TYPE_BOT, "BOT"),
+            (
+                "one locale of a bot version",
+                EXPORT_RESOURCE_TYPE_BOT_LOCALE,
+                "BOT_LOCALE",
+            ),
+            (
+                "the custom vocabulary of a locale",
+                EXPORT_RESOURCE_TYPE_CUSTOM_VOCABULARY,
+                "CUSTOM_VOCABULARY",
+            ),
+            ("a test set", EXPORT_RESOURCE_TYPE_TEST_SET, "TEST_SET"),
+        ];
+        for (case, resource_type, spelled) in rows {
+            let actual = archive_resource_type(resource_type);
+            assert_eq!(
+                actual, spelled,
+                "case {case:?}: expected the archive's spelling {spelled:?}, got {actual:?}"
+            );
+            let manifest = manifest("LexJson", resource_type);
+            let stated = &manifest[EXPORT_ARCHIVE_MANIFEST_MEMBER];
+            assert_eq!(
+                (
+                    stated["fileFormat"].as_str(),
+                    stated["resourceType"].as_str(),
+                    stated["schemaVersion"].as_str(),
+                ),
+                (
+                    Some("LexJson"),
+                    Some(spelled),
+                    Some(EXPORT_ARCHIVE_SCHEMA_VERSION),
+                ),
+                "case {case:?}: the manifest must state the format and the resource type \
+                 under {EXPORT_ARCHIVE_MANIFEST_MEMBER:?}, got {manifest:?}"
+            );
+        }
+    }
 }

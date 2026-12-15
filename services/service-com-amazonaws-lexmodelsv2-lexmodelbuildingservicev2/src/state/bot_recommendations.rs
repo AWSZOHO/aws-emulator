@@ -790,13 +790,10 @@ pub fn recommended_bot_locale_archive(
     let mut files = vec![
         ExportArchiveFile {
             path: EXPORT_ARCHIVE_MANIFEST.to_string(),
-            document: rendered(&::serde_json::json!({
-                "metadata": {
-                    "schemaVersion": EXPORT_ARCHIVE_SCHEMA_VERSION,
-                    "fileFormat": BOT_RECOMMENDATION_ARCHIVE_FILE_FORMAT,
-                    "resourceType": EXPORT_RESOURCE_TYPE_BOT_LOCALE,
-                }
-            }))?,
+            document: rendered(&manifest(
+                BOT_RECOMMENDATION_ARCHIVE_FILE_FORMAT,
+                EXPORT_RESOURCE_TYPE_BOT_LOCALE,
+            ))?,
         },
         ExportArchiveFile {
             path: format!(

@@ -515,7 +515,7 @@ async fn an_export_archive_is_assembled_from_the_stored_definition_it_names() {
         // The MANIFEST states what the archive holds and the format it was asked for.
         let manifest = document(&entries, state::EXPORT_ARCHIVE_MANIFEST)
             .unwrap_or_else(|| panic!("case {name:?}: the archive must carry a manifest"));
-        let metadata = member(&manifest, "metadata");
+        let metadata = member(&manifest, state::EXPORT_ARCHIVE_MANIFEST_MEMBER);
         assert_eq!(
             text(&metadata, "schemaVersion"),
             state::EXPORT_ARCHIVE_SCHEMA_VERSION,
@@ -530,9 +530,9 @@ async fn an_export_archive_is_assembled_from_the_stored_definition_it_names() {
         );
         assert_eq!(
             text(&metadata, "resourceType"),
-            case.resource_type,
-            "case {name:?}: the manifest must state the kind of resource exported, got \
-             {manifest:?}"
+            state::archive_resource_type(case.resource_type),
+            "case {name:?}: the manifest must state the kind of resource exported in the \
+             export format's own spelling of it, got {manifest:?}"
         );
 
         // The BOT's definition, on an export of a whole bot: the stored bot, at the

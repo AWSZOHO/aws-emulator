@@ -287,4 +287,206 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
     pub fn remove_resource_policy(&mut self, resource: &PolicyResource) -> Option<ResourcePolicy> {
         self.resource_policies.remove(&resource.policy_key())
     }
+
+    /// Add `statement` to the policy attached to `resource`, creating that policy when the
+    /// resource carries none, and answer the record as it now stands.
+    ///
+    /// "If a resource policy exists, the statement is added to the current resource policy.
+    /// If a policy doesn't exist, a new policy is created"
+    /// (`CreateResourcePolicyStatement`), which is why this one call serves both: a caller
+    /// builds a policy up statement by statement without ever naming the document.
+    pub fn add_policy_statement(
+        &mut self,
+        resource: &PolicyResource,
+        statement: ::serde_json::Value,
+    ) -> ResourcePolicy {
+        let stored = self
+            .resource_policies
+            .entry(resource.policy_key())
+            .or_insert_with(ResourcePolicy::empty);
+        stored.add_statement(statement);
+        stored.clone()
+    }
+
+    /// Remove the statement `statement_id` names from the policy attached to `resource` and
+    /// answer the record as it now stands, or `None` when the policy holds no statement
+    /// under that name.
+    ///
+    /// Removing the LAST statement removes the policy itself: a resource policy is the
+    /// statements it holds, so a document with none left is no policy at all and the reads
+    /// that require one answer the resource that carries none
+    /// ([`no_policy_for_resource`]). The record answered is the one the removal left, which
+    /// for that last statement is a policy holding nothing — the revision the delete minted,
+    /// which is what the call reports back.
+    pub fn remove_policy_statement(
+        &mut self,
+        resource: &PolicyResource,
+        statement_id: &str,
+    ) -> Option<ResourcePolicy> {
+        let key = resource.policy_key();
+        let stored = self.resource_policies.get_mut(&key)?;
+        if !stored.remove_statement(statement_id) {
+            return None;
+        }
+        let left = stored.clone();
+        if left.statement_ids().is_empty() {
+            self.resource_policies.remove(&key);
+        }
+        Some(left)
+    }
+}
+
+/// The policy-language version every document this service WRITES declares: the current one
+/// of the two the language defines (`service_common::iam_policy::POLICY_VERSIONS`), which is
+/// the version IAM documents every new policy should use.
+pub const WRITTEN_POLICY_VERSION: &str = ::service_common::iam_policy::POLICY_VERSIONS[0];
+
+/// The element one statement carries its NAME under: `statementId` "is the same as the Sid
+/// IAM property" (`CreateResourcePolicyStatement`), which is how the IAM JSON policy
+/// language spells it (`service_common::iam_policy::STATEMENT_ELEMENTS`).
+pub const STATEMENT_ID_ELEMENT: &str = "Sid";
+
+/// What this control plane says when a statement call names a statement the policy does not
+/// hold: the statement the request asked for and the ARN it named, both read back so the
+/// caller can re-read the policy and retry.
+///
+/// `statementId` is documented as "the name of the statement" and "must be unique within the
+/// policy", so a name the policy carries no statement under addresses nothing for a delete
+/// to remove — which is the modelled `ResourceNotFoundException` ("You asked to describe a
+/// resource that doesn't exist") — and the sentence states that in this slice's own idiom,
+/// ending in the family's "and try your request again." like the rest of it.
+#[must_use]
+pub fn no_policy_statement(statement_id: &str, resource_arn: &str) -> String {
+    format!(
+        "There is no policy statement with the id {statement_id} for resourceArn \
+         {resource_arn}. Describe the resource policy to get the statements it holds and try \
+         your request again."
+    )
+}
+
+/// What it says when a CREATE names a statement the policy already holds: "the statement
+/// name must be unique within the policy", so a name already in it is the conflicting state
+/// the modelled `ConflictException` (HTTP 409) reports.
+#[must_use]
+pub fn policy_statement_already_exists(statement_id: &str, resource_arn: &str) -> String {
+    format!(
+        "There is already a policy statement with the id {statement_id} for resourceArn \
+         {resource_arn}. Use another statement id and try your request again."
+    )
+}
+
+/// What it says when a statement names a principal that is neither one Amazon Web Services
+/// service nor one IAM principal.
+///
+/// The modelled `Principal` carries a `service` and an `arn` and documents the rule its two
+/// members are under — "You must provide a `service` or an `arn`, but not both in the same
+/// statement" — which the shape itself cannot express, so a statement breaking it is refused
+/// with the modelled `ValidationException` rather than stored as a statement naming nobody or
+/// naming two principals at once.
+#[must_use]
+pub const fn invalid_policy_principal() -> &'static str {
+    "Each principal of a policy statement must specify either a service or an arn, but not \
+     both. Correct the principal and try your request again."
+}
+
+impl ResourcePolicy {
+    /// The policy a statement call starts from when the resource carries none: a document
+    /// declaring the current policy version and holding no statement yet, before the
+    /// revision the first statement mints.
+    ///
+    /// It is never reported in this state — the call that creates it adds its statement
+    /// before the store is unlocked, and the delete that empties it removes the record (see
+    /// [`ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State::remove_policy_statement`]) —
+    /// so a policy a read reports always holds at least one statement.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            policy: ::service_common::json_document::minified(
+                &::serde_json::json!({
+                    "Version": WRITTEN_POLICY_VERSION,
+                    ::service_common::iam_policy::REQUIRED_POLICY_ELEMENT: [],
+                })
+                .to_string(),
+            ),
+            // The first statement mints revision [`FIRST_POLICY_REVISION`], the same way
+            // every later edit mints the next one.
+            revision: 0,
+        }
+    }
+
+    /// The `Sid` of every statement this policy holds, in the order the document writes
+    /// them: what a statement call checks a name against.
+    #[must_use]
+    pub fn statement_ids(&self) -> Vec<String> {
+        self.statements()
+            .iter()
+            .filter_map(|statement| {
+                statement
+                    .get(STATEMENT_ID_ELEMENT)
+                    .and_then(::serde_json::Value::as_str)
+                    .map(str::to_string)
+            })
+            .collect()
+    }
+
+    /// Add `statement` to this policy's statements and mint the next revision of it.
+    pub fn add_statement(&mut self, statement: ::serde_json::Value) {
+        let mut statements = self.statements();
+        statements.push(statement);
+        self.write_statements(statements);
+    }
+
+    /// Remove the statement `statement_id` names and mint the next revision of this policy,
+    /// or answer `false` when it holds no statement under that name — in which case the
+    /// policy and its revision are left exactly as they were.
+    pub fn remove_statement(&mut self, statement_id: &str) -> bool {
+        let before = self.statements();
+        let left: Vec<::serde_json::Value> = before
+            .iter()
+            .filter(|statement| {
+                statement
+                    .get(STATEMENT_ID_ELEMENT)
+                    .and_then(::serde_json::Value::as_str)
+                    != Some(statement_id)
+            })
+            .cloned()
+            .collect();
+        if left.len() == before.len() {
+            return false;
+        }
+        self.write_statements(left);
+        true
+    }
+
+    /// The statements this policy's document holds, read through the one reading of the IAM
+    /// JSON policy language this tree has
+    /// (`service_common::iam_policy::statements`) — so a document is read for its
+    /// statements exactly as the evaluation of it reads them, whether it writes one
+    /// statement or a list of them.
+    fn statements(&self) -> Vec<::serde_json::Value> {
+        let document: ::serde_json::Value = match ::serde_json::from_str(&self.policy) {
+            Ok(document) => document,
+            // Not a readable document at all: there is nothing in it to keep, and the
+            // statement this call is about is what the policy comes to hold.
+            Err(_) => return Vec::new(),
+        };
+        ::service_common::iam_policy::statements(&document)
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
+    /// Replace this policy's statements with `statements` and mint the next revision of it.
+    ///
+    /// The document is rewritten rather than edited in place, so a policy a statement call
+    /// built and one a caller supplied whole are reported in the same one layout every
+    /// stored document is reported in ([`ResourcePolicy::replace`]).
+    fn write_statements(&mut self, statements: Vec<::serde_json::Value>) {
+        let document = ::serde_json::json!({
+            "Version": WRITTEN_POLICY_VERSION,
+            ::service_common::iam_policy::REQUIRED_POLICY_ELEMENT:
+                ::serde_json::Value::Array(statements),
+        });
+        self.replace(&document.to_string());
+    }
 }

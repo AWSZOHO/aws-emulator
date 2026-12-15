@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateResourcePolicyStatement
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateResourcePolicyStatement`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateResourcePolicyStatement::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Adds one statement to the resource policy of the bot or bot alias the request names,
+//! creating that policy when the resource carries none — the statements are held, read back
+//! and removed through `crate::state::resource_policies`.
 //!
 //! ## Shape of an operation
 //!
@@ -183,18 +178,170 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateResourcePolicyStatement` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateResourcePolicyStatementErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateResourcePolicyStatement"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateResourcePolicyStatementErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the Lex Models V2 store is unavailable".to_string()),
+                },
+            )
+        })?;
+
+        // Every principal states one subject: "you must provide a service or an arn, but not
+        // both in the same statement", a rule the modelled shape cannot express.
+        if !input.principal.iter().all(names_one_principal) {
+            return Err(
+                CreateResourcePolicyStatementErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(crate::state::invalid_policy_principal().to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // `resourceArn` is "the ARN of the bot or bot alias that the resource policy is
+        // attached to", so a value naming no resource of this control plane names nothing
+        // for this statement to be attached to.
+        let Some(resource) = crate::state::policy_resource(&input.resource_arn) else {
+            return Err(
+                CreateResourcePolicyStatementErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let mut store = state.lock();
+
+        // A statement is attached TO a resource, so the resource has to be one this store
+        // holds: nothing is recorded for an ARN whose bot or alias does not exist.
+        if !store.holds_policy_resource(&resource) {
+            return Err(
+                CreateResourcePolicyStatementErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // `expectedRevisionId` is "the identifier of the revision of the policy to edit. If
+        // this revision ID doesn't match the current revision ID, Amazon Lex throws an
+        // exception", and a request naming none edits whatever revision the store holds.
+        let carried = store.resource_policy(&resource).cloned();
+        let refusal = match &carried {
+            Some(policy) => policy.revision_refusal(
+                input.expected_revision_id.as_deref(),
+                &input.resource_arn,
+            ),
+            // A resource carrying no policy yet is at no revision at all, so a request
+            // naming one asks to edit a revision that does not exist.
+            None => input
+                .expected_revision_id
+                .as_ref()
+                .map(|_| crate::state::no_policy_for_resource(&input.resource_arn)),
+        };
+        if let Some(message) = refusal {
+            return Err(
+                CreateResourcePolicyStatementErrorModeled::PreconditionFailedException(
+                    PreconditionFailedException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // "The statement name must be unique within the policy", so a name the policy
+        // already holds a statement under is the conflicting state this operation models.
+        let taken = carried
+            .as_ref()
+            .is_some_and(|policy| policy.statement_ids().contains(&input.statement_id));
+        if taken {
+            return Err(
+                CreateResourcePolicyStatementErrorModeled::ConflictException(ConflictException {
+                    message: Some(crate::state::policy_statement_already_exists(
+                        &input.statement_id,
+                        &input.resource_arn,
+                    )),
+                })
+                .into(),
+            );
+        }
+
+        let statement = statement_document(&input);
+        let policy = store.add_policy_statement(&resource, statement);
+
+        Ok(CreateResourcePolicyStatementOutput {
+            resource_arn: Some(input.resource_arn),
+            revision_id: Some(policy.revision_id()),
+        })
+    }
+}
+
+/// Whether `principal` names exactly one subject: "you must provide a `service` or an `arn`,
+/// but not both in the same statement".
+fn names_one_principal(principal: &Principal) -> bool {
+    principal.service.is_some() != principal.arn.is_some()
+}
+
+/// The statement this request adds to the policy, as the IAM JSON policy language writes one.
+///
+/// Every element comes from the request: the `Sid` is the `statementId` ("the ID is the same
+/// as the Sid IAM property"), the `Effect` is the modelled `effect`, the `Principal` names the
+/// subjects the request listed, the `Action` is the Amazon Lex actions "that this policy
+/// either allows or denies" and the `Condition` is the condition block it supplied. The
+/// `Resource` is the ARN the request attached the statement TO, which is the resource those
+/// actions apply to.
+///
+/// A list of exactly one value is written as that value, which is how IAM renders a
+/// single-element `Action` or `Principal`; two or more are written as the array.
+fn statement_document(input: &CreateResourcePolicyStatementInput) -> ::serde_json::Value {
+    let mut statement = ::serde_json::Map::new();
+    statement.insert(
+        crate::state::STATEMENT_ID_ELEMENT.to_string(),
+        ::serde_json::json!(input.statement_id),
+    );
+    statement.insert("Effect".to_string(), ::serde_json::json!(input.effect));
+    statement.insert("Principal".to_string(), principals(&input.principal));
+    statement.insert("Action".to_string(), one_or_many(input.action.clone()));
+    statement.insert(
+        "Resource".to_string(),
+        ::serde_json::json!(input.resource_arn),
+    );
+    if let Some(condition) = &input.condition {
+        statement.insert("Condition".to_string(), ::serde_json::json!(condition));
+    }
+    ::serde_json::Value::Object(statement)
+}
+
+/// The `Principal` element naming `principals`: the IAM principals under `AWS` and the
+/// service principals under `Service`, which is how the language spells each kind.
+fn principals(principals: &[Principal]) -> ::serde_json::Value {
+    let mut element = ::serde_json::Map::new();
+    let named = |subject: fn(&Principal) -> Option<&String>| -> Vec<String> {
+        principals.iter().filter_map(subject).cloned().collect()
+    };
+    let iam = named(|principal| principal.arn.as_ref());
+    if !iam.is_empty() {
+        element.insert("AWS".to_string(), one_or_many(iam));
+    }
+    let services = named(|principal| principal.service.as_ref());
+    if !services.is_empty() {
+        element.insert("Service".to_string(), one_or_many(services));
+    }
+    ::serde_json::Value::Object(element)
+}
+
+/// `values` as a policy element: the one value it holds, or the array of them.
+fn one_or_many(values: Vec<String>) -> ::serde_json::Value {
+    match <[String; 1]>::try_from(values) {
+        Ok([only]) => ::serde_json::json!(only),
+        Err(values) => ::serde_json::json!(values),
     }
 }

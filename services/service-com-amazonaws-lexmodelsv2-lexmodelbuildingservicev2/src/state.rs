@@ -83,9 +83,15 @@
 //! intents of — see [`bot_recommendations`].
 //!
 //! The resource policy slice (`CreateResourcePolicy`, `DescribeResourcePolicy`,
-//! `UpdateResourcePolicy`, `DeleteResourcePolicy`) is served out of `resource_policies`,
+//! `UpdateResourcePolicy`, `DeleteResourcePolicy`, `CreateResourcePolicyStatement`,
+//! `DeleteResourcePolicyStatement`) is served out of `resource_policies`,
 //! keyed by the bot or bot alias the `resourceArn` of the request names — see
 //! [`resource_policies`].
+//!
+//! The tagging slice (`TagResource`, `UntagResource`, `ListTagsForResource`) is served out
+//! of the tagged RESOURCES themselves — the `botTags` a bot was created with and the `tags`
+//! an alias was created with — so a tag a create supplied is the tag a read reports; see
+//! [`resource_tags`].
 
 mod bot_recommendation_transcripts;
 mod bot_recommendations;
@@ -99,6 +105,7 @@ mod imported_resources;
 mod imports;
 mod prompt_defaults;
 mod resource_policies;
+mod resource_tags;
 mod test_execution_run;
 mod test_executions;
 mod test_set_records;
@@ -1769,7 +1776,14 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
     /// Store the alias Amazon Lex keeps for testing a bot, as creating the bot does, and
     /// answer the id it carries ([`TEST_BOT_ALIAS_ID`]).
     pub fn add_test_bot_alias(&mut self, bot_id: &str, now: SystemTime) -> String {
-        let alias = BotAlias::test_alias(bot_id, now);
+        let mut alias = BotAlias::test_alias(bot_id, now);
+        // `testBotAliasTags` is documented as a list of tags to add to the TEST ALIAS for a
+        // bot, so the tags the bot was created with are that alias's own: they are what a
+        // tag read of the alias reports and what a tag edit of it edits.
+        alias.tags = self
+            .bots
+            .get(bot_id)
+            .and_then(|bot| bot.test_bot_alias_tags.clone());
         let bot_alias_id = alias.bot_alias_id.clone();
         self.bot_aliases
             .insert(bot_alias_key(bot_id, &bot_alias_id), alias);

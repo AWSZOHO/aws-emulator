@@ -97,6 +97,17 @@
 //! it, and `StartImport` reads that object back
 //! (`crate::state::uploaded_import_archive`).
 //!
+//! ## The authorization layer every handler runs under
+//!
+//! AWS decides authorization at the IAM layer, in front of the service: a caller that no
+//! policy allows the action to is refused `AccessDeniedException` and the call performs
+//! nothing, so a refused write leaves no resource behind and a refused read reports nothing.
+//! That decision is a property of the request's identity, the action it names and the
+//! resource it addresses rather than of what a handler goes on to do, so it is taken ONCE
+//! here — in [`authorization::Gated`], which [`Service::override_operation`] serves every
+//! routable request through — and nowhere else. [`authorization`] holds the lookups, the
+//! decision and the sentence.
+//!
 //! ## The request-deserialization layer
 //!
 //! A body value whose JSON class the modelled member it is bound to cannot be read from never
@@ -112,6 +123,7 @@ use smithy_server_runtime::{
 use std::sync::Arc;
 
 pub(crate) mod bot_recommendation_artifacts;
+pub mod authorization;
 pub(crate) mod download_plane;
 mod enum_value_sets;
 pub(crate) mod export_archive;
@@ -193,6 +205,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// `DescribeBotRecommendation` announced for them, under the same contract as
     /// [`Self::export_archive`] (see [`bot_recommendation_artifacts`]).
     bot_recommendation_artifacts: bot_recommendation_artifacts::BotRecommendationArtifactRoute<Eng>,
+    /// Serves every routable request behind the decision AWS takes in front of a handler:
+    /// whether IAM lets the caller perform the action the request names on the resource it
+    /// addresses (see [`authorization`]). It delegates to [`Self::media_type`]'s own rule, so
+    /// a request it does not refuse is answered exactly as before.
+    gated: authorization::Gated<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -207,7 +224,10 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             ),
             export_archive: export_archive::ExportArchiveRoute::new(Arc::clone(&engine)),
             bot_recommendation_artifacts:
-                bot_recommendation_artifacts::BotRecommendationArtifactRoute::new(engine),
+                bot_recommendation_artifacts::BotRecommendationArtifactRoute::new(Arc::clone(
+                    &engine,
+                )),
+            gated: authorization::Gated::new(engine),
         }
     }
 }
@@ -277,16 +297,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             return Some(&unreadable_values::UNREADABLE_VALUES as &dyn ErasedOperation);
         }
         // Every request the generated routing table can serve is served through the
-        // shared media-type wrapper, which delegates to that same table entry and then
-        // announces what it answered the way this service announces it — reaching the
-        // refusal the framework renders inside the request walk, which is otherwise
-        // answered under the protocol-implied value (see the module header).
+        // authorization wrapper, which takes IAM's decision in front of the operation and
+        // then delegates to the shared media-type wrapper — that same table entry, with what
+        // it answered announced the way this service announces it, reaching the refusal the
+        // framework renders inside the request walk, which is otherwise answered under the
+        // protocol-implied value (see the module header).
         // The routing stays the model's: a request whose routing key names no modelled
         // operation is declined here, so the framework answers it as the unroutable
         // request it is — through `override_routing_error` below, which announces that
         // answer under the same rule.
         service_common::response_media_type::routes(&self.entry, req)
-            .then_some(&self.media_type as _)
+            .then_some(&self.gated as _)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
