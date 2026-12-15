@@ -629,9 +629,9 @@ async fn a_value_a_legacy_condition_compares_against_is_held_to_the_value_rules(
     // stores is. The rows vary the surface (both readers' filter maps and a write's
     // `Expected`), the member the value sits in (`AttributeValueList` or `Value`), the
     // rule it breaks (the documented nesting depth, and the numeric domain) and the depth
-    // itself. WHETHER the clause carries the `1 validation error detected: ` envelope is the
-    // one thing the surface does decide: a read's filter states it alone, and of the writes
-    // that carry an `Expected` map the delete does too (see
+    // itself. WHETHER the clause carries the `1 validation error detected: ` envelope follows
+    // the MEMBER the condition arrived in: a read's filter states it alone, and the member a
+    // write states its condition through carries it on every such write (see
     // [`crate::legacy_expected_shape_envelope`], which owns that rule).
     let rows: Vec<(&str, &str, Value, String)> = vec![
         (
@@ -692,7 +692,7 @@ async fn a_value_a_legacy_condition_compares_against_is_held_to_the_value_rules(
                 "Key": {"pk": {"S": "k1"}, "sk": {"S": "s1"}},
                 "Expected": {"a": {"Value": nested_value(40)}},
             }),
-            nesting.to_string(),
+            format!("{ENVELOPE}{nesting}"),
         ),
         (
             "an Expected Value whose number is outside the documented range",

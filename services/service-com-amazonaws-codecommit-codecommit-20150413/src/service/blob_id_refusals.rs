@@ -6,10 +6,15 @@
 //! # The rule
 //!
 //! `BlobIdRequiredException` is the refusal for a blob id member the request did not
-//! send, and the message names that member: a comparison takes TWO blob id members, so
-//! which one was left out is the one thing a caller cannot work out from the code
-//! alone ([`crate::state::blob_id_required_message`], where this crate words that
-//! code). Nothing else of the request reaches the text.
+//! send, and it says which member only where the operation takes MORE THAN ONE blob id
+//! member: that is the one thing a caller cannot work out from the code alone when two
+//! members could have earned it ([`crate::state::blob_id_required_message`], where this
+//! crate words that code). An operation that takes a SINGLE blob id member states the
+//! code with nothing beside it — the code already names the member, so no part of the
+//! request is left to report.
+//!
+//! Nothing else of the request reaches the text either way: not the repository, not the
+//! other side of a comparison.
 //!
 //! A blob id that IS present and does not name a git object is a different refusal
 //! and carries a message of its own: `InvalidBlobIdException` naming the rejected
@@ -32,6 +37,17 @@ use smithy_server_runtime::{Refused, Violation, ViolationKind};
 /// one of those out.
 const REQUIRED_BLOB_ID_MEMBERS: &[&str] = &["blobId", "afterBlobId"];
 
+/// The required blob id members whose operation takes MORE THAN ONE blob id member, so
+/// the refusal has to say which of them was left out: `GetBlobDifferences` compares the
+/// blob named by `beforeBlobId` with the one named by `afterBlobId`
+/// (`smithy_query(query="operation",operation="GetBlob,GetBlobDifferences")`), and only
+/// the second of that pair is required, so a caller reading the code alone cannot tell
+/// which side the service was missing.
+///
+/// `GetBlob` takes `blobId` and no other member of the kind, so its refusal names
+/// nothing: the code is the whole answer.
+const NAMED_BLOB_ID_MEMBERS: &[&str] = &["afterBlobId"];
+
 /// The error code the model declares for a blob id a request did not send, which is
 /// also the `__type` an SDK maps to its typed exception.
 const BLOB_ID_REQUIRED: &str = "BlobIdRequiredException";
@@ -44,6 +60,14 @@ pub fn refusal_for(violation: &Violation) -> Option<Refused> {
         && REQUIRED_BLOB_ID_MEMBERS.contains(&violation.path.as_str());
     absent_blob_id.then(|| Refused {
         code: BLOB_ID_REQUIRED.to_string(),
-        message: crate::state::blob_id_required_message(&violation.path),
+        // The refusal of a single-member operation says nothing beside the code, which
+        // is the empty text here: a refusal worded at the request boundary is rendered
+        // with a message member whatever this chooses, so the nearest answer to a code
+        // on its own is a code with no text under it.
+        message: if NAMED_BLOB_ID_MEMBERS.contains(&violation.path.as_str()) {
+            crate::state::blob_id_required_message(&violation.path)
+        } else {
+            String::new()
+        },
     })
 }

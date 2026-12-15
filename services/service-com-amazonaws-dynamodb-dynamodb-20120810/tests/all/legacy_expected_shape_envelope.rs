@@ -9,11 +9,10 @@
 //! once, DynamoDB will return a ValidationException"), and an entry whose members cannot be
 //! read as an expectation is refused 400 `ValidationException` with the clause for the rule it
 //! broke, opening with the fixed `One or more parameter values were invalid: ` and naming the
-//! attribute whose entry carried it — the one part taken from the request. The CLAUSE is the
-//! same sentence on every write that carries the map; what the write decides is whether it is
-//! stated inside the `<N> validation error(s) detected: ` envelope: the writes that hand over a
-//! PAYLOAD beside their condition state it inside that envelope, and the delete, which carries
-//! the addressed key alone, states the clause on its own.
+//! attribute whose entry carried it — the one part taken from the request. The CLAUSE and the
+//! form it is stated in are the same on every write that carries the map: the clause sits inside
+//! the `<N> validation error(s) detected: ` envelope, because that envelope follows the MEMBER
+//! the condition was stated through and not the operation that carried it.
 //!
 //! The rows span what the rule generalises over:
 //!
@@ -22,8 +21,8 @@
 //!   of the condition twice, a comparison with nothing to compare, and operands naming no
 //!   comparison;
 //! * both families, so the one clause set is read in both forms;
-//! * all three conditional writes, each carrying the payload its own model requires, so each
-//!   clause is read in the form its own write states it in;
+//! * all three conditional writes, each carrying the payload its own model requires, so one
+//!   clause set is read on every write that can carry the map;
 //! * the ATTRIBUTE the entry is keyed by, which is the clause's only variable part — one row
 //!   per clause keys the entry by a different name, so a clause that hard-codes one fails;
 //! * and the control: an entry this service CAN read states a condition that is evaluated, so
@@ -97,12 +96,11 @@ impl Write {
     }
 
     /// What this write puts in front of a clause about its `Expected` map: the
-    /// request-validation envelope for the writes that carry the payload their condition
-    /// guards, and nothing at all for the delete, which carries the addressed key alone.
+    /// request-validation envelope, on every write that carries the map — the envelope follows
+    /// the member the condition was stated through, so no write states that clause bare.
     fn envelope(self) -> &'static str {
         match self {
-            Self::Put | Self::Update => ENVELOPE,
-            Self::Delete => "",
+            Self::Put | Self::Update | Self::Delete => ENVELOPE,
         }
     }
 
@@ -137,10 +135,10 @@ enum Family {
 
 /// RULE: every clause of the `Expected`-entry shape family is the same sentence on all three
 /// writes — the comparison family and the expectation family alike, with the attribute the
-/// entry was keyed by as the one variable part — stated inside the request-validation envelope
-/// by the writes that carry a payload beside their condition and on its own by the delete.
+/// entry was keyed by as the one variable part — and every one of them is stated inside the
+/// request-validation envelope, whichever write carried the map.
 #[tokio::test]
-async fn an_expected_entrys_shape_clause_is_stated_the_way_its_own_write_states_it() {
+async fn an_expected_entrys_shape_clause_is_stated_the_one_way_on_every_write() {
     let router = seeded().await;
     let before = stored(&router).await;
 

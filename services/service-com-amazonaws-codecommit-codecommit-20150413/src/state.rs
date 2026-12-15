@@ -1107,10 +1107,11 @@ pub fn branch_name_exists_message(branch_name: &str) -> String {
 /// did not send — the one place this crate words that code.
 ///
 /// The template's single slot is that member's name as the model spells it on the
-/// wire, which is the only variable part: the refusal is that a value the operation
-/// cannot run without was not supplied, and a comparison takes TWO blob id members,
-/// so naming the one at fault is what tells a caller which value to add. Nothing
-/// else of the request reaches the text — not the repository, not the other side.
+/// wire, which is the only variable part. It is read for the operation that takes
+/// TWO blob id members, where naming the one at fault is what tells a caller which
+/// value to add; the operation that takes a single one states the code with nothing
+/// beside it (`crate::service::blob_id_refusals`). Nothing else of the request
+/// reaches the text — not the repository, not the other side.
 ///
 /// A member the model marks `@required` never reaches a handler, so this is read
 /// where such a request is refused (`crate::service`). A blob id that IS present and

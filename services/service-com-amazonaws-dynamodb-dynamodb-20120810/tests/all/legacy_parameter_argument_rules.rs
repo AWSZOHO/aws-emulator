@@ -413,12 +413,13 @@ async fn an_illegal_legacy_argument_is_a_client_error_with_the_sentence_for_its_
                 "Expected": {"a": {"Exists": true, "ComparisonOperator": "NOT_NULL"}},
             }),
             // This one is about the COMPARISON the entry named beside its existence test, and
-            // the delete carries the addressed key alone, so it states the clause on its own
-            // where the put above states the same family inside the envelope
+            // the envelope follows the MEMBER the condition was stated through, so the delete
+            // states this family inside the envelope exactly as the put above does
             // ([`crate::legacy_expected_shape_envelope`] owns that rule).
-            "One or more parameter values were invalid: Exists and ComparisonOperator cannot \
-             be used together for Attribute: a"
-                .to_string(),
+            format!(
+                "{ENVELOPE}One or more parameter values were invalid: Exists and \
+                 ComparisonOperator cannot be used together for Attribute: a"
+            ),
         ),
     ];
 

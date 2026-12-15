@@ -203,11 +203,11 @@ fn member_positions(value: &Value) -> Vec<(String, &'static str, Value, String)>
             "DeleteItem",
             json!({"TableName": TABLE, "Key": {"pk": {"S": "k1"}},
                    "Expected": {"guard": {"Value": value}}}),
-            // The delete carries the addressed key alone beside its condition, so a clause
-            // about its `Expected` map is stated on its own
+            // Every write that carries the legacy `Expected` map states a clause about one
+            // of its entries inside the request-validation envelope
             // ([`crate::legacy_expected_shape_envelope`] owns that rule).
             format!(
-                "{INVALID}: Value must be provided when Exists is null for Attribute: \
+                "{ENVELOPE}{INVALID}: Value must be provided when Exists is null for Attribute: \
                  guard"
             ),
         ),

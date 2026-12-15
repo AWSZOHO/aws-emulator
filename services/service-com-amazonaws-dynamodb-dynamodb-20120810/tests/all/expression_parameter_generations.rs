@@ -568,18 +568,13 @@ const DEEP_VALUE_MESSAGE: &str = "1 validation error detected: Nesting Levels ha
                                   beyond supported limit";
 
 /// The clause an empty string set earns, whichever member carried it.
+///
+/// Both sentences above are what a DELETE states about its own legacy `Expected` map too: the
+/// envelope follows the MEMBER the condition was stated through, so every write that carries
+/// that map states the clause inside it ([`crate::legacy_expected_shape_envelope`] owns that
+/// rule).
 const EMPTY_SET_MESSAGE: &str = "1 validation error detected: One or more parameter values were \
                                  invalid: An string set  may not be empty";
-
-/// The same two sentences as a DELETE states them about its own legacy `Expected` map: that
-/// operation carries the addressed key alone beside its condition, so it states the clause on
-/// its own where the writes that hand over a payload envelope it
-/// ([`crate::legacy_expected_shape_envelope`] owns that rule).
-const DEEP_VALUE_ON_A_DELETES_CONDITION: &str = "Nesting Levels have exceeded supported limits: \
-                                                 Attributes in the item have nested levels \
-                                                 beyond supported limit";
-const EMPTY_SET_ON_A_DELETES_CONDITION: &str = "One or more parameter values were invalid: An \
-                                                string set  may not be empty";
 
 /// An attribute value nesting `levels` containers deep, each level a one-element list.
 fn nested(levels: usize) -> Value {
@@ -653,7 +648,7 @@ async fn a_value_the_legacy_generation_carries_is_held_to_the_same_rules() {
                 "Key": {"pk": {"S": "k1"}, "sk": {"S": "s1"}},
                 "Expected": {"a": {"Value": deep.clone()}},
             }),
-            DEEP_VALUE_ON_A_DELETES_CONDITION,
+            DEEP_VALUE_MESSAGE,
         ),
         (
             "a DeleteItem whose Expected entry compares against an empty set",
@@ -663,7 +658,7 @@ async fn a_value_the_legacy_generation_carries_is_held_to_the_same_rules() {
                 "Key": {"pk": {"S": "k1"}, "sk": {"S": "s1"}},
                 "Expected": {"a": {"Value": empty_set.clone()}},
             }),
-            EMPTY_SET_ON_A_DELETES_CONDITION,
+            EMPTY_SET_MESSAGE,
         ),
         (
             "a DeleteItem binding an empty set through its expression",

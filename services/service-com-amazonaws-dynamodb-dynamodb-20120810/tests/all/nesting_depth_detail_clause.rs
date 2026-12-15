@@ -159,7 +159,7 @@ fn surfaces() -> Vec<Surface> {
                 json!({"TableName": TABLE, "Key": {"pk": {"S": "seed"}},
                        "Expected": {"doc": {"Value": deep}}})
             },
-            expected: || NESTING_EXCEEDED.to_string(),
+            expected: || format!("{ONE_VIOLATION}{NESTING_EXCEEDED}"),
         },
         Surface {
             case: "the item of a batched write's PutRequest",

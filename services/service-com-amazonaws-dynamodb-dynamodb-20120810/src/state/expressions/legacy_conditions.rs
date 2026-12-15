@@ -106,10 +106,9 @@ pub(super) fn attribute_value_list_without_comparator(name: &str) -> RequestErro
 /// inside the validation envelope ([`envelopes_legacy_refusals`]).
 pub fn check_legacy_condition_values<'v>(
     member: &str,
-    carrier: Option<ExpectedCarrier>,
     values: impl Iterator<Item = (&'v str, &'v AttributeValue)>,
 ) -> Result<(), RequestError> {
-    let enveloped = states_inside_the_envelope(member, carrier);
+    let enveloped = envelopes_legacy_refusals(member);
     for (name, value) in values {
         check_attribute_value(name, value).map_err(|error| {
             if enveloped {
@@ -133,14 +132,12 @@ pub fn check_legacy_condition_values<'v>(
 /// [`check_write_condition`] cannot read them two different ways.
 pub fn check_expected_condition_values(
     expected: Option<&HashMap<String, ExpectedAttributeValue>>,
-    carrier: Option<ExpectedCarrier>,
 ) -> Result<(), RequestError> {
     let Some(expected) = expected else {
         return Ok(());
     };
     check_legacy_condition_values(
         EXPECTED_MEMBER,
-        carrier,
         expected.iter().flat_map(|(name, condition)| {
             condition
                 .value
@@ -151,46 +148,6 @@ pub fn check_expected_condition_values(
     )
 }
 
-/// WHICH write carried the legacy `Expected` map a refusal is about.
-///
-/// What it decides is the one thing about such a refusal that is not the same on every write:
-/// whether the clause one entry of the map earns is stated inside the
-/// `<N> validation error(s) detected: ` envelope ([`ExpectedCarrier::envelopes_refusals`]). The
-/// clause itself — the sentence and the attribute it names — is identical on all three.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExpectedCarrier {
-    /// `PutItem` and `UpdateItem`, which carry the payload the condition guards beside it.
-    PutOrUpdate,
-    /// `DeleteItem`, which carries the addressed key alone.
-    Delete,
-}
-
-impl ExpectedCarrier {
-    /// Whether a refusal about one entry of the legacy `Expected` map this write carried is
-    /// stated inside the `<N> validation error(s) detected: ` envelope.
-    ///
-    /// Recorded behaviour, and the whole reason this carrier is threaded through: the writes
-    /// that carry a payload beside their condition state the clause inside that envelope, and
-    /// the delete states the clause on its own. The model says nothing about either form.
-    #[must_use]
-    pub fn envelopes_refusals(self) -> bool {
-        matches!(self, Self::PutOrUpdate)
-    }
-}
-
-/// Whether a refusal about one entry of the legacy condition map `member` is stated inside the
-/// `<N> validation error(s) detected: ` envelope.
-///
-/// Two readings, one per kind of legacy map: the map a WRITE guards its payload with follows the
-/// WRITE that carried it ([`ExpectedCarrier`]), and the maps a READ narrows its result with carry
-/// no carrier and follow the member alone ([`envelopes_legacy_refusals`]).
-fn states_inside_the_envelope(member: &str, carrier: Option<ExpectedCarrier>) -> bool {
-    carrier.map_or_else(
-        || envelopes_legacy_refusals(member),
-        ExpectedCarrier::envelopes_refusals,
-    )
-}
-
 /// Whether the condition a conditional write states is satisfied by the stored item.
 ///
 /// One entry point for all three single-item writes: each states its condition the
@@ -198,13 +155,12 @@ fn states_inside_the_envelope(member: &str, carrier: Option<ExpectedCarrier>) ->
 /// combined by `ConditionalOperator` — and they are incompatible with each other
 /// ("Use ConditionExpression instead"; a request may not use both).
 ///
-/// `carrier` names the write the legacy map arrived on, for the one thing it decides
-/// ([`ExpectedCarrier`]); `None` for a caller that carries no such map at all — an element of
-/// a transactional write, whose condition is a `ConditionExpression`.
+/// How a refusal about one entry of that map is stated follows the MEMBER the condition was
+/// stated through, so every write that carries the map states the clause one of its entries
+/// earns the same way ([`envelopes_legacy_refusals`]).
 pub fn write_condition_satisfied(
     condition_expression: Option<&str>,
     expected: Option<&HashMap<String, ExpectedAttributeValue>>,
-    carrier: Option<ExpectedCarrier>,
     conditional_operator: Option<&str>,
     substitutions: Substitutions<'_>,
     item: Option<&Item>,
@@ -215,7 +171,6 @@ pub fn write_condition_satisfied(
     check_write_condition(
         condition_expression,
         expected,
-        carrier,
         conditional_operator,
         substitutions,
     )?;
@@ -224,9 +179,7 @@ pub fn write_condition_satisfied(
         (Some(expression), None) => {
             ParsedCondition::parse("ConditionExpression", expression, substitutions)?.evaluate(item)
         }
-        (None, Some(expected)) => {
-            expected_satisfied(expected, carrier, conditional_operator, item)
-        }
+        (None, Some(expected)) => expected_satisfied(expected, conditional_operator, item),
         // A request stating its condition both ways was refused above, and one stating
         // it neither way asks for nothing to be checked.
         (Some(_), Some(_)) | (None, None) => Ok(true),
@@ -244,12 +197,9 @@ pub fn write_condition_satisfied(
 /// a missing table. [`write_condition_satisfied`] runs the same check, so the two
 /// readings of the same members cannot drift apart.
 ///
-/// `carrier` names the write the legacy map arrived on, for the one thing it decides
-/// ([`ExpectedCarrier`]).
 pub fn check_write_condition(
     condition_expression: Option<&str>,
     expected: Option<&HashMap<String, ExpectedAttributeValue>>,
-    carrier: Option<ExpectedCarrier>,
     conditional_operator: Option<&str>,
     substitutions: Substitutions<'_>,
 ) -> Result<(), RequestError> {
@@ -276,12 +226,12 @@ pub fn check_write_condition(
             )?;
             // Every value the map compares against is held to the documented value rules,
             // before the stored item is read against any of them.
-            check_expected_condition_values(Some(expected), carrier)?;
+            check_expected_condition_values(Some(expected))?;
             conditional_operator_any(conditional_operator)?;
             for (name, condition) in expected {
                 // Read against NO item: every refusal an entry earns is a fact of the
                 // entry, so the walk that evaluates one surfaces exactly those.
-                expected_entry_satisfied(name, condition, carrier, None)?;
+                expected_entry_satisfied(name, condition, None)?;
             }
             Ok(())
         }
@@ -309,7 +259,6 @@ pub fn conditional_operator_any(conditional_operator: Option<&str>) -> Result<bo
 /// Whether the legacy `Expected` map holds for the stored item.
 pub(super) fn expected_satisfied(
     expected: &HashMap<String, ExpectedAttributeValue>,
-    carrier: Option<ExpectedCarrier>,
     conditional_operator: Option<&str>,
     item: Option<&Item>,
 ) -> Result<bool, RequestError> {
@@ -319,7 +268,7 @@ pub(super) fn expected_satisfied(
     let mut satisfied = !any;
     for (name, condition) in expected {
         let held = item.get(name);
-        let holds = expected_entry_satisfied(name, condition, carrier, held)?;
+        let holds = expected_entry_satisfied(name, condition, held)?;
         if any {
             satisfied |= holds;
         } else {
@@ -345,13 +294,12 @@ pub(super) fn expected_satisfied(
 pub(super) fn expected_entry_satisfied(
     name: &str,
     condition: &ExpectedAttributeValue,
-    carrier: Option<ExpectedCarrier>,
     held: Option<&AttributeValue>,
 ) -> Result<bool, RequestError> {
-    let enveloped = states_inside_the_envelope(EXPECTED_MEMBER, carrier);
-    // Every refusal about this entry is stated the way the write that carried the map states
-    // them, whichever check below notices: the ones the helpers of the legacy comparison raise
-    // follow the same rule as the ones stated here ([`ExpectedCarrier`]).
+    let enveloped = envelopes_legacy_refusals(EXPECTED_MEMBER);
+    // Every refusal about this entry is stated the way every other refusal about this map is,
+    // whichever check below notices: the ones the helpers of the legacy comparison raise
+    // follow the same rule as the ones stated here ([`envelopes_legacy_refusals`]).
     let as_stated = move |error: RequestError| {
         if enveloped {
             error
