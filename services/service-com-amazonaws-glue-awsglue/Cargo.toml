@@ -154,6 +154,13 @@ service-com-amazonaws-sqs-amazonsqs = { workspace = true }
 # `service_common::sqs_client` builds (no network client feature is enabled: the transport is
 # the emulator's own, so no socket is opened and no host is resolved).
 aws-sdk-sqs = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# The AWS CodeCommit client a synchronization of a job FROM source control reads that job's
+# artifacts through: the repository is CodeCommit's resource, so the definition a pull applies
+# is read from that service's own API over the in-process callback into this same emulator
+# (`state::job_source_control`), never from a repository outside it. No network client feature
+# is enabled: the transport is the emulator's own, so no socket is opened and no host is
+# resolved.
+aws-sdk-codecommit = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -195,6 +202,10 @@ service-com-amazonaws-lakeformation-awslakeformation = { workspace = true }
 # stack creates the bucket, the role, the job, the queues, the queue policies and the rule
 # through each owning service's own API, so the deployment has to be served here.
 service-com-amazonaws-cloudformation-cloudformation = { workspace = true }
+# CodeCommit, mounted beside Glue on one engine in the suite that synchronizes a job from the
+# repository holding its artifacts (`tests/all/job_source_control_pull.rs`): the artifacts that
+# suite commits through that service's own API are the ones the pull reads back.
+service-com-amazonaws-codecommit-codecommit-20150413 = { workspace = true }
 # The CloudFormation client that suite deploys the stack with, over the in-process callback
 # into this same emulator (no network client feature is enabled: the transport is the
 # emulator's own). The Amazon SQS client it reads the delivered envelope with is the one the

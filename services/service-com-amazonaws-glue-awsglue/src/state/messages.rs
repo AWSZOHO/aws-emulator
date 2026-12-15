@@ -1799,6 +1799,97 @@ pub fn entity_read_names_no_connection() -> String {
     members_must_not_be_null(&[CONNECTION_NAME_MEMBER])
 }
 
+/// The member a clause about the name of the JOB a synchronization addresses names: the
+/// job's own `jobName`, spelled as the operations that synchronize a job with a remote
+/// repository spell it (`UpdateJobFromSourceControlRequest$JobName`), lower-camel cased the
+/// way every clause of this envelope spells a member.
+const SYNCHRONIZED_JOB_NAME_MEMBER: &str = "jobName";
+
+/// A synchronization between a job and the remote repository holding its artifacts
+/// (`UpdateJobFromSourceControl`) that names no job to synchronize. The member is optional in
+/// the model and nothing else in the request addresses a job, so the layer in front of this
+/// service requires it and refuses a request carrying no value for it before any job is
+/// looked up.
+///
+/// RECORDED: the refusal is that layer's own — 400 `ValidationException` carrying the
+/// validation report over the one member the request left out
+/// ([`members_must_not_be_null`]) — and the member it names is the job's own name
+/// ([`SYNCHRONIZED_JOB_NAME_MEMBER`]).
+pub fn synchronization_names_no_job() -> String {
+    members_must_not_be_null(&[SYNCHRONIZED_JOB_NAME_MEMBER])
+}
+
+/// A synchronization between a job and a remote repository that, once the coordinates it
+/// names are laid over the ones the job already carried, still names no repository to
+/// synchronize against: no provider holding the artifacts, or no repository holding them.
+///
+/// NOT recorded: what is pinned is the behaviour — 400 with the operation's modelled
+/// `InvalidInputException`, the class a caller catches for a value the SERVICE judged — and
+/// the wording follows the nearest recorded analogue this service has for a member a job
+/// write cannot proceed without ([`job_definition_member_null`], "Command should not be
+/// null."), naming the member of the synchronization the value was owed for as the model
+/// spells it. A later fixer with a recording of this refusal should tighten the wording to it.
+pub fn synchronization_names_no_repository(member: &str) -> String {
+    job_definition_member_null(member)
+}
+
+/// A synchronization that reads a job's definition out of a remote repository
+/// (`UpdateJobFromSourceControl`) where that repository holds no artifact for the job: no
+/// repository of that name, no such commit or branch in it, or no document under the job's own
+/// name anywhere in the folder the configuration points at.
+///
+/// NOT recorded: what is pinned is the behaviour — 400 with the operation's modelled
+/// `EntityNotFoundException`, the class of "a specified entity does not exist" — and the
+/// sentence names the two things the lookup was made of, the repository and the job, following
+/// the service's nearest recorded analogue for a named miss of one resource
+/// ([`database_not_found`], "Database <name> not found."). A later fixer with a recording of
+/// this refusal should tighten the wording to it.
+pub fn repository_holds_no_job_artifact(repository: &str, job_name: &str) -> String {
+    format!("Repository {repository} holds no artifact for job {job_name}.")
+}
+
+/// A synchronization pointed at a repository hosted OUTSIDE this service, which opens no
+/// connection to anything outside itself, so the repository was never reached and nothing is
+/// stated about what it holds.
+///
+/// NOT recorded: what is pinned is the behaviour — 400 with the operation's modelled
+/// `InvalidInputException` — and the sentence names the one thing the attempt was decided by,
+/// the provider the coordinates point at, worded as the service's own report for a call it
+/// could serve only by reaching something outside it
+/// ([`connection_did_not_reach_the_source`], "Unable to connect to the <type> data source.").
+pub fn repository_was_not_reached(provider: &str) -> String {
+    format!("Unable to connect to the {provider} repository.")
+}
+
+/// The same synchronization where the repository DOES hold a document under the job's name but
+/// that document states no job definition at all.
+///
+/// NOT recorded: what is pinned is the behaviour — 400 with the operation's modelled
+/// `InvalidInputException`, the class a caller catches for a value the SERVICE judged, since
+/// the fault is in the artifact the call pointed at rather than in the repository's existence.
+/// The sentence names the job whose artifact could not be read and quotes nothing of the
+/// document.
+pub fn job_artifact_is_no_definition(job_name: &str) -> String {
+    format!("The artifact for job {job_name} is not a job definition.")
+}
+
+/// A synchronization that read a job's code out of the repository and could not write it to
+/// the Amazon S3 location the job runs its script from: a location that names no object, a
+/// bucket the object store holds nothing under, or a write that store refused.
+///
+/// NOT recorded: what is pinned is the behaviour — a 400 naming the location the code belongs
+/// at, through the operation's modelled `AccessDeniedException` where the store REFUSED the
+/// write ("access to a resource was denied") and its `InvalidInputException` otherwise, since
+/// such a location is a value the service judged. `detail` carries what the store answered,
+/// which is empty for a refusal: the class of the error states that case.
+pub fn job_script_not_written(location: &str, detail: &str) -> String {
+    if detail.is_empty() {
+        format!("The job script could not be written to {location}.")
+    } else {
+        format!("The job script could not be written to {location}: {detail}")
+    }
+}
+
 /// An entity read that names no entity the source behind the connection holds: the
 /// `ParentEntityName` of the listing ("Name of the parent entity for which you want to list
 /// the children") and the `EntityName` of the description ("The name of the entity that you

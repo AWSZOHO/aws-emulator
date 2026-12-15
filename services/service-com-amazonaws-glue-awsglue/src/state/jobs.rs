@@ -670,6 +670,29 @@ impl JobBookmarkState {
     }
 }
 
+/// One source control configuration laid OVER another: each coordinate `named` carries,
+/// falling back to the one `stored` carries for every coordinate it does not.
+///
+/// This is how a synchronizing call's repository information meets the configuration the job
+/// already holds ([`JobEntry::synchronize_source_control`]): the call's own coordinates say
+/// where the synchronization ran, and the rest of the configuration survives it.
+pub fn source_control_details_over(
+    stored: Option<&SourceControlDetails>,
+    named: &SourceControlDetails,
+) -> SourceControlDetails {
+    let stored = stored.cloned().unwrap_or_default();
+    SourceControlDetails {
+        provider: named.provider.clone().or(stored.provider),
+        repository: named.repository.clone().or(stored.repository),
+        owner: named.owner.clone().or(stored.owner),
+        branch: named.branch.clone().or(stored.branch),
+        folder: named.folder.clone().or(stored.folder),
+        last_commit_id: named.last_commit_id.clone().or(stored.last_commit_id),
+        auth_strategy: named.auth_strategy.clone().or(stored.auth_strategy),
+        auth_token: named.auth_token.clone().or(stored.auth_token),
+    }
+}
+
 impl JobEntry {
     /// Build a stored job from a `CreateJob` request plus the members the SERVICE
     /// fills: the documented defaults for an absent `JobMode`, `GlueVersion`,
@@ -823,6 +846,23 @@ impl JobEntry {
             runs,
             bookmark,
         };
+    }
+
+    /// The source control configuration this job is left carrying after a synchronization
+    /// between it and a remote repository, and the instant that synchronization wrote the
+    /// definition.
+    ///
+    /// A synchronizing call "supports optional parameters which take in the repository
+    /// information" (`UpdateJobFromSourceControl`), so each coordinate the call named states
+    /// the repository the synchronization ran against and every coordinate it left out keeps
+    /// what this job's own `SourceControlDetails` already named — a job configured with a
+    /// repository once is synchronized again by naming nothing but the job.
+    pub fn synchronize_source_control(&mut self, named: &SourceControlDetails, now: SystemTime) {
+        self.source_control_details = Some(source_control_details_over(
+            self.source_control_details.as_ref(),
+            named,
+        ));
+        self.last_modified_on = now;
     }
 
     /// The maximum number of this job's runs that may be in flight at once:
