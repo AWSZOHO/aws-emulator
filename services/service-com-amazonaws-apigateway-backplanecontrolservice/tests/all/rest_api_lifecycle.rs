@@ -416,6 +416,24 @@ pub(crate) fn gateway_with_acm_s3_and_dns() -> Gateway {
     gateway
 }
 
+/// One emulator with this service AND Amazon Cognito user pools mounted on ONE shared
+/// engine.
+///
+/// A `JWT` authorizer declares the issuers it trusts, and the key set an issuer of this
+/// emulator publishes is the user pool's own record, read through the shared engine — so a
+/// suite that drives a declaration against a pool this emulator serves needs both services on
+/// one router. Built on the one constructor above, so this service is mounted and the router
+/// configured exactly once in this target.
+pub(crate) fn gateway_with_cognito() -> Gateway {
+    let mut gateway = Gateway::new();
+    let engine = Arc::clone(&gateway.engine);
+    gateway.router.register_service(
+        service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice
+            ::EmulatedService::new(engine),
+    );
+    gateway
+}
+
 /// `CreateRestApi` for `name`, returning the API id and its root resource id.
 pub(crate) async fn create_api(gateway: &Gateway, name: &str) -> (String, String) {
     create_api_with_policy(gateway, name, None).await

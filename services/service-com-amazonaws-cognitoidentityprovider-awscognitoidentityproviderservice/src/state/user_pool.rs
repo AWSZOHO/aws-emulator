@@ -724,6 +724,51 @@ pub fn published_pool_issuer<Eng: Send + Sync + 'static>(
     Some(pools.pool(user_pool_id)?.issuer())
 }
 
+/// The key set the user pool publishing `issuer` publishes, read out of that pool's own
+/// record in `engine` ([`UserPool::jwks`]) — `None` when this emulator holds no pool
+/// publishing that issuer, and so publishes no key set under it.
+///
+/// The one answer to "which signing keys does the issuer this value names publish" for a
+/// service OTHER than this one that has to resolve them: a relying party configured with an
+/// issuer reads that document to learn which keys, named by which `kid`, under which `alg`,
+/// a token of that issuer may be signed with. Which pool publishes the issuer is the pool's
+/// own reading of it ([`UserPool::publishes_issuer`]), so a value naming another issuer that
+/// happens to end in a pool's id resolves nothing.
+///
+/// Only PUBLIC key parameters cross this seam, exactly as the published document carries
+/// them: no private key material and nothing of the pool's configuration.
+///
+/// LOCK ORDER: this takes THIS service's state lock and nothing else, as
+/// [`published_pool_issuer`] does.
+pub fn published_pool_key_set<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    issuer: &str,
+) -> Option<serde_json::Value> {
+    let pools = service_state(engine)?;
+    let pools = pools.lock();
+    Some(pools.pool_publishing_issuer(issuer)?.jwks())
+}
+
+/// WHERE the user pool publishing `issuer` publishes that key set, read out of that pool's
+/// own record in `engine` ([`UserPool::jwks_uri`]) — `None` when this emulator holds no pool
+/// publishing that issuer.
+///
+/// The companion of [`published_pool_key_set`] for a service that has to REPORT the locator
+/// rather than read the keys: a relying party is handed that address to fetch the document
+/// from, so it is the pool's own announced `jwks_uri`, which names an address this emulator
+/// answers on, and not a locator the reader composed out of the issuer.
+///
+/// LOCK ORDER: this takes THIS service's state lock and nothing else, as
+/// [`published_pool_issuer`] does.
+pub fn published_pool_jwks_uri<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    issuer: &str,
+) -> Option<String> {
+    let pools = service_state(engine)?;
+    let pools = pools.lock();
+    Some(pools.pool_publishing_issuer(issuer)?.jwks_uri())
+}
+
 /// Whether `issuer` and `other` are token issuers of the SAME user pool this emulator
 /// serves — the reading that joins two spellings of one pool's issuer.
 ///

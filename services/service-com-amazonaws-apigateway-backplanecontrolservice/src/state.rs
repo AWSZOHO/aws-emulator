@@ -4780,6 +4780,11 @@ pub use tag_quota::*;
 /// that module.
 pub mod jwt_authorizer;
 
+/// The signing keys the ISSUERS such an authorizer trusts publish — the key sets this
+/// process resolves and the cross-check of the algorithms the authorizer declares against
+/// them; see that module.
+pub mod jwt_issuer_keys;
+
 /// WHEN a record may carry an `endpointAccessMode` — the security policies that member is
 /// available for — and the refusal for a request that sets one without such a policy;
 /// re-exported whole, so a handler still reaches each name as `crate::state::…`.

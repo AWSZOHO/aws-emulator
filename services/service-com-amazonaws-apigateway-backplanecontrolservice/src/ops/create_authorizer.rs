@@ -170,7 +170,14 @@ use crate::state::{
 /// A list the record does not carry is reported absent rather than empty: `providerARNs`
 /// "For a TOKEN or REQUEST authorizer, this is not defined", and that is what an absent
 /// member says on the wire.
-pub fn authorizer_body(entry: &AuthorizerEntry) -> CreateAuthorizerOutput {
+///
+/// `engine` is what the `jwtConfiguration` of a `JWT` authorizer is rendered against: its
+/// `jwksUri` is the locator RESOLVED from the issuer's own published document, which is a
+/// fact of the issuer rather than of this record ([`crate::state::jwt_authorizer`]).
+pub fn authorizer_body<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    entry: &AuthorizerEntry,
+    engine: &Eng,
+) -> CreateAuthorizerOutput {
     CreateAuthorizerOutput {
         id: Some(entry.id.clone()),
         name: Some(entry.name.clone()),
@@ -186,7 +193,9 @@ pub fn authorizer_body(entry: &AuthorizerEntry) -> CreateAuthorizerOutput {
         jwt_configuration: entry
             .jwt_configuration
             .as_ref()
-            .map(crate::state::jwt_authorizer::configuration_body),
+            .map(|configuration| {
+                crate::state::jwt_authorizer::configuration_body(configuration, engine)
+            }),
     }
 }
 
@@ -640,6 +649,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // before the store lock is taken, so an authorizer that could authorize nothing never
         // reaches the records at all.
         crate::state::user_pool_state::require_provider_user_pools(&entry).map_err(bad_request)?;
+        // And the algorithms a `JWT` authorizer declares have to be ones the key set its
+        // trusted issuers publish offers a signing key for, since that key set is what a
+        // presented token of such an issuer is verified against
+        // ([`crate::state::jwt_issuer_keys`]).
+        crate::state::jwt_issuer_keys::require_issuers_offer_declared_algorithms(
+            &*self.engine,
+            entry.jwt_configuration.as_ref(),
+        )
+        .map_err(bad_request)?;
 
         let mut store = state.lock();
         {
@@ -678,6 +696,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some(crate::state::NO_SUCH_AUTHORIZER.to_string()),
             })
         })?;
-        Ok(authorizer_body(stored))
+        Ok(authorizer_body(stored, &*self.engine))
     }
 }

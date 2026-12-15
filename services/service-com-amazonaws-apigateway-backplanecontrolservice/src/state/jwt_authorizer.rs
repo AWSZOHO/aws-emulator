@@ -296,12 +296,23 @@ fn require_claim_rule(issuer: &str, claim: &JwtAdditionalClaim) -> Result<(), St
 /// crate renders that shape, so every reader of an authorizer reports one record the same
 /// way.
 ///
-/// `jwksUri` is filled in here because it is read-only and derived: it is where the issuer
-/// publishes the key set a verifier of its tokens fetches, which the tree's one locator of
-/// that document answers. A list the record does not carry is reported absent rather than
-/// empty, which is what an issuer declaring no additional claim rule says on the wire.
+/// `jwksUri` is filled in here because it is read-only and RESOLVED: "the JSON Web Key Set
+/// (JWKS) URI that API Gateway resolved from the issuer's OpenID Connect discovery document"
+/// (`JwtIssuer$jwksUri`). For an issuer this emulator serves, that resolution is the locator
+/// the issuer's own document announces ([`super::jwt_issuer_keys::published_jwks_uri`]),
+/// which is an address this emulator answers on — so a client handed it fetches the very key
+/// set the authorizer verifies tokens against. For an issuer this emulator does not serve
+/// nothing is resolved, and the member reports the well-known location of a key set under
+/// that issuer ([`::service_common::openid_discovery::jwks_uri`]), which is where its
+/// discovery document points by convention.
+///
+/// A list the record does not carry is reported absent rather than empty, which is what an
+/// issuer declaring no additional claim rule says on the wire.
 #[must_use]
-pub fn configuration_body(entry: &JwtConfigurationEntry) -> JwtConfiguration {
+pub fn configuration_body<Eng: Send + Sync + 'static>(
+    entry: &JwtConfigurationEntry,
+    engine: &Eng,
+) -> JwtConfiguration {
     JwtConfiguration {
         issuers: Some(
             entry
@@ -312,7 +323,12 @@ pub fn configuration_body(entry: &JwtConfigurationEntry) -> JwtConfiguration {
                     audiences: Some(issuer.audiences.clone()),
                     additional_claims: (!issuer.additional_claims.is_empty())
                         .then(|| issuer.additional_claims.clone()),
-                    jwks_uri: Some(::service_common::openid_discovery::jwks_uri(&issuer.issuer)),
+                    jwks_uri: Some(
+                        super::jwt_issuer_keys::published_jwks_uri(engine, &issuer.issuer)
+                            .unwrap_or_else(|| {
+                                ::service_common::openid_discovery::jwks_uri(&issuer.issuer)
+                            }),
+                    ),
                 })
                 .collect(),
         ),
@@ -652,7 +668,7 @@ mod tests {
             &["RS256", "ES256"],
         ))
         .expect("the declaration above is one every member admits");
-        let body = configuration_body(&stored);
+        let body = configuration_body(&stored, &::engine::InMemoryEngine::new());
         assert_eq!(
             body.default_algorithms.as_deref(),
             Some(&["RS256".to_string(), "ES256".to_string()][..]),

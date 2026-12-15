@@ -394,12 +394,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::user_pool_state::require_provider_user_pools(&updated)
             .map_err(PatchFailure::BadRequest)
             .map_err(patch_failure)?;
+        // And the algorithms its declaration accepts have to be ones the key set its trusted
+        // issuers publish offers a signing key for, the same precondition the create turns on
+        // the record it would store ([`crate::state::jwt_issuer_keys`]): a patch that moves an
+        // issuer or an algorithm onto a pair nothing could verify a token under is refused
+        // rather than stored.
+        crate::state::jwt_issuer_keys::require_issuers_offer_declared_algorithms(
+            &*self.engine,
+            updated.jwt_configuration.as_ref(),
+        )
+        .map_err(PatchFailure::BadRequest)
+        .map_err(patch_failure)?;
 
         api.authorizers
             .insert(input.authorizer_id.clone(), updated.clone());
         // Rendered through the one `Authorizer` body this crate builds, so the update
         // reports the record exactly as `GetAuthorizer` will read it back.
-        let body = super::create_authorizer::authorizer_body(&updated);
+        let body = super::create_authorizer::authorizer_body(&updated, &*self.engine);
         let output = UpdateAuthorizerOutput {
             id: body.id,
             name: body.name,
