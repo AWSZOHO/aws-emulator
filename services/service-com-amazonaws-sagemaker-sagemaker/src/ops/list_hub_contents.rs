@@ -335,9 +335,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map(|content| HubContentInfo {
                     hub_content_name: content.name.clone(),
                     hub_content_arn: content.arn.clone(),
-                    sage_maker_public_hub_content_arn: content
-                        .sage_maker_public_hub_content_arn
-                        .clone(),
+                    sage_maker_public_hub_content_arn:
+                        crate::state::referenced_public_content_arn(content),
                     hub_content_version: content.version.clone(),
                     hub_content_type: content.content_type.clone(),
                     document_schema_version: content.document_schema_version.clone(),
@@ -347,9 +346,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     hub_content_search_keywords: content.search_keywords.clone(),
                     hub_content_status: content.status.clone(),
                     creation_time: crate::state::timestamp(content.creation_time),
-                    original_creation_time: content
-                        .original_creation_time
-                        .map(crate::state::timestamp),
+                    original_creation_time: Some(crate::state::timestamp(
+                        content.original_creation_time,
+                    )),
                 })
                 .collect(),
             next_token,

@@ -1471,13 +1471,12 @@ fn hub_content_entity(
         hub_content_description: content.description.clone(),
         support_status: content.support_status.clone(),
         hub_content_search_keywords: content.search_keywords.clone(),
-        sage_maker_public_hub_content_arn: content.sage_maker_public_hub_content_arn.clone(),
+        sage_maker_public_hub_content_arn: crate::state::referenced_public_content_arn(content),
         hub_content_status: content.status.clone(),
         creation_time: crate::state::timestamp(content.creation_time),
-        last_modified_time: content.original_creation_time.map(|_| {
-            // A revised content's last modification is the creation of THIS version.
-            crate::state::timestamp(content.creation_time)
-        }),
+        // The instant this version last changed, as the record holds it — the same value
+        // every other reader of a stored version reports.
+        last_modified_time: Some(crate::state::timestamp(content.last_modified_time)),
         // The document, the markdown and the dependencies are stored by the import
         // operations, each its own open issue; a failure reason belongs to an import that
         // failed. The minimum referenced version and the tags ARE stored (by

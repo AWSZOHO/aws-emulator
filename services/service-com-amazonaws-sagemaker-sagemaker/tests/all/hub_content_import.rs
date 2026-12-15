@@ -63,11 +63,18 @@ struct Row<'a> {
     dependencies: &'a [(Option<&'a str>, Option<&'a str>)],
 }
 
-/// The ARN a hub content of `name` at `version` in [`HUB`] is minted with.
+/// The ARN a hub content of `name` at `version` in [`HUB`] is minted with — the ARN of one
+/// VERSION of the content.
 fn content_arn(content_type: &str, name: &str, version: &str) -> String {
     format!(
         "arn:aws:sagemaker:{REGION}:{ACCOUNT}:hub-content/{HUB}/{content_type}/{name}/{version}"
     )
+}
+
+/// The ARN of the CONTENT itself, carrying no version segment — the ARN the tag operations
+/// address, since a tag belongs to the content rather than to one revision of it.
+fn content_tag_arn(content_type: &str, name: &str) -> String {
+    format!("arn:aws:sagemaker:{REGION}:{ACCOUNT}:hub-content/{HUB}/{content_type}/{name}")
 }
 
 fn hub_arn(hub: &str) -> String {
@@ -438,7 +445,7 @@ async fn an_import_stores_the_document_and_every_reader_replays_it() {
             "case {}: the listed version, got {row_listed:?}",
             row.case
         );
-        let mut tags = listed_tags(&emulator, &expected_arn).await;
+        let mut tags = listed_tags(&emulator, &content_tag_arn(row.content_type, &name)).await;
         tags.sort();
         let mut want: Vec<(String, String)> = row
             .tags
@@ -523,6 +530,60 @@ async fn an_unversioned_import_takes_the_next_revision() {
                 *version,
                 "case {case}: the earlier version {version} must still be readable, \
                  got {earlier:?}"
+            );
+        }
+    }
+}
+
+/// RULE: `OriginalCreationTime` is the creation instant of the content's FIRST version —
+/// its own `CreationTime` while the hub holds one version of it, and the first version's
+/// creation once later revisions are imported.
+#[tokio::test]
+async fn the_original_creation_time_is_the_contents_first_version() {
+    // Rows differ along how many versions of one content the hub holds, and in which order
+    // the versions are imported — including a revision whose dotted components order
+    // differently from its text.
+    let cases: [(&str, &str, &[&str]); 3] = [
+        ("one-version", "singly", &["1.0.0"]),
+        ("two-versions", "revised", &["1.0.0", "1.1.0"]),
+        ("three-versions", "thrice", &["1.9.0", "1.10.0", "2.0.0"]),
+    ];
+
+    for (case, name, versions) in cases {
+        let emulator = emulator_with_hub().await;
+        let mut first_created: Option<f64> = None;
+        for version in versions {
+            emulator
+                .ok(
+                    "ImportHubContent",
+                    &import_request(
+                        HUB,
+                        name,
+                        "Model",
+                        "{}",
+                        json!({ "HubContentVersion": version }),
+                    ),
+                )
+                .await;
+            let row = listed(&emulator, case, "Model", name).await;
+            let created = row
+                .get("CreationTime")
+                .and_then(Value::as_f64)
+                .unwrap_or_else(|| panic!("case {case}: a CreationTime, got {row:?}"));
+            let original = row
+                .get("OriginalCreationTime")
+                .and_then(Value::as_f64)
+                .unwrap_or_else(|| panic!("case {case}: an OriginalCreationTime, got {row:?}"));
+            let first = *first_created.get_or_insert(created);
+            assert_eq!(
+                original, first,
+                "case {case}/{version}: OriginalCreationTime must be the first version's \
+                 creation {first}, got {original}"
+            );
+            assert!(
+                created >= original,
+                "case {case}/{version}: this version was created at or after the content, \
+                 got {created} and {original}"
             );
         }
     }
@@ -710,7 +771,7 @@ async fn an_unresolvable_hub_or_content_is_refused_with_resource_not_found() {
             "describe-a-version-never-imported",
             "DescribeHubContent",
             describe_request(HUB, "Model", "present", Some("9.9.9")),
-            "Hub content with name present and version 9.9.9 does not exist.".to_string(),
+            "Hub content with name present does not exist.".to_string(),
         ),
     ];
 
@@ -893,4 +954,193 @@ async fn an_off_enum_member_is_refused() {
         "ResourceNotFound",
         "a refused import must record nothing, got {refused:?}"
     );
+}
+
+/// RULE: an import is accepted only for a (`HubContentType`, `DocumentSchemaVersion`) pair
+/// this service has a document validator registered for; any other pair is refused with
+/// HTTP 400 `ValidationException` naming the content type and the schema version the
+/// request sent, and records nothing.
+#[tokio::test]
+async fn a_schema_version_with_no_document_validator_is_refused() {
+    let emulator = emulator_with_hub().await;
+
+    // Rows differ along the schema version the request names: every registered pair
+    // (`state::HUB_CONTENT_DOCUMENT_VALIDATORS`, one per member of the modelled
+    // `HubContentType` enum) is accepted, and a version below, just above, and far above
+    // the registered one is refused for every one of those content types.
+    let unregistered = ["0.0.1", "1.0.1", "1.1.0", "2.0.0", "9999.9999.9999"];
+    for (index, (content_type, schema_version)) in
+        state::HUB_CONTENT_DOCUMENT_VALIDATORS.iter().enumerate()
+    {
+        let name = format!("validated-{index}");
+        let accepted = emulator
+            .ok(
+                "ImportHubContent",
+                &import_request(
+                    HUB,
+                    &name,
+                    content_type,
+                    "{}",
+                    json!({ "DocumentSchemaVersion": schema_version }),
+                ),
+            )
+            .await;
+        assert_eq!(
+            str_field(&accepted, "HubContentArn"),
+            content_arn(content_type, &name, "1.0.0"),
+            "case {content_type}/{schema_version}: a registered pair must be imported, \
+             got {accepted:?}"
+        );
+
+        for (unregistered_index, version) in unregistered.iter().enumerate() {
+            // `HubContentName`'s pattern admits no `.`, so the row's name is built from the
+            // row's position rather than from the version it names.
+            let refused_name = format!("unvalidated-{index}-{unregistered_index}");
+            let (status, refused) = emulator
+                .call(
+                    "ImportHubContent",
+                    &import_request(
+                        HUB,
+                        &refused_name,
+                        content_type,
+                        "{}",
+                        json!({ "DocumentSchemaVersion": version }),
+                    ),
+                )
+                .await;
+            assert_eq!(
+                status, 400,
+                "case {content_type}/{version}: expected HTTP 400, got {status} {refused}"
+            );
+            assert_eq!(
+                error_code(&refused),
+                "ValidationException",
+                "case {content_type}/{version}: error code, got {refused:?}"
+            );
+            assert_eq!(
+                message(&refused),
+                format!(
+                    "Document validator does not exist for content type {content_type} \
+                     with version {version}."
+                ),
+                "case {content_type}/{version}: refusal message, got {refused:?}"
+            );
+
+            // The refused import recorded nothing: the content it named is not there.
+            let (status, described) = emulator
+                .call(
+                    "DescribeHubContent",
+                    &describe_request(HUB, content_type, &refused_name, None),
+                )
+                .await;
+            assert_eq!(
+                status, 400,
+                "case {content_type}/{version}: a refused import must record nothing, \
+                 got {status} {described}"
+            );
+        }
+    }
+}
+
+/// RULE: `DeleteHubContent` releases exactly the version its four members name, leaving the
+/// content's other versions in place; a version the hub does not hold and a hub that does
+/// not exist are refused with `ResourceNotFound` and release nothing.
+#[tokio::test]
+async fn deleting_a_version_releases_only_that_version() {
+    // Rows differ along WHICH of the versions the hub holds is released: the first, a
+    // middle one and the latest — including versions whose dotted components order
+    // differently from their text.
+    let held = ["1.0.0", "1.9.0", "1.10.0"];
+    for released in held {
+        let emulator = emulator_with_hub().await;
+        let name = "versioned";
+        for version in held {
+            emulator
+                .ok(
+                    "ImportHubContent",
+                    &import_request(
+                        HUB,
+                        name,
+                        "Model",
+                        "{}",
+                        json!({ "HubContentVersion": version }),
+                    ),
+                )
+                .await;
+        }
+
+        let body = json!({
+            "HubName": HUB,
+            "HubContentType": "Model",
+            "HubContentName": name,
+            "HubContentVersion": released,
+        });
+        let (status, answered) = emulator.call("DeleteHubContent", &body).await;
+        assert_eq!(
+            status, 200,
+            "case {released}: expected HTTP 200, got {status} {answered}"
+        );
+
+        for version in held {
+            let (status, described) = emulator
+                .call(
+                    "DescribeHubContent",
+                    &describe_request(HUB, "Model", name, Some(version)),
+                )
+                .await;
+            let expected = if version == released { 400 } else { 200 };
+            assert_eq!(
+                status, expected,
+                "case {released}: version {version} must answer {expected}, \
+                 got {status} {described}"
+            );
+            if version == released {
+                assert_eq!(
+                    error_code(&described),
+                    "ResourceNotFound",
+                    "case {released}: the released version's error code, got {described:?}"
+                );
+                assert_eq!(
+                    message(&described),
+                    format!("Hub content with name {name} does not exist."),
+                    "case {released}: the released version's message, got {described:?}"
+                );
+            }
+        }
+
+        // Releasing it again is refused: the record is gone.
+        let (again, refused) = emulator.call("DeleteHubContent", &body).await;
+        assert_eq!(
+            again, 400,
+            "case {released}: a second delete must be refused, got {again} {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "ResourceNotFound",
+            "case {released}: error code, got {refused:?}"
+        );
+
+        // A hub that was never created is refused too, and releases nothing.
+        let (missing, refused) = emulator
+            .call(
+                "DeleteHubContent",
+                &json!({
+                    "HubName": "no-such-hub",
+                    "HubContentType": "Model",
+                    "HubContentName": name,
+                    "HubContentVersion": held[0],
+                }),
+            )
+            .await;
+        assert_eq!(
+            missing, 400,
+            "case {released}: a hub that does not exist must be refused, \
+             got {missing} {refused}"
+        );
+        assert_eq!(
+            message(&refused),
+            "Hub with name no-such-hub does not exist.",
+            "case {released}: the hub refusal message, got {refused:?}"
+        );
+    }
 }

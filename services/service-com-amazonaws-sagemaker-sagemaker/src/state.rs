@@ -1644,6 +1644,12 @@ pub use tag_namespace::*;
 pub mod hub_content;
 pub use hub_content::*;
 
+/// The AWS-MANAGED PUBLIC HUB slice: the hub Amazon Web Services publishes its model
+/// catalogue in and the catalogue entry a reference to one of its models resolves to.
+/// Re-exported below, so a handler names them as `crate::state::…` like every other slice.
+pub mod public_hub;
+pub use public_hub::*;
+
 /// Generates the two tag accessors over the list of stores whose records carry BOTH an
 /// `arn` and a `tags` list, so the reader (`ListTags`) and the writers (`AddTags`,
 /// `DeleteTags`) resolve one ARN through exactly the same stores and cannot disagree
@@ -1657,10 +1663,13 @@ pub use hub_content::*;
 /// [`cluster_policy::Store`] does, so this expansion stays one shape.
 ///
 /// Every store left out is left out for ONE reason: its record holds no `tags: Vec<Tag>`
-/// field at all, so there is no tag set in it to reach. Named here in full so the
-/// omission is a statement rather than an oversight — a tag call naming one of these
-/// resources is refused with [`does_not_exist`], which is the refusal for an ARN this
-/// resolution holds no TAG SET for:
+/// field at all, so there is no tag set in it to reach — with the single exception of
+/// `hub_contents`, which IS taggable and is resolved by [`hub_content_of_arn`] in the
+/// expansion below instead, because a tag operation addresses the hub CONTENT while the
+/// store holds one record per VERSION of it. Named here in full so the omission is a
+/// statement rather than an oversight — a tag call naming one of these resources is refused
+/// with [`does_not_exist`], which is the refusal for an ARN this resolution holds no TAG
+/// SET for:
 ///
 /// * `lineage_groups` — materialised by [`ComAmazonawsSagemakerSagemakerState::ensure_lineage_group`]
 ///   rather than created by a request, and SageMaker models no `Tags` anywhere on a
@@ -1692,6 +1701,13 @@ macro_rules! tag_accessors {
                             .map(|record| record.tags.as_slice());
                     }
                 )+
+                // The tags of a hub CONTENT: its versions each hold a record, and the ARN a
+                // tag operation addresses names the content itself, so the current revision
+                // answers for it ([`hub_content_of_arn`]).
+                if found.is_none() {
+                    found = hub_content_of_arn(&self.hub_contents, arn)
+                        .map(|content| content.tags.as_slice());
+                }
                 found
             }
 
@@ -1708,6 +1724,10 @@ macro_rules! tag_accessors {
                             .map(|record| &mut record.tags);
                     }
                 )+
+                // The hub CONTENT's own tag set, as above.
+                if found.is_none() {
+                    found = hub_content_tags_mut(&mut self.hub_contents, arn);
+                }
                 found
             }
         }
@@ -1735,7 +1755,6 @@ tag_accessors!(
     experiments,
     feature_groups,
     hubs,
-    hub_contents,
     images,
     inference_components,
     inference_recommendations_jobs,
@@ -4369,12 +4388,33 @@ pub fn hub_not_found(hub_name: &str) -> String {
 /// (`^arn:…:sagemaker:\w+(?:-\w+)+:aws:hub-content\/…`).
 pub const HUB_CONTENT_KIND: &str = "hub-content";
 
+/// The ARN of ONE hub content, naming NO version:
+/// `arn:aws:sagemaker:<region>:<account>:hub-content/<hub>/<type>/<name>`.
+///
+/// The hub, the `HubContentType` and the name are what identify a hub content — the three
+/// members every hub-content operation requires — so this ARN names the content itself,
+/// whichever versions of it the hub holds. `CreateHubContentReference` answers it (recorded
+/// wire behaviour: the ARN it answers carries no version segment), and it is the ARN the tag
+/// operations address, since a tag belongs to the content rather than to one revision of it
+/// ([`hub_content_of_arn`]).
+pub fn hub_content_arn_of_name(
+    region: &str,
+    hub_name: &str,
+    content_type: &str,
+    content_name: &str,
+) -> String {
+    resource_arn(
+        region,
+        HUB_CONTENT_KIND,
+        &format!("{hub_name}/{content_type}/{content_name}"),
+    )
+}
+
 /// The ARN of ONE version of one hub content:
 /// `arn:aws:sagemaker:<region>:<account>:hub-content/<hub>/<type>/<name>/<version>`.
 ///
-/// The hub, the `HubContentType` and the name are what identify a hub content (they are
-/// the three members every hub-content operation requires) and the version segment is what
-/// makes the ARN name one VERSION of it, which is what the store holds one record per.
+/// [`hub_content_arn_of_name`] with the version segment that makes the ARN name one
+/// VERSION of the content, which is what the store holds one record per.
 pub fn hub_content_arn(
     region: &str,
     hub_name: &str,
@@ -4382,10 +4422,9 @@ pub fn hub_content_arn(
     content_name: &str,
     version: &str,
 ) -> String {
-    resource_arn(
-        region,
-        HUB_CONTENT_KIND,
-        &format!("{hub_name}/{content_type}/{content_name}/{version}"),
+    format!(
+        "{}/{version}",
+        hub_content_arn_of_name(region, hub_name, content_type, content_name)
     )
 }
 
@@ -4404,6 +4443,20 @@ pub const SOURCE_ARN_NOT_FOUND: &str = "Requested source ARN does not exist.";
 /// reason given on [`MODEL_QUOTA`], and per HUB because that is the resource whose contents
 /// grow.
 pub const HUB_CONTENT_QUOTA: usize = 1_000;
+
+/// How a write that would take a hub past [`HUB_CONTENT_QUOTA`] is refused, carried on the
+/// modelled `ResourceLimitExceeded`: the hub whose contents are full, the limit, what it
+/// currently holds and the one record this call would add.
+///
+/// Stated once here so every operation that adds a hub content version — the import, the
+/// reference, and the catalogue entry a reference publishes — cannot word the same fact
+/// differently.
+pub fn hub_content_quota_exceeded(hub_name: &str, held: usize) -> String {
+    format!(
+        "The service limit for hub contents in hub {hub_name} is {HUB_CONTENT_QUOTA}, with \
+         current utilization of {held} and a request delta of 1."
+    )
+}
 
 /// The ARN resource kind a model card carries, i.e. the `<kind>` in [`resource_arn`], as
 /// the modelled `ModelCardArn` pattern spells it

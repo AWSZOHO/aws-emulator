@@ -141,6 +141,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
 
         let store = state.lock();
+        // Tags belong to the hub CONTENT, so the ARN a tag operation addresses is the
+        // content's own: an ARN naming one VERSION of a content, or one that stops short of
+        // naming a content, addresses no tag set and is refused as a malformed hub-content
+        // ARN before the stores are searched at all.
+        if crate::state::unusable_hub_content_tag_arn(&input.resource_arn) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::INVALID_HUB_CONTENT_ARN,
+            ));
+        }
         // Tags are a property of a resource, so an ARN this account holds no resource
         // under has no tag set to report: refused, rather than an empty list that a
         // caller cannot tell from a resource carrying no tags. Same sentence `AddTags`

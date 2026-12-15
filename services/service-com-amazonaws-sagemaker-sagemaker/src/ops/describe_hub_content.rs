@@ -235,12 +235,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             DescribeHubContentErrorModeled::ResourceNotFound(ResourceNotFound {
                 message: Some(crate::state::hub_content_not_found(
                     &input.hub_content_name,
-                    input.hub_content_version.as_deref(),
                 )),
             })
         })?;
         drop(store);
 
+        // The public source a reference points at, at the version it resolved to —
+        // rendered before the record is taken apart below.
+        let referenced_source = crate::state::referenced_public_content_arn(&content);
         let output = DescribeHubContentOutput {
             hub_content_name: content.name,
             hub_content_arn: content.arn,
@@ -255,7 +257,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             hub_content_description: content.description,
             hub_content_markdown: content.markdown,
             hub_content_document: content.document,
-            sage_maker_public_hub_content_arn: content.sage_maker_public_hub_content_arn,
+            sage_maker_public_hub_content_arn: referenced_source,
             reference_min_version: content.reference_min_version,
             support_status: content.support_status,
             hub_content_search_keywords: content.search_keywords,

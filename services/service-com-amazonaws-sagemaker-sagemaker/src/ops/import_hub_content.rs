@@ -7,9 +7,10 @@
 //! the hub's own ARN. The version is the request's `HubContentVersion` or, when it names
 //! none, the content's first version or the next revision above the greatest the hub
 //! already holds. The imported version starts in `Importing` with the `Available`
-//! transition the clock owes; a hub that does not exist is refused with the modelled
-//! `ResourceNotFound` and a version the hub already holds with `ResourceInUse`. This is
-//! the ONLY file to touch for this operation.
+//! transition the clock owes; a `DocumentSchemaVersion` this service has no document
+//! validator for is refused before anything is stored, a hub that does not exist is refused
+//! with the modelled `ResourceNotFound` and a version the hub already holds with
+//! `ResourceInUse`. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -175,6 +176,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // either set is refused BEFORE this handler runs: whatever reaches here names a
         // member of the modelled set and is stored as sent.
         //
+        // `DocumentSchemaVersion`'s pattern bounds only the dotted FORM of the value, so a
+        // request naming a schema this service has no document validator for reaches here
+        // too — and is refused before anything is stored, because a stored document nothing
+        // can validate is content the service would never have created.
+        if !crate::state::hub_content_document_validator(
+            &input.hub_content_type,
+            &input.document_schema_version,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::document_validator_missing(
+                    &input.hub_content_type,
+                    &input.document_schema_version,
+                ),
+            ));
+        }
+
         // `HubName` is a `HubNameOrArn`, so either form addresses the same stored hub.
         let hub_name = crate::state::name_from_arn_or_name(&input.hub_name).to_string();
         let region = crate::state::request_region(ctx);
@@ -213,12 +230,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // `OriginalCreationTime` is when the content was created "before any
                 // updates or revisions": for a version that revises an existing content
                 // that is the earliest version's own original creation, and the FIRST
-                // version of a content has no earlier creation to report.
-                held.first().map(|content| {
-                    content
-                        .original_creation_time
-                        .unwrap_or(content.creation_time)
-                }),
+                // version of a content was itself created then (filled in below).
+                held.first().map(|content| content.original_creation_time),
             )
         };
         let version = match input.hub_content_version.clone() {
@@ -253,11 +266,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if held >= crate::state::HUB_CONTENT_QUOTA {
             return Err(ImportHubContentErrorModeled::ResourceLimitExceeded(
                 ResourceLimitExceeded {
-                    message: Some(format!(
-                        "The service limit for hub contents in hub {hub_name} is {}, with \
-                         current utilization of {held} and a request delta of 1.",
-                        crate::state::HUB_CONTENT_QUOTA,
-                    )),
+                    message: Some(crate::state::hub_content_quota_exceeded(&hub_name, held)),
                 },
             )
             .into());
@@ -292,7 +301,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // this version its `Available` transition.
                 status: crate::state::HUB_CONTENT_STATUS_IMPORTING.to_string(),
                 creation_time: now,
-                original_creation_time: first_created,
+                original_creation_time: first_created.unwrap_or(now),
                 last_modified_time: now,
                 available_at: now + crate::state::HUB_CONTENT_AVAILABLE_AFTER,
                 // An import carries its own document rather than pointing at content

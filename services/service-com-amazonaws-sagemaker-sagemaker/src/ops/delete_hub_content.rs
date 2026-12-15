@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteHubContent
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteHubContent`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: releases ONE version of one hub content — the version the request's four
+//! members identify — from `crate::state`, so every later reader of that hub reports the
+//! content as gone. A hub that does not exist and a version the hub does not hold are
+//! refused with the modelled `ResourceNotFound`. This is the ONLY file to touch for this
+//! operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteHubContent::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A deleted version leaves NOTHING behind: the record is removed rather than moved to a
+//! terminal status, which is what lets the hub holding it be deleted afterwards and what a
+//! caller waiting for the content to disappear observes.
 //!
 //! ## Shape of an operation
 //!
@@ -159,18 +159,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteHubContent` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteHubContentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteHubContent"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // `HubName` is a `HubNameOrArn`, so either form addresses the same stored hub.
+        let hub_name = crate::state::name_from_arn_or_name(&input.hub_name).to_string();
+
+        let mut store = state.lock();
+        // There is nothing to delete content FROM when the hub does not exist, worded the
+        // way every operation of this service that resolves a hub words it.
+        if !store.hubs.contains_key(&hub_name) {
+            return Err(DeleteHubContentErrorModeled::ResourceNotFound(ResourceNotFound {
+                message: Some(crate::state::hub_not_found(&hub_name)),
+            })
+            .into());
+        }
+
+        // The four members identify ONE stored version: the hub, the `HubContentType` and
+        // the `HubContentName` that identify the content, and the `HubContentVersion` that
+        // picks the revision — the same resolution every reader of a stored version makes,
+        // so a delete releases exactly the record a describe of those members reports.
+        let released = store
+            .hub_contents
+            .iter()
+            .find(|(key, _)| {
+                key.hub_name == hub_name
+                    && key.hub_content_type == input.hub_content_type
+                    && key.hub_content_name == input.hub_content_name
+                    && key.version_text == input.hub_content_version
+            })
+            .map(|(key, content)| (key.clone(), content.arn.clone()));
+        let Some((key, arn)) = released else {
+            return Err(DeleteHubContentErrorModeled::ResourceNotFound(ResourceNotFound {
+                message: Some(crate::state::hub_content_not_found(
+                    &input.hub_content_name,
+                )),
+            })
+            .into());
+        };
+        store.hub_contents.remove(&key);
+        drop(store);
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(DeleteHubContentOutput)
     }
 }

@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteHubContentReference
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteHubContentReference`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteHubContentReference::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: releases the `ModelReference` content the request's three members name —
+//! every version of it, since the operation names no version — from `crate::state`, so the
+//! hub no longer reports the model it referenced. A hub that does not exist, a content the
+//! hub does not hold and a content that is not a reference (`HubContentType`'s own doc: "the
+//! only supported type of hub content reference to delete is ModelReference") are refused
+//! with the modelled `ResourceNotFound`. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -156,18 +153,56 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteHubContentReference` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteHubContentReferenceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteHubContentReference"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // `HubName` is a `HubNameOrArn`, so either form addresses the same stored hub.
+        let hub_name = crate::state::name_from_arn_or_name(&input.hub_name).to_string();
+
+        let mut store = state.lock();
+        // There is nothing to delete a reference FROM when the hub does not exist, worded
+        // the way every operation of this service that resolves a hub words it.
+        if !store.hubs.contains_key(&hub_name) {
+            return Err(DeleteHubContentReferenceErrorModeled::ResourceNotFound(
+                ResourceNotFound {
+                    message: Some(crate::state::hub_not_found(&hub_name)),
+                },
+            )
+            .into());
+        }
+
+        // The request names no version, so what it releases is the CONTENT: every version
+        // the hub holds of it. Only a `ModelReference` is one of this operation's
+        // references, so a content of any other type is no reference of that name.
+        let released: Vec<(crate::state::HubContentKey, String)> = store
+            .hub_contents
+            .iter()
+            .filter(|(key, _)| {
+                key.hub_name == hub_name
+                    && key.hub_content_type == input.hub_content_type
+                    && key.hub_content_type == crate::state::HUB_CONTENT_TYPE_MODEL_REFERENCE
+                    && key.hub_content_name == input.hub_content_name
+            })
+            .map(|(key, content)| (key.clone(), content.arn.clone()))
+            .collect();
+        if released.is_empty() {
+            return Err(DeleteHubContentReferenceErrorModeled::ResourceNotFound(
+                ResourceNotFound {
+                    message: Some(crate::state::hub_content_not_found(
+                        &input.hub_content_name,
+                    )),
+                },
+            )
+            .into());
+        }
+        for (key, _) in &released {
+            store.hub_contents.remove(key);
+        }
+        drop(store);
+
+        for (_, arn) in &released {
+            crate::state::record_state_change(Self::NAME, arn, ctx);
+        }
+        Ok(DeleteHubContentReferenceOutput)
     }
 }

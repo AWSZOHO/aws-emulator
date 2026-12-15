@@ -36,7 +36,9 @@ use super::*;
 ///   sentences here would report a value no caller sent.
 /// * The resources whose identity is composite rather than one path segment (a Studio
 ///   app's five members, a hub content's hub-type-name triple, an image VERSION's
-///   number), which an ARN's kind segment alone does not resolve.
+///   number), which an ARN's kind segment alone does not resolve. A hub-content ARN the tag
+///   operations cannot use at all is refused before this sentence is reached
+///   ([`unusable_hub_content_tag_arn`]).
 ///
 /// Any other kind becomes exact by being added below with its family's helper.
 pub fn tagged_resource_not_found(region: &str, resource_arn: &str) -> String {
@@ -86,6 +88,20 @@ pub fn tagged_resource_not_found(region: &str, resource_arn: &str) -> String {
         DOMAIN_ARN_KIND => domain_not_found(region, name),
         _ => does_not_exist(TAGGED_RESOURCE_ENTITY, resource_arn),
     }
+}
+
+/// Whether `resource_arn` names HUB CONTENT in a form the tag operations do not address.
+///
+/// Tags belong to the hub CONTENT — `arn:aws:sagemaker:<region>:<account>:hub-content/<hub>/<type>/<name>`
+/// ([`hub_content_arn_of_name`]), the ARN `CreateHubContentReference` answers — so an ARN
+/// that names one VERSION of a content ([`hub_content_arn`]) or that stops short of a
+/// content names no tag set, and recorded wire behaviour refuses it as a malformed
+/// hub-content ARN ([`INVALID_HUB_CONTENT_ARN`]) rather than as a resource that is not
+/// there.
+pub fn unusable_hub_content_tag_arn(resource_arn: &str) -> bool {
+    resource_arn
+        .split_once(&format!(":{HUB_CONTENT_KIND}/"))
+        .is_some_and(|(_, resource_path)| !hub_content_arn_names_a_content(resource_path))
 }
 
 /// The `<kind>` segment of `arn`, and the resource NAME after it, when `arn` is one

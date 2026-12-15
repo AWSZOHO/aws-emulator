@@ -244,7 +244,7 @@ pub(crate) fn seed(emulator: &Emulator, hub: &str, contents: &[Seeded<'_>]) {
                 search_keywords: Some(vec![content.content_type.to_string()]),
                 status: content.status.to_string(),
                 creation_time: seeded_at(content.created_after_base),
-                original_creation_time: Some(seeded_at(0)),
+                original_creation_time: seeded_at(0),
                 last_modified_time: seeded_at(content.created_after_base),
                 // A content seeded in a NON-terminal status stands in for an import the
                 // clock has not finished, so its transition is not due for a long while;
@@ -436,13 +436,17 @@ async fn every_summary_member_replays_the_stored_record() {
     let emulator = seeded_emulator();
 
     // Rows: the type whose records carry a public-hub-content ARN, and one whose records
-    // do not.
+    // do not. A reference reports its source at the version it resolved to, so the seeded
+    // `ModelReference`'s own version is the suffix of the reported source ARN.
     let cases: Vec<(&str, &str, u64, Option<&str>)> = vec![
         (
             "ModelReference",
             "ref-model",
             70,
-            Some("arn:aws:sagemaker:us-east-1:aws:hub-content/SageMakerPublicHub/Model/public-model"),
+            Some(
+                "arn:aws:sagemaker:us-east-1:aws:hub-content/SageMakerPublicHub/Model/\
+                 public-model/1.0.0",
+            ),
         ),
         ("Notebook", "demo-notebook", 50, None),
     ];

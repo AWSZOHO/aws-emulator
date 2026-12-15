@@ -67,9 +67,12 @@ pub struct HubContent {
     pub status: String,
     /// When THIS version was created.
     pub creation_time: SystemTime,
-    /// When the content was first created, before any later version replaced it; absent
-    /// on a content that was never revised.
-    pub original_creation_time: Option<SystemTime>,
+    /// When the CONTENT was originally created, before any later version revised it:
+    /// the creation instant of its first version, which for a content held at one version
+    /// is that version's own creation. Every content has one — `OriginalCreationTime` is
+    /// "when the hub content was originally created, before any updates or revisions", and
+    /// a content nothing has revised was originally created when it was created.
+    pub original_creation_time: SystemTime,
     /// When this version last changed — the instant it was written, then the instant the
     /// clock's own import transition was due.
     pub last_modified_time: SystemTime,
@@ -133,6 +136,63 @@ pub const HUB_CONTENT_STATUS_AVAILABLE: &str = "Available";
 /// none: the lowest version the modelled `^\d{1,4}.\d{1,4}.\d{1,4}$` form spells for a
 /// released revision.
 pub const HUB_CONTENT_FIRST_VERSION: &str = "1.0.0";
+
+/// The `HubContentType` member a MODEL carries
+/// (`smithy_query(query="shape",shape="HubContentType")`), which is the one content type
+/// `SageMakerPublicHubContentArn`'s pattern spells and so the only kind of content a
+/// reference can point at.
+pub const HUB_CONTENT_TYPE_MODEL: &str = "Model";
+
+/// The `HubContentType` member a content REFERENCING a model in another hub carries — what
+/// `CreateHubContentReference` records and `DeleteHubContentReference` releases, that
+/// member's own doc naming it "the only supported type of hub content reference".
+pub const HUB_CONTENT_TYPE_MODEL_REFERENCE: &str = "ModelReference";
+
+/// The `HubContentSupportStatus` member content the service still serves carries
+/// (`smithy_query(query="shape",shape="HubContentSupportStatus")`: `Deprecated`,
+/// `Restricted`, `Supported`).
+pub const HUB_CONTENT_SUPPORT_STATUS_SUPPORTED: &str = "Supported";
+
+/// Every (`HubContentType`, `DocumentSchemaVersion`) pair this service has a hub content
+/// DOCUMENT VALIDATOR for — one row per member of the modelled `HubContentType` enum
+/// (`Model`, `Notebook`, `ModelReference`, `DataSet`, `JsonDoc`).
+///
+/// `DocumentSchemaVersion` is "the version of the hub content schema to import", and its
+/// modelled pattern bounds only the dotted FORM of the value: which schema versions the
+/// service can actually validate a document against is a property of the service, which is
+/// why an import naming a pair no validator is registered for is refused
+/// ([`document_validator_missing`]) rather than stored. Recorded wire behaviour refuses a
+/// `Notebook` document declaring schema `2.0.0` and accepts the same content at `1.0.0`, so
+/// the registry holds the first schema version ([`HUB_CONTENT_FIRST_VERSION`]) of every
+/// content type and a later schema version joins it by being added here as its own row.
+pub const HUB_CONTENT_DOCUMENT_VALIDATORS: &[(&str, &str)] = &[
+    (HUB_CONTENT_TYPE_MODEL, HUB_CONTENT_FIRST_VERSION),
+    ("Notebook", HUB_CONTENT_FIRST_VERSION),
+    (HUB_CONTENT_TYPE_MODEL_REFERENCE, HUB_CONTENT_FIRST_VERSION),
+    ("DataSet", HUB_CONTENT_FIRST_VERSION),
+    ("JsonDoc", HUB_CONTENT_FIRST_VERSION),
+];
+
+/// Whether this service has a document validator registered for `content_type` at
+/// `schema_version` — i.e. whether that pair is one of [`HUB_CONTENT_DOCUMENT_VALIDATORS`].
+#[must_use]
+pub fn hub_content_document_validator(content_type: &str, schema_version: &str) -> bool {
+    HUB_CONTENT_DOCUMENT_VALIDATORS
+        .iter()
+        .any(|(registered_type, registered_version)| {
+            *registered_type == content_type && *registered_version == schema_version
+        })
+}
+
+/// How an import naming a (`HubContentType`, `DocumentSchemaVersion`) pair with no
+/// registered validator is refused: the entity that is missing, then the pair the request
+/// named, both verbatim as sent.
+pub fn document_validator_missing(content_type: &str, schema_version: &str) -> String {
+    format!(
+        "Document validator does not exist for content type {content_type} with version \
+         {schema_version}."
+    )
+}
 
 /// The largest value one dotted component of a `HubContentVersion` can hold, from the
 /// member's own `^\d{1,4}.\d{1,4}.\d{1,4}$` pattern: four digits.
@@ -217,19 +277,74 @@ pub fn hub_content_version_in_use(version: &str) -> String {
     format!("Hub content with version {version} already exists.")
 }
 
+/// How the tag operations refuse a `ResourceArn` that names hub content in a form they do
+/// not address — an ARN of one VERSION of a content ([`hub_content_arn`]) rather than of
+/// the content itself ([`hub_content_arn_of_name`]).
+///
+/// Tags belong to the hub CONTENT, so the ARN a tag operation takes is the content's own,
+/// the one `CreateHubContentReference` answers; recorded wire behaviour refuses an ARN that
+/// carries a version segment as a malformed hub-content ARN rather than answering the
+/// version's tags. Fixed text, carrying nothing from the request.
+pub const INVALID_HUB_CONTENT_ARN: &str = "Invalid SageMaker Hub Content ARN provided";
+
+/// Whether `resource_path` — the part of a hub-content ARN after its `hub-content/` kind
+/// segment — names one CONTENT, i.e. carries exactly `<hub>/<type>/<name>` and no version.
+#[must_use]
+pub fn hub_content_arn_names_a_content(resource_path: &str) -> bool {
+    resource_path.split('/').count() == 3
+}
+
+/// The stored hub content version the CONTENT ARN `arn` addresses
+/// ([`hub_content_arn_of_name`]): the content's current revision, since the store is keyed
+/// by the parsed version ascending and a tag set belongs to the content rather than to one
+/// revision of it.
+///
+/// Takes the store's map rather than the state struct, so the tag accessors reach it beside
+/// their own borrows of the other stores.
+pub fn hub_content_of_arn<'contents>(
+    contents: &'contents BTreeMap<HubContentKey, HubContent>,
+    arn: &str,
+) -> Option<&'contents HubContent> {
+    contents
+        .values()
+        .rfind(|content| unversioned_hub_content_arn(content) == Some(arn))
+}
+
+/// The tag list of the hub content [`hub_content_of_arn`] resolves, to add to or remove
+/// from.
+///
+/// Resolves the record's KEY first and reaches for the record itself after, so one mutable
+/// borrow of the store answers the lookup.
+pub fn hub_content_tags_mut<'contents>(
+    contents: &'contents mut BTreeMap<HubContentKey, HubContent>,
+    arn: &str,
+) -> Option<&'contents mut Vec<Tag>> {
+    let key = contents
+        .iter()
+        .rfind(|(_, content)| unversioned_hub_content_arn(content) == Some(arn))
+        .map(|(key, _)| key.clone())?;
+    contents.get_mut(&key).map(|content| &mut content.tags)
+}
+
+/// `content`'s own ARN with its version segment cut off — the ARN of the CONTENT rather
+/// than of this one version of it ([`hub_content_arn_of_name`]) — or `None` when the
+/// record's ARN does not end in this version.
+fn unversioned_hub_content_arn(content: &HubContent) -> Option<&str> {
+    content
+        .arn
+        .strip_suffix(&content.version)?
+        .strip_suffix('/')
+}
+
 /// How an operation that cannot resolve the hub content a request names states it: the
 /// entity, what the request named it by, and `does not exist.` — the sentence the hub
 /// family words its own missing resource with ([`hub_not_found`]), over the content.
 ///
-/// A request that named a `HubContentVersion` names that version too, because the content
-/// may well be held at other versions: the fact is that THIS version is not there.
-pub fn hub_content_not_found(content_name: &str, version: Option<&str>) -> String {
-    match version {
-        Some(version) => {
-            format!("Hub content with name {content_name} and version {version} does not exist.")
-        }
-        None => format!("Hub content with name {content_name} does not exist."),
-    }
+/// The sentence names the CONTENT, never the version, even where the request pinned one:
+/// recorded wire behaviour words the fact over `HubContentName` alone, so a reader and a
+/// delete of one version answer the same sentence a reader of the content answers.
+pub fn hub_content_not_found(content_name: &str) -> String {
+    format!("Hub content with name {content_name} does not exist.")
 }
 
 impl HubContent {

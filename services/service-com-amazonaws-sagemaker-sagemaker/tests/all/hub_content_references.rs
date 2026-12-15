@@ -6,12 +6,14 @@
 //! `awsJson1_1`) through the same `MultiServiceRouter` the production router uses, on the
 //! crate-shared harness from [`crate::inference_deployment_lifecycle`].
 //!
-//! The hub the references point AT is seeded straight into the shared engine's store with
-//! the seeder [`crate::hub_contents_listing`] already owns, because the operation that
-//! writes a public hub's model contents (`ImportHubContent`) is still a scaffold stub with
-//! its own open issue. The private hub is created over the wire by `CreateHub`, the
-//! reference by `CreateHubContentReference`, and every reference is read back over the
-//! wire through `ListHubContents` and `ListTags`.
+//! A reference to a model the AWS-MANAGED PUBLIC HUB publishes needs nothing seeded: that
+//! catalogue is Amazon's, so the entry a model id addresses is published by the service
+//! itself. The hubs of the `aws` ARN namespace that AWS does NOT publish are seeded
+//! straight into the shared engine's store with the seeder [`crate::hub_contents_listing`]
+//! already owns, so a source that resolves to nothing and a source stored under another
+//! `HubContentType` stay observable. The private hub is created over the wire by
+//! `CreateHub`, the reference by `CreateHubContentReference`, and every reference is read
+//! back over the wire through `ListHubContents` and `ListTags`.
 //!
 //! The tests assert RULES over a TABLE of inputs rather than one recorded call: which
 //! stored version a reference resolves to for every shape of `MinVersion` and every
@@ -19,7 +21,11 @@
 //! hub that resolve to nothing (and their order), the collision refusal, and the tags the
 //! record carries.
 
+use std::time::SystemTime;
+
 use serde_json::{json, Value};
+
+use service_com_amazonaws_sagemaker_sagemaker::state::{self, ComAmazonawsSagemakerSagemakerState};
 
 use crate::hub_contents_listing::{seed, DEMO_HUB_CONTENTS};
 use crate::inference_deployment_lifecycle::{error_code, message, str_field, Emulator, ACCOUNT};
@@ -27,10 +33,21 @@ use crate::inference_deployment_lifecycle::{error_code, message, str_field, Emul
 /// The region the harness signs for, and so the region every minted ARN names.
 const REGION: &str = "us-east-1";
 
-/// The hub whose contents stand in for the AWS-managed public catalogue. SageMaker names
-/// that hub in the model itself — `CreateHubContentPresignedUrls$HubName`'s doc says "For
-/// public content, use SageMakerPublicHub".
-const PUBLIC_HUB: &str = "SageMakerPublicHub";
+/// The hub Amazon Web Services publishes its model catalogue in. SageMaker names that hub
+/// in the model itself — `CreateHubContentPresignedUrls$HubName`'s doc says "For public
+/// content, use SageMakerPublicHub".
+const PUBLIC_HUB: &str = state::PUBLIC_HUB_NAME;
+
+/// A hub of the same `aws` ARN namespace that Amazon Web Services does NOT publish, seeded
+/// with content so a source naming it resolves only to what the store actually holds.
+const OTHER_HUB: &str = "OtherPublicHub";
+
+/// A hub of that namespace that neither AWS publishes nor the store holds anything for.
+const UNPUBLISHED_HUB: &str = "UnpublishedHub";
+
+/// The version the published catalogue entry of a public model carries: the first released
+/// revision ([`state::HUB_CONTENT_FIRST_VERSION`]).
+const PUBLISHED_VERSION: &str = state::HUB_CONTENT_FIRST_VERSION;
 
 /// The private hub every case adds its references to.
 const PRIVATE_HUB: &str = "my-private-hub";
@@ -49,27 +66,44 @@ fn public_arn(hub: &str, model: &str) -> String {
     format!("arn:aws:sagemaker:{REGION}:aws:hub-content/{hub}/Model/{model}")
 }
 
-/// The ARN a reference of `name` at `version` in `hub` is minted with.
+/// The ARN a reference of `name` at `version` in `hub` is minted with — the ARN of one
+/// VERSION of the content, which is what every reader of a stored version reports.
 fn reference_arn(hub: &str, name: &str, version: &str) -> String {
     format!(
         "arn:aws:sagemaker:{REGION}:{ACCOUNT}:hub-content/{hub}/{REFERENCE_TYPE}/{name}/{version}"
     )
 }
 
+/// The ARN of the reference CONTENT itself, carrying no version segment — what
+/// `CreateHubContentReference` answers.
+fn reference_content_arn(hub: &str, name: &str) -> String {
+    format!("arn:aws:sagemaker:{REGION}:{ACCOUNT}:hub-content/{hub}/{REFERENCE_TYPE}/{name}")
+}
+
 fn hub_arn(hub: &str) -> String {
     format!("arn:aws:sagemaker:{REGION}:{ACCOUNT}:hub/{hub}")
 }
 
-/// An emulator holding the seeded public hub and a private hub created over the wire.
-async fn emulator_with_hubs() -> Emulator {
+/// An emulator holding a private hub created over the wire, and nothing else: a reference
+/// to a model the public hub publishes needs no seeded source.
+async fn emulator_with_private_hub() -> Emulator {
     let emulator = Emulator::new();
-    seed(&emulator, PUBLIC_HUB, DEMO_HUB_CONTENTS);
     emulator
         .ok(
             "CreateHub",
             &json!({ "HubName": PRIVATE_HUB, "HubDescription": "a private hub" }),
         )
         .await;
+    emulator
+}
+
+/// An emulator holding the seeded hubs — the published catalogue's own entries beside
+/// them, and a hub of the same namespace AWS does not publish — and a private hub created
+/// over the wire.
+async fn emulator_with_hubs() -> Emulator {
+    let emulator = emulator_with_private_hub().await;
+    seed(&emulator, PUBLIC_HUB, DEMO_HUB_CONTENTS);
+    seed(&emulator, OTHER_HUB, DEMO_HUB_CONTENTS);
     emulator
 }
 
@@ -163,8 +197,8 @@ async fn a_reference_resolves_the_latest_source_version_at_or_above_min_version(
         );
         assert_eq!(
             str_field(&created, "HubContentArn"),
-            reference_arn(PRIVATE_HUB, &name, expected_version),
-            "case {case}: HubContentArn must carry the resolved version, got {created:?}"
+            reference_content_arn(PRIVATE_HUB, &name),
+            "case {case}: HubContentArn must name the reference content, got {created:?}"
         );
 
         // Read back over the wire: the record the create wrote is what the listing reports.
@@ -181,8 +215,9 @@ async fn a_reference_resolves_the_latest_source_version_at_or_above_min_version(
         );
         assert_eq!(
             str_field(&row, "SageMakerPublicHubContentArn"),
-            source,
-            "case {case}: the reference must report the content it points at, got {row:?}"
+            format!("{source}/{expected_version}"),
+            "case {case}: the reference must report the content it points at, at the \
+             version it resolved to, got {row:?}"
         );
         assert_eq!(
             str_field(&row, "HubContentStatus"),
@@ -223,8 +258,13 @@ async fn an_unnamed_reference_takes_the_name_of_the_content_it_references() {
         let row = listed_reference(&emulator, PRIVATE_HUB, model, model).await;
         assert_eq!(
             str_field(&created, "HubContentArn"),
+            reference_content_arn(PRIVATE_HUB, model),
+            "case {model}: the created ARN names the reference content, got {created:?}"
+        );
+        assert_eq!(
             str_field(&row, "HubContentArn"),
-            "case {model}: the created ARN must be the listed one, got {created:?} {row:?}"
+            reference_arn(PRIVATE_HUB, model, &str_field(&row, "HubContentVersion")),
+            "case {model}: the listed ARN names the listed version, got {row:?}"
         );
         assert_eq!(
             str_field(&row, "HubContentName"),
@@ -243,11 +283,12 @@ async fn unresolvable_hub_or_source_is_refused_and_records_nothing() {
     let emulator = emulator_with_hubs().await;
 
     // Rows differ along WHICH identifier resolves to nothing: the hub (by name and by
-    // ARN, both forms of the modelled `HubNameOrArn`), the source's hub, the source's
+    // ARN, both forms of the modelled `HubNameOrArn`), the source's hub (one of the `aws`
+    // namespace that AWS does not publish and the store holds nothing for), the source's
     // name, a source stored under another `HubContentType` (the seeded notebook is a
     // `Notebook`, and only a `Model` can be referenced), a `MinVersion` above every
-    // stored version, and both at once — which is refused for the SOURCE, because that is
-    // what the service resolves first.
+    // version of the source, and both at once — which is refused for the SOURCE, because
+    // that is what the service resolves first.
     let source_missing = "Requested source ARN does not exist.".to_string();
     let cases: Vec<(&str, Value, String)> = vec![
         (
@@ -272,7 +313,7 @@ async fn unresolvable_hub_or_source_is_refused_and_records_nothing() {
             "neither-hub-nor-source",
             reference_request(
                 "no-such-hub",
-                &public_arn(PUBLIC_HUB, "absent-model"),
+                &public_arn(OTHER_HUB, "absent-model"),
                 json!({}),
             ),
             source_missing.clone(),
@@ -281,7 +322,7 @@ async fn unresolvable_hub_or_source_is_refused_and_records_nothing() {
             "source-model-unknown",
             reference_request(
                 PRIVATE_HUB,
-                &public_arn(PUBLIC_HUB, "absent-model"),
+                &public_arn(OTHER_HUB, "absent-model"),
                 json!({}),
             ),
             source_missing.clone(),
@@ -290,7 +331,7 @@ async fn unresolvable_hub_or_source_is_refused_and_records_nothing() {
             "source-hub-unknown",
             reference_request(
                 PRIVATE_HUB,
-                &public_arn("OtherPublicHub", "alpha-model"),
+                &public_arn(UNPUBLISHED_HUB, "alpha-model"),
                 json!({}),
             ),
             source_missing.clone(),
@@ -299,7 +340,7 @@ async fn unresolvable_hub_or_source_is_refused_and_records_nothing() {
             "source-is-not-a-model",
             reference_request(
                 PRIVATE_HUB,
-                &public_arn(PUBLIC_HUB, "demo-notebook"),
+                &public_arn(OTHER_HUB, "demo-notebook"),
                 json!({}),
             ),
             source_missing.clone(),
@@ -372,7 +413,17 @@ async fn search_reports_the_stored_min_version_and_tags() {
                 &reference_request(PRIVATE_HUB, &public_arn(PUBLIC_HUB, "alpha-model"), extra),
             )
             .await;
-        let arn = str_field(&created, "HubContentArn");
+        // `Search` reports the stored VERSION of the reference, so its record is found by
+        // the versioned ARN the listing reports beside the ARN the create answered.
+        let arn = str_field(
+            &listed_reference(&emulator, PRIVATE_HUB, "searched-ref", case).await,
+            "HubContentArn",
+        );
+        assert_eq!(
+            str_field(&created, "HubContentArn"),
+            reference_content_arn(PRIVATE_HUB, "searched-ref"),
+            "case {case}: the created ARN names the reference content, got {created:?}"
+        );
 
         let answered = emulator
             .ok("Search", &json!({ "Resource": "HubContent" }))
@@ -445,17 +496,43 @@ async fn tags_are_stored_and_a_second_identical_call_is_refused() {
         );
 
         let created = emulator.ok("CreateHubContentReference", &body).await;
-        let arn = str_field(&created, "HubContentArn");
-        let mut reported = listed_tags(&emulator, &arn).await;
-        reported.sort();
         let mut expected: Vec<(String, String)> = pairs
             .iter()
             .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
             .collect();
         expected.sort();
+        // Tags belong to the hub CONTENT, so the tag set is reached by the ARN the create
+        // answered — the content's own, carrying no version.
+        let content_arn = str_field(&created, "HubContentArn");
+        let mut reported = listed_tags(&emulator, &content_arn).await;
+        reported.sort();
         assert_eq!(
             reported, expected,
-            "case {case}: ListTags must report the tags the reference was created with"
+            "case {case}: ListTags must report the tags the reference was created with, \
+             over {content_arn}"
+        );
+        // The ARN of one VERSION of that content is not a tag target: refused as a
+        // malformed hub-content ARN rather than answered.
+        let versioned = str_field(
+            &listed_reference(&emulator, PRIVATE_HUB, "tagged-ref", case).await,
+            "HubContentArn",
+        );
+        let (status, refused) = emulator
+            .call("ListTags", &json!({ "ResourceArn": versioned.clone() }))
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case}: an ARN naming one version must be refused, got {status} {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "ValidationException",
+            "case {case}: error code, got {refused:?}"
+        );
+        assert_eq!(
+            message(&refused),
+            "Invalid SageMaker Hub Content ARN provided",
+            "case {case}: refusal message, got {refused:?}"
         );
 
         // The same call again collides with the record it wrote.
@@ -471,10 +548,7 @@ async fn tags_are_stored_and_a_second_identical_call_is_refused() {
         );
         assert_eq!(
             message(&refused),
-            format!(
-                "A hub content with name tagged-ref and version 1.10.0 already exists in hub \
-                 {PRIVATE_HUB}. Please use a different name and try again."
-            ),
+            "Hub content with version 1.10.0 already exists.",
             "case {case}: refusal message, got {refused:?}"
         );
         // And the hub still holds exactly the one reference.
@@ -484,5 +558,485 @@ async fn tags_are_stored_and_a_second_identical_call_is_refused() {
             1,
             "case {case}: the refused call must add no record, got {rows:?}"
         );
+    }
+}
+
+/// RULE: a `SageMakerPublicHubContentArn` naming a model of the hub Amazon Web Services
+/// publishes resolves without anything of this account having stored it — the service
+/// publishes the catalogue entry — so the reference is created, listed as an `Available`
+/// `ModelReference` carrying the public source it points at, and tagged.
+#[tokio::test]
+async fn a_model_of_the_public_hub_resolves_with_nothing_seeded() {
+    // Rows differ along the shape of the model id the pattern admits: JumpStart-style ids
+    // of different families, a single-character id, and the longest the pattern's
+    // `[a-zA-Z0-9](-*[a-zA-Z0-9]){0,63}` admits. None of them is stored by anything.
+    let longest = "a".repeat(64);
+    let cases: [(&str, &str); 5] = [
+        ("autogluon", "autogluon-classification-ensemble"),
+        ("xgboost", "xgboost-classification-model"),
+        ("huggingface", "huggingface-text2text-flan-t5-base"),
+        ("shortest", "a"),
+        ("longest", longest.as_str()),
+    ];
+
+    for (case, model) in cases {
+        let emulator = emulator_with_private_hub().await;
+        let source = public_arn(PUBLIC_HUB, model);
+        let name = format!("ref-to-{case}");
+
+        let created = emulator
+            .ok(
+                "CreateHubContentReference",
+                &reference_request(
+                    PRIVATE_HUB,
+                    &source,
+                    json!({
+                        "HubContentName": name.clone(),
+                        "Tags": [{ "Key": "team", "Value": "ml" }],
+                    }),
+                ),
+            )
+            .await;
+        assert_eq!(
+            str_field(&created, "HubArn"),
+            hub_arn(PRIVATE_HUB),
+            "case {case}: HubArn must name the hub the reference was added to, got {created:?}"
+        );
+        assert_eq!(
+            str_field(&created, "HubContentArn"),
+            reference_content_arn(PRIVATE_HUB, &name),
+            "case {case}: HubContentArn must name the reference content, got {created:?}"
+        );
+
+        // Read back over the wire: the listing reports the six members a `ModelReference`
+        // summary carries.
+        let row = listed_reference(&emulator, PRIVATE_HUB, &name, case).await;
+        for (member, expected) in [
+            ("HubContentName", name.clone()),
+            (
+                "HubContentArn",
+                reference_arn(PRIVATE_HUB, &name, PUBLISHED_VERSION),
+            ),
+            ("HubContentStatus", "Available".to_string()),
+            ("HubContentType", REFERENCE_TYPE.to_string()),
+            ("HubContentVersion", PUBLISHED_VERSION.to_string()),
+            (
+                "SageMakerPublicHubContentArn",
+                format!("{source}/{PUBLISHED_VERSION}"),
+            ),
+        ] {
+            assert_eq!(
+                str_field(&row, member),
+                expected,
+                "case {case}: listed {member}, got {row:?}"
+            );
+        }
+        assert_eq!(
+            listed_tags(&emulator, &str_field(&created, "HubContentArn")).await,
+            vec![("team".to_string(), "ml".to_string())],
+            "case {case}: ListTags must report the reference's tags over the content's \
+             own ARN"
+        );
+
+        // The catalogue entry the reference resolved to is STORED state of the public hub,
+        // not a value only this response knew: the same hub-content store every reader
+        // walks holds it, under the `aws` account namespace the ARN pattern mandates.
+        let store = emulator
+            .engine
+            .state::<ComAmazonawsSagemakerSagemakerState>();
+        let store = store.lock();
+        let published = store
+            .hub_content_versions(PUBLIC_HUB, "Model", model)
+            .first()
+            .map(|content| (*content).clone())
+            .unwrap_or_else(|| panic!("case {case}: the public hub must hold {model}"));
+        assert_eq!(
+            (published.version.as_str(), published.status.as_str()),
+            (PUBLISHED_VERSION, "Available"),
+            "case {case}: the published entry, got {published:?}"
+        );
+        assert_eq!(
+            published.arn,
+            format!(
+                "arn:aws:sagemaker:{REGION}:aws:hub-content/{PUBLIC_HUB}/Model/{model}/\
+                 {PUBLISHED_VERSION}"
+            ),
+            "case {case}: the published entry's ARN, got {published:?}"
+        );
+    }
+}
+
+/// RULE: a reference resolves to the GREATEST version of the public model at or above
+/// `MinVersion`, so a floor at or below the published version resolves it and a floor above
+/// it resolves nothing at all.
+#[tokio::test]
+async fn a_min_version_above_the_published_version_is_refused() {
+    // Rows differ along where the floor cuts: absent, below, exactly at, just above and far
+    // above the published version.
+    let cases: [(&str, Option<&str>, bool); 5] = [
+        ("no-floor", None, true),
+        ("floor-below", Some("0.0.1"), true),
+        ("floor-at", Some(PUBLISHED_VERSION), true),
+        ("floor-just-above", Some("1.0.1"), false),
+        ("floor-far-above", Some("2.0.0"), false),
+    ];
+
+    for (case, floor, resolves) in cases {
+        let emulator = emulator_with_private_hub().await;
+        let mut extra = json!({ "HubContentName": "floored-ref" });
+        if let Some(min) = floor {
+            extra["MinVersion"] = json!(min);
+        }
+        let (status, body) = emulator
+            .call(
+                "CreateHubContentReference",
+                &reference_request(
+                    PRIVATE_HUB,
+                    &public_arn(PUBLIC_HUB, "autogluon-classification-ensemble"),
+                    extra,
+                ),
+            )
+            .await;
+
+        if resolves {
+            assert_eq!(
+                status, 200,
+                "case {case}: a floor the published version satisfies must be created, \
+                 got {status} {body}"
+            );
+            assert_eq!(
+                str_field(&body, "HubContentArn"),
+                reference_content_arn(PRIVATE_HUB, "floored-ref"),
+                "case {case}: the ARN of the reference content, got {body:?}"
+            );
+            assert_eq!(
+                str_field(
+                    &listed_reference(&emulator, PRIVATE_HUB, "floored-ref", case).await,
+                    "HubContentVersion"
+                ),
+                PUBLISHED_VERSION,
+                "case {case}: the resolved version, got {body:?}"
+            );
+        } else {
+            assert_eq!(
+                status, 400,
+                "case {case}: a floor above every published version must be refused, \
+                 got {status} {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "ValidationException",
+                "case {case}: error code, got {body:?}"
+            );
+            assert_eq!(
+                message(&body),
+                "Requested source ARN does not exist.",
+                "case {case}: refusal message, got {body:?}"
+            );
+            assert!(
+                listed_references(&emulator, PRIVATE_HUB).await.is_empty(),
+                "case {case}: a refused call must record nothing"
+            );
+        }
+    }
+}
+
+/// RULE: tags belong to the hub CONTENT, so a hub-content ARN that names one VERSION of a
+/// content, or that stops short of naming a content at all, is refused with HTTP 400
+/// `ValidationException` and the service's malformed-ARN sentence, whichever tag operation
+/// sent it.
+#[tokio::test]
+async fn a_hub_content_arn_the_tag_operations_cannot_use_is_refused() {
+    let emulator = emulator_with_private_hub().await;
+    let model = "autogluon-classification-ensemble";
+    let source = public_arn(PUBLIC_HUB, model);
+    emulator
+        .ok(
+            "CreateHubContentReference",
+            &reference_request(
+                PRIVATE_HUB,
+                &source,
+                json!({
+                    "HubContentName": "tag-probe",
+                    "Tags": [{ "Key": "team", "Value": "ml" }],
+                }),
+            ),
+        )
+        .await;
+    let versioned = str_field(
+        &listed_reference(&emulator, PRIVATE_HUB, "tag-probe", "tag-probe").await,
+        "HubContentArn",
+    );
+
+    // Rows differ along HOW the ARN fails to name one content: it names one version of it
+    // (the ARN the listing reports), it stops at the hub, it stops at the content type, or
+    // it carries a further segment past the version.
+    let cases: [(&str, String); 4] = [
+        ("one-version", versioned.clone()),
+        (
+            "hub-only",
+            format!("arn:aws:sagemaker:{REGION}:{ACCOUNT}:hub-content/{PRIVATE_HUB}"),
+        ),
+        (
+            "type-only",
+            format!("arn:aws:sagemaker:{REGION}:{ACCOUNT}:hub-content/{PRIVATE_HUB}/{REFERENCE_TYPE}"),
+        ),
+        ("past-the-version", format!("{versioned}/extra")),
+    ];
+
+    for (case, arn) in cases {
+        for (operation, body) in [
+            ("ListTags", json!({ "ResourceArn": arn.clone() })),
+            (
+                "AddTags",
+                json!({
+                    "ResourceArn": arn.clone(),
+                    "Tags": [{ "Key": "team", "Value": "ml" }],
+                }),
+            ),
+            (
+                "DeleteTags",
+                json!({ "ResourceArn": arn.clone(), "TagKeys": ["team"] }),
+            ),
+        ] {
+            let (status, refused) = emulator.call(operation, &body).await;
+            assert_eq!(
+                status, 400,
+                "case {case}/{operation}: expected HTTP 400 for {arn}, got {status} {refused}"
+            );
+            assert_eq!(
+                error_code(&refused),
+                "ValidationException",
+                "case {case}/{operation}: error code, got {refused:?}"
+            );
+            assert_eq!(
+                message(&refused),
+                "Invalid SageMaker Hub Content ARN provided",
+                "case {case}/{operation}: refusal message, got {refused:?}"
+            );
+        }
+    }
+
+    // The content's own ARN still reports the tags, untouched by the refusals.
+    assert_eq!(
+        listed_tags(&emulator, &reference_content_arn(PRIVATE_HUB, "tag-probe")).await,
+        vec![("team".to_string(), "ml".to_string())],
+        "the content's own ARN must still report the reference's tags"
+    );
+}
+
+/// RULE: the published catalogue is bounded like any other hub's contents, so a reference
+/// that would publish an entry past that ceiling is refused with the modelled
+/// `ResourceLimitExceeded` — while a reference to a model the catalogue already holds is
+/// still created, because it publishes nothing.
+#[tokio::test]
+async fn the_published_catalogue_is_bounded() {
+    let emulator = emulator_with_private_hub().await;
+    // The catalogue is filled to its ceiling straight into the shared store, so the bound is
+    // reached without the test making one call per entry.
+    {
+        let store = emulator
+            .engine
+            .state::<ComAmazonawsSagemakerSagemakerState>();
+        let mut store = store.lock();
+        for index in 0..state::HUB_CONTENT_QUOTA {
+            let (key, content) = state::public_hub_publication(
+                REGION,
+                PUBLIC_HUB,
+                &format!("published-{index}"),
+                None,
+                SystemTime::UNIX_EPOCH,
+            )
+            .expect("the published hub publishes every model id");
+            store.hub_contents.insert(key, content);
+        }
+    }
+
+    // A model the catalogue already holds publishes nothing, so the reference is created.
+    let created = emulator
+        .ok(
+            "CreateHubContentReference",
+            &reference_request(
+                PRIVATE_HUB,
+                &public_arn(PUBLIC_HUB, "published-0"),
+                json!({ "HubContentName": "held-ref" }),
+            ),
+        )
+        .await;
+    assert_eq!(
+        str_field(&created, "HubContentArn"),
+        reference_content_arn(PRIVATE_HUB, "held-ref"),
+        "case already-published: the reference must be created, got {created:?}"
+    );
+
+    // A model it does not hold would publish one entry past the ceiling.
+    let (status, refused) = emulator
+        .call(
+            "CreateHubContentReference",
+            &reference_request(
+                PRIVATE_HUB,
+                &public_arn(PUBLIC_HUB, "beyond-the-ceiling"),
+                json!({ "HubContentName": "beyond-ref" }),
+            ),
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "case past-the-ceiling: expected HTTP 400, got {status} {refused}"
+    );
+    assert_eq!(
+        error_code(&refused),
+        "ResourceLimitExceeded",
+        "case past-the-ceiling: error code, got {refused:?}"
+    );
+    assert_eq!(
+        message(&refused),
+        format!(
+            "The service limit for hub contents in hub {PUBLIC_HUB} is {}, with current \
+             utilization of {} and a request delta of 1.",
+            state::HUB_CONTENT_QUOTA,
+            state::HUB_CONTENT_QUOTA,
+        ),
+        "case past-the-ceiling: refusal message, got {refused:?}"
+    );
+    // The refused call recorded nothing: the hub holds only the reference that succeeded.
+    let rows = listed_references(&emulator, PRIVATE_HUB).await;
+    assert_eq!(
+        rows.len(),
+        1,
+        "case past-the-ceiling: the refused call must record nothing, got {rows:?}"
+    );
+}
+
+/// RULE: `DeleteHubContentReference` releases the `ModelReference` the request names —
+/// every version of it, since the request names none — so the hub no longer lists or
+/// describes it and the hub itself becomes deletable; a hub, a content or a content type
+/// that is no reference of that name is refused with `ResourceNotFound`, and nothing is
+/// released.
+#[tokio::test]
+async fn deleting_a_reference_releases_it_and_frees_the_hub() {
+    // Rows differ along what the delete names: the reference itself, a name no content of
+    // the hub carries, a `HubContentType` that is not a reference (the modelled enum's
+    // other members), and a hub that was never created.
+    let cases: [(&str, &str, &str, &str, Option<&str>); 6] = [
+        ("the-reference", PRIVATE_HUB, REFERENCE_TYPE, "deleted-ref", None),
+        (
+            "unknown-name",
+            PRIVATE_HUB,
+            REFERENCE_TYPE,
+            "no-such-ref",
+            Some("Hub content with name no-such-ref does not exist."),
+        ),
+        (
+            "not-a-reference-type",
+            PRIVATE_HUB,
+            "Model",
+            "deleted-ref",
+            Some("Hub content with name deleted-ref does not exist."),
+        ),
+        (
+            "notebook-type",
+            PRIVATE_HUB,
+            "Notebook",
+            "deleted-ref",
+            Some("Hub content with name deleted-ref does not exist."),
+        ),
+        (
+            "hub-never-created",
+            "no-such-hub",
+            REFERENCE_TYPE,
+            "deleted-ref",
+            Some("Hub with name no-such-hub does not exist."),
+        ),
+        ("the-reference-again", PRIVATE_HUB, REFERENCE_TYPE, "deleted-ref", None),
+    ];
+
+    for (case, hub, content_type, content_name, refusal) in cases {
+        let emulator = emulator_with_private_hub().await;
+        emulator
+            .ok(
+                "CreateHubContentReference",
+                &reference_request(
+                    PRIVATE_HUB,
+                    &public_arn(PUBLIC_HUB, "autogluon-classification-ensemble"),
+                    json!({ "HubContentName": "deleted-ref" }),
+                ),
+            )
+            .await;
+
+        let body = json!({
+            "HubName": hub,
+            "HubContentType": content_type,
+            "HubContentName": content_name,
+        });
+        let (status, answered) = emulator.call("DeleteHubContentReference", &body).await;
+
+        match refusal {
+            Some(expected) => {
+                assert_eq!(
+                    status, 400,
+                    "case {case}: expected HTTP 400, got {status} {answered}"
+                );
+                assert_eq!(
+                    error_code(&answered),
+                    "ResourceNotFound",
+                    "case {case}: error code, got {answered:?}"
+                );
+                assert_eq!(
+                    message(&answered),
+                    expected,
+                    "case {case}: refusal message, got {answered:?}"
+                );
+                // A refused delete releases nothing: the reference is still listed.
+                assert_eq!(
+                    listed_references(&emulator, PRIVATE_HUB).await.len(),
+                    1,
+                    "case {case}: a refused delete must release nothing"
+                );
+            }
+            None => {
+                assert_eq!(
+                    status, 200,
+                    "case {case}: expected HTTP 200, got {status} {answered}"
+                );
+                assert!(
+                    listed_references(&emulator, PRIVATE_HUB).await.is_empty(),
+                    "case {case}: the listing must no longer report the released reference"
+                );
+                // The describe refuses it, and the hub that held it is now deletable.
+                let (described_status, described) = emulator
+                    .call(
+                        "DescribeHubContent",
+                        &json!({
+                            "HubName": PRIVATE_HUB,
+                            "HubContentType": REFERENCE_TYPE,
+                            "HubContentName": "deleted-ref",
+                        }),
+                    )
+                    .await;
+                assert_eq!(
+                    described_status, 400,
+                    "case {case}: a released reference must not describe, got {described}"
+                );
+                assert_eq!(
+                    error_code(&described),
+                    "ResourceNotFound",
+                    "case {case}: describe error code, got {described:?}"
+                );
+                let (hub_status, hub_body) = emulator
+                    .call("DeleteHub", &json!({ "HubName": PRIVATE_HUB }))
+                    .await;
+                assert_eq!(
+                    hub_status, 200,
+                    "case {case}: the hub holds no content now, got {hub_status} {hub_body}"
+                );
+                // Deleting it a second time is refused: the record is gone, not emptied.
+                let (again, refused) = emulator.call("DeleteHubContentReference", &body).await;
+                assert_eq!(
+                    again, 400,
+                    "case {case}: a second delete must be refused, got {again} {refused}"
+                );
+            }
+        }
     }
 }

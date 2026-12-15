@@ -2,13 +2,14 @@
 
 //! @op CreateHubContentReference
 //! IMPLEMENTED: resolves the public hub content the request's
-//! `SageMakerPublicHubContentArn` names in `crate::state`, then records a
-//! `ModelReference` content version in the hub the request names, carrying the resolved
-//! content's metadata, the source ARN, the `MinVersion` the reference accepts and the
-//! request's tags. A hub that does not exist and a source that resolves to no stored
-//! content version are refused; a reference this hub already holds at that version is
-//! refused with the modelled `ResourceInUse`. This is the ONLY file to touch for this
-//! operation.
+//! `SageMakerPublicHubContentArn` names — a stored version of it, or the entry the
+//! AWS-managed public hub publishes for it (`crate::state::public_hub_publication`), which
+//! this call materialises into the hub-content store — then records a `ModelReference`
+//! content version in the hub the request names, carrying the resolved content's metadata,
+//! the source ARN, the `MinVersion` the reference accepts and the request's tags. A hub
+//! that does not exist and a source that resolves to no content version are refused; a
+//! reference this hub already holds at that version is refused with the modelled
+//! `ResourceInUse`. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -87,12 +88,12 @@ use super::types::*;
 /// `SageMakerPublicHubContentArn`'s pattern admits one content type —
 /// `…:hub-content/<hub>/Model/<name>` — so the source of a reference is always a MODEL in
 /// a public hub.
-const SOURCE_CONTENT_TYPE: &str = "Model";
+const SOURCE_CONTENT_TYPE: &str = crate::state::HUB_CONTENT_TYPE_MODEL;
 
 /// The `HubContentType` the record this call writes carries: the modelled
 /// `ModelReference` member (`smithy_query(query="shape",shape="HubContentType")`), which
 /// is what a content that references a model in another hub is.
-const REFERENCE_CONTENT_TYPE: &str = "ModelReference";
+const REFERENCE_CONTENT_TYPE: &str = crate::state::HUB_CONTENT_TYPE_MODEL_REFERENCE;
 
 /// The `HubContentStatus` a stored reference carries.
 ///
@@ -214,6 +215,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let created_by = crate::state::caller_user_context(&*self.engine, ctx);
 
         let mut store = state.lock();
+        let now = ::std::time::SystemTime::now();
 
         // The SOURCE is resolved FIRST, before the hub the reference would be added to:
         // recorded wire behaviour refuses a request whose `SageMakerPublicHubContentArn`
@@ -224,7 +226,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reference points at the current revision of the content it references, and
         // `MinVersion` only rules the older ones out. The store is keyed by the parsed
         // dotted components, so iterating from the back reaches the greatest one first.
-        let resolved = store
+        let stored = store
             .hub_contents
             .iter()
             .filter(|(key, _)| {
@@ -236,7 +238,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .rfind(|content| {
                 min_version.is_none_or(|floor| crate::state::version_key(&content.version) >= floor)
             })
-            .cloned()
+            .cloned();
+        // A source the AWS-MANAGED PUBLIC HUB publishes needs no earlier call to have
+        // stored it: the account does not own that catalogue and never imported into it, so
+        // every model id the member's pattern admits in that hub addresses content that is
+        // there. The entry is materialised into the hub-content store below — once the hub
+        // this reference is added to has been resolved — so every later reader of the store
+        // sees the very record this reference resolved to.
+        let published = match stored {
+            Some(_) => None,
+            None => crate::state::public_hub_publication(
+                &region,
+                source_hub,
+                source_name,
+                min_version,
+                now,
+            ),
+        };
+        let resolved = stored
+            .or_else(|| published.as_ref().map(|(_, content)| content.clone()))
             .ok_or_else(|| {
                 crate::scaffolded::Scaffolded::validation(crate::state::SOURCE_ARN_NOT_FOUND)
             })?;
@@ -273,14 +293,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // call that would add no record cannot be over the limit.
         if store.hub_contents.contains_key(&key) {
             return Err(CreateHubContentReferenceErrorModeled::ResourceInUse(ResourceInUse {
-                // Worded for the hub CONTENT in the family of the hub's own collision
-                // refusal: the resource, the name the request submitted, the hub holding
-                // it, and what the caller should do instead.
-                message: Some(format!(
-                    "A hub content with name {content_name} and version {} already exists \
-                     in hub {hub_name}. Please use a different name and try again.",
-                    resolved.version,
-                )),
+                // The one sentence this service states a content version the hub already
+                // holds with — the same one `ImportHubContent` answers for the same
+                // collision, naming the version that collided.
+                message: Some(crate::state::hub_content_version_in_use(&resolved.version)),
             })
             .into());
         }
@@ -290,16 +306,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if held >= crate::state::HUB_CONTENT_QUOTA {
             return Err(CreateHubContentReferenceErrorModeled::ResourceLimitExceeded(
                 ResourceLimitExceeded {
-                    message: Some(format!(
-                        "The service limit for hub contents in hub {hub_name} is {}, with \
-                         current utilization of {held} and a request delta of 1.",
-                        crate::state::HUB_CONTENT_QUOTA,
-                    )),
+                    message: Some(crate::state::hub_content_quota_exceeded(&hub_name, held)),
                 },
             )
             .into());
         }
+        // The PUBLISHED catalogue is bounded by the same ceiling, and for the same reason:
+        // the model id comes out of the request, so without this a caller varying it could
+        // grow the published hub's slice of the store without end — the bound above counts
+        // the hub the reference is written INTO, which is never the published one. Checked
+        // only where this call would publish an entry, so a reference to a model the
+        // catalogue already holds is never refused for the catalogue's size.
+        if published.is_some() {
+            let published_held = store.hub_contents_held(crate::state::PUBLIC_HUB_NAME);
+            if published_held >= crate::state::HUB_CONTENT_QUOTA {
+                return Err(CreateHubContentReferenceErrorModeled::ResourceLimitExceeded(
+                    ResourceLimitExceeded {
+                        message: Some(crate::state::hub_content_quota_exceeded(
+                            crate::state::PUBLIC_HUB_NAME,
+                            published_held,
+                        )),
+                    },
+                )
+                .into());
+            }
+        }
 
+        // The record is held under the ARN of this one VERSION of the content, which is
+        // what every reader of a stored version reports.
         let arn = crate::state::hub_content_arn(
             &region,
             &hub_name,
@@ -307,7 +341,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &content_name,
             &resolved.version,
         );
-        let now = ::std::time::SystemTime::now();
+        // What this call ANSWERS is the ARN of the content itself, carrying no version
+        // segment: recorded wire behaviour answers a reference's `HubContentArn` that way,
+        // and it is the ARN the tag operations address
+        // (`crate::state::hub_content_of_arn`).
+        let answered_arn = crate::state::hub_content_arn_of_name(
+            &region,
+            &hub_name,
+            REFERENCE_CONTENT_TYPE,
+            &content_name,
+        );
+        // The catalogue entry this reference resolved to, when the AWS-managed public hub
+        // published it on this very call: written BEFORE the reference, so the source a
+        // reader resolves through `SageMakerPublicHubContentArn` is a record of the store
+        // rather than something only this response knew about. Nothing is written when the
+        // source was already stored, nothing at all by a call refused above, and at most one
+        // entry per call — under the published hub's own ceiling, checked above.
+        if let Some((source_key, source_content)) = published {
+            store.hub_contents.insert(source_key, source_content);
+        }
         store.hub_contents.insert(
             key,
             crate::state::HubContent {
@@ -334,9 +386,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 status: REFERENCE_STATUS.to_string(),
                 creation_time: now,
                 // `OriginalCreationTime` is when the content was created "before any
-                // updates or revisions": this reference has had none, so it has no earlier
-                // creation to report.
-                original_creation_time: None,
+                // updates or revisions": this reference has had none, so it was originally
+                // created by this very call.
+                original_creation_time: now,
                 last_modified_time: now,
                 // Nothing is imported, so the clock owes this record no transition: the
                 // instant it was written is the instant it was complete.
@@ -357,7 +409,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::record_state_change(Self::NAME, &arn, ctx);
         Ok(CreateHubContentReferenceOutput {
             hub_arn,
-            hub_content_arn: arn,
+            hub_content_arn: answered_arn,
         })
     }
 }
