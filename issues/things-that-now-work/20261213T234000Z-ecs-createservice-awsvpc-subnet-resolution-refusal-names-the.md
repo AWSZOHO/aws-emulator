@@ -18,6 +18,32 @@ Issue-Commit: 4868b925efb4e0f59f262398da043d2618017df2
 ## Operation
 CreateService
 
+## Resolution
+Cause 1 of 1 is DECLINED: the rule the issue asks for is the rule the code already applies, and
+the one token that differs is a per-run, state-derived subnet id.
+
+`state/vpc_resolution.rs::unresolved_subnet_refusal` walks the requested ids IN REQUEST ORDER
+against the Amazon EC2 store and hands the FIRST id that resolves to no subnet of the signed
+Region to `subnet_lookup_message`, which interpolates exactly that id — `subnets[0]` is never
+read for the quoted part, and the bracketed echo is the request's own list. The new suite
+`tests/all/awsvpc_subnet_lookup_names_the_unheld_subnet.rs` pins that over subnets AMAZON EC2
+itself minted (`CreateVpc`/`CreateSubnet` over the shared engine), with rows that put the first
+unresolvable id first, second, in the middle with held subnets AFTER it, at the sixteenth
+position the member bounds the list at, and — the recorded step's own shape — ninth of sixteen
+behind eight held subnets, where the ninth is the id the refusal names.
+
+The replayed step still diverges because of the ACCOUNT STATE the fixture establishes, not
+because of the sentence: this trace calls Amazon ECS only (`Issue-Trace-Services` names that one
+service), so no subnet of the sixteen ids it lists was ever created, every one of them resolves
+to nothing, and the first unresolvable id IS the first id of the list. The recorded run was made
+in an account that already held the eight subnets its request names first, which is why AWS's
+lookup failed on the ninth. Quoting the ninth id out of an account that holds none of them could
+only be done by indexing that one recording's list, which is fitting the instance rather than
+applying a rule, so the replay key `ecs|CreateService|4xx->4xx|$.message` is left failing
+deliberately. Every byte of fixed text in the sentence, the HTTP status and the error code
+already match; the single differing token is an Amazon EC2-minted subnet id in its modelled
+form, read out of state.
+
 ## Description
 Cause 1 of 1: ecs CreateService, awsvpc network configuration whose subnets list mixes existing and non-existing subnet IDs (fixture ecs-service-awsvpc-subnet-count-limit, step task#4).
 
