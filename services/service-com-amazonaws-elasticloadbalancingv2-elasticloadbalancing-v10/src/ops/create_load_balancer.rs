@@ -590,8 +590,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // requests only from clients with access to the VPC for the load balancer"), and in
         // this emulator every such client — a function, an instance, a CloudFront VPC origin,
         // a client on this machine — reaches it at the one address the emulator serves it on.
-        let endpoint =
-            crate::state::open_load_balancer_endpoint(&*self.engine, ctx.callback().clone()).await;
+        // The address THIS create reached the emulator at travels with it: a socket the core
+        // bound on every address of the machine names none of them, and the address to hand
+        // such a caller is the one it reached this emulator at
+        // ([`crate::state::open_load_balancer_endpoint`]).
+        let reached = ::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts(
+            ctx.parts(),
+        );
+        let endpoint = crate::state::open_load_balancer_endpoint(
+            &*self.engine,
+            ctx.callback().clone(),
+            reached.as_deref(),
+        )
+        .await;
         // The zone a name of this emulator's own may sit in, read off the address this
         // emulator is served at ([`crate::state::announced_zone`]).
         let zone = crate::state::announced_zone(ctx);
@@ -671,11 +682,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(endpoint) => endpoint.authority().to_string(),
             None => published,
         };
-        // The address this emulator SERVES it at, which is the address that name resolves to:
-        // the socket's own, and nothing at all for an engine that vends no listeners.
+        // The address this emulator SERVES it at, which is the address a NAME of this emulator's
+        // own resolves to: the address the core BOUND the socket on, and nothing at all for an
+        // engine that vends no listeners. It is the core's own reading rather than the published
+        // spelling, because a resolver answers an address this machine is reached at and never a
+        // host some caller stated ([`crate::state::LoadBalancerEndpoint::dialable_authority`]).
         candidate.served_authority = endpoint
             .as_ref()
-            .map(|endpoint| endpoint.authority().to_string())
+            .map(|endpoint| endpoint.dialable_authority().to_string())
             .unwrap_or_default();
         candidate.id = id;
         // A load balancer is reached at an ADDRESS inside each subnet it is attached to, and

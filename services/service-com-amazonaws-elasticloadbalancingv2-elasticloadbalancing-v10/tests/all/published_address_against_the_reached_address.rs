@@ -34,10 +34,16 @@
 //!
 //! Every row asserts the value on the create's own answer and on what a later
 //! `DescribeLoadBalancers` reports, because the published address is STORED rather than
-//! recomposed per read: a client that reads it back is handed what the create handed out. No row
-//! asserts a literal port — the core assigns it — so what is under test is that the value is an
-//! address of this machine, that its port is the socket's and not the control plane's, and that
-//! the create's answer and the read agree.
+//! recomposed per read: a client that reads it back is handed what the create handed out. Each row
+//! also asserts that the value is an address this emulator SERVES under exactly that spelling, so
+//! a client of the emulator's own that dials the very value the control plane handed it reaches
+//! this load balancer's plane. No row asserts a literal port — the core assigns it — so what is
+//! under test is that the value is an address of this machine, that its port is the socket's and
+//! not the control plane's, and that the create's answer and the read agree. What NO row can bind
+//! is the other bind form: the core binds the socket it opens here on ONE address, so the two
+//! readings the service composes the published value from agree for every row above, and the
+//! table that separates them is the shared reading's own
+//! (`service_common::data_plane_addressing`).
 //!
 //! The wire harness (`emulator`, `action`, `p`, `call_reaching`) is `provisioning_loop`'s and the
 //! reading of a published address (`is_reachable_authority`, `published_port`) is
@@ -132,7 +138,11 @@ async fn create(router: &MultiServiceRouter, row: &Row) -> Reply {
 /// answers at and on that socket's own port, and a later read reports the very same value.
 #[tokio::test]
 async fn the_published_value_is_the_socket_the_caller_can_address() {
-    let (router, _engine) = emulator();
+    let (router, engine) = emulator();
+    // The register of the addresses this emulator SERVES for a client of its own, which is where
+    // the value handed out has to be held under the very spelling it was handed out in.
+    let planes = ::service_common::dialable_data_planes::DialablePlanes::of(&*engine)
+        .expect("the engine must hold the register of planes");
     // Every value seen, so no two load balancers publish the same one however the create
     // arrived.
     let mut seen: Vec<String> = Vec::new();
@@ -170,6 +180,16 @@ async fn the_published_value_is_the_socket_the_caller_can_address() {
                 "case {case:?}: expected no host the request stated, got {published:?}"
             );
         }
+
+        // And it is an address this emulator SERVES under exactly that spelling: a client of the
+        // emulator's own that dials the very value the control plane handed it reaches this load
+        // balancer's plane, rather than an address nothing listens at.
+        assert_eq!(
+            planes.served_by(&published).as_deref(),
+            Some("elasticloadbalancing"),
+            "case {case:?}: expected {published:?} to be an address this emulator serves for \
+             Elastic Load Balancing, got {planes:?}"
+        );
 
         // The read reports what the create answered: the value is stored, not recomposed.
         let mut form = action("DescribeLoadBalancers");

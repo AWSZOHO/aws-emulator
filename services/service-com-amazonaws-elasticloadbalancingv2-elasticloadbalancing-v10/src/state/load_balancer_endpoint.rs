@@ -135,9 +135,12 @@ pub fn announced_zone(ctx: &OperationContext<'_>) -> String {
 /// Dropping it closes the port, so the record is held for exactly as long as the load
 /// balancer it belongs to.
 pub struct LoadBalancerEndpoint {
-    /// The `host:port` of the socket this load balancer is served on — the value it publishes
-    /// as its `DNSName`.
+    /// The `host:port` of the socket this load balancer is served on, in the spelling the caller
+    /// that is handed it can address — the value it publishes as its `DNSName`.
     authority: String,
+    /// The `host:port` the CORE says that socket is dialable at: the address it BOUND, which is
+    /// what the name kept beside the published value resolves to.
+    dialable_authority: String,
     /// The load balancer this socket serves, published to the handler once the create that
     /// opened the socket has minted the ARN. A connection that arrives before then is
     /// served no load balancer.
@@ -157,18 +160,32 @@ impl std::fmt::Debug for LoadBalancerEndpoint {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LoadBalancerEndpoint")
             .field("authority", &self.authority)
+            .field("dialable_authority", &self.dialable_authority)
             .field("load_balancer", &self.load_balancer.get())
             .finish()
     }
 }
 
 impl LoadBalancerEndpoint {
-    /// The `host:port` this emulator SERVES the load balancer at: the address its socket answers
-    /// on, which is what the load balancer PUBLISHES as its `DNSName` — the one address a client
-    /// that was handed it opens a connection to, and the address the name kept beside it resolves
-    /// to (see the module docs).
+    /// The `host:port` this emulator SERVES the load balancer at, in the spelling the caller
+    /// that is handed it can address: the address the core says the socket is dialable at
+    /// where its bind names one, and the address the provisioning caller reached this
+    /// emulator at where the bind took every address of the machine and names none — always
+    /// on that socket's own port. That is what the load balancer PUBLISHES as its `DNSName`
+    /// (see the module docs).
     pub fn authority(&self) -> &str {
         &self.authority
+    }
+
+    /// The `host:port` the CORE says this socket is dialable at — the address it BOUND, which is
+    /// the same value as [`Self::authority`] under every bind that names one address and loopback
+    /// under the bind that names none.
+    ///
+    /// It is what a NAME of this emulator's own resolves to, which is a different question from
+    /// what a caller handed the published value dials: a resolver answers an address this machine
+    /// is reached at, never a host some caller stated.
+    pub fn dialable_authority(&self) -> &str {
+        &self.dialable_authority
     }
 
     /// Bind this socket to the load balancer it was opened for, once the create that opened
@@ -222,6 +239,7 @@ impl ::service_common::dialable_data_planes::AcceptsConnections for ListenerKind
 pub async fn open_load_balancer_endpoint<Eng: Send + Sync + 'static>(
     engine: &Eng,
     callback: EmbeddedEmulator,
+    reached: Option<&str>,
 ) -> Option<LoadBalancerEndpoint> {
     let shared = (engine as &dyn ::std::any::Any).downcast_ref::<::engine::InMemoryEngine>()?;
     let load_balancer: Arc<OnceLock<String>> = Arc::new(OnceLock::new());
@@ -261,7 +279,20 @@ pub async fn open_load_balancer_endpoint<Eng: Send + Sync + 'static>(
     })
     .await;
     let listener = opened.ok().flatten()?;
-    let authority = ::service_common::data_plane_addressing::listener_authority(&listener);
+    // The address a client that is HANDED the published value dials. A socket bound on one
+    // address answers there alone, so that address is published; a bind that took every
+    // address of the machine answers at each of them and names none, and the loopback address
+    // the core reads such a bind as is the CALLER'S OWN loopback for a caller that reached
+    // this emulator anywhere else — so the address that caller reached this emulator at, on
+    // this socket's own port, is what it is handed. The composition is the workspace's one
+    // reading of that question
+    // ([`::service_common::data_plane_addressing::published_listener_authority_reached_at`]).
+    let authority = ::service_common::data_plane_addressing::published_listener_authority_reached_at(
+        &listener, reached,
+    );
+    // The address the CORE says the socket is dialable at, which is the same value under
+    // every bind that names one address and loopback under the bind that names none.
+    let dialable_authority = ::service_common::data_plane_addressing::listener_authority(&listener);
     // The address is recorded as one this emulator SERVES, so a client of the emulator's
     // own — the one an INTERNAL load balancer exists for, a function or an instance inside
     // the emulated network — reaches this load balancer's listeners by the very value the
@@ -283,11 +314,17 @@ pub async fn open_load_balancer_endpoint<Eng: Send + Sync + 'static>(
     let plane = ::service_common::dialable_data_planes::served_in_process_accepting(
         served, None, accepts,
     );
+    // BOTH spellings are recorded: the value the control plane published — the one a client
+    // that was handed it dials — and the address the core says the socket answers at, which
+    // differ only under a bind that names no address. `opening` keys by authority, so the two
+    // collapse to one entry wherever they agree.
+    let dialed_as: Vec<String> = vec![authority.clone(), dialable_authority.clone()];
     let dialable = planes
         .as_ref()
-        .map(|planes| planes.opening([authority.clone()], super::SERVICE_NAMESPACE, &plane));
+        .map(|planes| planes.opening(dialed_as, super::SERVICE_NAMESPACE, &plane));
     Some(LoadBalancerEndpoint {
         authority,
+        dialable_authority,
         load_balancer,
         _listener: listener,
         _dialable: dialable,

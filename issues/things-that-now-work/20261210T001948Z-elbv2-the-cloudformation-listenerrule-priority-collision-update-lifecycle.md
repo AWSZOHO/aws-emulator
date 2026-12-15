@@ -40,3 +40,23 @@ Actual (emulator): `[mismatch] elbv2.deploy-elbv2-2-rule-priority-collision-upda
 4. Expect StackStatus `UPDATE_ROLLBACK_COMPLETE`, an `UPDATE_FAILED` event for RuleA whose ResourceStatusReason contains `HandlerErrorCode: AlreadyExists`, RuleA's ARN/Priority/body unchanged in DescribeRules, RuleB still at priority 20, and the wire still serving the original body.
 5. UpdateStack again with RuleA at the free Priority 15 and the new body; expect `UPDATE_COMPLETE`, the same RuleA ARN at Priority 15, and the new body served.
 Observed: the run is killed at the 60 s check budget before step 2 completes — no terminal stack status, no rule event and no HTTP answer.
+
+## Resolution
+
+The lifecycle above is implemented and pinned end to end by
+`services/service-com-amazonaws-cloudformation-cloudformation/tests/all/elbv2_rule_priority_collision_update_lifecycle.rs`,
+which deploys the stack, drives the refused move, its rollback and the following move onto a free
+priority, and reads each settled configuration at the address the load balancer published over a
+real dialled connection.
+
+Residue, recorded here rather than only in the fix's explanation: the replay check still reports
+`Check timed out after 60.0s`, inside the harness' own `_poll_stable` sleep, with no assertion
+reported as mismatched. The check is NOT expected to pass until that residue is addressed. What
+remains is the ALB published-address cause this report names as neighbouring: the published address
+carries the port of the socket the core assigned inside the authority, where that family of reports
+asks for a port-less host answering on the listener's own `Port`. The emulator cannot compose such a
+value today — the core chooses both the interface and the port of every socket it vends — so a
+port-less published name needs a core listener that can bind a chosen address and port. That work
+belongs to that family, not to this report: what this report is about — the refusal, the rollback
+and the re-applied move, read at the address the load balancer published — is implemented and
+pinned.
