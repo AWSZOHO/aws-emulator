@@ -338,6 +338,13 @@ pub(super) async fn readiness(
 /// instruction to generate one — are no pointer of that call, so a declaration restating any of
 /// them is a replacement rather than a change reaching here (the same catalogue).
 ///
+/// A changed declaration of an api's DOCUMENTATION is applied the same way: a part's content is
+/// the one pointer `UpdateDocumentationPart` writes and a snapshot's description is
+/// `UpdateDocumentationVersion`'s, so a declaration that changes only those is carried out on the
+/// record that exists, which keeps the id that service assigned a part ([`documentation::update`]).
+/// The entity a part documents is no pointer of that call, so a declaration documenting another
+/// entity is a replacement rather than a change reaching here (the same catalogue).
+///
 /// A changed declaration of a VPC link, of the usage plan that meters a key, of the association
 /// that puts a key in a plan or of the two types that decide what a method validates against is
 /// applied by no arm here yet, and is reported as not applied for the same reason.
@@ -366,10 +373,14 @@ pub(super) async fn update(
         // The put that creates a gateway response IS the call that changes one, so a changed
         // declaration of it is applied rather than reported as a change nothing made.
         Kind::GatewayResponse => gateway_response::update(ctx, region, resource).await,
-        Kind::VpcLink
-        | Kind::AccessControl(_)
-        | Kind::RequestValidation(_)
-        | Kind::Documentation(_) => Ok(None),
+        // Both documentation types have a patch call of their own too, which that service
+        // publishes for the record this provider created: a part's content is
+        // `UpdateDocumentationPart`'s one pointer and a snapshot's description is
+        // `UpdateDocumentationVersion`'s ([`documentation::update`]).
+        Kind::Documentation(kind) => {
+            documentation::update(ctx, region, kind, resource, declared).await
+        }
+        Kind::VpcLink | Kind::AccessControl(_) | Kind::RequestValidation(_) => Ok(None),
     }
 }
 

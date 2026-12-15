@@ -31,9 +31,16 @@
 //!   (`POST /restapis/{restApiId}/documentation/versions`), which takes the
 //!   `documentationVersion` the declaration names and answers that same version — the service
 //!   assigns nothing for one.
+//!
+//! A CHANGED declaration of either is applied through the PATCH call API Gateway publishes for
+//! the record that exists — `UpdateDocumentationPart` writes a part's `properties`,
+//! `UpdateDocumentationVersion` a snapshot's `description` — with the patch set computed by the
+//! helpers [`super::in_place`] already states for every other record of this control plane
+//! ([`update`]).
 
 use super::*;
 
+use super::in_place::{changed_elsewhere, patched, scalar_patches, Patchable};
 use crate::state::template::{
     apigateway_documentation_version_identity, apigateway_identity_part,
     APIGATEWAY_DOCUMENTATION_PART, APIGATEWAY_DOCUMENTATION_VERSION,
@@ -150,6 +157,20 @@ fn part_uri(api_id: &str, part_id: &str) -> String {
     format!("{}/{}", parts_uri(api_id), percent_encoded(part_id))
 }
 
+/// The single-valued property `UpdateDocumentationPart` writes, on the pointer that call names
+/// it by.
+///
+/// Source: that operation's own patch surface against the type's property set. A part's
+/// documentation CONTENT is the whole of it — `UpdateDocumentationPart` is
+/// `PATCH /restapis/{restApiId}/documentation/parts/{documentationPartId}`, whose
+/// `patchOperations` write the part's `properties`
+/// (`smithy_query(query="operation",operation="UpdateDocumentationPart")`) — while the ENTITY it
+/// documents is this record's identity, which that call takes no pointer for, so a declaration
+/// restating the location asks for a different part and is replaced rather than patched
+/// ([`crate::state::template::replacement_properties`]). A part always carries a content map
+/// (`properties` is `@required` on `CreateDocumentationPart`), so there is no op that clears it.
+const PART_UPDATED: &[Patchable] = &[(PART_CONTENT, "/properties", None)];
+
 // ---------------------------------------------------------------------------
 // AWS::ApiGateway::DocumentationVersion
 // ---------------------------------------------------------------------------
@@ -200,6 +221,17 @@ const VERSION_REPORTED: &[(&str, &str)] = &[
     (VERSION_NAME, "version"),
     (VERSION_DESCRIPTION, "description"),
 ];
+
+/// The single-valued property `UpdateDocumentationVersion` writes, on the pointer that call
+/// names it by.
+///
+/// Source: that operation's own patch surface against the type's property set
+/// (`smithy_query(query="operation",operation="UpdateDocumentationVersion")`): the snapshot's
+/// `description`. The version itself is what every call on one is addressed by and the parts it
+/// snapshotted are fixed when it is taken, so neither is a pointer of that call. The pointer
+/// takes a value rather than being cleared, so a declaration that drops the description asks for
+/// a change no patch of it states.
+const VERSION_UPDATED: &[Patchable] = &[(VERSION_DESCRIPTION, "/description", None)];
 
 /// Create the snapshot an `AWS::ApiGateway::DocumentationVersion` declares on the api it names,
 /// so a client that deployed the stack reads it back through `GetDocumentationVersion` — and so
@@ -270,6 +302,40 @@ pub(super) async fn create(
         Kind::Part => create_part(ctx, region, resource).await,
         Kind::Version => create_version(ctx, region, resource).await,
     }
+}
+
+/// Apply a changed declaration to one of these resources; see [`super::update`].
+///
+/// API Gateway publishes a PATCH call for each of them — `UpdateDocumentationPart` for a part's
+/// documentation content and `UpdateDocumentationVersion` for a snapshot's description — so a
+/// declaration that changes only what those pointers write is a change CloudFormation CARRIES
+/// OUT on the record that is already there, which keeps the identifier the stack published for
+/// it: the part id a `Ref` and a `DocumentationPartId` resolve to goes on naming the part the
+/// patch changed, and a read of it answers the content the new template declares. Only a change
+/// no pointer of that call can express is reported as not applied (`Ok(None)`) rather than as a
+/// success that dropped the caller's change — a change to the entity a part documents is not
+/// even one of those, since that property is replaced rather than patched
+/// ([`crate::state::template::replacement_properties`]).
+pub(super) async fn update(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    kind: Kind,
+    resource: &StoredResource,
+    declared: &Value,
+) -> Result<Option<Created>, Refusal> {
+    let (published, table) = match kind {
+        Kind::Part => (PART_PROPERTIES, PART_UPDATED),
+        Kind::Version => (VERSION_PROPERTIES, VERSION_UPDATED),
+    };
+    refuse_unpublished_properties(&resource.resource_type, declared, published)?;
+    let handled: Vec<&str> = table.iter().map(|(property, _, _)| *property).collect();
+    if changed_elsewhere(&resource.properties, declared, &handled) {
+        return Ok(None);
+    }
+    let Some(patches) = scalar_patches(&resource.properties, declared, table) else {
+        return Ok(None);
+    };
+    patched(ctx, region, &addressed(kind, resource)?, patches).await
 }
 
 /// The URI that addresses one of these resources, which is the one its own read and its own

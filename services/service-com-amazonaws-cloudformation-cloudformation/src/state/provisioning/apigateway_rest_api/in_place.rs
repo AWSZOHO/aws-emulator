@@ -49,7 +49,7 @@ use super::client_certificate::{client_certificate_uri, CLIENT_CERTIFICATE_PROPE
 /// CLEARED — the `op` that pointer takes for that ([`REMOVE`] where the member may be
 /// absent, [`REPLACE`] with no value where the pointer takes no `remove`), or `None` for a
 /// member that always carries a value, which a declaration cannot drop.
-type Patchable = (&'static str, &'static str, Option<&'static str>);
+pub(super) type Patchable = (&'static str, &'static str, Option<&'static str>);
 
 /// The `op` that writes a value on a pointer.
 const REPLACE: &str = "replace";
@@ -1020,7 +1020,7 @@ fn api_key_arn(region: &str, api_key_id: &str) -> String {
 
 /// Send one patch set to a record that exists, and report the change as applied. An empty set
 /// is no call at all: the declaration states exactly what the record already carries.
-async fn patched(
+pub(super) async fn patched(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     uri: &str,
@@ -1049,7 +1049,7 @@ async fn patched(
 ///
 /// `None` where a property that cannot be cleared was dropped: the member always carries a
 /// value, so there is no patch that states what the declaration now asks for.
-fn scalar_patches(
+pub(super) fn scalar_patches(
     stored: &Value,
     declared: &Value,
     table: &[Patchable],
@@ -1160,7 +1160,7 @@ fn entry_patches(before: Option<&Value>, now: Option<&Value>, pointer: &str) -> 
 /// Read over both declarations, so a property the new one adds and one it drops are each a
 /// change: a deployment reported as applied has to have applied every property the template
 /// states.
-fn changed_elsewhere(stored: &Value, declared: &Value, handled: &[&str]) -> bool {
+pub(super) fn changed_elsewhere(stored: &Value, declared: &Value, handled: &[&str]) -> bool {
     let keys = |properties: &Value| -> Vec<String> {
         properties
             .as_object()
