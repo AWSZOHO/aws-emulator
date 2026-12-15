@@ -40,3 +40,48 @@ Actual (emulator): SetAlarmState returns 200 for both alarms, and neither queue 
 3. cloudwatch.SetAlarmState(AlarmName=<restricted stack's alarm>, StateValue="ALARM", StateReason="negative: no publish permission").
 4. cloudwatch.SetAlarmState(AlarmName=<control stack's alarm>, StateValue="ALARM", StateReason="positive control").
 5. sqs.ReceiveMessage(QueueUrl=<control stack's QueueUrl>, MaxNumberOfMessages=10, WaitTimeSeconds=5) in a loop: expect one SNS envelope whose Message has NewStateValue="ALARM". Observed: no message on either queue until the check's deadline.
+
+## Resolution
+
+* Cause 1 — "a CFN-deployed alarm driven to ALARM delivers no `AlarmActions` notification" — is
+  DECLINED: every leg the report describes is served, and the step it says never happens does
+  happen. Measured on the emulator a client STARTS (the built binary, its own port, request
+  authentication on, every call signed), with the report's own two-stack estate deployed through
+  CloudFormation and the restricted twin forced first: each stack reached `CREATE_COMPLETE` in
+  0.59 s and 0.52 s, the two `SetAlarmState` calls together took 91 ms, and the FIRST
+  `ReceiveMessage(WaitTimeSeconds=5)` on the control queue — 5.7 ms after the force — answered the
+  SNS envelope (`Type` = `Notification`, `TopicArn` = the stack's topic) whose `Message` parses to
+  a document with `AlarmName` = the control stack's alarm and `NewStateValue` = `ALARM`, while the
+  twin's queue (its `AWS::SNS::TopicPolicy` action list omitting `SNS:Publish`) answered no message
+  list and the twin alarm's own history recorded the refused publish. The whole scenario, the
+  emulator's start included, took 6.9 s.
+* What the check is cut off by is its own ABSENCE window on the restricted queue, which it holds for
+  longer than the per-check 60 s cap leaves it — harness wall-clock time no emulator change can
+  shorten, which is why the cut lands in `_poll_for_notification`, the helper BOTH of its polls go
+  through, rather than at an assertion. The same reason is recorded for this trace id in
+  `issues/things-that-now-work/20261206T224702Z-cloudwatch-sns-the-cfn-deployed-alarm-sns-sqs-6c5939.md`,
+  `issues/things-that-now-work/20261124T033148Z-cloudwatch-sns-the-cfn-alarm-restricted-topic-policy.md`,
+  `issues/things-that-now-work/20261114T170523Z-cloudwatch-sns-a-cfn-deployed-alarm-s-sns.md`,
+  `issues/things-that-now-work/20261114T083920Z-cloudwatch-sns-a-cfn-deployed-aws-sns-topicpolicy.md`
+  and `issues/things-that-now-work/20261029T182452Z-cloudwatch-sns-alarm-actions-cfn-alarms-are-never.md`.
+  The open issue `20261126T150900Z-cloudwatch-sns-the-cfn-deployed-alarm-sns-sqs.md` carries the
+  same trace id and the same cause; it is left where it is, because moving another issue's report is
+  not this change's to make.
+* What this change adds is the axis of that chain no test pinned: WHEN the consumer looks. Every
+  sibling suite reads the subscribed queue only after the alarm has recorded the action it executed,
+  so none of them covers a client sitting in the receive loop the failing check sits in — a
+  long-polling `ReceiveMessage` already in flight when the alarm moves.
+  `core/router/tests/all/cloudwatch_cfn_alarm_notification_to_a_waiting_consumer.rs` drives that
+  over the whole mounted service set: a receive in flight at the moment of the force against one
+  issued after the transition was recorded, each against an estate whose topic policy grants the
+  publish and one whose declared document omits it.
+* No handler changed, because each already implements the rule: the dispatch and the topic-policy
+  reading
+  (`services/service-com-amazonaws-cloudwatch-graniteserviceversion20100801/src/state/alarm_actions.rs`
+  and `.../state/alarm_actions/sns_topic_authorization.rs`), the force itself
+  (`.../src/ops/set_alarm_state.rs`), the notification envelope
+  (`services/service-com-amazonaws-sns-amazonsimplenotificationservice/src/ops/publish.rs`), the
+  long poll that answers a message the instant it arrives
+  (`services/service-com-amazonaws-sqs-amazonsqs/src/ops/receive_message.rs`) and the
+  `AWS::CloudWatch::Alarm` / `AWS::SNS::*` / `AWS::SQS::*` providers
+  (`services/service-com-amazonaws-cloudformation-cloudformation/src/state/provisioner/cloudwatch_alarms.rs`).

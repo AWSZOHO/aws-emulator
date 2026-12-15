@@ -200,7 +200,17 @@ pub(crate) async fn cw(
 }
 
 /// One Amazon SQS call (`awsJson1_0`).
-async fn sqs(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) -> Value {
+///
+/// `pub(crate)` with the rest of this estate driver: the sibling suite that drives WHEN the
+/// consumer looks ([`crate::cloudwatch_cfn_alarm_notification_to_a_waiting_consumer`]) reads the
+/// same queue with a LONG-POLLING receive, and a second spelling of this call could drift from
+/// this one.
+pub(crate) async fn sqs(
+    router: &MultiServiceRouter,
+    case: &str,
+    operation: &str,
+    body: &Value,
+) -> Value {
     rpc(router, case, "sqs", "AmazonSQS", operation, body).await
 }
 
@@ -517,6 +527,15 @@ pub(crate) async fn arrived(router: &MultiServiceRouter, case: &str, url: &str) 
         &json!({"QueueUrl": url, "MaxNumberOfMessages": 10}),
     )
     .await;
+    envelopes(case, &received)
+}
+
+/// The envelopes one `ReceiveMessage` answer carried, each as the document its message `Body` is.
+///
+/// `pub(crate)` with the rest of this estate driver: the sibling suite that drives WHEN the
+/// consumer looks reads its queue with a long-polling receive of its own and reads the same
+/// bodies out of the answer.
+pub(crate) fn envelopes(case: &str, received: &Value) -> Vec<Value> {
     received["Messages"]
         .as_array()
         .cloned()
