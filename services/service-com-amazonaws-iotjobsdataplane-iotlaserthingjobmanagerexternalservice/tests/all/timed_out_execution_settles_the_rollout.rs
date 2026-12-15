@@ -24,7 +24,7 @@ use service_common::iot_job_rollout::{
 };
 use service_common::iot_jobs::{IotJob, IotJobStore, JOB_STATUS_CANCELED, JOB_STATUS_IN_PROGRESS};
 
-use crate::support::{error_code, job_ids, Emulator};
+use crate::support::{error_code, job_ids, Emulator, COMMAND_ARN};
 
 /// The job document the seeded job carries, so a further attempt can be read back with it.
 const JOB_DOCUMENT: &str = r#"{"operation":"reboot"}"#;
@@ -148,6 +148,9 @@ enum Called {
     Describe,
     /// `StartNextPendingJobExecution`: the device polls for work.
     StartNext,
+    /// `StartCommandExecution`: a command is started on the device, whose admission
+    /// check materialises the device's due deadlines through the same shared store.
+    StartCommand,
 }
 
 impl Called {
@@ -161,7 +164,25 @@ impl Called {
             Self::Pending => emulator.pending(thing).await,
             Self::Describe => emulator.describe(thing, job_id, "").await,
             Self::StartNext => emulator.start_next(thing, json!({})).await,
+            Self::StartCommand => {
+                emulator
+                    .start_command(
+                        &format!("arn:aws:iot:us-east-1:111122223333:thing/{thing}"),
+                        COMMAND_ARN,
+                        None,
+                    )
+                    .await
+            }
         }
+    }
+
+    /// The execution a successful call of this operation ENQUEUED for the device on its
+    /// own account, which is pending for it beside whatever the settlement requeued. Only
+    /// a command start enqueues one; every other operation of this plane serves executions
+    /// that already exist.
+    fn own_pending_execution(self, answered: &Value) -> Option<String> {
+        (self == Self::StartCommand)
+            .then(|| answered["executionId"].as_str().unwrap_or_default().to_string())
     }
 }
 
@@ -248,6 +269,32 @@ async fn a_passed_deadline_settles_the_jobs_retry_criteria_through_every_operati
             expect_error: "",
             expect_attempts: vec![(1, "TIMED_OUT", 0)],
         },
+        Row {
+            case: "a command started on the device, retried on TIMED_OUT",
+            called: Called::StartCommand,
+            retry: vec![retry(FAILURE_TYPE_TIMED_OUT, 1)],
+            // The start itself succeeds — the command execution it mints is the
+            // device's, beside the further attempt its job owes it.
+            expect_status: 200,
+            expect_error: "",
+            expect_attempts: vec![(1, "TIMED_OUT", 0), (2, "QUEUED", 1)],
+        },
+        Row {
+            case: "a command started on the device, retried on ALL",
+            called: Called::StartCommand,
+            retry: vec![retry(FAILURE_TYPE_ALL, 2)],
+            expect_status: 200,
+            expect_error: "",
+            expect_attempts: vec![(1, "TIMED_OUT", 0), (2, "QUEUED", 1)],
+        },
+        Row {
+            case: "a command started on a device whose job configured no retries",
+            called: Called::StartCommand,
+            retry: Vec::new(),
+            expect_status: 200,
+            expect_error: "",
+            expect_attempts: vec![(1, "TIMED_OUT", 0)],
+        },
     ];
 
     for row in rows {
@@ -287,8 +334,10 @@ async fn a_passed_deadline_settles_the_jobs_retry_criteria_through_every_operati
         );
 
         // The further attempt is work the device can read back through this plane: it is
-        // listed as pending, with the job document the job was created with.
+        // listed as pending, with the job document the job was created with — beside any
+        // execution the call itself enqueued on the device's account.
         let requeued = row.expect_attempts.len() > 1;
+        let own = row.called.own_pending_execution(&body);
         let (status, listed) = emulator.pending(thing).await;
         assert_eq!(
             status, 200,
@@ -298,11 +347,12 @@ async fn a_passed_deadline_settles_the_jobs_retry_criteria_through_every_operati
             .into_iter()
             .chain(job_ids(&listed["inProgressJobs"]))
             .collect();
-        let expected_pending: Vec<String> = if requeued {
+        let mut expected_pending: Vec<String> = if requeued {
             vec![job_id.to_string()]
         } else {
             Vec::new()
         };
+        expected_pending.extend(own);
         assert_eq!(
             pending, expected_pending,
             "case {case:?}: expected the pending jobs {expected_pending:?}, got {pending:?}"
@@ -336,40 +386,79 @@ async fn a_passed_deadline_settles_the_jobs_retry_criteria_through_every_operati
 async fn a_passed_deadline_fires_the_jobs_abort_criterion_and_stops_the_rollout() {
     struct Row {
         case: &'static str,
+        /// Which operation of this plane materialises the passed deadline here.
+        called: Called,
+        /// The status that call itself answers with.
+        expect_status: u16,
         abort: Vec<AbortCriterion>,
         retry: Vec<RetryCriterion>,
         expect_aborted: bool,
     }
     // The rows span the failure type a criterion names (the failure itself, every failure
-    // type, another one), both of its bounds met and not met, and a criterion whose
-    // failure the retries still cover — which has not failed for the rollout yet.
+    // type, another one), both of its bounds met and not met, a criterion whose failure
+    // the retries still cover — which has not failed for the rollout yet — and which
+    // operation of this plane materialised the deadline.
     let rows = vec![
         Row {
             case: "a criterion naming TIMED_OUT at half the fleet",
+            called: Called::Update,
+            expect_status: 409,
             abort: vec![abort(FAILURE_TYPE_TIMED_OUT, 50.0, 1)],
             retry: Vec::new(),
             expect_aborted: true,
         },
         Row {
             case: "a criterion naming every failure type at the maximum threshold",
+            called: Called::Update,
+            expect_status: 409,
             abort: vec![abort(FAILURE_TYPE_ALL, 100.0, 1)],
             retry: Vec::new(),
             expect_aborted: true,
         },
         Row {
             case: "a criterion naming another failure type",
+            called: Called::Update,
+            expect_status: 409,
             abort: vec![abort(FAILURE_TYPE_FAILED, 1.0, 1)],
             retry: Vec::new(),
             expect_aborted: false,
         },
         Row {
             case: "a criterion short of its minimum number of executed things",
+            called: Called::Update,
+            expect_status: 409,
             abort: vec![abort(FAILURE_TYPE_TIMED_OUT, 1.0, 2)],
             retry: Vec::new(),
             expect_aborted: false,
         },
         Row {
             case: "a criterion whose failure the retries still cover",
+            called: Called::Update,
+            expect_status: 409,
+            abort: vec![abort(FAILURE_TYPE_TIMED_OUT, 1.0, 1)],
+            retry: vec![retry(FAILURE_TYPE_TIMED_OUT, 1)],
+            expect_aborted: false,
+        },
+        Row {
+            case: "a command start materialising a criterion naming TIMED_OUT",
+            called: Called::StartCommand,
+            expect_status: 200,
+            abort: vec![abort(FAILURE_TYPE_TIMED_OUT, 50.0, 1)],
+            retry: Vec::new(),
+            expect_aborted: true,
+        },
+        Row {
+            case: "a command start materialising a criterion short of its minimum",
+            called: Called::StartCommand,
+            expect_status: 200,
+            abort: vec![abort(FAILURE_TYPE_TIMED_OUT, 1.0, 2)],
+            retry: Vec::new(),
+            expect_aborted: false,
+        },
+        Row {
+            case: "a command start whose device's failure the retries still cover",
+            called: Called::StartCommand,
+            expect_status: 200,
             abort: vec![abort(FAILURE_TYPE_TIMED_OUT, 1.0, 1)],
             retry: vec![retry(FAILURE_TYPE_TIMED_OUT, 1)],
             expect_aborted: false,
@@ -386,13 +475,12 @@ async fn a_passed_deadline_fires_the_jobs_abort_criterion_and_stops_the_rollout(
 
         // The second device has not been handed anything yet: its execution is still
         // waiting in its queue, which is what an abort takes away.
-        let (status, body) = emulator
-            .update(first, job_id, json!({"status": "SUCCEEDED"}))
-            .await;
+        let (status, body) = row.called.call(&emulator, first, job_id).await;
         assert_eq!(
-            status, 409,
-            "case {case:?}: the attempt the deadline finished refuses the late report, got \
-             {status} {body}"
+            status, row.expect_status,
+            "case {case:?}: expected {} from {:?} once the deadline finished the attempt, got \
+             {status} {body}",
+            row.expect_status, row.called
         );
 
         let job = job_status(&emulator, job_id);

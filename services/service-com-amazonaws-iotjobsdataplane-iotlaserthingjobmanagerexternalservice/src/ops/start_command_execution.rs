@@ -540,6 +540,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let command = commands.lock().facts(&input.command_arn);
 
+        let now = crate::state::now_epoch_seconds();
+
+        // This start MATERIALISES the `TIMED_OUT` transitions the clock has already made
+        // due for the target device — its admission check below counts the device's
+        // unfinished command executions through the store, which records those moves
+        // first. `TIMED_OUT` is a terminal FAILURE of a JOB execution, so each move it
+        // records owes the job's retry and abort criteria at the same instant the deadline
+        // made them due, exactly as a failure a device reports through `UpdateJobExecution`
+        // does. The settlement is therefore made HERE, before this service's store is
+        // taken: in the documented lock order (the jobs store first), with no store of this
+        // service held, and before the start announces the device's next pending execution
+        // below — so a device this start wakes is handed the further attempt its job
+        // already owes it and not only the command ([`crate::state::settle_due_timeouts`]).
+        crate::state::settle_due_timeouts(&*self.engine, now);
+
         let mut state = state.lock();
 
         // Idempotency, as `clientToken` documents it: the same token with the same
@@ -601,8 +616,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if command.static_payload && supplies_parameters {
             return Err(invalid_request(STATIC_PAYLOAD_PARAMETERS_MESSAGE.to_string()));
         }
-
-        let now = crate::state::now_epoch_seconds();
 
         // ADMISSION CONTROL, before anything is minted: a device may hold only so
         // many command executions that have not reached a terminal status at once
