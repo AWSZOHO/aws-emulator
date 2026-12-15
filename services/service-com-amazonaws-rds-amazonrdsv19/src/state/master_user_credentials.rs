@@ -107,6 +107,8 @@ mod tests {
             db_capacity_reservation_identifier: None,
             status: DB_INSTANCE_STATUS_AVAILABLE.to_string(),
             pending_status: None,
+            automatic_restart_time: None,
+            master_credential_supplied: true,
             ready_at: ::std::time::Instant::now(),
             db_name: None,
             allocated_storage: Some(20),

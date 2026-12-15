@@ -1012,6 +1012,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // and the DB cluster is available."
             status: crate::state::DB_CLUSTER_STATUS_CREATING.to_string(),
             pending_status: Some(provisioning),
+            // Nothing has stopped this cluster, so it is waiting for no automatic restart
+            // ([`crate::state::DbClusterRecord::automatic_restart_time`]).
+            automatic_restart_time: None,
             ready_at,
             engine: input.engine.clone(),
             engine_version,

@@ -821,11 +821,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // The replica is provisioned IN the group it names, so nothing is being
                 // attached to a running engine and nothing waits for a reboot.
                 db_parameter_group_attached_at: None,
-                // The option group the replica is provisioned with is applied as part of
-                // that provisioning where it HOLDS options to apply
-                // ([`crate::state::option_group_attachment_owed`]). Named explicitly so
+                // The option group the replica is provisioned with is applied to the engine
+                // this call brings up for it, whichever group it is
+                // ([`crate::state::replica_option_group_attachment_owed`]). Named explicitly so
                 // the SOURCE's attachment state is not swept in by the update below.
-                option_group_applies_at: crate::state::option_group_attachment_owed(
+                option_group_applies_at: crate::state::replica_option_group_attachment_owed(
                     option_group_name.as_deref(),
                 ),
                 option_group_name,
@@ -935,6 +935,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // Nor a database activity stream of its own: `StartActivityStream` starts
                 // one on the resource it names, and the source's stream is the SOURCE's.
                 activity_stream: None,
+                // A replica INHERITS the master credential of the resource it replicates: this
+                // operation models no `MasterUserPassword`, so no credential change was asked
+                // for and none is pending while the replica comes up
+                // ([`crate::state::DbInstanceRecord::master_credential_supplied`]). Named
+                // explicitly so the source's is not swept in by the update below.
+                master_credential_supplied: false,
+                // And it is waiting for no automatic restart: nothing has stopped the replica
+                // this call provisions, whatever the source's own stop left behind. Named
+                // explicitly for the same reason.
+                automatic_restart_time: None,
                 // Everything else is the source's, and is never the request's: the engine
                 // and its version, the database the replica serves and the master credential
                 // a login is verified against are all the source's by definition — a replica
@@ -1488,6 +1498,10 @@ fn resolve_source_cluster(
         engine_version: cluster.engine_version.clone(),
         status: cluster.status.clone(),
         pending_status: None,
+        // These are the SETTINGS a replica of this cluster is created from: the replica's own
+        // creation has stopped nothing and asked for no master credential of its own.
+        automatic_restart_time: None,
+        master_credential_supplied: false,
         // The instant the SOURCE CLUSTER became ready, which is what a replica of it charges
         // its own span from ([`crate::state::provisioning_to`]).
         ready_at: cluster.ready_at,

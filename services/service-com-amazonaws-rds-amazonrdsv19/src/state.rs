@@ -3895,6 +3895,34 @@ pub fn wire_timestamp_at(due_at: Instant, now: Instant) -> ::aws_smithy_types::D
     wire_timestamp_of(SystemTime::now().checked_sub(late).unwrap_or_else(SystemTime::now))
 }
 
+/// How long a DB instance or DB cluster a caller stopped stays stopped before Amazon RDS
+/// starts it again: "You can stop a DB instance for up to seven days. If you don't manually
+/// start your DB instance after seven days, your DB instance is automatically started"
+/// (Amazon RDS User Guide, "Stopping an Amazon RDS DB instance temporarily"), worded the same
+/// way for a DB cluster ("Stopping an Aurora DB cluster temporarily").
+///
+/// A duration Amazon RDS DOCUMENTS, so it keeps its published value rather than a span of this
+/// service's choosing: it is what `AutomaticRestartTime` is measured from the stop
+/// ([`automatic_restart_time_after`]).
+pub const AUTOMATIC_RESTART_AFTER_STOP: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// `AutomaticRestartTime` for a resource whose stop became due at `stopped_at`, settled at
+/// `now`: [`AUTOMATIC_RESTART_AFTER_STOP`] after the instant the resource STOPPED, which is
+/// when the period a resource may stay stopped for begins.
+///
+/// The instant the stop landed is the one the clock made it due at rather than the one a
+/// caller finally looked at ([`wire_timestamp_at`]), so a resource first read long after it
+/// stopped reports the restart its stop earned and not one counted from the read.
+pub fn automatic_restart_time_after(
+    stopped_at: Instant,
+    now: Instant,
+) -> ::aws_smithy_types::DateTime {
+    ::aws_smithy_types::DateTime::from_secs_f64(
+        wire_timestamp_at(stopped_at, now).as_secs_f64()
+            + AUTOMATIC_RESTART_AFTER_STOP.as_secs_f64(),
+    )
+}
+
 /// `instant` as the modelled timestamp shapes carry it.
 pub fn wire_timestamp_of(instant: SystemTime) -> ::aws_smithy_types::DateTime {
     let seconds = instant

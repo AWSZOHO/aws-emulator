@@ -784,6 +784,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // from the instant that snapshot became ready.
                 status: "creating".to_string(),
                 pending_status: Some(provisioning),
+                // Nothing has stopped this instance, so it is waiting for no automatic restart
+                // ([`crate::state::DbInstanceRecord::automatic_restart_time`]).
+                automatic_restart_time: None,
+                // A restored instance INHERITS the master credential held in the data it was
+                // restored from: this operation models no `MasterUserPassword`, so no
+                // credential change was asked for and none is pending while it comes up
+                // ([`crate::state::DbInstanceRecord::master_credential_supplied`]).
+                master_credential_supplied: false,
                 ready_at,
                 // `DBName` "only applies to RDS for Oracle and RDS for SQL Server DB
                 // instances. It doesn't apply to the other engines" — whose restored

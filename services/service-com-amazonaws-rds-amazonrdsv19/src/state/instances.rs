@@ -46,6 +46,22 @@ pub fn option_group_attachment_owed(named: Option<&str>) -> Option<Instant> {
         .map(|_| Instant::now())
 }
 
+/// The same question for a DB instance provisioned as a READ REPLICA of another resource,
+/// whose attachment is owed whichever group it holds.
+///
+/// A replica is a NEW DB instance with an engine of its own, and the group it is provisioned
+/// with is applied to that engine as part of provisioning it — the group it inherits from its
+/// source is applied to the SOURCE's engine, never to the replica's — so the call that
+/// provisions a replica answers `pending-apply` for any group at all and the attachment is
+/// owed from that same instant, which makes every later read report `in-sync`
+/// ([`DbInstanceRecord::option_group_apply_status`]).
+///
+/// The one reader of that rule, so both sources `CreateDBInstanceReadReplica` replicates — a
+/// DB instance and a Multi-AZ DB cluster — report the replica's membership the same way.
+pub fn replica_option_group_attachment_owed(named: Option<&str>) -> Option<Instant> {
+    named.is_some().then(Instant::now)
+}
+
 /// Whether the value `setting` holds for the parameter `name` of the DB parameter group
 /// `group` needs this instance's engine to come up again before it takes effect: one the
 /// caller asked to apply `pending-reboot`, or one whose published apply type is static
@@ -174,6 +190,19 @@ pub struct DbInstanceRecord {
     pub engine_version: Option<String>,
     pub status: String,
     pub pending_status: Option<PendingStatus>,
+    /// `AutomaticRestartTime`: "the time when a stopped DB instance is restarted
+    /// automatically".
+    ///
+    /// The same reading as a DB cluster's ([`DbClusterRecord::automatic_restart_time`]): an
+    /// instance may only stay stopped for so long before Amazon RDS starts it again, so the
+    /// instant is [`AUTOMATIC_RESTART_AFTER_STOP`] after the instance STOPPED
+    /// ([`automatic_restart_time_after`]), recorded when the stop settles and dropped when the
+    /// instance is in service again.
+    ///
+    /// `None` for a MEMBER of a DB cluster as well, whatever its status: "when you stop a DB
+    /// cluster, its DB instances are also stopped", so the resource the restart is owed to is
+    /// the CLUSTER and the member reports no restart instant of its own.
+    pub automatic_restart_time: Option<::aws_smithy_types::DateTime>,
     /// The instant the clock makes — or made — this instance READY for the first time: the
     /// due instant of the provisioning transition it was stored with, or the instant it was
     /// stored for a record that was ready at once. What a resource provisioned FROM this
@@ -190,6 +219,20 @@ pub struct DbInstanceRecord {
     /// [`data_plane::wire_session::MasterPasswordHash`]). `None` for an instance created
     /// without one, which no engine session can then authenticate against.
     pub master_user_password: Option<data_plane::wire_session::MasterPasswordHash>,
+    /// Whether the request that PROVISIONED this instance SUPPLIED its master credential: the
+    /// password `MasterUserPassword` carried, or the one RDS generated for the secret
+    /// `ManageMasterUserPassword` asked for.
+    ///
+    /// It is what makes the credential a change still being applied while the instance comes
+    /// up, which is what `PendingModifiedValues$MasterUserPassword` ("the master credentials
+    /// for the DB instance") reports for it ([`Self::pending_modified_values`]).
+    ///
+    /// `false` for an instance that INHERITED its credential from the resource it was made
+    /// FROM — a read replica, an instance restored from a snapshot or to a point in time, a
+    /// member whose cluster manages the credential — because the operation that provisioned it
+    /// models no master password at all, so no credential change was ever requested of it and
+    /// none is pending.
+    pub master_credential_supplied: bool,
     /// `MasterUserSecret`: the secret RDS manages for this instance's master user
     /// password, for an instance created or modified with `ManageMasterUserPassword`
     /// turned on; `None` for one whose password the caller supplied, which has no managed
@@ -507,8 +550,13 @@ impl DbInstanceRecord {
         if !due {
             return false;
         }
-        match self.pending_status.take().map(|pending| pending.change) {
-            Some(PendingChange::Status(status)) => {
+        // The change was there a line ago, under this one `&mut self`; an absent one is
+        // answered as "nothing was due" rather than with a panic in a request path.
+        let Some(pending) = self.pending_status.take() else {
+            return false;
+        };
+        match pending.change {
+            PendingChange::Status(status) => {
                 // The instance's own log records the lifecycle events this service
                 // performs on it, and a status the clock just made due is one of them.
                 self.engine_log
@@ -528,6 +576,20 @@ impl DbInstanceRecord {
                     self.restart_engine();
                 }
                 self.status = status;
+                // An instance that has STOPPED is restarted automatically once it has been
+                // stopped for as long as an instance may stay stopped, counted from the instant
+                // the stop landed ([`Self::automatic_restart_time`]); one back in service waits
+                // for no such restart. A MEMBER of a DB cluster is stopped and started BY that
+                // cluster, which is the resource the automatic restart is owed to, so a member
+                // records none of its own.
+                if self.db_cluster_identifier.is_none() {
+                    if self.status == DB_INSTANCE_STATUS_STOPPED {
+                        self.automatic_restart_time =
+                            Some(automatic_restart_time_after(pending.due_at, now));
+                    } else if self.status == DB_INSTANCE_STATUS_AVAILABLE {
+                        self.automatic_restart_time = None;
+                    }
+                }
                 // A reboot "conducted through a Multi-AZ failover" promotes the standby, and
                 // the promotion is part of coming back up: the zones have traded places by
                 // the time the instance reports itself available again, never while it is
@@ -537,10 +599,7 @@ impl DbInstanceRecord {
                     self.promote_standby();
                 }
             }
-            Some(PendingChange::Removal) => return true,
-            // Unreachable: the change was there a line ago, under this one `&mut self`.
-            // Answered as "nothing was due" rather than with a panic in a request path.
-            None => {}
+            PendingChange::Removal => return true,
         }
         false
     }
@@ -1076,11 +1135,15 @@ impl DbInstanceRecord {
     /// Two things are pending. A modification the caller did not ask to apply immediately
     /// is staged for the next maintenance window and is pending until that window comes
     /// round ([`DeferredModification`]) — the structure's own documentation, "changes that
-    /// will be applied during the next maintenance window". And an instance being
-    /// provisioned with a master credential has that credential pending until it is up,
-    /// which is what `PendingModifiedValues$MasterUserPassword` ("the master credentials
-    /// for the DB instance") reports, masked because the member is `@sensitive`
+    /// will be applied during the next maintenance window". And an instance whose own
+    /// provisioning request SUPPLIED a master credential has that credential pending until it
+    /// is up, which is what `PendingModifiedValues$MasterUserPassword` ("the master
+    /// credentials for the DB instance") reports, masked because the member is `@sensitive`
     /// ([`MASKED_PENDING_MASTER_USER_PASSWORD`]).
+    ///
+    /// An instance that INHERITED its master credential has no such change pending, however
+    /// freshly it was provisioned: the operation that made it models no master password, so
+    /// nothing ever asked for one ([`Self::master_credential_supplied`]).
     ///
     /// The element is reported on EVERY instance envelope, as the recorded service reports
     /// it: an instance with nothing pending carries it EMPTY — "specific changes are
@@ -1093,7 +1156,7 @@ impl DbInstanceRecord {
             .filter(|staged| !staged.is_empty())
             .map(DeferredModification::to_wire);
         let password_pending =
-            self.status == DB_INSTANCE_STATUS_CREATING && self.master_user_password.is_some();
+            self.status == DB_INSTANCE_STATUS_CREATING && self.master_credential_supplied;
         match (staged, password_pending) {
             (Some(staged), false) => Some(staged),
             (Some(staged), true) => Some(PendingModifiedValues {
@@ -1288,6 +1351,10 @@ impl DbInstanceRecord {
             db_instance_class: Some(self.db_instance_class.clone()),
             engine: Some(self.engine.clone()),
             db_instance_status: Some(self.status.clone()),
+            // `AutomaticRestartTime`: when a stopped instance is restarted automatically, read
+            // off the stop that earned it ([`Self::automatic_restart_time`]); absent for an
+            // instance that is not waiting for one.
+            automatic_restart_time: self.automatic_restart_time,
             master_username: cluster_managed.as_ref().map_or_else(
                 || self.master_username.clone(),
                 |managed| managed.master_username.clone(),

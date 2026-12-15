@@ -976,6 +976,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
             _ => None,
         };
+        // Whether the REQUEST supplied this instance's master credential: the password it
+        // carried, or the one RDS generates for the secret `ManageMasterUserPassword` asks it
+        // to manage. That credential is the change this create is still applying while the
+        // instance comes up, which is what its envelope reports as pending
+        // (`crate::state::DbInstanceRecord::master_credential_supplied`); an instance created
+        // into a DB cluster that manages the credential supplies none of its own.
+        let master_credential_supplied =
+            master_user_password_hash.is_some() || manage_master_user_password;
         let storage_type = requested_storage_type;
         let endpoint_port = input
             .port
@@ -1046,6 +1054,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // stored on the record, so nothing sleeps on this thread.
             status: crate::state::DB_INSTANCE_STATUS_CREATING.to_string(),
             pending_status: Some(provisioning),
+            // Nothing has stopped this instance, so it is waiting for no automatic restart
+            // ([`crate::state::DbInstanceRecord::automatic_restart_time`]).
+            automatic_restart_time: None,
+            master_credential_supplied,
             ready_at,
             db_name: input.db_name,
             allocated_storage: input.allocated_storage,

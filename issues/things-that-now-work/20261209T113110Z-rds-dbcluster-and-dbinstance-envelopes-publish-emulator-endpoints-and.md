@@ -7,23 +7,20 @@ Issue-Corpus-Kind: wire
 Issue-Trace-Ids: rds-aurora-cluster-restore-from-cluster-snapshot rds-aurora-cluster-restore-to-latest-restorable-time rds-aurora-postgresql-cluster-stop-and-start rds-db-instance-read-replica-links-to-its-source rds-postgres-instance-import-role-add-remove
 Issue-Shape-Id: com.amazonaws.rds#AmazonRDSv19
 Issue-Key: rds|RestoreDBClusterFromSnapshot|2xx->2xx|$.RestoreDBClusterFromSnapshotResponse.RestoreDBClusterFromSnapshotResult.DBCluster.Endpoint
-Issue-Key: rds|RestoreDBClusterFromSnapshot|2xx->2xx|$.RestoreDBClusterFromSnapshotResponse.RestoreDBClusterFromSnapshotResult.DBCluster.Port
 Issue-Key: rds|RestoreDBClusterFromSnapshot|2xx->2xx|$.RestoreDBClusterFromSnapshotResponse.RestoreDBClusterFromSnapshotResult.DBCluster.ReaderEndpoint
 Issue-Key: rds|RestoreDBClusterToPointInTime|2xx->2xx|$.RestoreDBClusterToPointInTimeResponse.RestoreDBClusterToPointInTimeResult.DBCluster.Endpoint
-Issue-Key: rds|RestoreDBClusterToPointInTime|2xx->2xx|$.RestoreDBClusterToPointInTimeResponse.RestoreDBClusterToPointInTimeResult.DBCluster.Port
 Issue-Key: rds|RestoreDBClusterToPointInTime|2xx->2xx|$.RestoreDBClusterToPointInTimeResponse.RestoreDBClusterToPointInTimeResult.DBCluster.ReaderEndpoint
 Issue-Key: rds|StopDBCluster|2xx->2xx|$.StopDBClusterResponse.StopDBClusterResult.DBCluster.Endpoint
-Issue-Key: rds|StopDBCluster|2xx->2xx|$.StopDBClusterResponse.StopDBClusterResult.DBCluster.Port
 Issue-Key: rds|StopDBCluster|2xx->2xx|$.StopDBClusterResponse.StopDBClusterResult.DBCluster.ReaderEndpoint
 Issue-Key: rds|DescribeDBClusters|2xx->2xx|$.DescribeDBClustersResponse.DescribeDBClustersResult.DBClusters.DBCluster.AutomaticRestartTime
 Issue-Key: rds|StartDBCluster|2xx->2xx|$.StartDBClusterResponse.StartDBClusterResult.DBCluster.AutomaticRestartTime
 Issue-Key: rds|StartDBCluster|2xx->2xx|$.StartDBClusterResponse.StartDBClusterResult.DBCluster.Endpoint
-Issue-Key: rds|StartDBCluster|2xx->2xx|$.StartDBClusterResponse.StartDBClusterResult.DBCluster.Port
 Issue-Key: rds|StartDBCluster|2xx->2xx|$.StartDBClusterResponse.StartDBClusterResult.DBCluster.ReaderEndpoint
 Issue-Key: rds|CreateDBInstanceReadReplica|2xx->2xx|$.CreateDBInstanceReadReplicaResponse.CreateDBInstanceReadReplicaResult.DBInstance.Iops
 Issue-Key: rds|CreateDBInstanceReadReplica|2xx->2xx|$.CreateDBInstanceReadReplicaResponse.CreateDBInstanceReadReplicaResult.DBInstance.OptionGroupMemberships.OptionGroupMembership.Status
 Issue-Key: rds|CreateDBInstanceReadReplica|2xx->2xx|$.CreateDBInstanceReadReplicaResponse.CreateDBInstanceReadReplicaResult.DBInstance.PendingModifiedValues
 Issue-Key: rds|DescribeDBInstances|2xx->2xx|$.DescribeDBInstancesResponse.DescribeDBInstancesResult.DBInstances.DBInstance.Iops
+Issue-Related: 20261216T000000Z-rds-a-served-engines-published-port-is-the-core-listeners.md
 Issue-Related: 20261108T233943Z-rds-db-cluster-envelopes-report-the-emulator-s-random.md
 Issue-Related: 20261111T091517Z-rds-db-instance-read-delete-envelopes-and-the.md
 Issue-Related: 20261208T190146Z-rds-dbcluster-envelopes-publish-the-emulator-listener-port.md
@@ -32,6 +29,8 @@ Issue-Commit: 743365fd9a05cce2e2529c97267f49608954668a
 # DBCluster and DBInstance envelopes publish emulator endpoints and ports and omit modeled members
 
 > _Note: this issue was identified against the code base at commit `743365fd9a05cce2e2529c97267f49608954668a`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+> _Resolution: causes 4, 5, 6 and 8 are fixed, and so are the two endpoint HOSTS of causes 1-3 and 7, which now publish an address this emulator answers the resource's engine wire at. The PORT half of causes 1-3, and the `Endpoint.Port` half of cause 7, are NOT fixed: they are gated on a core change (`vendor/server/src/listeners.rs` lets no service request the port a resource's listener is bound on), so they are re-filed as `issues/things-that-do-not-work/20261216T000000Z-rds-a-served-engines-published-port-is-the-core-listeners.md` rather than recorded as working, and the four `DBCluster.Port` `Issue-Key`s moved with them._
 
 ## Operation
 RestoreDBClusterFromSnapshot

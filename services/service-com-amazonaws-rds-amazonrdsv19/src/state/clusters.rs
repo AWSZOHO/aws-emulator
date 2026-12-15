@@ -105,6 +105,18 @@ pub struct DbClusterRecord {
     pub status: String,
     /// The transition the clock owes this cluster, if any.
     pub pending_status: Option<PendingStatus>,
+    /// `AutomaticRestartTime`: "the time when a stopped DB cluster is restarted
+    /// automatically".
+    ///
+    /// A cluster may only stay stopped for so long before Amazon RDS starts it again, so the
+    /// instant is [`AUTOMATIC_RESTART_AFTER_STOP`] after the cluster STOPPED
+    /// ([`automatic_restart_time_after`]) — the moment that period begins.
+    ///
+    /// Recorded when the stop the clock owed SETTLES ([`Self::settle`]) and dropped when the
+    /// cluster is in service again: a cluster still stopping has not begun that period, and one
+    /// that is running is waiting for no restart at all, which is what reporting no member
+    /// says.
+    pub automatic_restart_time: Option<::aws_smithy_types::DateTime>,
     /// The instant the clock makes — or made — this cluster READY for the first time, as
     /// [`DbInstanceRecord::ready_at`] records it for a DB instance: what a resource
     /// provisioned FROM this cluster (a member, a cluster snapshot) charges its own span
@@ -477,6 +489,16 @@ impl DbClusterRecord {
             match pending.change {
                 PendingChange::Status(status) => {
                     self.status = status;
+                    // A cluster that has STOPPED is restarted automatically once it has been
+                    // stopped for as long as a cluster may stay stopped, counted from the
+                    // instant the stop landed ([`Self::automatic_restart_time`]); a cluster
+                    // back in service waits for no such restart.
+                    if self.status == DB_CLUSTER_STATUS_STOPPED {
+                        self.automatic_restart_time =
+                            Some(automatic_restart_time_after(pending.due_at, now));
+                    } else if self.status == DB_CLUSTER_STATUS_AVAILABLE {
+                        self.automatic_restart_time = None;
+                    }
                     // A cluster that reaches `deleting` on the clock — the end of the final
                     // snapshot a delete asked for — still owes the removal that delete
                     // accepted, so the clock takes it from here.
@@ -1167,6 +1189,11 @@ impl DbClusterRecord {
             db_cluster_arn: Some(self.arn()),
             db_cluster_resource_id: Some(self.resource_id.clone()),
             status: Some(self.reported_status(membership)),
+            // `AutomaticRestartTime`: when a cluster this service's clock has STOPPED is
+            // restarted automatically, read off the stop that earned it
+            // ([`Self::automatic_restart_time`]); absent for a cluster that is not waiting for
+            // one.
+            automatic_restart_time: self.automatic_restart_time,
             engine: Some(self.engine.clone()),
             engine_version: self.engine_version.clone(),
             engine_mode: Some(self.engine_mode.clone()),

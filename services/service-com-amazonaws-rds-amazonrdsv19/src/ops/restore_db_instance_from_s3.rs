@@ -897,6 +897,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // answers `creating` and the instance reaches `available` on its own.
                 status: crate::state::DB_INSTANCE_STATUS_CREATING.to_string(),
                 pending_status: Some(provisioning),
+                // Nothing has stopped this instance, so it is waiting for no automatic restart
+                // ([`crate::state::DbInstanceRecord::automatic_restart_time`]).
+                automatic_restart_time: None,
+                // This operation DOES take a master credential ("MasterUserPassword"), and the
+                // instance it restores comes up under the one the request supplied — or the one
+                // RDS manages for it — so that credential is the change the restore is still
+                // applying ([`crate::state::DbInstanceRecord::master_credential_supplied`]).
+                master_credential_supplied: input.master_user_password.is_some()
+                    || input.manage_master_user_password == Some(true),
                 ready_at,
                 // "The name of the database to create when the DB instance is created."
                 db_name: input.db_name.clone(),

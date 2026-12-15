@@ -887,6 +887,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // answers `creating` and the instance reaches `available` on its own.
                 status: crate::state::DB_INSTANCE_STATUS_CREATING.to_string(),
                 pending_status: Some(provisioning),
+                // Nothing has stopped this instance, so it is waiting for no automatic restart
+                // ([`crate::state::DbInstanceRecord::automatic_restart_time`]).
+                automatic_restart_time: None,
+                // A restored instance INHERITS the master credential held in the data it was
+                // restored from: this operation models no `MasterUserPassword`, so no
+                // credential change was asked for and none is pending while it comes up
+                // ([`crate::state::DbInstanceRecord::master_credential_supplied`]).
+                master_credential_supplied: false,
                 ready_at,
                 // `DBName` "doesn't apply to ... RDS for Db2, RDS for MariaDB, RDS for
                 // MySQL", whose restored instance carries the databases the source's data
