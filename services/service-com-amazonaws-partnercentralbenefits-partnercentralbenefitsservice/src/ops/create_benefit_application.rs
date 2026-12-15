@@ -539,12 +539,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // [`crate::state::distinct_values`].
             associated_resources: crate::state::distinct_values(input.associated_resources),
             partner_contacts: input.partner_contacts.unwrap_or_default(),
-            file_details: input
-                .file_details
-                .unwrap_or_default()
-                .iter()
-                .map(|file| crate::state::file_detail(file, &principal, now))
-                .collect(),
+            // The attachment list this create writes goes through the ONE merge every
+            // write of the list goes through ([`crate::state::merged_file_details`]), the
+            // same one `crate::ops::update_benefit_application` and
+            // `crate::ops::amend_benefit_application` write the member with — here against
+            // the EMPTY list a brand-new application starts from, so every supplied entry
+            // is a file this application does not already carry and records this caller
+            // and this instant, while `FileName`/`FileType` follow the URI through the one
+            // derivation every stored attachment goes through
+            // ([`crate::state::file_detail`]).
+            file_details: crate::state::merged_file_details(
+                &[],
+                &input.file_details.unwrap_or_default(),
+                &principal,
+                now,
+            ),
             // The tag set is a MAP, so a list that repeats a key stores it once; its size
             // is bounded by the per-resource cap, which on this path is the member's own
             // modelled maximum length (`crate::state::MAX_TAGS_PER_RESOURCE`) and so is

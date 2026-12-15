@@ -33,6 +33,11 @@ use crate::ops::types::{Amendment, Contact, FileDetail, FileInput, Tag};
 /// spends the record the reads above report.
 mod credit_code_redemption;
 
+/// The ONE write path of an application's stored attachment list, exercised through the
+/// operations that supply it.
+#[cfg(test)]
+mod file_detail_write_path;
+
 pub use credit_code_redemption::*;
 
 /// This service's ARN namespace, from
@@ -3116,6 +3121,11 @@ pub fn same_file_details(stored: &[FileDetail], supplied: &[FileInput]) -> bool 
 /// already attached exactly as they were, while the members the caller supplies — and the
 /// `FileName`/`FileType` the URI governs — come from `supplied` through the one derivation
 /// every stored attachment goes through ([`file_detail`]).
+///
+/// Every write of the stored list runs through HERE — the create against the empty list a
+/// new application starts from, the update and the amendment against the list as it stood
+/// when the request arrived — so the rule turning a supplied `FileInput` into a stored
+/// `FileDetail` has one implementation.
 ///
 /// Each stored file is carried forward at most once, so two supplied entries naming one
 /// stored file take that file's record for the first of them and record this call for the
