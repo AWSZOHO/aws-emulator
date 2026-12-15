@@ -93,6 +93,7 @@ members = [
     "services/service-com-amazonaws-cloudwatchlogs-logs-20140328",
     "services/service-com-amazonaws-cloudwatchomni-cloudwatchomnifrontend",
     "services/service-com-amazonaws-coda-coda-20261007",
+    "services/service-com-amazonaws-codaaccess-codaaccess-20261007",
     "services/service-com-amazonaws-codeartifact-codeartifactcontrolplaneservice",
     "services/service-com-amazonaws-codebuild-codebuild-20161006",
     "services/service-com-amazonaws-codecatalyst-codecatalyst",
@@ -586,6 +587,7 @@ service-com-amazonaws-cloudwatchevents-awsevents = { path = "services/service-co
 service-com-amazonaws-cloudwatchlogs-logs-20140328 = { path = "services/service-com-amazonaws-cloudwatchlogs-logs-20140328" }
 service-com-amazonaws-cloudwatchomni-cloudwatchomnifrontend = { path = "services/service-com-amazonaws-cloudwatchomni-cloudwatchomnifrontend" }
 service-com-amazonaws-coda-coda-20261007 = { path = "services/service-com-amazonaws-coda-coda-20261007" }
+service-com-amazonaws-codaaccess-codaaccess-20261007 = { path = "services/service-com-amazonaws-codaaccess-codaaccess-20261007" }
 service-com-amazonaws-codeartifact-codeartifactcontrolplaneservice = { path = "services/service-com-amazonaws-codeartifact-codeartifactcontrolplaneservice" }
 service-com-amazonaws-codebuild-codebuild-20161006 = { path = "services/service-com-amazonaws-codebuild-codebuild-20161006" }
 service-com-amazonaws-codecatalyst-codecatalyst = { path = "services/service-com-amazonaws-codecatalyst-codecatalyst" }
