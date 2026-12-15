@@ -77,3 +77,38 @@ Verdict discrimination: this replay reports NO `host_not_own` cluster on `$heade
 3. Cause 2: fixture cloudfront-connection-function-publish-lifecycle, step task#1 - POST /2020-05-31/connection-function, read `Location`, and compare the id at the end of the ARN it carries with the id the `ConnectionFunctionSummary` payload reports; then follow the URI to describe the function.
 4. Cause 3: fixture cloudfront-distribution-tenant-create-and-invalidate, step task#5 - POST /2020-05-31/distribution-tenant/{Id}/invalidation, read `Location`, and compare its trailing invalidation id with the `Invalidation$Id` in the payload; note the tenant segment of the same URI DOES match, which isolates the fault to the created resource's own identifier.
 5. In all three cases ignore the authority of the URI: it is the emulator's own endpoint by design (src/state/announced_url.rs) and no cluster in this replay fails on it. Compare the trailing identifier's identity and provenance, not any recorded literal: re-minting the recorded id string is not a fix, and ids, hosts, ports and account numbers differ per run.
+
+## Resolution
+
+The PROVENANCE this issue names — identifiers drawn from a stream every store shares — is
+FIXED, for every kind of identifier and token this service mints; the residual replay
+difference on the three keys, the minted token itself, is DECLINED as a per-run,
+server-generated value.
+
+- The mint FIXED: the counter every id, domain label and version token is rendered from
+  started at the same value in every store, and the scramble and the renderings are pure
+  functions of it, so each identifier the service handed out was the k-th element of ONE
+  fixed stream — two stores minted the same id for their first invalidation, and the stem
+  shared between an invalidation id and a field-level-encryption-profile id recorded in a
+  sibling issue is two stores rendering one draw at two widths. The counter now starts from
+  an origin drawn once per store from the process's random hash seed and the creation
+  instant (`state::store::fresh_mint_origin`, reached by the one draw every mint goes
+  through, `mint_u64`), so an identifier is the resource's own rather than a function of how
+  many resources were created before it, while distinct counters still render distinctly.
+  `tests/all/minted_identifiers_are_a_stores_own.rs` pins it across the kinds the mint
+  renders (a distribution id and the version token beside it, the invalidation ids of both
+  surfaces that create one, and a connection function's opaque id announced through its ARN)
+  and across two stores served the identical request sequence.
+- The three `Location` derivations were already the stored record's: each of the three
+  creates builds its URI from the id it inserted, which is the id its payload reports and the
+  id its own read answers to (`create_invalidation`, `create_invalidation_for_distribution_tenant`,
+  `create_connection_function`; pinned by `tests/all/minted_invalidation_identifier.rs` and
+  `tests/all/announced_location_identifier.rs`, the connection function's ARN resolving
+  through `state::connection_functions::connection_function`), so nothing in them changed.
+- The three causes' residual DECLINED: with the mint per store, the only remaining difference
+  on all three keys is the token itself — a per-run, server-generated identifier that already
+  carries CloudFront's form for its kind, is unique, is stable across reads and is the value
+  the resource answers to. Reproducing one recording's token is not a requirement, and the
+  announced authority stays the endpoint the request reached, as the resolved
+  20261119T145348Z-cloudfront-location-uris-on-create-do-not-identify.md records of the
+  alternative.

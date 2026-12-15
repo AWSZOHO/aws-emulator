@@ -4277,7 +4277,10 @@ pub struct ComAmazonawsCloudfrontCloudfront20200531State {
     /// one — has no entry, and dropping an entry (the delete) closes that port.
     pub edge_endpoints: BTreeMap<String, EdgeEndpoint>,
     /// The counter every generated id, domain name and version token is minted from, so
-    /// no two mints collide and each mutation yields a FRESH `ETag`.
+    /// no two mints collide and each mutation yields a FRESH `ETag`. Zero until the first
+    /// draw, which starts it from this store's own origin, so the identifiers one store
+    /// mints are its own rather than the elements of a stream every store shares
+    /// ([`ComAmazonawsCloudfrontCloudfront20200531State::mint_u64`]).
     pub next_token_seq: u64,
     /// Every key value store this emulator holds, keyed by its name — "In your account,
     /// the key value store names must be unique", which is what makes the name the key

@@ -1861,7 +1861,18 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     }
 
     /// One fresh scrambled counter value — the single draw every mint is rendered from.
+    ///
+    /// The counter is started from this store's OWN origin, drawn on the first mint
+    /// ([`fresh_mint_origin`]): the scramble and the renderings are pure functions of the
+    /// counter, so a counter that began at the same value in every store would make every
+    /// identifier this service hands out the k-th element of one fixed stream — the first
+    /// invalidation of one store and the first invalidation of another would be announced,
+    /// and addressed, by the same id. Incrementing from an origin keeps the counter
+    /// injective, so the mint still never repeats a value within a store.
     pub(super) fn mint_u64(&mut self) -> u64 {
+        if self.next_token_seq == 0 {
+            self.next_token_seq = fresh_mint_origin();
+        }
         self.next_token_seq = self.next_token_seq.wrapping_add(1);
         scramble(self.next_token_seq)
     }
@@ -3163,3 +3174,36 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
         Some(stored)
     }
 }
+
+/// The counter value a store's mint starts from, drawn ONCE per store, on its first draw.
+///
+/// What a minted identifier has to be is a name for ONE resource: a client holds it, addresses
+/// the resource by it, and stores it beside the resource it names. A counter that began at the
+/// same value in every store would make every id, domain label and version token this service
+/// hands out a pure function of how many resources were created before it — the same
+/// identifier would name the first invalidation of one store and the first invalidation of the
+/// next, and a client could name a resource nobody has created yet. So the origin is drawn
+/// from the process's random hash seed and the creation instant, the two sources of per-run
+/// state this tree mints from, and the counter runs on from there: distinct counters still
+/// render distinctly, so the mint repeats nothing within a store either.
+///
+/// The low bits only, and never zero: zero is the unseeded counter
+/// ([`ComAmazonawsCloudfrontCloudfront20200531State::mint_u64`]), and an origin clear of the
+/// top bits cannot carry the counter back onto it.
+fn fresh_mint_origin() -> u64 {
+    use ::std::hash::BuildHasher;
+
+    let since_epoch = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    let instant = since_epoch
+        .as_secs()
+        .wrapping_mul(1_000_000_000)
+        .wrapping_add(u64::from(since_epoch.subsec_nanos()));
+    let entropy = ::std::collections::hash_map::RandomState::new().hash_one(instant);
+    (scramble(entropy ^ instant) & MINT_ORIGIN_MASK) | 1
+}
+
+/// The bits of a drawn origin the mint's counter starts from: the low 48, which leaves the
+/// counter 2^48 draws of room below the wrap that would carry it back to the unseeded zero.
+const MINT_ORIGIN_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
