@@ -101,7 +101,13 @@ fn server_defaults() -> Vec<(&'static str, Value)> {
                 "TLSSecurityPolicy": "Policy-Min-TLS-1-2-2019-07",
             }),
         ),
-        ("EncryptionAtRestOptions", json!({ "Enabled": false })),
+        // `EncryptionAtRestOptions$EncryptionMode` is "the type of encryption at rest
+        // applied to the domain's data", and "`DISK` is the default and uses volume-level
+        // encryption": a domain that asked for neither mode holds that one.
+        (
+            "EncryptionAtRestOptions",
+            json!({ "Enabled": false, "EncryptionMode": "DISK" }),
+        ),
         ("IPAddressType", json!("ipv4")),
         ("IdentityCenterOptions", json!({})),
         ("NodeToNodeEncryptionOptions", json!({ "Enabled": false })),
@@ -109,7 +115,7 @@ fn server_defaults() -> Vec<(&'static str, Value)> {
             "OffPeakWindowOptions",
             json!({
                 "Enabled": true,
-                "OffPeakWindow": { "WindowStartTime": { "Hours": 5, "Minutes": 0 } },
+                "OffPeakWindow": { "WindowStartTime": { "Hours": 6, "Minutes": 0 } },
             }),
         ),
         ("SnapshotOptions", json!({ "AutomatedSnapshotStartHour": 0 })),

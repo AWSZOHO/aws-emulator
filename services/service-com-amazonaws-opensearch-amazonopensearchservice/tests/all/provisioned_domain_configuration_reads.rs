@@ -52,8 +52,10 @@ fn service_default_catalog() -> Value {
     json!({ "Enabled": false })
 }
 
-/// The off-peak window start such a domain is given, as `(Hours, Minutes)`.
-const SERVICE_WINDOW_START: (i64, i64) = (5, 0);
+/// The off-peak window start such a domain is given, as `(Hours, Minutes)` — the hour of
+/// the UTC day the service is recorded assigning a domain that asked for no window, which
+/// [`crate::domain_descriptor_projection`] states beside every window a caller can ask for.
+const SERVICE_WINDOW_START: (i64, i64) = (6, 0);
 
 /// One domain to read: the name a failure reports the case by, the domain it mints, the
 /// `CreateDomain` body it sends, and what every reader of that domain has to report for the

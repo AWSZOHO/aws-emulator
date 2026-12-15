@@ -54,7 +54,7 @@ use super::published_domain_address::addresses_the_domains_plane;
 /// don't specify a window start time, it defaults to 10:00 P.M. local time"
 /// (`smithy_query(query="doc", shape="OffPeakWindow")`), reported as an hour of the UTC day,
 /// and every reader of the domain reports that one.
-const SERVICE_OFF_PEAK_START: (i64, i64) = (5, 0);
+const SERVICE_OFF_PEAK_START: (i64, i64) = (6, 0);
 
 /// `PropertyValueType`'s two values, as `ModifyingProperties$ValueType` reports them
 /// (`smithy_query(query="shape",shape="com.amazonaws.opensearch#PropertyValueType")`).

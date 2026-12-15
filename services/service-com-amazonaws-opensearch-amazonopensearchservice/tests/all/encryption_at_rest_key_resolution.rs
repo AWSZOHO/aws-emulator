@@ -42,7 +42,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::domain_configuration_rules::{assert_no_domain, assert_refusal};
-use super::domain_lifecycle::{baseline_create, create_baseline, Emulator, REGION};
+use super::domain_lifecycle::{baseline_create, completed, create_baseline, Emulator, REGION};
 use super::service_software_update::message;
 
 /// The error every refusal below carries: the operation's modelled 400 for a
@@ -463,13 +463,15 @@ async fn aws_managed_key_arn(emulator: &Emulator) -> String {
 
 /// The container a read of the domain reports for the container a request CARRIED: the same
 /// one, except that a configuration which ENABLES encryption without naming a key is stored
-/// naming the key its data is encrypted under — this service's managed key, `managed_key`.
+/// naming the key its data is encrypted under — this service's managed key, `managed_key` —
+/// and that every stored container carries the MODE the service fills in
+/// ([`super::domain_lifecycle::completed`] states that member beside every other default).
 fn reported_for(options: &Value, managed_key: &str) -> Value {
     let mut expected = options.clone();
     if options["Enabled"] == json!(true) && options.get("KmsKeyId").is_none() {
         expected["KmsKeyId"] = json!(managed_key);
     }
-    expected
+    completed("EncryptionAtRestOptions", &expected)
 }
 
 /// Look at `name` through `DescribeDomain` until it reports no work in flight — the
@@ -627,11 +629,12 @@ async fn the_decision_follows_the_key_state_kms_holds_at_the_time_of_the_call() 
                 answer.status, answer.body
             );
             let reported = encryption(&emulator, &name).await;
+            let expected = completed("EncryptionAtRestOptions", &enabled(&key));
             assert_eq!(
                 reported,
-                Some(enabled(&key)),
-                "case DescribeDomain({case}): expected the domain to encrypt with the key, \
-                 got {reported:?}"
+                Some(expected.clone()),
+                "case DescribeDomain({case}): expected the domain to encrypt with the key \
+                 ({expected:?}), got {reported:?}"
             );
         } else {
             assert_refusal(&answer, REFUSAL, case);

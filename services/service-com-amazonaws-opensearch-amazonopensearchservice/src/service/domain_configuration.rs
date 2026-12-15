@@ -112,6 +112,12 @@ pub const PAUSE_STATE_DISABLED: &str = "Disabled";
 /// asked a rollback of does.
 pub const ROLLBACK_ON_DISABLE_NO_ROLLBACK: &str = "NO_ROLLBACK";
 
+/// `EncryptionMode`'s `DISK` (one of `crate::ops::types::ENCRYPTION_MODE_VALUES`): the
+/// mode a domain's data at rest is encrypted in unless the caller asked for the other
+/// one — "`DISK` is the default and uses volume-level encryption"
+/// (`smithy_query(query="shape",shape="EncryptionAtRestOptions")`).
+pub const ENCRYPTION_MODE_DISK: &str = "DISK";
+
 /// The advanced option that decides whether the domain reports the engine's own
 /// version in its root response, named as `AdvancedOptions` documents it. Off unless
 /// the caller asks for it.
@@ -144,10 +150,10 @@ const GP3_BASELINE_THROUGHPUT_MIB: i32 = 125;
 /// WHICH hour that is follows the documented rule: "If you don't specify a window start
 /// time, it defaults to 10:00 P.M. local time" (`smithy_query(query="doc",
 /// shape="OffPeakWindow")`). `WindowStartTime$Hours` is reported as an hour of the UTC
-/// day, so that local 22:00 is this hour of the UTC day in the Region this endpoint
-/// serves. What the caller can rely on is that the domain carries a window it did not ask
-/// for and that every read reports the same one.
-const DEFAULT_OFF_PEAK_WINDOW_HOUR: i64 = 5;
+/// day, and the hour the service is recorded assigning is this one. What the caller can
+/// rely on is that the domain carries a window it did not ask for, that it opens on the
+/// hour, and that every read of every such domain reports the same one.
+const DEFAULT_OFF_PEAK_WINDOW_HOUR: i64 = 6;
 
 /// The hour of the UTC day the daily automated snapshot is taken at when the create
 /// names none: `SnapshotOptions$AutomatedSnapshotStartHour` documents "Default is
@@ -300,10 +306,15 @@ pub fn apply_server_defaults(domain: &mut Domain) {
         DEFAULT_TLS_SECURITY_POLICY.to_string(),
     );
 
-    // Neither kind of encryption is on unless the create asked for it.
+    // Neither kind of encryption is on unless the create asked for it. A domain's data at
+    // rest is encrypted in one of the two MODES whether or not the create named one —
+    // "`DISK` is the default and uses volume-level encryption" — so the domain holds that
+    // mode and every read of it reports which mode applies rather than nothing at all.
+    let at_rest = container(&mut domain.encryption_at_rest_options);
+    default_to(&mut at_rest.enabled, false);
     default_to(
-        &mut container(&mut domain.encryption_at_rest_options).enabled,
-        false,
+        &mut at_rest.encryption_mode,
+        ENCRYPTION_MODE_DISK.to_string(),
     );
     default_to(
         &mut container(&mut domain.node_to_node_encryption_options).enabled,

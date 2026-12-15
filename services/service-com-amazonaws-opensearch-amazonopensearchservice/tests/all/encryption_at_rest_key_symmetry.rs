@@ -32,7 +32,7 @@ use serde_json::{json, Value};
 
 use super::domain_configuration_rules::{assert_no_domain, assert_refusal};
 use super::domain_lifecycle::{
-    baseline_create, create_baseline, settled_domain, Emulator, REGION,
+    baseline_create, completed, create_baseline, settled_domain, Emulator, REGION,
 };
 use super::service_software_update::message;
 
@@ -154,6 +154,13 @@ fn enabled(key: &str) -> Value {
     json!({ "Enabled": true, "KmsKeyId": key })
 }
 
+/// The container a read of the domain reports for the container a request CARRIED: the same
+/// one, carrying the MODE the service fills in for a request that named none
+/// ([`super::domain_lifecycle::completed`] states that member beside every other default).
+fn reported_for(options: &Value) -> Value {
+    completed("EncryptionAtRestOptions", options)
+}
+
 /// How the service states that `arn` is not a key a domain's data can be encrypted under:
 /// the key, by the ARN KMS answered for it, and what a key used for encryption at rest has
 /// to be.
@@ -202,11 +209,12 @@ async fn a_created_domain_may_only_be_encrypted_at_rest_under_a_symmetric_encryp
                 answer.status, answer.body
             );
             let reported = encryption(&emulator, &name).await;
+            let expected = reported_for(&enabled(&key));
             assert_eq!(
                 reported,
-                Some(enabled(&key)),
+                Some(expected.clone()),
                 "case DescribeDomain({case}): expected the domain to report the key it is \
-                 encrypted under, got {reported:?}"
+                 encrypted under ({expected:?}), got {reported:?}"
             );
         } else {
             assert_refusal(&answer, REFUSAL, case);
@@ -278,11 +286,12 @@ async fn the_same_key_kind_rule_governs_a_change_to_a_domains_encryption() {
         answer.status, answer.body
     );
     let reported = encryption(&emulator, name).await;
+    let expected = reported_for(&enabled(&symmetric));
     assert_eq!(
         reported,
-        Some(enabled(&symmetric)),
+        Some(expected.clone()),
         "case DescribeDomain(a symmetric encryption key): expected the changed domain to \
-         encrypt with the key, got {reported:?}"
+         encrypt with the key ({expected:?}), got {reported:?}"
     );
 }
 
@@ -375,9 +384,11 @@ async fn a_configuration_that_enables_no_encryption_names_no_key_to_weigh() {
         answer.status, answer.body
     );
     let reported = encryption(&emulator, name).await;
+    let expected = reported_for(&options);
     assert_eq!(
         reported,
-        Some(options),
-        "case DescribeDomain({case}): expected the container as written, got {reported:?}"
+        Some(expected.clone()),
+        "case DescribeDomain({case}): expected the container as written ({expected:?}), got \
+         {reported:?}"
     );
 }
