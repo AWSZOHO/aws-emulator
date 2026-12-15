@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
     DataIntegrationEvent, DataIntegrationEventDatasetLoadExecutionDetails,
-    DataIntegrationEventDatasetTargetDetails, DataIntegrationFlow, DataIntegrationFlowDatasetSource,
+    DataIntegrationEventDatasetTargetDetails, DataIntegrationFlow,
     DataIntegrationFlowDatasetSourceWire, DataIntegrationFlowDatasetTargetWire,
     DataIntegrationFlowExecutionArguments, DataIntegrationFlowExecutionOutputMetadata,
     DataIntegrationFlowExecutionSourceInfo, DataIntegrationFlowExecutionWire,
@@ -128,6 +128,13 @@ pub use page_token::*;
 /// a run no flow WRITE can begin, because the object the run reads appears after the write.
 mod flow_s3_ingestion;
 pub use flow_s3_ingestion::*;
+
+/// What TRIGGERS a flow that reads a data-lake DATASET source once the flow is reading it:
+/// the records a load writes into that dataset, each load beginning one run of every flow
+/// that reads it. The producer of a run no flow WRITE can begin, because the records are
+/// loaded after the write.
+mod flow_dataset_load;
+pub use flow_dataset_load::*;
 
 /// The number of instances this store holds.
 ///
@@ -1342,8 +1349,9 @@ pub const MAX_FLOWS_PER_INSTANCE: usize = 100;
 /// the store keeps every run for the life of the flow it belongs to, so the entry COUNT per
 /// instance is the growth term a caller controls — each record's size is already bounded by
 /// the modelled `@length` constraints on its members, while the number of runs grows with
-/// every source a caller writes into a flow it owns and with every object put under an S3
-/// source of one. The bound therefore belongs at the one site that ADDS a run
+/// every source a caller writes into a flow it owns, with every object put under an S3
+/// source of one, and with every load of records into a dataset one reads. The bound
+/// therefore belongs at the one site that ADDS a run
 /// ([`ComAmazonawsSupplychainGalaxypublicapigatewayState::begin_flow_run`]), which holds the
 /// instance to it before each insert; a run begun at the cap EVICTS the instance's oldest
 /// run rather than being dropped itself, so what a client can read is always the most recent
@@ -1464,12 +1472,13 @@ pub fn flow_execution_key(
 /// WHICH source one run reports, as a value two runs can be compared by: its type, the
 /// dataset it names and the S3 object it names.
 ///
-/// What makes two runs runs over the SAME source change — the question
+/// What makes two runs runs over the SAME data at a source — the question
 /// [`ComAmazonawsSupplychainGalaxypublicapigatewayState::flow_has_run_over`] puts before it
-/// begins one. A dataset source is named by its identifier alone, so a flow re-stated over
-/// one dataset is one source change; an S3 source is named by the OBJECT a run read, bucket
-/// and key, so each object put under a source's prefix is a source change of its own and the
-/// object already read is not a second one.
+/// begins a run over data a source is ALREADY holding ([`FlowSourceChange::DataAlreadyHeld`]).
+/// A dataset source is named by its identifier alone, so a flow re-stated over one dataset
+/// has already read what that dataset held; an S3 source is named by the OBJECT a run read,
+/// bucket and key, so a second listing that reports an object already read reports no data
+/// the flow has not read.
 fn flow_run_source_identity(
     info: &DataIntegrationFlowExecutionSourceInfo,
 ) -> (String, Option<String>, Option<(String, String)>) {
@@ -1482,6 +1491,32 @@ fn flow_run_source_identity(
             .as_ref()
             .map(|source| (source.bucket_name.clone(), source.key.clone())),
     )
+}
+
+/// WHICH change at a flow's source is offering a run — the one thing
+/// [`ComAmazonawsSupplychainGalaxypublicapigatewayState::begin_flow_run`] needs beside the
+/// source itself, because it decides whether a flow already running over that source is owed
+/// another run.
+///
+/// A flow a caller writes is triggered by a change at its source
+/// ([`FLOW_TRIGGER_TYPE_SOURCE_CHANGE`]), and a source changes in two ways: the data it is
+/// ALREADY holding when the flow comes to read it, and the data WRITTEN into it afterwards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlowSourceChange {
+    /// The data the source was ALREADY holding when the flow came to read it: the records a
+    /// data-lake dataset held at the flow write that pointed the flow at it, and an object
+    /// already sitting under an S3 source's prefix when the following listed it.
+    ///
+    /// Every later look at the same definition offers it again — a re-stated definition, a
+    /// further listing of an unchanged source — so it is owed ONE run per source: a flow that
+    /// has a run over that very data has already read it.
+    DataAlreadyHeld,
+    /// Data WRITTEN into the source while the flow reads it: the records one load appended to
+    /// (or merged into, or removed from) the data-lake dataset a DATASET source names.
+    ///
+    /// Each write is a change of its own, so it begins a run whatever runs the flow already
+    /// holds over that source — the data is not data any earlier run read.
+    DataWrittenIn,
 }
 
 /// One persisted run of a data-integration flow — the whole record, not the wire shape.
@@ -2117,11 +2152,7 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
         // Addressed exactly as every dataset of this store is — the instance, the namespace
         // and the name — so the dataset the load wrote is one THIS instance's lake holds and
         // a dataset of another instance's lake is no destination for this send.
-        let held = self.datasets.contains_key(&dataset_key(
-            instance_id,
-            SERVICE_DATASET_NAMESPACE,
-            dataset_name,
-        ));
+        let held = self.entity_event_dataset(instance_id, event_type).is_some();
         Some(DataIntegrationEventDatasetTargetDetails {
             dataset_identifier: None,
             operation_type: DATASET_LOAD_OPERATION_TYPE_APPEND.to_string(),
@@ -2418,13 +2449,7 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
         }
         let identifier = &source.dataset_source.as_ref()?.dataset_identifier;
         let dataset = self.instance_dataset(instance_id, identifier)?;
-        Some(DataIntegrationFlowExecutionSourceInfo {
-            source_type: FLOW_ENDPOINT_TYPE_DATASET.to_string(),
-            s3_source: None,
-            dataset_source: Some(DataIntegrationFlowDatasetSource {
-                dataset_identifier: dataset.arn.clone(),
-            }),
-        })
+        Some(dataset_run_info(&dataset.arn))
     }
 
     /// Whether flow `flow_name` of `instance_id` already holds a run over the source
@@ -2459,9 +2484,11 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
     /// re-stating a definition adds no run and a flow's runs stay one per source it has come
     /// to read.
     ///
-    /// The other producer is the OBJECT STORE: an object put under an S3 source's prefix is a
-    /// source change the write cannot see, and it begins its own run as it appears
-    /// ([`crate::state::flow_s3_ingestion`]). Both reach the store through
+    /// The other producers are the changes made at a source AFTER the write, which the write
+    /// cannot see: an object put under an S3 source's prefix, which begins its own run as it
+    /// appears ([`crate::state::flow_s3_ingestion`]), and a load of records into a data-lake
+    /// dataset a source reads, which begins its own run as the load is made
+    /// ([`crate::state::flow_dataset_load`]). All of them reach the store through
     /// [`Self::begin_flow_run`], which is where a run is bounded and recorded.
     pub fn start_due_flow_runs(
         &mut self,
@@ -2480,9 +2507,16 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
             .collect();
         let mut started = 0;
         for source_info in sources {
-            // Each source is offered on its own, so two sources naming one dataset are one
-            // source change and get one run, exactly as a re-stated definition does.
-            if self.begin_flow_run(instance_id, flow_name, source_info, now) {
+            // Each source is offered on its own, as data the source was ALREADY holding, so
+            // two sources naming one dataset are one such offering and get one run, exactly as
+            // a re-stated definition does.
+            if self.begin_flow_run(
+                instance_id,
+                flow_name,
+                source_info,
+                FlowSourceChange::DataAlreadyHeld,
+                now,
+            ) {
                 started += 1;
             }
         }
@@ -2493,14 +2527,18 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
     /// describes, at `now`, and report whether one began.
     ///
     /// The ONE site that adds a run to this store, whichever source change is owed one — the
-    /// flow write that came to read a dataset ([`Self::start_due_flow_runs`]) and the object
-    /// put under an S3 source's prefix ([`Self::begin_flow_s3_runs`]) alike — so the two
+    /// flow write that came to read a dataset ([`Self::start_due_flow_runs`]), the object put
+    /// under an S3 source's prefix ([`Self::begin_flow_s3_runs`]) and the load of records into
+    /// a dataset the flow reads ([`Self::begin_flow_runs_for_dataset_load`]) alike — so they
     /// cannot disagree about what a run that begins looks like, when it settles, or what the
     /// store holds once it is at its cap.
     ///
-    /// Nothing begins for a flow this store no longer holds, and nothing begins over a source
-    /// the flow is already running over ([`Self::flow_has_run_over`]), so a source change
-    /// offered twice adds one run.
+    /// Nothing begins for a flow this store no longer holds. What `change` offers decides the
+    /// rest: data the source was ALREADY holding ([`FlowSourceChange::DataAlreadyHeld`]) begins
+    /// nothing where the flow already has a run over that source
+    /// ([`Self::flow_has_run_over`]), so such a change offered twice adds one run, while data
+    /// WRITTEN into the source ([`FlowSourceChange::DataWrittenIn`]) is data no earlier run
+    /// read and begins a run of its own every time.
     ///
     /// Growth is bounded here: the instance's run count is held to
     /// [`MAX_FLOW_EXECUTIONS_PER_INSTANCE`] before the insert, evicting the oldest run when a
@@ -2512,6 +2550,7 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
         instance_id: &str,
         flow_name: &str,
         source_info: DataIntegrationFlowExecutionSourceInfo,
+        change: FlowSourceChange,
         now: SystemTime,
     ) -> bool {
         // A run belongs to a flow: one is never recorded for a name this store holds none
@@ -2520,7 +2559,9 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
         if self.flow(instance_id, flow_name).is_none() {
             return false;
         }
-        if self.flow_has_run_over(instance_id, flow_name, &source_info) {
+        if change == FlowSourceChange::DataAlreadyHeld
+            && self.flow_has_run_over(instance_id, flow_name, &source_info)
+        {
             return false;
         }
         // The store keeps every run for the life of its flow, so the one site that adds one

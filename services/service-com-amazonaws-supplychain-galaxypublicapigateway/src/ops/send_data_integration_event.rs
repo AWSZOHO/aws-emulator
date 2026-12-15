@@ -21,6 +21,12 @@
 //! succeeded while the lake holds it, failed while it does not — rather than assumed; see
 //! [`crate::state::ComAmazonawsSupplychainGalaxypublicapigatewayState::entity_event_dataset_load`].
 //!
+//! A load that SUCCEEDED is new data at the dataset it wrote, so it begins one run of each
+//! data-integration flow of that instance whose DATASET source reads that dataset — a flow
+//! runs when the data at its source changes, and this operation is this service's one loader
+//! of a dataset (see
+//! [`crate::state::ComAmazonawsSupplychainGalaxypublicapigatewayState::begin_flow_runs_for_dataset_load`]).
+//!
 //! The event's `data` payload is NOT stored: the modelled `DataIntegrationEvent` shape the
 //! reads answer carries no member for it, so nothing a read reports could come from it —
 //! and the member is `@sensitive`.
@@ -363,6 +369,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // Which dataset of this instance's data lake the event's records WENT INTO, read
+        // before the event is recorded (the details are about to be moved onto the record) and
+        // only where the load reported success: a load the store did not perform wrote no
+        // records, so it changed the data at no source.
+        let loaded_dataset_arn = dataset_target_details.as_ref().and_then(|details| {
+            if details.dataset_load_execution.status != crate::state::DATASET_LOAD_STATUS_SUCCEEDED
+            {
+                return None;
+            }
+            store.event_loaded_dataset_arn(
+                &input.instance_id,
+                &input.event_type,
+                details.dataset_identifier.as_deref(),
+            )
+        });
+
         let Some(event_id) = store.fresh_event_id(&input.instance_id) else {
             return Err(SendDataIntegrationEventErrorModeled::InternalServerException(
                 InternalServerException {
@@ -395,6 +417,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::event_idempotency_key(&input.instance_id, &token),
                 key,
             );
+        }
+
+        // The records this send LOADED are new data at the loaded dataset, and a flow a caller
+        // wrote is triggered by a change at the data of its source
+        // (`crate::state::FLOW_TRIGGER_TYPE_SOURCE_CHANGE`), so the load begins one run of each
+        // flow of this instance that reads that dataset — the same rule the flow write follows
+        // over the records a dataset already held, carried out for the records loaded
+        // afterwards (see [`crate::state::flow_dataset_load`]).
+        if let Some(dataset_arn) = loaded_dataset_arn {
+            store.begin_flow_runs_for_dataset_load(&input.instance_id, &dataset_arn, now);
         }
 
         Ok(SendDataIntegrationEventOutput { event_id })

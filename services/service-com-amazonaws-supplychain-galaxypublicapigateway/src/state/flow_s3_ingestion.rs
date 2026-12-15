@@ -37,7 +37,7 @@ use ::smithy_server_runtime::EmbeddedEmulator;
 
 use super::{
     flow_key, service_state, ComAmazonawsSupplychainGalaxypublicapigatewayState as ServiceState,
-    DataIntegrationFlowExecutionSourceInfo, FlowKey, FLOW_ENDPOINT_TYPE_S3,
+    DataIntegrationFlowExecutionSourceInfo, FlowKey, FlowSourceChange, FLOW_ENDPOINT_TYPE_S3,
 };
 use crate::ops::types::{
     DataIntegrationFlowS3Source, DataIntegrationFlowS3SourceConfiguration,
@@ -122,9 +122,11 @@ impl ServiceState {
     /// Begin one run of flow `flow_name` of `instance_id` over each of the objects `keys` of
     /// `bucket` the flow has not already read, at `now`, and report how many began.
     ///
-    /// Each object is one source change, so each gets its own run — and an object the flow
-    /// has a run over is not a further change, which is what makes a second listing of an
-    /// unchanged source begin nothing ([`ServiceState::begin_flow_run`] puts that question).
+    /// Each object is one change at the source, so each gets its own run — and an object the
+    /// flow has a run over is data the flow has already read, which is what makes a second
+    /// listing of an unchanged source begin nothing
+    /// ([`ServiceState::begin_flow_run`] puts that question of
+    /// [`super::FlowSourceChange::DataAlreadyHeld`]).
     ///
     /// WHAT A RUN ACCOUNTS FOR: the OBJECT it read, which is what the modelled execution
     /// reports of its source (`DataIntegrationFlowS3Source`, and the locations the run's
@@ -145,7 +147,13 @@ impl ServiceState {
     ) -> usize {
         let mut started = 0;
         for key in keys {
-            if self.begin_flow_run(instance_id, flow_name, s3_object_run_info(bucket, key), now) {
+            if self.begin_flow_run(
+                instance_id,
+                flow_name,
+                s3_object_run_info(bucket, key),
+                FlowSourceChange::DataAlreadyHeld,
+                now,
+            ) {
                 started += 1;
             }
         }
