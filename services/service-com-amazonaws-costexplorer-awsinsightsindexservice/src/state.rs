@@ -1030,3 +1030,353 @@ pub fn service_state<Eng: Send + Sync + 'static>(
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsCostexplorerAwsinsightsindexserviceState>)
 }
+
+#[cfg(test)]
+mod tests {
+    //! What the MODEL declares, held against what this service does with it.
+    //!
+    //! Every value an enumerated type declares is a value the service has to serve: the
+    //! registry above keys its own behaviour on a handful of them — the two monitor kinds,
+    //! the dimensions a managed monitor watches, the component and status a cost category
+    //! reports — and a branch written for the values a type used to carry answers a value
+    //! added to it with the refusal it keeps for a value no type declares. The values are
+    //! therefore read from the model that ships beside this crate rather than from a second
+    //! hand list, so a widened type is reported here.
+
+    use super::*;
+    use crate::ops::types::{
+        CostCategoryValues, DimensionValues, TagValues, COST_CATEGORY_STATUS_COMPONENT_VALUES,
+        COST_CATEGORY_STATUS_VALUES, MONITOR_DIMENSION_VALUES, MONITOR_TYPE_VALUES,
+    };
+
+    /// This service's Smithy model, as it ships beside this crate. Read at test time rather
+    /// than embedded: it is JSON that no non-test build needs.
+    const MODEL_PATH: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/smithy-model/com-amazonaws-costexplorer-awsinsightsindexservice.json"
+    );
+
+    /// That model, parsed once for the whole test binary: every case below reads a type out of
+    /// the same document, so it is read and parsed one time rather than per call.
+    fn model() -> &'static serde_json::Value {
+        static MODEL: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+        MODEL.get_or_init(|| {
+            let text = std::fs::read_to_string(MODEL_PATH)
+                .expect("the model that generated this crate ships beside it");
+            serde_json::from_str(&text).expect("the model that generated this crate is JSON")
+        })
+    }
+
+    /// The values the model declares for one enumerated type.
+    ///
+    /// Both of Smithy's forms are read: an `enum` shape's members, whose value is the
+    /// member's `enumValue` trait and defaults to the member name, and a string shape
+    /// carrying the older `enum` trait. An empty reading is a failure rather than a pass,
+    /// so a type this cannot read judges nothing silently.
+    fn modelled_enum_values(shape: &str) -> Vec<String> {
+        let declared = &model()["shapes"][format!("com.amazonaws.costexplorer#{shape}")];
+        let mut values: Vec<String> = Vec::new();
+        if let Some(members) = declared["members"].as_object() {
+            for (name, member) in members {
+                let value = member["traits"]["smithy.api#enumValue"]
+                    .as_str()
+                    .unwrap_or(name.as_str());
+                values.push(value.to_string());
+            }
+        }
+        if let Some(listed) = declared["traits"]["smithy.api#enum"].as_array() {
+            for entry in listed {
+                if let Some(value) = entry["value"].as_str() {
+                    values.push(value.to_string());
+                }
+            }
+        }
+        assert!(
+            !values.is_empty(),
+            "case {shape}: the model declares the values of this enumerated type; none were \
+             read, so nothing here is being judged"
+        );
+        values
+    }
+
+    /// Assert that the catalog rendered from the model for `shape` holds exactly the values
+    /// the model declares for it.
+    ///
+    /// The rendered catalog is what this crate's own code reads a value set off, and the
+    /// model is what the service answers for: a revision that widens a type, and a rendering
+    /// that was not refreshed with it, are the same defect seen from two sides, so both are
+    /// held against the model here. Compared as SETS — the rendering is sorted and the model
+    /// declares an order of its own.
+    fn assert_rendered_catalog_matches(shape: &str, rendered: &[&str], declared: &[String]) {
+        for value in declared {
+            assert!(
+                rendered.contains(&value.as_str()),
+                "case {shape}: the model declares {value}, and the catalog rendered from it \
+                 holds {rendered:?}"
+            );
+        }
+        for value in rendered {
+            assert!(
+                declared.iter().any(|carried| carried == value),
+                "case {shape}: the rendered catalog holds {value}, which the model no longer \
+                 declares; it declares {declared:?}"
+            );
+        }
+    }
+
+    /// An Amazon Web Services managed (`DIMENSIONAL`) monitor over `dimension`, carrying the
+    /// `MonitorSpecification` that dimension requires — or `None` when this service words no
+    /// form for it.
+    ///
+    /// The forms are `AnomalyMonitor$MonitorSpecification`'s own
+    /// (`smithy_query(query="shape", shape="AnomalyMonitor")`): the self-sufficient
+    /// dimensions take none, a tag dimension takes a tag key and a cost category dimension a
+    /// cost category key. Keyed off the service's own constants, so a dimension the model
+    /// adds has no form here and the walk over the model's values reports it.
+    fn managed_monitor(dimension: &str) -> Option<AnomalyMonitor> {
+        let specification = if SELF_SUFFICIENT_MONITOR_DIMENSIONS.contains(&dimension) {
+            None
+        } else if dimension == MONITOR_DIMENSION_TAG {
+            Some(Expression {
+                tags: Some(TagValues {
+                    key: Some("CostCenter".to_string()),
+                    ..TagValues::default()
+                }),
+                ..Expression::default()
+            })
+        } else if dimension == MONITOR_DIMENSION_COST_CATEGORY {
+            Some(Expression {
+                cost_categories: Some(CostCategoryValues {
+                    key: Some("Department".to_string()),
+                    ..CostCategoryValues::default()
+                }),
+                ..Expression::default()
+            })
+        } else {
+            return None;
+        };
+        Some(AnomalyMonitor {
+            monitor_name: "the-managed-monitor".to_string(),
+            monitor_type: MONITOR_TYPE_DIMENSIONAL.to_string(),
+            monitor_dimension: Some(dimension.to_string()),
+            monitor_specification: specification,
+            ..AnomalyMonitor::default()
+        })
+    }
+
+    /// A customer managed (`CUSTOM`) monitor in the one form its documentation gives for a
+    /// `Dimensions` specification: the linked accounts it tracks.
+    fn custom_monitor() -> AnomalyMonitor {
+        AnomalyMonitor {
+            monitor_name: "the-custom-monitor".to_string(),
+            monitor_type: MONITOR_TYPE_CUSTOM.to_string(),
+            monitor_specification: Some(Expression {
+                dimensions: Some(DimensionValues {
+                    key: Some(CUSTOM_MONITOR_DIMENSION_KEY.to_string()),
+                    values: Some(vec![::engine::emulator_account_id().to_string()]),
+                    ..DimensionValues::default()
+                }),
+                ..Expression::default()
+            }),
+            ..AnomalyMonitor::default()
+        }
+    }
+
+    /// A stored cost category definition whose component finishes the last write at
+    /// `applied_at` — the one thing the processing status it reports is read from.
+    fn definition(applied_at: Instant) -> CostCategoryDefinition {
+        let rule_version = modelled_enum_values("CostCategoryRuleVersion")
+            .first()
+            .cloned()
+            .expect("the model declares at least one rule schema version");
+        CostCategoryDefinition {
+            arn: ::engine::emulator_arn(
+                ARN_NAMESPACE,
+                "",
+                &format!("{COST_CATEGORY_RESOURCE}/00000000-0000-8000-8000-000000000000"),
+            ),
+            name: "Teams".to_string(),
+            rule_version,
+            rules: Vec::new(),
+            split_charge_rules: None,
+            default_value: None,
+            resource_tags: Vec::new(),
+            effective_start: current_month_start(),
+            effective_end: None,
+            applied_at,
+        }
+    }
+
+    /// RULE: every value the model declares for `MonitorType` is a monitor this service
+    /// creates, and every type it branches on is one the model declares — the branches
+    /// partition the declared set exactly, so no caller naming a declared type is refused as
+    /// naming one this service cannot create.
+    ///
+    /// The rows are the model's own values, so the table widens with the type.
+    #[test]
+    fn every_monitor_type_the_model_declares_is_one_this_service_creates() {
+        let declared = modelled_enum_values("MonitorType");
+        assert_rendered_catalog_matches("MonitorType", MONITOR_TYPE_VALUES, &declared);
+        for monitor_type in &declared {
+            let built = if monitor_type == MONITOR_TYPE_DIMENSIONAL {
+                managed_monitor(SELF_SUFFICIENT_MONITOR_DIMENSIONS[0])
+            } else if monitor_type == MONITOR_TYPE_CUSTOM {
+                Some(custom_monitor())
+            } else {
+                None
+            };
+            let Some(monitor) = built else {
+                panic!(
+                    "case {monitor_type}: the model declares this MonitorType and this service \
+                     words no monitor of it, so a caller naming it is refused as naming a type \
+                     the service cannot create"
+                );
+            };
+            let admitted = validate_anomaly_monitor(&monitor);
+            assert!(
+                admitted.is_ok(),
+                "case {monitor_type}: a monitor of a declared type, in the form its \
+                 documentation requires, must be admitted, got {admitted:?}"
+            );
+        }
+        for keyed_on in [MONITOR_TYPE_DIMENSIONAL, MONITOR_TYPE_CUSTOM] {
+            assert!(
+                declared.iter().any(|value| value == keyed_on),
+                "case {keyed_on}: this service branches on this MonitorType, and the model \
+                 declares {declared:?}"
+            );
+        }
+    }
+
+    /// RULE (the same coverage, one level down): every value the model declares for
+    /// `MonitorDimension` is a dimension a managed monitor can watch, carrying the
+    /// specification that dimension's documentation requires — and a value the model does
+    /// NOT declare is refused, so the branch covering the declared set is not a branch that
+    /// admits anything.
+    #[test]
+    fn every_monitor_dimension_the_model_declares_is_one_a_managed_monitor_watches() {
+        let declared = modelled_enum_values("MonitorDimension");
+        assert_rendered_catalog_matches("MonitorDimension", MONITOR_DIMENSION_VALUES, &declared);
+        for dimension in &declared {
+            let Some(monitor) = managed_monitor(dimension) else {
+                panic!(
+                    "case {dimension}: the model declares this MonitorDimension and this \
+                     service words no specification form for it, so a managed monitor over it \
+                     is refused as naming a dimension the service cannot monitor"
+                );
+            };
+            let admitted = validate_anomaly_monitor(&monitor);
+            assert!(
+                admitted.is_ok(),
+                "case {dimension}: a managed monitor over a declared dimension, with the \
+                 specification its documentation requires, must be admitted, got {admitted:?}"
+            );
+        }
+
+        let mut covered: Vec<&str> = SELF_SUFFICIENT_MONITOR_DIMENSIONS.to_vec();
+        covered.push(MONITOR_DIMENSION_TAG);
+        covered.push(MONITOR_DIMENSION_COST_CATEGORY);
+        for keyed_on in covered {
+            assert!(
+                declared.iter().any(|value| value == keyed_on),
+                "case {keyed_on}: this service branches on this MonitorDimension, and the model \
+                 declares {declared:?}"
+            );
+        }
+
+        let outside = "NOT_A_MONITOR_DIMENSION";
+        assert!(
+            !declared.iter().any(|value| value == outside),
+            "case the control value: {outside} must stay outside the declared set, which is \
+             {declared:?}"
+        );
+        let refused = validate_anomaly_monitor(&AnomalyMonitor {
+            monitor_name: "the-managed-monitor".to_string(),
+            monitor_type: MONITOR_TYPE_DIMENSIONAL.to_string(),
+            monitor_dimension: Some(outside.to_string()),
+            ..AnomalyMonitor::default()
+        });
+        assert!(
+            refused.is_err(),
+            "case {outside}: a dimension the model does not declare must be refused, got \
+             {refused:?}"
+        );
+    }
+
+    /// RULE (the same coverage, on what a read REPORTS): every value the model declares for
+    /// `CostCategoryStatus` is a status a stored definition reports, each at its own position
+    /// of the clock, and the component it reports them under is a value
+    /// `CostCategoryStatusComponent` declares.
+    ///
+    /// The rows differ along the one thing the status is read from — where the clock sits
+    /// relative to the instant the component finishes the last write — rather than along
+    /// anything about the definition itself, and each row states WHICH status that position
+    /// reports: a write the component has finished is `APPLIED` and one it has not is
+    /// `PROCESSING` (`CostCategoryProcessingStatus$Status` over the two values
+    /// `CostCategoryStatus` declares).
+    #[test]
+    fn every_cost_category_status_the_model_declares_is_one_a_definition_reports() {
+        let declared_statuses = modelled_enum_values("CostCategoryStatus");
+        let declared_components = modelled_enum_values("CostCategoryStatusComponent");
+        assert_rendered_catalog_matches(
+            "CostCategoryStatus",
+            COST_CATEGORY_STATUS_VALUES,
+            &declared_statuses,
+        );
+        assert_rendered_catalog_matches(
+            "CostCategoryStatusComponent",
+            COST_CATEGORY_STATUS_COMPONENT_VALUES,
+            &declared_components,
+        );
+        let cases = [
+            (
+                "the component has finished the last write",
+                Instant::now(),
+                "APPLIED",
+            ),
+            (
+                "the component is still processing it",
+                Instant::now()
+                    .checked_add(Duration::from_secs(3600))
+                    .expect("an hour past now is an expressible instant"),
+                "PROCESSING",
+            ),
+        ];
+
+        let mut reported: Vec<String> = Vec::new();
+        for (label, applied_at, expected) in cases {
+            let status = definition(applied_at).processing_status();
+            assert_eq!(
+                status.len(),
+                1,
+                "case {label:?}: a definition reports its one Cost Explorer component, got \
+                 {status:?}"
+            );
+            let component = status[0].component.clone().unwrap_or_default();
+            assert!(
+                declared_components.contains(&component),
+                "case {label:?}: expected a component the model declares \
+                 ({declared_components:?}), got {component:?}"
+            );
+            let state = status[0].status.clone().unwrap_or_default();
+            assert!(
+                declared_statuses.contains(&state),
+                "case {label:?}: expected a status the model declares ({declared_statuses:?}), \
+                 got {state:?}"
+            );
+            assert_eq!(
+                state, expected,
+                "case {label:?}: expected the status {expected}, got {state:?}"
+            );
+            reported.push(state);
+        }
+
+        for status in &declared_statuses {
+            assert!(
+                reported.contains(status),
+                "case {status}: the model declares this CostCategoryStatus and no definition \
+                 reports it, so a declared value is unreachable; reported {reported:?}"
+            );
+        }
+    }
+}
