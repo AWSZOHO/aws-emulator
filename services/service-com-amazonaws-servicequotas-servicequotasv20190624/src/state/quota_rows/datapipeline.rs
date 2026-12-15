@@ -33,11 +33,12 @@ fn utf8_bytes_plane(code: &str, part: &str, bytes: f64) -> QuotaRow {
 ///
 /// Every row is published under the `L-` code AWS mints for it, with the members that
 /// listing states for it — the `Period` of the one plane this service publishes as a RATE
-/// included, since without it a client cannot tell a rate from a plain count. The other
-/// quotas that listing carries — the ones under a code whose published name and limit no
-/// source available here states — are left to the default-quota-set gap rather than
-/// published under a guessed fact, the way [`super::access_analyzer_quotas`] leaves the
-/// rest of that service's catalog.
+/// included, since without it a client cannot tell a rate from a plain count. A row whose
+/// own published sentence that listing does not state carries the sentence of its own
+/// CLASS as this service words that class. The other quotas that listing carries — the
+/// ones under a code whose published name and limit no source available here states — are
+/// left to the default-quota-set gap rather than published under a guessed fact, the way
+/// [`super::access_analyzer_quotas`] leaves the rest of that service's catalog.
 pub(in crate::state) fn datapipeline_quotas() -> Vec<QuotaRow> {
     vec![
         // The FIELD-size planes of a pipeline definition, counted in UTF-8 bytes: one per
@@ -98,5 +99,32 @@ pub(in crate::state) fn datapipeline_quotas() -> Vec<QuotaRow> {
             .code("L-8BA2F77F")
             .fixed()
             .describe("The minimum scheduling interval in minutes."),
+        // The OBJECT plane of one pipeline, which AWS publishes as adjustable, with the
+        // sentence the recorded listing states under its code — worded around what a caller
+        // DEFINES in a pipeline rather than as the plain counted phrase of the rows below.
+        quota("Number of objects per pipeline", 100.0)
+            .code("L-68BE1CDF")
+            .describe("The maximum number of objects that you can define per pipeline."),
+        // The UTF-8 BYTE-SIZE plane of one whole object, the third row of that class, built
+        // by the same constructor as the field planes above: the sentence published under
+        // this code is not among the data available here, so the row carries the sentence of
+        // its CLASS — the form the class's two sourced rows are published in, with only the
+        // part of the definition differing — and it is replaced the moment this code's own
+        // sentence can be sourced.
+        utf8_bytes_plane("L-A7452F9F", "object", 15_360.0),
+        // The EC2-INSTANCE plane of one `Ec2Resource` object: how many instances one such
+        // object may run, published as NOT adjustable. Its own published sentence is not
+        // among the data available here, so it carries the sentence of its own CLASS as this
+        // service words that class — the counted phrase its sourced `Number of …` rows are
+        // published in ([`super::maximum_number_phrase`] with this service's closing stop),
+        // which states the plane the name states — and it is replaced the moment the
+        // sentence published under this code can be sourced.
+        quota("Number of EC2 instances per Ec2Resource object", 1.0)
+            .code("L-69A30F0F")
+            .fixed()
+            .describe(&format!(
+                "{}.",
+                maximum_number_phrase("EC2 instances per Ec2Resource object")
+            )),
     ]
 }

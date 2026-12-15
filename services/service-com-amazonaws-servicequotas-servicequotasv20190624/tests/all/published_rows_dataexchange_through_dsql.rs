@@ -58,6 +58,14 @@ struct Row {
     /// The resource type the quota's per-resource plane applies to, for a quota AWS
     /// publishes as a quota OF A RESOURCE; `None` for one counted for the account.
     context_scope_type: Option<&'static str>,
+    /// Whether the sentence this row publishes is a wording of its CLASS rather than the
+    /// sentence AWS publishes under this code.
+    ///
+    /// Such a sentence is a choice of the catalog rather than a published fact
+    /// (`src/state/quota_rows.rs`'s header states the rule), so this suite pins every other
+    /// member of such a row and asserts only that it publishes a sentence within the
+    /// modelled bound.
+    catalog_worded: bool,
 }
 
 /// A row published with no window, no usage series and no resource plane, which is the
@@ -82,6 +90,7 @@ const fn row(
         period: None,
         metric: None,
         context_scope_type: None,
+        catalog_worded: false,
     }
 }
 
@@ -187,6 +196,56 @@ const ROWS: &[Row] = &[
              create data grants.",
         ),
     ),
+    // The pending-grant plane counted between ONE data owner and ONE consumer account,
+    // which AWS publishes as adjustable, beside two more rows of the job-concurrency class
+    // and the asset plane of one import JOB — a plane of the job rather than of the revision
+    // or data set the assets land in, and the one row of these services whose published
+    // sentence no source available here states, so it publishes none.
+    row(
+        "dataexchange",
+        "L-1FA7039C",
+        "Pending data grants per consumer",
+        20.0,
+        "None",
+        true,
+        Some(
+            "The maximum number of pending data grants from a single data owner to a single \
+             consumer account.",
+        ),
+    ),
+    row(
+        "dataexchange",
+        "L-7878C4C3",
+        "Concurrent in progress jobs to create Amazon S3 data access assets from S3 buckets",
+        5.0,
+        "None",
+        false,
+        Some(
+            "The maximum number of concurrently running jobs (i.e jobs IN_PROGRESS) to \
+             create Amazon S3 data access assets from S3 buckets.",
+        ),
+    ),
+    row(
+        "dataexchange",
+        "L-52FCAA8A",
+        "Concurrent in progress jobs to export assets to a signed URL",
+        10.0,
+        "None",
+        false,
+        Some(
+            "The maximum number of concurrently running jobs (i.e jobs IN_PROGRESS) to \
+             export assets to a signed URL.",
+        ),
+    ),
+    row(
+        "dataexchange",
+        "L-694A226E",
+        "Assets per import job from Amazon S3",
+        100.0,
+        "None",
+        false,
+        None,
+    ),
     // Data Pipeline publishes the same measure — UTF-8 bytes — on a field's VALUE and on
     // its NAME, each under its own code with its own limit, beside the retry and
     // scheduling floors of a pipeline activity. All of them are published as fixed; only
@@ -288,6 +347,43 @@ const ROWS: &[Row] = &[
             Some("The rate of creation of an instance from an object per 5 minutes."),
         )
     },
+    // The object plane of one pipeline, published as adjustable with a sentence of its own
+    // wording, the third row of the UTF-8 byte-size class — the whole object this time — and
+    // the EC2-instance plane of one `Ec2Resource` object, which carries the counted sentence
+    // of this service's `Number of …` class.
+    row(
+        "datapipeline",
+        "L-68BE1CDF",
+        "Number of objects per pipeline",
+        100.0,
+        "None",
+        true,
+        Some("The maximum number of objects that you can define per pipeline."),
+    ),
+    // The whole-object row of the UTF-8 byte-size class carries the sentence of that class
+    // — the form its two field rows are published in — because the sentence published under
+    // its own code is not among the data available here, so only the bound is asserted on it.
+    Row {
+        catalog_worded: true,
+        ..row(
+            "datapipeline",
+            "L-A7452F9F",
+            "Number of UTF8 bytes per object",
+            15_360.0,
+            "None",
+            false,
+            None,
+        )
+    },
+    row(
+        "datapipeline",
+        "L-69A30F0F",
+        "Number of EC2 instances per Ec2Resource object",
+        1.0,
+        "None",
+        false,
+        Some("The maximum number of EC2 instances per Ec2Resource object."),
+    ),
     // DataSync's throughput plane is a RATE: gigabits over a one-second window, so the row
     // publishes the window its own name does not state. Its two counts publish none.
     Row {
@@ -433,7 +529,10 @@ const ROWS: &[Row] = &[
         25_000.0,
         "None",
         false,
-        None,
+        Some(
+            "The maximum number of deletions of import records per day. Each day starts at \
+             00:00 UTC.",
+        ),
     ),
     row(
         "discovery",
@@ -680,6 +779,17 @@ async fn a_published_row_carries_every_fact_aws_publishes_under_its_code() {
             );
 
             match expected.description {
+                _ if expected.catalog_worded => {
+                    // The row publishes its class's wording rather than a sentence any source
+                    // available here states under this code, so what is asserted is that it
+                    // publishes one at all, within the modelled bound.
+                    let served = quota["Description"].as_str().unwrap_or_default();
+                    assert!(
+                        (1..=MAX_DESCRIPTION_LENGTH).contains(&served.chars().count()),
+                        "case {case}: a row carrying its class's wording still publishes a \
+                         sentence within the modelled bound, got {quota}"
+                    );
+                }
                 Some(description) => {
                     assert_eq!(
                         quota["Description"],

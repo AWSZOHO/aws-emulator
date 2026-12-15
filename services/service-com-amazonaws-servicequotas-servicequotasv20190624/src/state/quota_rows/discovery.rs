@@ -61,11 +61,9 @@ pub(in crate::state) fn discovery_quotas() -> Vec<QuotaRow> {
         // The TAG plane of ONE server, and the IMPORT planes of the account: the server
         // records an account may hold imported and the import records it may delete in a
         // day. All three are published as NOT adjustable, the way this service publishes
-        // the planes above. The tag and imported-record rows carry the sentences the
-        // recorded listing states under their own codes; the daily deletion row's own
-        // sentence is not among the data available here, so it carries none rather than one
-        // worded here — the counted sentence of the imported-record row states the plane it
-        // is published for and says nothing about the day the deletions are counted over.
+        // the planes above, and each carries the sentence the recorded listing states under
+        // its own code — the daily plane's sentence naming the day its deletions are counted
+        // over, which is part of the quota rather than of its name.
         quota("Tags per server", 30.0)
             .code("L-EC09FB9C")
             .fixed()
@@ -76,6 +74,10 @@ pub(in crate::state) fn discovery_quotas() -> Vec<QuotaRow> {
             .describe("The maximum number of imported server records per account."),
         quota("Deletions of import records per day", 25_000.0)
             .code("L-D0845C33")
-            .fixed(),
+            .fixed()
+            .describe(
+                "The maximum number of deletions of import records per day. Each day starts \
+                 at 00:00 UTC.",
+            ),
     ]
 }

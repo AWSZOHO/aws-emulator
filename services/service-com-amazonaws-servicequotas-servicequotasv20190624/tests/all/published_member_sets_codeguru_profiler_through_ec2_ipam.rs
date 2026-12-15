@@ -380,7 +380,11 @@ const ROWS: &[Row] = &[
         "Deletions of import records per day",
         25_000.0,
     )
-    .fixed(),
+    .fixed()
+    .describe(
+        "The maximum number of deletions of import records per day. Each day starts at \
+         00:00 UTC.",
+    ),
     // Data Lifecycle Manager: two counted planes, each worded with its own sentence.
     row("dlm", "L-5407D8DA", "Policies per Region", 100.0)
         .describe("The maximum number of policies per Region."),
@@ -500,8 +504,39 @@ const ROWS: &[Row] = &[
         "L-037D1B6C",
         "Resource discovery associations per IPAM",
         5.0,
+    )
+    .describe("The maximum number of resource discoveries you can associate per IPAM."),
+    row("ec2-ipam", "L-F8B4A9E6", "IPAMs per Region", 1.0)
+        .fixed()
+        .describe("The maximum number of IPAMs you can create per AWS Region."),
+    // The IPv6 half of the contiguous-block plane, and the two further planes of ONE IPAM —
+    // the internet registries and the prefix list resolvers it may hold — each published
+    // under its own code; the organizational-unit exclusion plane of one resource discovery
+    // is the row here whose own sentence no source available states, so it publishes none.
+    row("ec2-ipam", "L-50203861", "Max IPv6 Contig Blocks", 1.0).describe(
+        "The maximum number of IPv6 contiguous blocks that you can allocate in this \
+         region.",
     ),
-    row("ec2-ipam", "L-F8B4A9E6", "IPAMs per Region", 1.0).fixed(),
+    row(
+        "ec2-ipam",
+        "L-BB69F419",
+        "Internet Registry Associations per IPAM",
+        20.0,
+    )
+    .describe("The maximum number of internet registry associations you can have per IPAM."),
+    row(
+        "ec2-ipam",
+        "L-853116AC",
+        "Prefix List Resolvers per IPAM",
+        10.0,
+    )
+    .describe("The maximum number of prefix list resolvers you can have per IPAM."),
+    row(
+        "ec2-ipam",
+        "L-CD416D24",
+        "Organizational unit exclusions per resource discovery",
+        10.0,
+    ),
 ];
 
 /// The member set `row` publishes, as the wire renders it.

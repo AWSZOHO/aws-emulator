@@ -129,3 +129,29 @@ No HTTP status or error-code divergence is claimed for any of the four: expected
    - ec2-ipam: L-BB69F419, L-853116AC, L-50203861, L-CD416D24 and L-F0D8E837 are absent, and the Description of L-037D1B6C and L-F8B4A9E6 is null/omitted.
 4. Observe each response is HTTP 200, so the omissions are silent: a client cannot distinguish an empty catalog from one that was not served.
 5. Equivalently, replay the wire corpus (trace set simparity-wire-aws-v1) and inspect fixtures service-quotas-catalog-list-aws-default-service-quotas-dataexchange#task#1, -datapipeline#task#1, -discovery#task#1 and -ec2-ipam#task#1: each reports verdict mismatch with the $.Quotas[QuotaCode=...] diffs listed in the evidence.
+
+## Resolution
+
+RESOLVED IN PART; the rest is tracked by
+`issues/things-that-do-not-work/20261208T120000Z-service-quotas-default-quota-catalog-group-ab-residue-unsourced-codes.md`,
+which carries the `Issue-Key`s still open.
+
+Now served, each row keyed under its own `ServiceCode` and carrying the members the recorded
+listing states under its code (`src/state/quota_rows/{dataexchange,datapipeline,discovery,ec2_ipam}.rs`,
+pinned by `tests/all/catalog_group_ab_bindings.rs`):
+
+* cause 3, `discovery` — FIXED outright: `L-D0845C33` publishes the sentence naming the day
+  its deletions are counted over, and the replay unit passes.
+* cause 2, `datapipeline` — the three absent rows are served: `L-68BE1CDF`
+  ("Number of objects per pipeline", 100, adjustable), `L-A7452F9F`
+  ("Number of UTF8 bytes per object", 15 360, fixed) and `L-69A30F0F`
+  ("Number of EC2 instances per Ec2Resource object", 1, fixed). Only `L-A7452F9F`'s own
+  sentence is still unstated.
+* cause 4, `ec2-ipam` — `L-BB69F419`, `L-853116AC`, `L-50203861` and `L-CD416D24` are served,
+  and `L-037D1B6C` and `L-F8B4A9E6` carry the sentences the recording states. The
+  contiguous-block, block-size and per-IPAM CLASSES are now one constructor each, so a
+  family's rows cannot drift apart. Left open: `L-F0D8E837` and `L-CD416D24`'s sentence.
+* cause 1, `dataexchange` — `L-1FA7039C`, `L-7878C4C3`, `L-52FCAA8A` and `L-694A226E` are
+  served. The other twenty codes are left to the default-quota-set gap: no source available
+  here states the quota AWS publishes under them, and a row minted for such a code would
+  publish another quota's facts under it.

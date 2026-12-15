@@ -13,10 +13,11 @@ use super::*;
 ///
 /// Every row is published under the `L-` code AWS mints for it, with the members that
 /// listing states for it: a row whose own published sentence is stated carries it, and one
-/// whose sentence is not stated carries none rather than a sentence worded here (the call
-/// [`super::maximum_number_phrase`] documents for the whole catalog) — this service words
-/// each of its sentences around the plane it counts, so no template derived from one row
-/// states another's. The other quotas that listing carries — the ones under a code whose
+/// whose sentence is not stated carries the sentence of its own CLASS where this service's
+/// SOURCED rows of that shape agree on one form (the job-concurrency class below), and
+/// none at all where they do not — never a wording chosen for a single row (the call
+/// [`super::maximum_number_phrase`] documents for the whole catalog is the catalog's form,
+/// not this service's). The other quotas that listing carries — the ones under a code whose
 /// published name and limit no source available here states — are left to the
 /// default-quota-set gap rather than published under a guessed fact, the way
 /// [`super::access_analyzer_quotas`] leaves the rest of that service's catalog: a code
@@ -100,5 +101,51 @@ pub(in crate::state) fn dataexchange_quotas() -> Vec<QuotaRow> {
                 "The maximum number of AWS Lake Formation data permission assets that a \
                  single revision can contain.",
             ),
+        // The PENDING-GRANT plane of one consumer: how many data grants ONE data owner may
+        // have pending to ONE consumer account. AWS publishes it as adjustable, with the
+        // sentence the recorded listing states under its code — worded around the two
+        // accounts the plane is counted between rather than around the grants themselves.
+        quota("Pending data grants per consumer", 20.0)
+            .code("L-1FA7039C")
+            .describe(
+                "The maximum number of pending data grants from a single data owner to a \
+                 single consumer account.",
+            ),
+        // Two further CONCURRENCY planes of the job kinds this service publishes: the jobs
+        // that create Amazon S3 data access assets from S3 buckets, and the jobs that export
+        // assets to a signed URL. Both are published as NOT adjustable, the way this service
+        // publishes its whole job-concurrency class.
+        quota(
+            "Concurrent in progress jobs to create Amazon S3 data access assets from S3 buckets",
+            5.0,
+        )
+        .code("L-7878C4C3")
+        .fixed()
+        .describe(
+            "The maximum number of concurrently running jobs (i.e jobs IN_PROGRESS) to \
+             create Amazon S3 data access assets from S3 buckets.",
+        ),
+        // The export row's own published sentence is not among the data available here, so
+        // it carries the sentence of its own CLASS as this service words that class — the
+        // form its SOURCED job-concurrency rows (the data-grant row above and the S3
+        // data-access row beside it) are published in, with only the work the job does
+        // differing — rather than a wording chosen for this one row. It is replaced the
+        // moment the sentence published under this code can be sourced.
+        quota("Concurrent in progress jobs to export assets to a signed URL", 10.0)
+            .code("L-52FCAA8A")
+            .fixed()
+            .describe(
+                "The maximum number of concurrently running jobs (i.e jobs IN_PROGRESS) to \
+                 export assets to a signed URL.",
+            ),
+        // The ASSET plane of ONE import job from Amazon S3 — a plane of the job rather than
+        // of a revision or a data set — which AWS publishes as NOT adjustable. Its own
+        // published sentence is not among the data available here, and this service words
+        // each of its container sentences around the container the assets sit in ("that a
+        // single revision can contain", "that can contain a given data set"), so no form
+        // taken from those rows states the plane of a JOB: the row therefore carries none.
+        quota("Assets per import job from Amazon S3", 100.0)
+            .code("L-694A226E")
+            .fixed(),
     ]
 }

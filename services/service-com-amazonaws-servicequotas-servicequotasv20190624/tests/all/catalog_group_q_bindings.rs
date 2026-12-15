@@ -271,7 +271,11 @@ const ROWS: &[Row] = &[
         "Deletions of import records per day",
         25_000.0,
     )
-    .fixed(),
+    .fixed()
+    .describe(
+        "The maximum number of deletions of import records per day. Each day starts at \
+         00:00 UTC.",
+    ),
     row(
         "discovery",
         "L-AD9963F2",
@@ -318,19 +322,44 @@ const ROWS: &[Row] = &[
         .metered(resource_count("AuroraDSQL", "MultiRegionClusterCount"))
         .describe("The maximum number of multi region clusters allowed per account."),
     // IP Address Manager: the planes of ONE IPAM and of the Region it lives in — the scopes
-    // it admits, and the resource-discovery associations and the single IPAM a Region admits
-    // at all, whose own sentences this catalog cannot cite, so those two publish none —
-    // beside the pool, CIDR and block-SIZE planes, whose published sentences say which
-    // allocation each bounds.
+    // it admits, the internet registries and prefix list resolvers it may hold, the
+    // resource-discovery associations and the single IPAM a Region admits at all — beside
+    // the pool, CIDR and block-SIZE planes, whose published sentences say which allocation
+    // each bounds. The organizational-unit exclusion plane of one resource discovery is the
+    // row of this catalog whose own sentence no source available here states, so it
+    // publishes none.
     row("ec2-ipam", "L-F493CFD2", "Scopes per IPAM", 5.0)
         .describe("The maximum number of scopes you can have per IPAM."),
+    row(
+        "ec2-ipam",
+        "L-BB69F419",
+        "Internet Registry Associations per IPAM",
+        20.0,
+    )
+    .describe("The maximum number of internet registry associations you can have per IPAM."),
+    row(
+        "ec2-ipam",
+        "L-853116AC",
+        "Prefix List Resolvers per IPAM",
+        10.0,
+    )
+    .describe("The maximum number of prefix list resolvers you can have per IPAM."),
     row(
         "ec2-ipam",
         "L-037D1B6C",
         "Resource discovery associations per IPAM",
         5.0,
+    )
+    .describe("The maximum number of resource discoveries you can associate per IPAM."),
+    row("ec2-ipam", "L-F8B4A9E6", "IPAMs per Region", 1.0)
+        .fixed()
+        .describe("The maximum number of IPAMs you can create per AWS Region."),
+    row(
+        "ec2-ipam",
+        "L-CD416D24",
+        "Organizational unit exclusions per resource discovery",
+        10.0,
     ),
-    row("ec2-ipam", "L-F8B4A9E6", "IPAMs per Region", 1.0).fixed(),
     row("ec2-ipam", "L-0BC051D6", "CIDRs per IPAM pool", 50.0)
         .describe("The maximum number of CIDRs you can provision to an IPAM pool."),
     row("ec2-ipam", "L-7319AFC3", "Pools per IPAM scope", 50.0)
@@ -345,6 +374,12 @@ const ROWS: &[Row] = &[
         .describe(
             "The maximum size of IPv6 contiguous blocks that you can allocate in this region.",
         ),
+    row("ec2-ipam", "L-E9C7F47C", "Max IPv4 Contig Blocks", 2.0).describe(
+        "The maximum number of IPv4 contiguous blocks that you can allocate in this region.",
+    ),
+    row("ec2-ipam", "L-50203861", "Max IPv6 Contig Blocks", 1.0).describe(
+        "The maximum number of IPv6 contiguous blocks that you can allocate in this region.",
+    ),
 ];
 
 /// The modelled bound on `ServiceQuota$Description`
