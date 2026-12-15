@@ -13,15 +13,17 @@
 //!   storing the document, so the document a later read reports names its resources the one
 //!   way however the caller wrote them;
 //! * **reported** ([`stringified_policy`]) — the member carries the stored document's text
-//!   ENCODED as a JSON string, every `"` of the document arriving as `\"` and every `\` as
-//!   `\\`, so a caller reading `policy` out of a response decodes that string once before it
-//!   can parse the document. A caller WRITES the document itself (`{"Version":…}`), which is
-//!   what the api stores and what every decision is taken from.
+//!   ENCODED as a JSON string, every `"` of the document arriving as `\"`, every `\` as
+//!   `\\` and every `/` as `\/`, so a caller reading `policy` out of a response decodes that
+//!   string once before it can parse the document. A caller WRITES the document itself
+//!   (`{"Version":…}`), which is what the api stores and what every decision is taken from.
 //!
 //! The encoding is `serde_json`'s own string serializer rather than a replacement of quotes
 //! written here: a document carrying a backslash, a control character or a non-ASCII
 //! character is then encoded as the JSON string grammar defines it, and decoding the
-//! reported value with any JSON reader yields exactly the document that was stored.
+//! reported value with any JSON reader yields exactly the document that was stored. The one
+//! escape that serializer leaves out is the SOLIDUS, which API Gateway escapes and the JSON
+//! string grammar admits as `\/` ([`escaped_solidus`]).
 //!
 //! Nothing here reads or writes this service's records: both are functions of one value.
 
@@ -29,7 +31,9 @@
 /// that would delimit that string.
 ///
 /// A document this cannot encode at all is reported as it is stored, so a read never fails
-/// on the rendering of a value a caller already stored.
+/// on the rendering of a value a caller already stored: that fallback reports the stored text
+/// ITSELF rather than a half-escaped rendering of it, which is the one answer that stays
+/// internally consistent where the encoding did not happen.
 #[must_use]
 pub fn stringified_policy(document: &str) -> String {
     let Ok(encoded) = ::serde_json::to_string(document) else {
@@ -38,7 +42,24 @@ pub fn stringified_policy(document: &str) -> String {
     encoded
         .strip_prefix('"')
         .and_then(|encoded| encoded.strip_suffix('"'))
-        .map_or_else(|| document.to_string(), str::to_string)
+        .map_or_else(|| document.to_string(), escaped_solidus)
+}
+
+/// `encoded` with every SOLIDUS escaped: the one escape API Gateway writes that the JSON
+/// string serializer above does not.
+///
+/// `\/` is a JSON string escape of the same character `/` is (RFC 8259 section 7 lists it
+/// among the two-character escapes), so escaping it changes nothing a reader DECODES — a
+/// caller that decodes the member once still gets the stored document back, byte for byte —
+/// and it is what makes the reported text itself the document API Gateway reports, which is
+/// what a client that diffs or hashes the member against what it stored compares.
+///
+/// Applied to the ALREADY-encoded text: the escapes the serializer wrote (`\"`, `\\`,
+/// `\uXXXX`) carry no solidus, so no escape sequence of its own is rewritten, and a solidus
+/// the document itself wrote after a backslash is left as the `\\` plus `\/` that decodes
+/// back to it.
+fn escaped_solidus(encoded: &str) -> String {
+    encoded.replace('/', "\\/")
 }
 
 /// The prefix of the shorthand a resource-policy statement may name a method of its own api
@@ -229,5 +250,70 @@ mod tests {
             reported, "{\\\"Version\\\":\\\"2012-10-17\\\"}",
             "case \"a document's quotes\": got {reported:?}"
         );
+    }
+
+    /// RULE: every SOLIDUS of the document is reported escaped as `\/`, wherever in the
+    /// document it stands and however many there are.
+    #[test]
+    fn every_solidus_of_a_document_is_reported_escaped() {
+        // Rows differ along where and how often the character occurs: in the resource ARN's
+        // path, in a date (which carries none), repeated inside one value, doubled, leading a
+        // value, after a backslash the document itself carries, and in a member NAME.
+        let rows: &[(&str, &str, &str)] = &[
+            (
+                "a solidus in a resource path",
+                "{\"Resource\":\"a/*\"}",
+                "{\\\"Resource\\\":\\\"a\\/*\\\"}",
+            ),
+            (
+                "no solidus at all",
+                "{\"Version\":\"2012-10-17\"}",
+                "{\\\"Version\\\":\\\"2012-10-17\\\"}",
+            ),
+            (
+                "three in one value",
+                "{\"R\":\"a/b/c/d\"}",
+                "{\\\"R\\\":\\\"a\\/b\\/c\\/d\\\"}",
+            ),
+            (
+                "a doubled solidus",
+                "{\"R\":\"a//b\"}",
+                "{\\\"R\\\":\\\"a\\/\\/b\\\"}",
+            ),
+            (
+                "a leading solidus",
+                "{\"R\":\"/stage/GET/items\"}",
+                "{\\\"R\\\":\\\"\\/stage\\/GET\\/items\\\"}",
+            ),
+            (
+                "a solidus after a backslash the document carries",
+                "{\"R\":\"a\\/b\"}",
+                "{\\\"R\\\":\\\"a\\\\\\/b\\\"}",
+            ),
+            (
+                "a solidus in a member name",
+                "{\"a/b\":\"c\"}",
+                "{\\\"a\\/b\\\":\\\"c\\\"}",
+            ),
+        ];
+        for (case, document, expected) in rows {
+            let reported = stringified_policy(document);
+            assert_eq!(
+                &reported.as_str(),
+                expected,
+                "case {case}: got {reported:?}"
+            );
+            // The escaped value still decodes to the stored document: `\/` is an escape OF
+            // the solidus, so a reader that decodes the member once is handed the document
+            // back unchanged, and no escape the serializer itself wrote was rewritten.
+            let decoded: String = ::serde_json::from_str(&format!("\"{reported}\""))
+                .unwrap_or_else(|error| {
+                    panic!("case {case}: {reported:?} must decode as a JSON string, got {error}")
+                });
+            assert_eq!(
+                &decoded, document,
+                "case {case}: expected the stored document back, got {decoded:?}"
+            );
+        }
     }
 }

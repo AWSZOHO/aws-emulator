@@ -16,9 +16,9 @@
 //!   member for member: the description the request set as it set it, nothing for the
 //!   members it did not, and the certificate the SERVICE generated for it;
 //! * the material is API Gateway's own: a real X.509 certificate published in ONE
-//!   LF-terminated PEM block, signed under `sha256WithRSAEncryption` over a 2048-bit RSA key,
-//!   distinct per record, valid over the record's own window, which runs from `createdDate`
-//!   for [`CLIENT_CERTIFICATE_VALIDITY`];
+//!   CRLF-terminated PEM block, signed under `sha256WithRSAEncryption` over a 2048-bit RSA
+//!   key, distinct per record — its own serial number and its own subject — and bearing the
+//!   record's own window, which runs from `createdDate` for [`CLIENT_CERTIFICATE_VALIDITY`];
 //! * `description` is the one member a patch changes; a pointer naming a member the service
 //!   itself assigns is the modelled `BadRequestException` (400) and leaves the record as it
 //!   was;
@@ -37,7 +37,6 @@
 //! uses, how many tags it sets, the forms an unknown id takes, which member a patch points
 //! at, and the page sizes a collection is walked by.
 
-use base64::Engine as _;
 use pkcs1::der::Decode as _;
 use serde_json::{json, Value};
 use service_com_amazonaws_apigateway_backplanecontrolservice::state::{
@@ -222,12 +221,7 @@ fn assert_pem_certificate(pem: &str, case: &str) {
             .all(|line| !line.is_empty() && line.len() <= 64),
         "case {case}: expected base64 lines of at most 64 characters, got {body:?}"
     );
-    let encoded: String = body.concat();
-    let der = base64::engine::general_purpose::STANDARD
-        .decode(&encoded)
-        .unwrap_or_else(|error| {
-            panic!("case {case}: expected a base64 certificate body, got {error} in {pem:?}")
-        });
+    let der = certificate_der(pem, case);
     // DER: a certificate is a SEQUENCE (tag 0x30) carrying a long-form length, and the
     // length it declares covers exactly the bytes that follow it.
     assert_eq!(
@@ -446,6 +440,103 @@ async fn a_generated_client_certificate_is_persisted_and_read_back_member_for_me
             read.body
         );
     }
+}
+
+/// RULE: the certificate a record carries is MINTED for that record — its validity window is
+/// the record's own `createdDate`..`expirationDate` to the second, its subject names the
+/// record, and its serial number is its own — and every reader of the record serves that one
+/// document.
+#[tokio::test]
+async fn the_generated_material_bears_the_records_own_window_and_serial() {
+    // Rows differ along what the request carries, which is what the rule generalises over:
+    // the material is a property of the RECORD, so a described, a tagged and a bare
+    // certificate are each minted one.
+    let rows: Vec<(&str, Value)> = vec![
+        ("every member absent", json!({})),
+        ("described", json!({ "description": "the backend's anchor" })),
+        ("tagged", json!({ "tags": { "team": "api" } })),
+    ];
+
+    let gateway = Gateway::new();
+    let mut serials: Vec<String> = Vec::new();
+    let mut subjects: Vec<String> = Vec::new();
+    for (case, request) in &rows {
+        let created = generated(&gateway, case, request.clone()).await;
+        let id = string_member(&created, "clientCertificateId", case);
+        let pem = string_member(&created, "pemEncodedCertificate", case);
+        let certificate = parsed_certificate(&pem, case);
+
+        // The window the material bears is the window the SAME response reports, to the
+        // second — not the start of the day either instant falls on.
+        let window = &certificate.tbs_certificate.validity;
+        let bounds = (
+            i64::try_from(window.not_before.to_unix_duration().as_secs()).unwrap_or(-1),
+            i64::try_from(window.not_after.to_unix_duration().as_secs()).unwrap_or(-1),
+        );
+        assert_eq!(
+            bounds,
+            (
+                seconds(&created, "createdDate", case),
+                seconds(&created, "expirationDate", case)
+            ),
+            "case {case}: expected the certificate to bear the record's own window, got \
+             {bounds:?}"
+        );
+
+        // The record is what the certificate names, and no two records share a serial or a
+        // subject: two client certificates are distinguishable at a backend.
+        let subject = certificate.tbs_certificate.subject.to_string();
+        assert!(
+            subject.contains(&id),
+            "case {case}: expected the record named in the subject, got {subject:?}"
+        );
+        assert!(
+            !subjects.contains(&subject),
+            "case {case}: expected a subject of its own, got {subject:?} twice"
+        );
+        subjects.push(subject);
+        let serial = certificate.tbs_certificate.serial_number.to_string();
+        assert!(
+            !serials.contains(&serial),
+            "case {case}: expected a serial of its own, got {serial:?} twice in {serials:?}"
+        );
+        serials.push(serial);
+
+        // Every reader serves that one document: the read and the collection carry the
+        // certificate the create answered, not one minted per call.
+        let read = get_certificate(&gateway, &id).await;
+        assert_eq!(
+            string_member(&read.body, "pemEncodedCertificate", case),
+            pem,
+            "case {case}: GetClientCertificate must serve the minted certificate"
+        );
+        let listed = list_certificates(&gateway, "").await;
+        let item = page_items(&listed.body, case)
+            .into_iter()
+            .find(|item| item["clientCertificateId"].as_str() == Some(id.as_str()))
+            .unwrap_or_else(|| panic!("case {case}: the collection must carry {id}"));
+        assert_eq!(
+            string_member(&item, "pemEncodedCertificate", case),
+            pem,
+            "case {case}: GetClientCertificates must serve the minted certificate"
+        );
+    }
+}
+
+/// The DER bytes inside the one PEM block `pem` carries, read by the maintained coder for the
+/// container format — the one place this suite opens the member's armour, so every assertion
+/// below reads the same bytes a client decoding it does.
+fn certificate_der(pem: &str, case: &str) -> Vec<u8> {
+    pem::parse(pem)
+        .unwrap_or_else(|error| panic!("case {case}: expected one PEM block, got {error}"))
+        .into_contents()
+}
+
+/// The certificate those bytes carry, read by a real X.509 parser — what a client that
+/// installs the member on its backend reads out of it.
+fn parsed_certificate(pem: &str, case: &str) -> x509_cert::Certificate {
+    x509_cert::Certificate::from_der(&certificate_der(pem, case))
+        .unwrap_or_else(|error| panic!("case {case}: expected an X.509 certificate, got {error}"))
 }
 
 #[tokio::test]

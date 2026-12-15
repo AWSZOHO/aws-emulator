@@ -76,7 +76,15 @@ pub fn mint_client_certificate_key_pair() -> Option<::rcgen::KeyPair> {
 /// certificate's algorithm `sha256WithRSAEncryption` over a 2048-bit RSA key. The record is
 /// named in the subject's common name — an integration endpoint identifies the caller by the
 /// certificate's subject — and no subject alternative name is set, because the certificate
-/// authenticates an API Gateway stage rather than a host.
+/// authenticates an API Gateway stage rather than a host. Its serial number is drawn for it
+/// ([`drawn_serial_number`]), so no two issued certificates share one.
+///
+/// The validity the material bears is the RECORD's own window: `not_before` is the instant
+/// `created_date` names and `not_after` the instant `expiration_date` names, to the second,
+/// rather than a bound rounded to the day either falls on. The two timestamps the same
+/// response reports are what a client installing the certificate reads its lifetime from, so
+/// a certificate whose `notBefore` sat earlier than its `createdDate` would be valid before
+/// the record it belongs to existed.
 ///
 /// The DER the generator produced is wrapped in the PEM container itself
 /// ([`CERTIFICATE_PEM_TAG`], [`PEM_LINE_ENDING`]) rather than through the generator's own
@@ -96,16 +104,43 @@ pub fn mint_client_certificate_pem(
     created_date: ::aws_smithy_types::DateTime,
     expiration_date: ::aws_smithy_types::DateTime,
 ) -> Option<String> {
-    let (from_year, from_month, from_day) = certificate_day(created_date)?;
-    let (to_year, to_month, to_day) = certificate_day(expiration_date)?;
+    let not_before = certificate_instant(created_date)?;
+    let not_after = certificate_instant(expiration_date)?;
     let mut params = ::rcgen::CertificateParams::new(Vec::<String>::new()).ok()?;
     let mut subject = ::rcgen::DistinguishedName::new();
     subject.push(::rcgen::DnType::CommonName, client_certificate_id);
     params.distinguished_name = subject;
-    params.not_before = ::rcgen::date_time_ymd(from_year, from_month, from_day);
-    params.not_after = ::rcgen::date_time_ymd(to_year, to_month, to_day);
+    params.not_before = not_before;
+    params.not_after = not_after;
+    params.serial_number = Some(drawn_serial_number());
     let issued = params.self_signed(key_pair).ok()?;
     Some(encode_pem(CERTIFICATE_PEM_TAG, issued.der().as_ref()))
+}
+
+/// How many octets the serial number of a generated certificate carries: the most an X.509
+/// serial number may be — "conforming CAs MUST NOT use serialNumber values longer than 20
+/// octets" (RFC 5280 section 4.1.2.2).
+const CERTIFICATE_SERIAL_OCTETS: usize = 20;
+
+/// The serial number one issued certificate is identified by, drawn independently.
+///
+/// "The serial number MUST be a unique positive integer assigned by the CA to each
+/// certificate" (RFC 5280 section 4.1.2.2), so it is DRAWN for the certificate the way this
+/// control plane draws an identifier it assigns ([`super::drawn_id`]) rather than left to the
+/// generator's default, which derives one from the key being certified — two certificates
+/// over one key would then carry one serial, and the serial is what a backend's revocation
+/// list and audit trail name a certificate by.
+///
+/// POSITIVE and at the full width: the leading bit is cleared, because the value is written
+/// as a two's-complement integer, and the leading octet is made non-zero so the integer is
+/// not a shorter one with a padding octet in front of it.
+fn drawn_serial_number() -> ::rcgen::SerialNumber {
+    use ::rand::Rng as _;
+
+    let mut octets = [0_u8; CERTIFICATE_SERIAL_OCTETS];
+    ::rand::rng().fill(&mut octets[..]);
+    octets[0] = (octets[0] | 0x01) & 0x7f;
+    ::rcgen::SerialNumber::from_slice(&octets)
 }
 
 /// `der` in the PEM container under `tag`: the encapsulation boundaries, the base64 body
@@ -151,21 +186,15 @@ pub fn client_certificate_not_issued<E>() -> crate::scaffolded::Scaffolded<E> {
     })
 }
 
-/// The UTC day `at` falls on, as `(year, month, day)` — the form the certificate generator
-/// takes a validity bound in.
+/// `at` as the date-time the certificate generator states a validity bound in — the same
+/// instant, at the whole-second resolution this surface reports a timestamp in (see
+/// [`super::now`]), so a bound the material bears is the one the record reports and not the
+/// start of the day it falls on.
 ///
-/// The validity the material bears is stated in whole DAYS — the resolution an X.509
-/// validity period is read at by the tools that inspect one — so the window runs from the
-/// day the record was created to the day it expires.
-fn certificate_day(at: ::aws_smithy_types::DateTime) -> Option<(i32, u8, u8)> {
-    use ::chrono::Datelike;
-
-    let day = ::chrono::DateTime::<::chrono::Utc>::from_timestamp(at.secs(), 0)?.date_naive();
-    Some((
-        day.year(),
-        u8::try_from(day.month()).ok()?,
-        u8::try_from(day.day()).ok()?,
-    ))
+/// `None` for an instant outside the range that type represents, which leaves the
+/// certificate unissued rather than issued over a window that is not the record's.
+fn certificate_instant(at: ::aws_smithy_types::DateTime) -> Option<::time::OffsetDateTime> {
+    ::time::OffsetDateTime::from_unix_timestamp(at.secs()).ok()
 }
 
 /// The `BadRequestException` message for a client certificate a `Stage` still names in its
@@ -231,5 +260,97 @@ impl ComAmazonawsApigatewayBackplanecontrolserviceState {
                 })
                 .map(|stage| stage.stage_name.clone())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use ::x509_cert::der::Decode as _;
+
+    /// The certificate inside one PEM block, parsed by a real X.509 reader — what a client
+    /// that installs the member on its backend reads out of it.
+    fn parsed(pem: &str) -> ::x509_cert::Certificate {
+        let block = ::pem::parse(pem).expect("the member is one PEM block");
+        ::x509_cert::Certificate::from_der(block.contents()).expect("an X.509 certificate")
+    }
+
+    /// RULE: the certificate a record carries bears the RECORD's own window — its `notBefore`
+    /// is the instant that record's `createdDate` names and its `notAfter` the instant its
+    /// `expirationDate` names, to the second — and names the record in its subject.
+    #[test]
+    fn the_issued_material_bears_the_records_own_window_to_the_second() {
+        // One pair for the whole table: what the window is stamped with is independent of the
+        // key the certificate certifies, and minting an RSA pair is the expensive step.
+        let key_pair = mint_client_certificate_key_pair().expect("a key pair");
+
+        // Rows differ along WHERE in the day the record was created and how the bound is
+        // encoded: midnight exactly, one second past it, a second before midnight, the middle
+        // of a day, and a window past 2049 — the year X.509 switches a validity bound from a
+        // `UTCTime` to a `GeneralizedTime`, so both encodings are driven.
+        let rows: &[(&str, i64)] = &[
+            ("created at midnight exactly", 1_797_033_600),
+            ("created one second past midnight", 1_797_033_601),
+            ("created one second before midnight", 1_797_119_999),
+            ("created in the middle of the day", 1_797_077_412),
+            ("a window encoded past 2049", 2_524_608_000),
+        ];
+        for (case, created) in rows {
+            let created_date = ::aws_smithy_types::DateTime::from_secs(*created);
+            let expiration_date = client_certificate_expiration(created_date);
+            let id = format!("cc{created}");
+            let pem = mint_client_certificate_pem(&key_pair, &id, created_date, expiration_date)
+                .unwrap_or_else(|| panic!("case {case}: the material must issue"));
+            let certificate = parsed(&pem);
+            let window = &certificate.tbs_certificate.validity;
+            let bounds = (
+                i64::try_from(window.not_before.to_unix_duration().as_secs()).unwrap_or(-1),
+                i64::try_from(window.not_after.to_unix_duration().as_secs()).unwrap_or(-1),
+            );
+            assert_eq!(
+                bounds,
+                (created_date.secs(), expiration_date.secs()),
+                "case {case}: expected the record's own window, got {bounds:?}"
+            );
+            assert!(
+                certificate
+                    .tbs_certificate
+                    .subject
+                    .to_string()
+                    .contains(&id),
+                "case {case}: expected the record named in the subject, got {:?}",
+                certificate.tbs_certificate.subject.to_string()
+            );
+        }
+    }
+
+    /// RULE: a certificate is minted PER record, so two records never carry one document —
+    /// each bears its own serial number and its own subject.
+    #[test]
+    fn every_record_carries_its_own_certificate() {
+        let key_pair = mint_client_certificate_key_pair().expect("a key pair");
+        let created_date = ::aws_smithy_types::DateTime::from_secs(1_797_077_412);
+        let expiration_date = client_certificate_expiration(created_date);
+
+        let mut serials: Vec<String> = Vec::new();
+        // Rows differ along the record the certificate is issued for, including the SAME id
+        // asked for twice: a second issue is a second certificate, not a reissue of the
+        // first.
+        for (case, id) in [
+            ("one record", "aa11bb"),
+            ("another record", "cc22dd"),
+            ("the first record again", "aa11bb"),
+        ] {
+            let pem = mint_client_certificate_pem(&key_pair, id, created_date, expiration_date)
+                .unwrap_or_else(|| panic!("case {case}: the material must issue"));
+            let certificate = parsed(&pem);
+            let serial = certificate.tbs_certificate.serial_number.to_string();
+            assert!(
+                !serials.contains(&serial),
+                "case {case}: expected a serial of its own, got {serial:?} twice in {serials:?}"
+            );
+            serials.push(serial);
+        }
     }
 }

@@ -7,8 +7,9 @@
 //! STORES is the document the caller wrote with every `Resource` written in API Gateway's own
 //! `execute-api:/{stage}/{verb}/{path}` shorthand expanded to the ARN of the method of this api
 //! it names; what every operation REPORTS for the member is that stored document's text encoded
-//! as a JSON string, so a client decodes the member once and then parses the document. Nothing
-//! else of the document is rewritten.
+//! as a JSON string — every quote escaped, and every SOLIDUS escaped as `\/` — so a client
+//! decodes the member once and then parses the document. Nothing else of the document is
+//! rewritten.
 //!
 //! What this suite adds to the unit tests of `src/state/stringified_policy.rs`, which own the
 //! two functions: that the rule reaches the member through the WIRE on each of the operations
@@ -298,6 +299,148 @@ async fn a_policy_read_back_and_written_again_is_stored_unchanged() {
             reported = read_policy(&gateway, &api, case).await;
         }
     }
+}
+
+/// RULE: the member's text escapes every SOLIDUS of the stored document as `\/` — the one
+/// escape beyond the ones a JSON string needs — on every operation that reports it, and the
+/// escaped text still decodes to the stored document.
+#[tokio::test]
+async fn every_solidus_of_a_reported_policy_is_escaped() {
+    let gateway = Gateway::new();
+
+    // Rows differ along where and how often the character occurs in the stored document: in
+    // the ARN of one method, in the ARN of the whole api, in several resources at once,
+    // inside a statement id that is not a resource, and nowhere at all.
+    let rows: Vec<(&str, Value)> = vec![
+        (
+            "a resource naming one method",
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": "execute-api:Invoke",
+                    "Resource": "execute-api:/test/GET/widgets",
+                }]
+            }),
+        ),
+        (
+            "the api's own wildcard",
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Effect": "Deny",
+                    "Principal": "*",
+                    "Action": "execute-api:Invoke",
+                    "Resource": "execute-api:/*",
+                }]
+            }),
+        ),
+        (
+            "two resources at once",
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": "execute-api:Invoke",
+                    "Resource": ["execute-api:/test/GET/a", "execute-api:/test/POST/b"],
+                }]
+            }),
+        ),
+        (
+            "a solidus outside a resource",
+            json!({ "Version": "2012-10-17", "Id": "a/b", "Statement": [] }),
+        ),
+        (
+            "no solidus at all",
+            json!({ "Version": "2012-10-17", "Statement": [] }),
+        ),
+    ];
+
+    for (index, (case, document)) in rows.iter().enumerate() {
+        let created = gateway
+            .call(
+                "POST",
+                "/restapis",
+                Some(json!({
+                    "name": format!("policy-solidus-{index}"),
+                    "policy": document.to_string(),
+                })),
+            )
+            .await;
+        assert_eq!(
+            created.status, 201,
+            "case {case}: expected CreateRestApi to answer 201, got {} with {:?}",
+            created.status, created.body
+        );
+        let api = string_member(&created.body, "id", case);
+        let stored = stored_policy_document(document, &arn_prefix(&api));
+        for (reporter, reported) in [
+            ("CreateRestApi", string_member(&created.body, "policy", case)),
+            ("GetRestApi", read_policy(&gateway, &api, case).await),
+            ("GetRestApis", listed_policy(&gateway, &api, case).await),
+        ] {
+            // EVERY solidus of the stored document is escaped, and none is left bare.
+            assert_eq!(
+                reported.matches("\\/").count(),
+                stored.matches('/').count(),
+                "case {case}: expected {reporter} to escape every solidus of {stored:?}, got \
+                 {reported:?}"
+            );
+            assert!(
+                !reported.replace("\\/", "").contains('/'),
+                "case {case}: expected {reporter} to leave no bare solidus, got {reported:?}"
+            );
+            // And the escaped text is still the stored document, one decode away.
+            assert_eq!(
+                policy_document_of(&reported, case),
+                stored,
+                "case {case}: expected {reporter} to report the stored document"
+            );
+        }
+    }
+
+    // ONE member written out BY HAND, so the escaping is an expectation of its own rather
+    // than the rule recomputed: the shorthand's wildcard, reported as the stored document's
+    // text with every quote AND every solidus escaped.
+    let case = "the member, written out";
+    let created = gateway
+        .call(
+            "POST",
+            "/restapis",
+            Some(json!({
+                "name": "policy-solidus-written-out",
+                "policy": json!({
+                    "Version": "2012-10-17",
+                    "Statement": [{
+                        "Effect": "Deny",
+                        "Principal": "*",
+                        "Action": "execute-api:Invoke",
+                        "Resource": "execute-api:/*",
+                    }]
+                })
+                .to_string(),
+            })),
+        )
+        .await;
+    assert_eq!(
+        created.status, 201,
+        "case {case}: expected CreateRestApi to answer 201, got {} with {:?}",
+        created.status, created.body
+    );
+    let api = string_member(&created.body, "id", case);
+    let expected = format!(
+        "{{\\\"Version\\\":\\\"2012-10-17\\\",\\\"Statement\\\":[{{\\\"Effect\\\":\\\"Deny\\\",\
+         \\\"Principal\\\":\\\"*\\\",\\\"Action\\\":\\\"execute-api:Invoke\\\",\
+         \\\"Resource\\\":\\\"arn:aws:execute-api:{REGION}:{account}:{api}\\/*\\\"}}]}}",
+        account = ::engine::emulator_account_id(),
+    );
+    assert_eq!(
+        read_policy(&gateway, &api, case).await,
+        expected,
+        "case {case}: expected the member written out above"
+    );
 }
 
 /// Every `Resource` value of a policy document, over both spellings a statement names one in —

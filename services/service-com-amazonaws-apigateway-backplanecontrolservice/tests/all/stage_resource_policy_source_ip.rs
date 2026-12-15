@@ -23,8 +23,9 @@
 //! 4. `RestApi$policy` is "a stringified JSON policy document": the document the api STORES
 //!    is the caller's with every `Resource` written in the `execute-api:/{stage}/{verb}/{path}`
 //!    shorthand expanded to the ARN of the method of this api it names, and the member is
-//!    REPORTED as that stored document's text ENCODED as a JSON string — so a reader decodes
-//!    the string once to get back the document the decision is taken from.
+//!    REPORTED as that stored document's text ENCODED as a JSON string — every quote escaped
+//!    and every solidus escaped as `\/` — so a reader decodes the string once to get back the
+//!    document the decision is taken from.
 //!
 //! The rows span what the rules generalise over: the NETWORK a clause names (every address,
 //! a block, a single address, another block, an IPv6 block), the ADDRESS the request came
@@ -557,10 +558,11 @@ async fn the_api_reports_its_resource_policy_as_a_json_string() {
         stored,
         "case {case}: got {reported:?}"
     );
-    // And the member itself is that text with every quote escaped.
+    // And the member itself is that text with every quote AND every solidus escaped — `\/`
+    // is the escape API Gateway writes a stringified policy's solidus with.
     assert_eq!(
         reported,
-        stored.replace('"', "\\\""),
+        stored.replace('"', "\\\"").replace('/', "\\/"),
         "case {case}: got {reported:?}"
     );
 }
