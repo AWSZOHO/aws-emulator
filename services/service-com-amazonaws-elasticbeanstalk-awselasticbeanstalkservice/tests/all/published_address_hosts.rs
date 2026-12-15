@@ -5,11 +5,11 @@
 //! RULE: every value this service publishes for a client to reach an environment —
 //! `EnvironmentDescription$CNAME` ("the URL to the CNAME for this environment")
 //! and the `EndpointURL` beside it ("the URL to the LoadBalancer", "the IP address
-//! of the instance") — is an address THIS EMULATOR answers for: the `host:port` the
-//! environment plane is served on, then the plane path naming what the member is
-//! about — the Region and the prefix whose name the environment holds for the
-//! `CNAME`, the environment's own `EnvironmentId` for the `EndpointURL`. Never a
-//! name in a zone Amazon Web Services serves, which a client here resolves nowhere.
+//! of the instance") — is a DNS-level identity of what the member is ABOUT: the
+//! name the environment carries for the prefix it holds for the `CNAME`, and the
+//! host of the load balancer or the address of the instance answering behind it
+//! for the `EndpointURL`. Each sits in the zone the service publishes it under and
+//! carries no port and no path, and THIS EMULATOR answers a request stating it.
 //!
 //! So every published value is DIALLED exactly as the API reported it, and has to
 //! be answered for the environment that published it.
@@ -33,7 +33,7 @@
 
 use crate::application_version_processing::zip_of;
 use crate::harness::{wait_for_status, Emulator, SOLUTION_STACK};
-use crate::lifecycle::{assert_published_address, published_authority, TEST_REGION};
+use crate::lifecycle::{assert_published_address, TEST_REGION};
 use crate::published_environment_name::{dialled, ok_in};
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
@@ -56,8 +56,7 @@ const LAUNCH_DOCUMENT: &[u8] = b"<!doctype html><title>launched</title><p>the la
 /// Beanstalk publishes it (`CheckDNSAvailability$FullyQualifiedCNAME`, "the fully
 /// qualified CNAME to reserve when CreateEnvironment is called with the provided
 /// prefix") — spelled out here rather than read off the crate, because what this
-/// suite holds is that no published value sits in it: a client here resolves no
-/// such name.
+/// suite holds is that the published CNAME sits in it.
 const PUBLISHED_CNAME_ZONE: &str = "elasticbeanstalk.com";
 
 /// The status line this emulator answers a client at an address it serves for an
@@ -115,45 +114,37 @@ fn rows() -> Vec<AddressRow> {
     ]
 }
 
-/// Hold one published value to this rule: an address this emulator answers for,
-/// addressing what the member it was published as is ABOUT, and nothing else.
+/// Hold one published value to this rule: a host this emulator answers for, naming
+/// what the member it was published as is ABOUT, and nothing else.
 ///
-/// The shared assertion spells out that it is an address of this emulator's own
-/// plane; this adds what the rule requires of each member — the `CNAME` addresses
-/// the NAME a CNAME prefix carries, which whichever environment holds that prefix
-/// answers, and the `EndpointURL` addresses ONE environment, which no swap of the
-/// names moves — and that neither sits in a zone Amazon Web Services serves. Which
+/// The shared assertion spells out that it is a host this service's plane serves;
+/// this adds what the rule requires of each member — the `CNAME` names the NAME a
+/// CNAME prefix carries, in the zone this service publishes its names in, which
+/// whichever environment holds that prefix answers, and the `EndpointURL` names
+/// what answers for ONE environment, which no swap of the names moves. Which
 /// environment each member addresses is `published_host_identities.rs`'s subject,
 /// not this one's.
 fn published_value(case: &str, member: &str, value: &str) {
     assert_published_address(case, member, value);
-    assert!(
-        !value
-            .to_ascii_lowercase()
-            .contains(&format!(".{PUBLISHED_CNAME_ZONE}")),
-        "case {case:?}: the published {member} leads back to this emulator, so it names no host \
-         in {PUBLISHED_CNAME_ZONE}, got {value:?}"
-    );
-    let authority = published_authority(case, member, value);
-    let addressed = eb::state::addressed_environment_path(&value[authority.len()..]);
-    let addresses_a_name = matches!(
-        addressed,
-        Some((eb::state::AddressedEnvironment::Name { .. }, _))
-    );
-    let addresses_one_environment = matches!(
-        addressed,
-        Some((eb::state::AddressedEnvironment::OwnAddress { .. }, _))
-    );
     match member {
-        "CNAME" => assert!(
-            addresses_a_name,
-            "case {case:?}: the published {member} addresses the name a CNAME prefix carries, got \
-             {value:?}"
-        ),
+        "CNAME" => {
+            assert!(
+                value
+                    .to_ascii_lowercase()
+                    .ends_with(&format!(".{PUBLISHED_CNAME_ZONE}")),
+                "case {case:?}: the published {member} is a name in {PUBLISHED_CNAME_ZONE}, got \
+                 {value:?}"
+            );
+            assert!(
+                eb::state::environment_address_parts(value).is_some(),
+                "case {case:?}: the published {member} names the name a CNAME prefix carries, \
+                 got {value:?}"
+            );
+        }
         _ => assert!(
-            addresses_one_environment,
-            "case {case:?}: the published {member} addresses this environment itself, got \
-             {value:?}"
+            eb::state::environment_address_parts(value).is_none(),
+            "case {case:?}: the published {member} names what answers for this environment \
+             itself rather than the name it carries, got {value:?}"
         ),
     }
 }
@@ -196,11 +187,10 @@ async fn given_bundle(emulator: &Emulator, case: &str, version_label: &str) {
     .await;
 }
 
-/// RULE: every value an environment publishes for a client to reach it is an
-/// address this emulator answers for — the socket the environment plane is served
-/// on, then the plane path of the name the environment holds or of the environment
-/// itself — and a client dialling it exactly as published is served that
-/// environment.
+/// RULE: every value an environment publishes for a client to reach it is a host
+/// this emulator answers for — the name it carries for the prefix it holds, or the
+/// host of what answers behind it — and a client dialling it exactly as published
+/// is served that environment.
 #[tokio::test]
 async fn every_published_value_is_an_address_this_emulator_answers_for() {
     let emulator = Emulator::with_object_storage();
@@ -258,8 +248,8 @@ async fn every_published_value_is_an_address_this_emulator_answers_for() {
             &[("EnvironmentIds.member.1", environment_id.as_str())],
         )
         .await;
-        // The settled environment reports BOTH addresses: the address of the name
-        // its prefix holds, and the address of the environment itself.
+        // The settled environment reports BOTH values: the name its prefix holds,
+        // and the host of what answers for the environment itself.
         let cname = settled
             .expect("Environments/member/CNAME", case)
             .to_string();
@@ -270,8 +260,8 @@ async fn every_published_value_is_an_address_this_emulator_answers_for() {
         // Both published values obey the rule …
         published_value(case, "CNAME", &cname);
         published_value(case, "EndpointURL", &endpoint_url);
-        // … and they are different values: the address of the NAME the environment
-        // answers at, and the address of the environment itself.
+        // … and they are different values: the NAME the environment answers at, and
+        // the host of what answers behind it.
         assert_ne!(
             cname, endpoint_url,
             "case {case:?}: the EndpointURL addresses the environment itself, not the name it \
@@ -301,17 +291,15 @@ async fn every_published_value_is_an_address_this_emulator_answers_for() {
             checked.body
         );
         let published_for_prefix = format!(
-            "{}{}",
-            published_authority(case, "CNAME", &cname),
-            eb::state::environment_plane_path(
-                row.region,
-                &service_common::data_plane_addressing::dns_label(&prefix)
-            )
+            "{}.{}.{}.{PUBLISHED_CNAME_ZONE}",
+            service_common::data_plane_addressing::dns_label(&prefix),
+            eb::state::published_name_label(&environment_id),
+            row.region
         );
         assert_eq!(
             cname, published_for_prefix,
-            "case {case:?}: the value a client dials is this emulator's own address for that \
-             prefix in this Region"
+            "case {case:?}: the value a client dials is the name this environment carries for \
+             that prefix in this Region"
         );
 
         // A later read publishes values the rule holds for too: the rule is about

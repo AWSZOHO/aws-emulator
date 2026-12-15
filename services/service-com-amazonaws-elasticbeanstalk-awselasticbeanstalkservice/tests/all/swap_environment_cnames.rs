@@ -15,11 +15,12 @@
 
 use crate::harness::{Answer, Emulator, PAST_DUE, SOLUTION_STACK};
 
-/// The path segment every ADDRESS this service publishes for an environment
-/// carries ahead of the Region and the prefix it names
-/// (`<host:port>/_aws/elasticbeanstalk/<region>/<prefix>`), so the marker below is
-/// that segment and the prefix is read off the value rather than repeated here.
-const CNAME_PLANE_SEGMENT: &str = "/_aws/elasticbeanstalk/";
+/// The zone every NAME this service publishes for an environment sits under,
+/// behind the Region it was launched in
+/// (`<prefix>.<environment label>.<region>.elasticbeanstalk.com`), so the marker
+/// below is that zone and the prefix is read off the value rather than repeated
+/// here.
+const CNAME_ZONE: &str = ".elasticbeanstalk.com";
 
 /// The awsQuery error envelope's `<Message>`, or `""` on an answer that carries
 /// none. Read through the shared harness's element reader, so this suite adds no
@@ -200,23 +201,23 @@ async fn the_two_selected_environments_exchange_their_cnames() {
 
         let source_before = stored_cname(&emulator, &source_id, &case).await;
         let destination_before = stored_cname(&emulator, &destination_id, &case).await;
-        // Both values are the addresses this emulator publishes for those
-        // prefixes, so the swap is asserted against values the emulator derived
-        // rather than values typed here.
+        // Both values are the names this service publishes for those prefixes, so
+        // the swap is asserted against values the emulator derived rather than
+        // values typed here.
         for (label, cname, prefix) in [
             ("source", &source_before, row.source_prefix),
             ("destination", &destination_before, row.destination_prefix),
         ] {
             assert!(
-                cname.contains(CNAME_PLANE_SEGMENT),
-                "case {case:?}: the {label} CNAME must be the address this emulator answers the \
-                 name this environment holds at, got {cname:?}"
+                cname.ends_with(CNAME_ZONE) && !cname.contains(':') && !cname.contains('/'),
+                "case {case:?}: the {label} CNAME must be the name this environment holds, got \
+                 {cname:?}"
             );
             if let Some(prefix) = prefix {
                 assert!(
-                    cname.ends_with(&format!("/{prefix}")),
-                    "case {case:?}: the {label} CNAME must name its prefix {prefix:?} as the \
-                     resource that address is about, got {cname:?}"
+                    cname.starts_with(&format!("{prefix}.")),
+                    "case {case:?}: the {label} CNAME must lead with its prefix {prefix:?}, got \
+                     {cname:?}"
                 );
             }
         }

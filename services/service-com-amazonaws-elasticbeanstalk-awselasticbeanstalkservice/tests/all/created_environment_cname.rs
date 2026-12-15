@@ -4,11 +4,11 @@
 //! awsQuery surface.
 //!
 //! RULE: `EnvironmentDescription$CNAME` ("the URL to the CNAME for this
-//! environment", target `DNSCname` @length 1..255) is the ONE value this service
-//! reports for the CNAME prefix the environment holds, and `EndpointURL` ("for
-//! load-balanced, autoscaling environments, the URL to the LoadBalancer. For
-//! single-instance environments, the IP address of the instance") is the address
-//! of what ANSWERS behind it. The `EndpointURL` is PROVISIONED, so it is not
+//! environment", target `DNSCname` @length 1..255) is the DNS NAME the environment
+//! carries for the CNAME prefix it holds, and `EndpointURL` ("for load-balanced,
+//! autoscaling environments, the URL to the LoadBalancer. For single-instance
+//! environments, the IP address of the instance") is the host of what ANSWERS
+//! behind it. The `EndpointURL` is PROVISIONED, so it is not
 //! reported for an environment whose initial deployment has not finished — the
 //! status the model documents as "Launching: Environment is in the process of
 //! initial deployment" — while the CNAME follows the prefix: "if specified, the
@@ -16,13 +16,13 @@
 //! specified, the CNAME is generated automatically by appending a random
 //! alphanumeric string to the environment name"
 //! (`CreateEnvironmentMessage$CNAMEPrefix`), so a launch that STATED its prefix
-//! reports that value in its own answer and a launch that stated none reports it
+//! reports that name in its own answer and a launch that stated none reports it
 //! once the provisioning that generated the prefix has finished. The launch takes
 //! its CNAME prefix either way, which is what makes that prefix unavailable to
 //! every later launch: so the prefix the launch took is exactly the one
 //! `CheckDNSAvailability` reports as taken from the accepting call onwards, a
-//! second launch asking for it is refused by the very value the check reported for
-//! that prefix, and the name the settled environment publishes is that same value.
+//! second launch asking for it is refused by the name the holder publishes, and
+//! the name the settled environment publishes names that same prefix.
 //!
 //! The rows span what the rule generalises over: whether the request stated a
 //! prefix or left it to be generated, the prefix's length at both ends of the
@@ -331,14 +331,19 @@ async fn the_prefix_a_launch_took_is_held_before_any_name_is_published() {
             &created,
             row.cname_prefix.is_some(),
         );
-        // A launch that stated its prefix answers with the very value the check
-        // reported for it: one prefix, one value, whichever path reports it.
+        // A launch that stated its prefix answers with the name it carries for
+        // that prefix: one prefix, one reservation, whichever path reports it.
+        let published = created.value("CNAME").map(str::to_string);
         if row.cname_prefix.is_some() {
+            let published = published
+                .as_deref()
+                .unwrap_or_else(|| panic!("case {case:?}: a stated prefix publishes its name"));
+            assert_published_cname(case, published, row.region, &row.held_prefix());
             assert_eq!(
-                created.value("CNAME"),
-                Some(reserved.as_str()),
-                "case {case:?}: the launch reports the value its prefix was reported to reserve, \
-                 got body {}",
+                eb::state::environment_address_parts(published),
+                eb::state::environment_address_parts(&reserved),
+                "case {case:?}: the launch reports a name for the prefix it was reported to \
+                 reserve, got body {}",
                 created.body
             );
         }
@@ -366,7 +371,9 @@ async fn the_prefix_a_launch_took_is_held_before_any_name_is_published() {
         );
 
         // And a second launch asking for that prefix is refused for the name the
-        // first one reserved.
+        // environment holding it publishes — the bare name the prefix reserves
+        // while that holder is still launching under a prefix it generated, since
+        // it publishes none yet.
         let refused = emulator
             .call_in_region(
                 row.region,
@@ -390,7 +397,10 @@ async fn the_prefix_a_launch_took_is_held_before_any_name_is_published() {
             "case {case:?}: unexpected error code in {}",
             refused.body
         );
-        let expected = format!("DNS name ({reserved}) is not available.");
+        let expected = format!(
+            "DNS name ({}) is not available.",
+            published.as_deref().unwrap_or(reserved.as_str())
+        );
         assert_eq!(
             refused.error_message(),
             expected,

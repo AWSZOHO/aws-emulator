@@ -198,18 +198,18 @@ async fn reported_instances(
     .collect()
 }
 
-/// Hold the published `endpoint` to the form it is published in — the address this
-/// emulator answers the environment `environment_id`'s own traffic at, the shared
-/// reading of that form ([`assert_endpoint_form`]) — and to being answered by an
-/// inventory the owning read actually reports: an environment with instances behind
-/// it, rather than an address with nothing behind it.
+/// Hold the published `endpoint` to the form it is published in — the host of what
+/// answers the environment's own traffic, the shared reading of that form
+/// ([`assert_endpoint_form`]) — and to being answered by an inventory the owning
+/// read actually reports: an environment with instances behind it, rather than a
+/// host with nothing behind it.
 fn assert_endpoint_is_behind_the_inventory(
     case: &str,
     endpoint: &str,
-    environment_id: &str,
+    load_balancer: Option<&str>,
     instances: &[String],
 ) {
-    assert_endpoint_form(case, endpoint, TEST_REGION, environment_id);
+    assert_endpoint_form(case, endpoint, TEST_REGION, load_balancer);
     assert!(
         !instances.is_empty(),
         "case {case:?}: the published EndpointURL is answered by the instances the inventory \
@@ -218,11 +218,10 @@ fn assert_endpoint_is_behind_the_inventory(
 }
 
 /// RULE: across every call that changes a running environment, the published CNAME
-/// stays the address of the one name its prefix holds — the environment's identity
-/// — and the published `EndpointURL` stays the address of the environment itself,
-/// while what a call that RECREATES the environment's resources moves is the
-/// INVENTORY answering there, which is the move the inventory the environment's own
-/// read reports makes.
+/// stays the one name its prefix holds — the environment's identity — and the
+/// published `EndpointURL` stays the host of what answers for it, while what a call
+/// that RECREATES the environment's resources moves is the INVENTORY answering
+/// there, which is the move the inventory the environment's own read reports makes.
 #[tokio::test]
 async fn the_published_pair_follows_the_environment_and_not_the_emulator() {
     let emulator = Emulator::new();
@@ -257,6 +256,16 @@ async fn the_published_pair_follows_the_environment_and_not_the_emulator() {
         let (launch_cname, endpoint) =
             published_pair(&emulator, row.case, row.environment_name).await;
         assert_published_cname(row.case, &launch_cname, TEST_REGION, row.cname_prefix);
+        // The label between the prefix and the Region is the ENVIRONMENT's own, so
+        // the name it publishes is its own name and not a second composition of the
+        // prefix.
+        assert_eq!(
+            launch_cname.split('.').nth(1),
+            Some(eb::state::published_name_label(&environment_id).as_str()),
+            "case {:?}: the published CNAME carries this environment's own label under the \
+             prefix, got {launch_cname:?}",
+            row.case
+        );
         let load_balancer =
             load_balancer_of(&emulator, row.case, TEST_REGION, row.environment_name).await;
         let mut instances = reported_instances(&emulator, row.case, row.environment_name).await;
@@ -270,7 +279,7 @@ async fn the_published_pair_follows_the_environment_and_not_the_emulator() {
         assert_endpoint_is_behind_the_inventory(
             row.case,
             &endpoint,
-            &environment_id,
+            load_balancer.as_deref(),
             &instances,
         );
 
@@ -316,19 +325,8 @@ async fn the_published_pair_follows_the_environment_and_not_the_emulator() {
                  does not move it"
             );
             assert_published_cname(&case, &cname, TEST_REGION, row.cname_prefix);
-            // And the address behind it stays the environment's own: it is keyed by
-            // the `EnvironmentId`, so no call that leaves the environment where it
-            // is moves it — not even one that "deletes and recreates all of the
-            // Amazon Web Services resources", which moves the INVENTORY answering
-            // there and is asserted below.
-            assert_eq!(
-                moved, endpoint,
-                "case {case:?}: the published EndpointURL is this environment's own address, which \
-                 {} does not move",
-                mutation.action
-            );
 
-            // What the call may move is the INVENTORY answering at that address,
+            // What the call may move is the INVENTORY answering behind that name,
             // which the environment's own read reports …
             let load_balancer =
                 load_balancer_of(&emulator, &case, TEST_REGION, row.environment_name).await;
@@ -342,15 +340,34 @@ async fn the_published_pair_follows_the_environment_and_not_the_emulator() {
             assert_endpoint_is_behind_the_inventory(
                 &case,
                 &moved,
-                &environment_id,
+                load_balancer.as_deref(),
                 &reported,
             );
+            // And the `EndpointURL` names WHAT ANSWERS for the environment, so it
+            // follows that inventory: a call that leaves the resources in place
+            // publishes the same host, while one that RECREATES them — a load
+            // balancer under a new name, or a replacement instance — publishes the
+            // host of what answers now ("the URL to the LoadBalancer", "the IP
+            // address of the instance").
+            match mutation.replaces_resources {
+                false => assert_eq!(
+                    moved, endpoint,
+                    "case {case:?}: what answers for this environment is the same host after {}",
+                    mutation.action
+                ),
+                true => assert_ne!(
+                    moved, endpoint,
+                    "case {case:?}: {} recreates what answers for this environment, so the \
+                     published EndpointURL is the new resource's host",
+                    mutation.action
+                ),
+            }
             // … and what a call that REPLACES those resources moves is which
-            // instances answer there: a rebuild "deletes and recreates all of the
-            // Amazon Web Services resources … for a specified environment", so
-            // none of the instances answering before it is left, while a call that
-            // leaves them in place keeps every one of them (a configuration update
-            // may add to them).
+            // instances answer for the environment: a rebuild "deletes and recreates
+            // all of the Amazon Web Services resources … for a specified
+            // environment", so none of the instances answering before it is left,
+            // while a call that leaves them in place keeps every one of them (a
+            // configuration update may add to them).
             match mutation.replaces_resources {
                 true => assert!(
                     instances.iter().all(|before| !reported.contains(before)),

@@ -46,6 +46,10 @@ use super::query_wire::{element, elements, form_encode, opt_element, outputs_of}
 /// Elastic Beanstalk's API version, as its model declares it (`version: 2010-12-01`).
 const EB_API_VERSION: &str = "2010-12-01";
 
+/// The zone Elastic Beanstalk publishes an environment's CNAME under, behind the
+/// Region it was launched in (`<prefix>.<environment label>.<region>.elasticbeanstalk.com`).
+const CNAME_ZONE: &str = "elasticbeanstalk.com";
+
 /// How long a poll below waits for a stack to reach a terminal status, and for the
 /// environment behind it to settle: generous, so a loaded host is not what decides the
 /// outcome. The spans themselves are each service's own and far shorter.
@@ -288,23 +292,33 @@ async fn a_stack_is_complete_only_once_its_environment_is_ready() {
              {environments}"
         );
 
-        // And it really holds its name: the published value is the ADDRESS this
-        // emulator answers the traffic of the name the prefix the environment took
-        // forms at — the `host:port` the environment plane is served on, then the
-        // plane path naming the Region and that prefix — and that prefix is taken
+        // And it really holds its name: the published value is the DNS NAME the
+        // environment carries for the prefix it took — that prefix as the leading
+        // label, under its Region in this service's zone — and that prefix is taken
         // for as long as the environment carries it. The prefix is the one the
         // stack declared, or the environment's own name for a stack that declared
         // none.
         let cname = element(&environments, "CNAME");
         let prefix = row.cname_prefix.unwrap_or(environment.as_str());
-        // The prefix as the published address carries it: one label, lower-cased the
+        // The prefix as the published name carries it: one label, lower-cased the
         // way DNS compares a label (every prefix these rows declare is already a
         // label, so nothing else of it is folded here).
         let label = prefix.to_ascii_lowercase();
         assert!(
-            cname.ends_with(&eb::state::environment_plane_path(region, &label)),
-            "case {case:?}: the published CNAME is this emulator's own address for the prefix \
-             the stack's environment took, got {cname:?}"
+            cname.starts_with(&format!("{label}.")) && cname.ends_with(&format!(".{region}.{CNAME_ZONE}")),
+            "case {case:?}: the published CNAME is the name the prefix the stack's environment \
+             took forms in this Region, got {cname:?}"
+        );
+        assert!(
+            !cname.contains(':') && !cname.contains('/'),
+            "case {case:?}: a published CNAME is a name, so it carries no port and no path, got \
+             {cname:?}"
+        );
+        assert_eq!(
+            eb::state::environment_address_parts(&cname),
+            Some((region, label.as_str())),
+            "case {case:?}: the published CNAME reads back as that prefix in this Region, got \
+             {cname:?}"
         );
         assert_eq!(
             eb::state::environment_address_parts(&cname),

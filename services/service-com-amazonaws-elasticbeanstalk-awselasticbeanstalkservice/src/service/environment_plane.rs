@@ -4,17 +4,19 @@
 //! environment publishes is recognised, and how the application the environment
 //! runs answers it.
 //!
-//! An environment publishes the address its traffic goes to —
+//! An environment publishes the identity its traffic goes to —
 //! `EnvironmentDescription$CNAME`, "the URL to the CNAME for this environment",
-//! and the `EndpointURL` beside it — and a client READS that address and dials
-//! it. Both are addresses this emulator ANSWERS AT
-//! ([`crate::state::published_addresses`]): the `host:port` of the socket the
-//! plane is served on, then the plane path naming the Region and the CNAME prefix
-//! ([`crate::state::environment_plane_path`]) or the environment's own id
-//! ([`crate::state::environment_own_plane_path`]). A client that resolved a name
-//! of its own to this emulator instead is served by the leading labels of the host
-//! it named ([`crate::state::published_host`]) — the name a prefix forms in its
-//! Region, or the host of the load balancer in front of an environment.
+//! and the `EndpointURL` beside it — and a client READS it, resolves it and
+//! dials it. Both are DNS-level NAMES or addresses, carrying no port and no path
+//! ([`crate::state::published_addresses`]): the name the environment carries for
+//! the prefix it holds, and the host of the load balancer or the address of the
+//! instance answering behind it. A request that states one of them as its host is
+//! served by the leading labels of that host ([`crate::state::published_host`]) —
+//! the name a prefix forms in its Region, the host of a load balancer, or an
+//! instance's address. A client holding only this emulator's own authority reaches
+//! the same environments by the plane PATHS beside them: the Region and the CNAME
+//! prefix ([`crate::state::environment_plane_path`]), or the environment's own id
+//! ([`crate::state::environment_own_plane_path`]).
 //!
 //! Neither addressing names a modelled operation of this service: the front door
 //! could resolve no operation for such a request and answered a routing failure,

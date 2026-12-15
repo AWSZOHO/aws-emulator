@@ -142,15 +142,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
         // WHERE this emulator answers the traffic of the name this report is
-        // about, resolved through the one seam every launching call resolves it
-        // through ([`crate::state::published_addressing`]) and recorded on the
-        // store: the value reported here is the value the environment that takes
-        // this prefix publishes, so the two cannot be composed over two different
-        // addresses — a prefix read before any environment exists names what the
-        // environment created on it then names. It reaches the core and so cannot
-        // happen while the store is held, and it writes nothing a later caller
-        // reads differently.
-        let _resolved = crate::state::published_addressing(&*self.engine, ctx).await;
+        // about is the listener's question and no part of the reported value, so
+        // this report resolves no address: it answers out of the store alone.
         let mut store = state.lock();
         // A CNAME held by an environment whose termination the clock has already
         // completed is free again, so settle the owed transitions before reading.
@@ -185,23 +178,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // name for it rather than one belonging to whoever holds it.
             //
             // The value is the ONE fully qualified CNAME that prefix names in
-            // this Region ([`crate::state::fully_qualified_cname`]): the address
-            // this emulator answers that name's traffic at, which is what a client
-            // of this emulator can dial, compare and write into its own
-            // configuration — a name in Amazon Web Services' own zone resolves
-            // nowhere near this process. It is the same string the environment
-            // that takes the prefix then publishes as its `CNAME`
-            // ([`crate::state::Environment::published_cname`]) and the one a launch
-            // asking for a prefix already in use is refused for
+            // this Region ([`crate::state::fully_qualified_cname`]): the DNS name
+            // the prefix forms — its leading label, the Region, this service's
+            // zone — which is what a client writes into a DNS record, a
+            // certificate name or its own configuration, and the name whose
+            // leading label the environment taking the prefix then publishes
+            // ([`crate::state::Environment::published_cname`]) and a launch asking
+            // for a prefix already in use is refused for
             // ([`crate::state::stated_cname_prefix_refusal`]), because all three
             // are read off that one mint.
-            fully_qualified_cname: available.then(|| {
-                crate::state::fully_qualified_cname(
-                    store.plane_authority(),
-                    &region,
-                    &input.cname_prefix,
-                )
-            }),
+            fully_qualified_cname: available
+                .then(|| crate::state::fully_qualified_cname(&region, &input.cname_prefix)),
         })
     }
 }

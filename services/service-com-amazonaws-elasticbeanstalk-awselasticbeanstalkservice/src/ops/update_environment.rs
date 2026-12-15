@@ -678,11 +678,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateEnvironment
             }
             _ => crate::state::DeploymentOutcome::Lands,
         };
-        // The `host:port` this emulator answers an environment's published
-        // addresses at, read off the store before the record is held mutably: one
-        // place composes them
-        // ([`crate::state::ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState::plane_authority`]).
-        let plane_authority = store.plane_authority().to_string();
         let environment = store.environments.get_mut(&environment_id).ok_or_else(|| {
             UpdateEnvironmentError::internal_failure("the environment was resolved but is gone")
         })?;
@@ -752,11 +747,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateEnvironment
         );
         environment.begin_update(&request_id, draft, deployment);
 
-        let output = crate::state::environment_description!(
-            UpdateEnvironmentOutput,
-            environment,
-            &plane_authority
-        );
+        let output =
+            crate::state::environment_description!(UpdateEnvironmentOutput, environment);
         let subject = environment.event_subject();
         // The update has STARTED here; the event for its completion is recorded
         // when the clock makes that completion due.

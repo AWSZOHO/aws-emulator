@@ -73,10 +73,9 @@ pub fn stated_cname_prefix_refusal(
     // environment holds cannot be taken — the one its own launch took, and the
     // one a swap may since have handed it.
     let holder = environment_holding_cname_prefix(store, region, cname_prefix)?;
-    let plane_authority = store.plane_authority();
     let held = holder
-        .published_cname(plane_authority)
-        .unwrap_or_else(|| fully_qualified_cname(plane_authority, region, cname_prefix));
+        .published_cname()
+        .unwrap_or_else(|| fully_qualified_cname(region, cname_prefix));
     Some(cname_prefix_unavailable_message(&held))
 }
 

@@ -589,11 +589,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ComposeEnvironmen
             environment_links: manifest_links(manifest, component.group_name.as_deref()),
             request_id,
         });
-        let output = crate::state::environment_description!(
-            CreateEnvironmentOutput,
-            &environment,
-            store.plane_authority()
-        );
+        let output = crate::state::environment_description!(CreateEnvironmentOutput, &environment);
         let environment_id = environment.environment_id.clone();
         // The launch has STARTED here; the event for its completion is recorded
         // when the clock makes that completion due.
@@ -629,21 +625,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ComposeEnvironmen
         region: &str,
         request_id: &str,
     ) -> Result<(CreateEnvironmentOutput, StartedComponent), ComposeEnvironmentsError> {
-        // The `host:port` this emulator answers an environment's published
-        // addresses at, read off the store before the record is held mutably: one
-        // place composes them
-        // ([`crate::state::ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState::plane_authority`]).
-        let plane_authority = store.plane_authority().to_string();
         let environment = store.environments.get_mut(environment_id).ok_or_else(|| {
             ComposeEnvironmentsError::internal_failure("the environment was resolved but is gone")
         })?;
         if !environment.is_ready() {
             return Ok((
-                crate::state::environment_description!(
-                    CreateEnvironmentOutput,
-                    environment,
-                    &plane_authority
-                ),
+                crate::state::environment_description!(CreateEnvironmentOutput, environment),
                 StartedComponent {
                     streaming: None,
                     deployed: None,
@@ -697,11 +684,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ComposeEnvironmen
             crate::state::DeploymentOutcome::Lands,
         );
         environment.begin_update(request_id, draft, deployment);
-        let output = crate::state::environment_description!(
-            CreateEnvironmentOutput,
-            environment,
-            &plane_authority
-        );
+        let output = crate::state::environment_description!(CreateEnvironmentOutput, environment);
         let subject = environment.event_subject();
         // The update has STARTED here; the event for its completion is recorded
         // when the clock makes that completion due.

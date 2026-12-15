@@ -3,19 +3,17 @@
 //! The FORM of `CheckDNSAvailability$FullyQualifiedCNAME`, over the service's
 //! awsQuery HTTP surface.
 //!
-//! The rule under test: the member reports the ONE value this service publishes
-//! as the fully qualified CNAME of a prefix — "the fully qualified CNAME to
+//! The rule under test: the member reports the ONE name this service publishes as
+//! the fully qualified CNAME of a prefix — "the fully qualified CNAME to
 //! reserve when CreateEnvironment is called with the provided prefix"
-//! (`smithy_query(operation="CheckDNSAvailability")`) — which is, by definition,
-//! the value the environment created on that prefix then publishes as its own
-//! `CNAME`: the address this emulator answers that name's traffic at, since a
-//! client of this emulator resolves no DNS and reads the value in order to dial
-//! it, store it, or read the prefix back out of it. So one prefix in one Region
-//! has one such value: it reads back as exactly that prefix in that Region, it
-//! names an address of this process, it is within the member's modelled length
-//! (`DNSCname` @length 1..255), and it does not change between calls. That the
-//! environment taking the prefix publishes the same string is
-//! `published_cname_agreement.rs`.
+//! (`smithy_query(operation="CheckDNSAvailability")`) — which is a DNS NAME: a
+//! client reads it in order to write it into a DNS record, a certificate name or
+//! its own configuration, and to read the prefix back out of its leading label. So
+//! one prefix in one Region has one such name: it leads with that prefix, sits
+//! under that Region in Elastic Beanstalk's zone, carries no port and no path, is
+//! within the member's modelled length (`DNSCname` @length 1..255), and does not
+//! change between calls. That the environment taking the prefix publishes a name
+//! for the same prefix in the same Region is `published_cname_agreement.rs`.
 //!
 //! `dns_availability.rs` holds the `Available` rule; this suite holds the value's
 //! own form across the inputs it generalises over. The member states the value a
@@ -42,9 +40,8 @@ struct FormCase<'a> {
 }
 
 /// The zone Elastic Beanstalk forms a prefix's own DNS name in — spelled out here
-/// because what this suite holds is that the reported value is NOT a host in it: a
-/// name in a zone Amazon Web Services serves resolves nowhere near this process,
-/// so it is no value to hand a client that will dial what it read.
+/// because what this suite holds is that the reported value IS a host in it,
+/// which is what makes it usable as a DNS target.
 const PUBLISHED_CNAME_ZONE: &str = "elasticbeanstalk.com";
 
 #[tokio::test]
@@ -143,15 +140,14 @@ async fn fully_qualified_cname_is_the_name_the_prefix_reserves() {
             case.name,
             value.len()
         );
-        // The ONE value this service publishes for this prefix in this Region,
+        // The ONE name this service publishes for this prefix in this Region,
         // which reads back as exactly that prefix and that Region.
         assert_reserved_cname(case.name, &value, case.region, case.prefix);
-        // And it leads back to THIS PROCESS rather than into a zone Amazon Web
-        // Services serves, whichever Region it names.
+        // And it is a host in Elastic Beanstalk's own zone, whichever Region it
+        // names — the form a client can put in a DNS record.
         assert!(
-            !value.contains(PUBLISHED_CNAME_ZONE),
-            "case {:?}: expected a value a client of this emulator can reach, not a host in \
-             {PUBLISHED_CNAME_ZONE}, got {value:?}",
+            value.ends_with(&format!(".{PUBLISHED_CNAME_ZONE}")),
+            "case {:?}: expected a name under {PUBLISHED_CNAME_ZONE}, got {value:?}",
             case.name
         );
     }

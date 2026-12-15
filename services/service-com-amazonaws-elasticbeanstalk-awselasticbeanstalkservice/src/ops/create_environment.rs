@@ -742,11 +742,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment
             request_id: &request_id,
         });
 
-        let output = crate::state::environment_description!(
-            CreateEnvironmentOutput,
-            &environment,
-            store.plane_authority()
-        );
+        let output = crate::state::environment_description!(CreateEnvironmentOutput, &environment);
         let environment_id = environment.environment_id.clone();
         // The launch has STARTED here; the event for its completion is recorded
         // when the clock makes that completion due.

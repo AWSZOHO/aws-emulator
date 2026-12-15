@@ -287,11 +287,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             })?;
 
-        // The `host:port` this emulator answers an environment's published
-        // addresses at, read off the store before the record is held mutably: one
-        // place composes them
-        // ([`crate::state::ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState::plane_authority`]).
-        let plane_authority = store.plane_authority().to_string();
         let environment = store.environments.get_mut(&environment_id).ok_or_else(|| {
             TerminateEnvironmentError::invalid_parameter_value(
                 crate::state::missing_environment_in_account_message(
@@ -329,11 +324,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `Terminated` is what the clock then owes.
         let request_id = crate::state::new_request_id();
         environment.begin_termination(&request_id);
-        let output = crate::state::environment_description!(
-            TerminateEnvironmentOutput,
-            &*environment,
-            &plane_authority
-        );
+        let output =
+            crate::state::environment_description!(TerminateEnvironmentOutput, &*environment);
         let subject = environment.event_subject();
         // The shut-down has STARTED here; the event for its completion is
         // recorded when the clock makes that completion due.

@@ -70,9 +70,9 @@ fn rows() -> Vec<Row> {
 
 /// Create the environment `name` taking the CNAME `prefix` forms, wait for the
 /// provisioning the launch started, and answer its `EnvironmentId`, the `CNAME` it
-/// publishes — held to its form, since only the service can mint the address that
-/// value carries — and the NAME that prefix reserved, read off the service while it
-/// was still free, which is the name a refusal of that prefix then quotes.
+/// publishes — held to its form, the name it carries for that prefix, which is what
+/// a refusal of that prefix then quotes — and the bare NAME that prefix reserved,
+/// read off the service while it was still free.
 async fn create(
     emulator: &Emulator,
     case: &str,
@@ -254,14 +254,14 @@ async fn a_swap_leaves_both_prefixes_held_by_the_other_environment() {
         let case = row.case;
         let source_prefix = format!("{}-prefix", row.source);
         let destination_prefix = format!("{}-prefix", row.destination);
-        let (source_id, source_cname, source_reserved) =
+        let (source_id, source_cname, _source_reserved) =
             create(&emulator, case, row.source, &source_prefix).await;
-        let (destination_id, destination_cname, destination_reserved) =
+        let (destination_id, destination_cname, _destination_reserved) =
             create(&emulator, case, row.destination, &destination_prefix).await;
         // An environment no swap touches, so what the swap leaves is asserted
         // beside a hold nothing moved.
         let untouched_prefix = format!("{}-untouched", row.source);
-        let (untouched_id, untouched_cname, untouched_reserved) = create(
+        let (untouched_id, untouched_cname, _untouched_reserved) = create(
             &emulator,
             case,
             &format!("{}-untouched", row.source),
@@ -340,12 +340,12 @@ async fn a_swap_leaves_both_prefixes_held_by_the_other_environment() {
 
         // The create is held to the same claim as the report: every prefix
         // reported unavailable is one a launch is refused for, quoting the name
-        // the environment holding it carries — for the two the swap exchanged as
-        // much as for the one it never touched.
+        // the environment holding it carries now — for the two the swap exchanged
+        // as much as for the one it never touched.
         for (prefix, name) in [
-            (&source_prefix, &source_reserved),
-            (&destination_prefix, &destination_reserved),
-            (&untouched_prefix, &untouched_reserved),
+            (&source_prefix, &source_cname),
+            (&destination_prefix, &destination_cname),
+            (&untouched_prefix, &untouched_cname),
         ] {
             assert_launch_refused(
                 &emulator,
@@ -434,11 +434,11 @@ async fn a_prefix_is_free_again_once_the_environment_carrying_its_name_is_termin
     let emulator = Emulator::new();
     let case = "a prefix released by a termination";
     create_application(&emulator, case).await;
-    let (environment_id, _old_cname, old_reserved) =
+    let (environment_id, old_cname, _old_reserved) =
         create(&emulator, case, "cut-over-old", "cut-over-old-prefix").await;
     // Nothing has swapped this environment's name away, so it still carries the
     // name its launch took and a launch asking for that prefix is refused for the
-    // name that prefix forms.
+    // name it publishes.
     assert_held(
         &emulator,
         case,
@@ -449,7 +449,7 @@ async fn a_prefix_is_free_again_once_the_environment_carrying_its_name_is_termin
     assert_launch_refused(
         &emulator,
         case,
-        &old_reserved,
+        &old_cname,
         "cut-over-intruder",
         "cut-over-old-prefix",
     )

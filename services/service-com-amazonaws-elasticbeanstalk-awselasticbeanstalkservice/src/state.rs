@@ -885,12 +885,13 @@ pub const DATA_PLANE_SEGMENT: &str = "elasticbeanstalk";
 /// environment plane answers on: `/_aws/elasticbeanstalk/<region>/<cname prefix>`,
 /// which a request path then follows.
 ///
-/// How a client reaches an environment at all: the shared data-plane reading of
-/// this tree, where what a host cannot carry the path carries. It is what the
-/// `CNAME` an environment publishes IS, behind the `host:port` the plane is served
-/// on ([`Environment::published_cname`], [`published_environment_address`]), and it
-/// is also served for a client that resolved the NAME that prefix forms to this
-/// emulator itself ([`published_host`]).
+/// How a client holding only this emulator's own authority reaches an environment:
+/// the shared data-plane reading of this tree, where what a host cannot carry the
+/// path carries. It is served for the same environment a client that resolved the
+/// NAME that prefix forms to this emulator reaches by stating that name
+/// ([`published_host`], [`Environment::published_cname`]); no member publishes
+/// this path, because a published CNAME is a name and carries neither authority
+/// nor path.
 ///
 /// The REGION is part of it because it is part of the name a prefix forms: an
 /// environment's CNAME sits in its own Region's zone, so the same prefix in two
@@ -917,8 +918,9 @@ pub const OWN_ADDRESS_SEGMENT: &str = "_environment";
 /// The path an environment's OWN address is served at:
 /// `/_aws/elasticbeanstalk/<region>/_environment/<environment id>`, which a
 /// request path then follows — the plane addressing for the environment ITSELF,
-/// beside the one for the name it carries ([`environment_plane_path`]), and what
-/// the `EndpointURL` it publishes IS behind the plane's own `host:port`
+/// beside the one for the name it carries ([`environment_plane_path`]), so a
+/// client holding only this emulator's own authority reaches the environment that
+/// answers at the host it publishes as its `EndpointURL`
 /// ([`Environment::endpoint_url`]).
 ///
 /// Keyed by the `EnvironmentId` rather than by a CNAME prefix, because this
@@ -2663,17 +2665,15 @@ impl Environment {
 /// (`CreateEnvironmentOutput`, `TerminateEnvironmentOutput`, …) with identical
 /// members, so the mapping is written once here and the struct is the parameter.
 ///
-/// The two addresses a description publishes are addresses of THIS EMULATOR's own
-/// ([`$crate::state::published_addresses`]), so this takes the `host:port` the
-/// environment plane is served on
-/// ([`$crate::state::ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState::plane_authority`],
-/// recorded by the launch that opened that socket): one place composes the
-/// published addresses, so no two operations can publish an environment at two
-/// addresses.
+/// The two addresses a description publishes are DNS-level identities — the NAME
+/// the environment carries and the host of what answers its own traffic
+/// ([`$crate::state::published_addresses`]) — so they are read off the
+/// environment's own record and nothing of the socket this emulator serves them on
+/// is part of them: one place composes the published values, so no two operations
+/// can publish an environment under two names.
 macro_rules! environment_description {
-    ($ty:path, $env:expr, $plane_authority:expr) => {{
+    ($ty:path, $env:expr) => {{
         let env: &$crate::state::Environment = $env;
-        let plane_authority: &str = $plane_authority;
         // The health this environment REPORTS: the record's own, and the one the
         // health agent's observation of the application's request failures
         // amounts to over a running environment
@@ -2689,17 +2689,16 @@ macro_rules! environment_description {
             platform_arn: env.platform_arn.clone(),
             template_name: env.template_name.clone(),
             description: env.description.clone(),
-            endpoint_url: env.endpoint_url(plane_authority),
-            // "The URL to the CNAME for this environment": the address this
-            // emulator answers the traffic of the name this environment holds at
-            // — the name resolved by the launch that took its CNAME prefix and
-            // moved by a swap of the names
+            endpoint_url: env.endpoint_url(),
+            // "The URL to the CNAME for this environment": the NAME this
+            // environment carries — resolved by the launch that took its CNAME
+            // prefix and moved by a swap of the names
             // ([`$crate::state::Environment::published_cname`]). Both this and
-            // the `EndpointURL` above are PROVISIONED addresses, so neither is
+            // the `EndpointURL` above are PROVISIONED identities, so neither is
             // reported for an environment whose initial deployment has not
             // finished ([`$crate::state::Environment::publishes_an_endpoint`]),
             // nor for a record that holds no name at all.
-            cname: env.published_cname(plane_authority),
+            cname: env.published_cname(),
             date_created: Some(env.date_created),
             date_updated: Some(env.date_updated),
             status: Some(env.status.clone()),
