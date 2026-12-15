@@ -4,7 +4,7 @@
 //! `nextToken` it cannot resume from.
 //!
 //! The rule under test is one sentence of the `nextToken` member's own modelled
-//! documentation, which every paginated listing of this service repeats verbatim
+//! documentation, which the listings covered here repeat verbatim
 //! (`smithy_query(query="doc", shape="ListLinksRequest", member="nextToken")`, and
 //! the same for `ListLinkRoutingRulesRequest` and
 //! `ListCertificateAssociationsRequest`): "Each pagination token expires after 24
@@ -15,11 +15,15 @@
 //! walk of the store ever issued is answered with, since that asks the caller to
 //! fix a different thing.
 //!
-//! The table spans what the rule generalises over: every operation the model marks
-//! `@paginated` (`smithy_query(query="operation",
-//! operation="ListRequesterGateways,ListResponderGateways,ListLinks,ListLinkRoutingRules,ListCertificateAssociations")`),
-//! so a walk over the whole service, a walk scoped to one parent resource and a
-//! walk scoped to two of them are all covered; the age of the token, at the
+//! The sentence is the member's, not the service's: the two module listings carry
+//! a DIFFERENT one on the same member and are covered by
+//! `module_listing_token_refusal.rs` rather than by the table below.
+//!
+//! The table spans what the rule generalises over: the listings whose member
+//! carries that sentence (`smithy_query(query="doc",
+//! shape="ListRequesterGatewaysRequest,ListResponderGatewaysRequest,ListLinksRequest,ListLinkRoutingRulesRequest,ListCertificateAssociationsRequest",
+//! member="nextToken")`), so a walk over the whole service, a walk scoped to one
+//! parent resource and a walk scoped to two of them are all covered; the age of the token, at the
 //! published bound, one second past it and far past it; and, for the refusal that
 //! must NOT be read as expiry, the forms a token the store never minted can take.
 //!

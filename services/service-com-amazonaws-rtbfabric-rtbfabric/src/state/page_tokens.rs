@@ -10,6 +10,17 @@
 //! travels inside it — the operation, and for a listing addressed to a parent resource
 //! the ids of the resources it was scoped to ([`Walk`]).
 //!
+//! WHICH error a token this walk cannot resume from is answered with is NOT shared,
+//! because the `nextToken` member does not document it alike on every surface: a listing
+//! whose member documentation names an `HTTP 400 InvalidToken error` for a token past its
+//! span answers that code through the crate's unmodelled channel ([`token_refusal`]),
+//! while `ListAvailableModules` and `ListAvailableModuleVersions`, whose own `nextToken`
+//! documentation says an expired token fails with `ValidationException` instead, answer
+//! their own modelled error and take only the wording from here
+//! ([`TokenRefusal::message`]). A token no walk of the store ever issued is answered with
+//! the operation's modelled client-input error everywhere, since that asks the caller to
+//! fix a different thing.
+//!
 //! The position a `nextToken` names travels INSIDE it, so what stops a caller from
 //! naming a position no listing offered is an authenticator over those bytes, computed
 //! under a secret the store draws from the system's randomness and never reveals: the
@@ -106,22 +117,24 @@ impl TokenRefusal {
     }
 }
 
-/// The wire error code a listing answers a `nextToken` of its own whose documented span
-/// has elapsed with.
+/// The wire error code a listing whose OWN `nextToken` documentation names it answers a
+/// token of its own whose documented span has elapsed with.
 ///
 /// Not one of the error shapes any listing of this service declares: the `nextToken`
-/// member's own documentation states that an expired pagination token is answered with an
+/// member of those listings states that an expired pagination token is answered with an
 /// HTTP 400 `InvalidToken` error, so that is the code a client matching on the code sees
-/// for that trigger, rather than the modelled client-input error. Every other reason a
-/// token cannot be resumed from stays on the modelled channel, where the code and the
-/// status are model-derived.
+/// for that trigger on those surfaces, rather than the modelled client-input error. The
+/// two module listings document the same trigger as failing with `ValidationException`,
+/// so they answer that modelled error instead and never reach this code. Every other
+/// reason a token cannot be resumed from stays on the modelled channel, where the code
+/// and the status are model-derived.
 pub const EXPIRED_TOKEN_CODE: &str = "InvalidToken";
 
 /// The HTTP status that answer carries, from the same sentence.
 pub const EXPIRED_TOKEN_STATUS: u16 = 400;
 
-/// The answer a listing gives a `nextToken` it cannot resume from, stated once so that
-/// every paginated read of this service refuses alike.
+/// The answer a listing whose own `nextToken` documentation names [`EXPIRED_TOKEN_CODE`]
+/// gives a token it cannot resume from, stated once so that those listings refuse alike.
 ///
 /// A token past its documented span is answered with the code that documentation names
 /// ([`EXPIRED_TOKEN_CODE`]), which no listing's model declares; a token the addressed walk
@@ -129,6 +142,11 @@ pub const EXPIRED_TOKEN_STATUS: u16 = 400;
 /// `modeled` builds from the refusal's message. The two ask the caller to fix different
 /// things — restart the walk, or correct the client — so they share neither a message nor
 /// a code.
+///
+/// A listing whose own `nextToken` documentation names a MODELLED error for an expired
+/// token does not take this path at all: it builds that error for either refusal from
+/// [`TokenRefusal::message`], so the code it answers is the one its own documentation
+/// publishes.
 pub fn token_refusal<E>(
     refusal: &TokenRefusal,
     operation: &str,

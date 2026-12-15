@@ -216,11 +216,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) => Some(
                 crate::state::decode_next_token(&token_key, &walk, token, now).map_err(
                     |refusal| {
-                        crate::state::token_refusal(&refusal, Self::NAME, |message| {
-                            ListAvailableModuleVersionsErrorModeled::ValidationException(
-                                ValidationException { message },
-                            )
-                        })
+                        // THIS surface is one of the two of this service whose own
+                        // `nextToken` documentation names the error an expired
+                        // token fails with as `ValidationException`, where the
+                        // other listings' names an `HTTP 400 InvalidToken error`,
+                        // which is the unmodelled code those answer
+                        // (`crate::state::token_refusal`). So BOTH reasons a token
+                        // cannot be resumed from are answered here with this
+                        // operation's own modelled `ValidationException` (400),
+                        // and only the wording is shared with them
+                        // (`crate::state::TokenRefusal::message`), since the two
+                        // still ask the caller to fix different things.
+                        ListAvailableModuleVersionsErrorModeled::ValidationException(
+                            ValidationException {
+                                message: refusal.message(Self::NAME),
+                            },
+                        )
                     },
                 )?,
             ),
