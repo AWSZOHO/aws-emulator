@@ -965,6 +965,40 @@ pub fn data_source_description(description: Option<String>) -> Option<String> {
     description.filter(|description| !description.is_empty())
 }
 
+/// The longest `description` AppSync keeps for a data source, in characters.
+///
+/// The model constrains the member with nothing at all (`smithy_query(query="operation",
+/// operation="CreateDataSource,UpdateDataSource")` — `description` targets an unconstrained
+/// `String`), so the bound is the SERVICE's own: recorded behaviour refuses a create whose
+/// description is longer than this, and states the limit in the sentence
+/// ([`data_source_description_refusal`]).
+///
+/// Each resource of this service carries its OWN description bound and its own sentence for
+/// one past it — an API key's is 256 characters, stated as an invalid description
+/// ([`API_KEY_DESCRIPTION_MAX_LEN`]) — so this bound is the data source's and is not read for
+/// any other resource.
+pub const DATA_SOURCE_DESCRIPTION_MAX_LEN: usize = 2_000;
+
+/// The refusal text for a `description` longer than a data source can carry, or `None` for
+/// one inside the bound.
+///
+/// The sentence names the LIMIT and nothing of the request — not the member's own name, not
+/// the value, not the length it actually carried — which is how the service states this
+/// bound. The length is counted in characters, the way every other bound this service reads
+/// is, so a multi-byte description is measured as the text it is.
+///
+/// The ONE reading of that bound, shared by both operations that write a data source's
+/// description, so the create and the update cannot admit different descriptions.
+pub fn data_source_description_refusal(description: Option<&str>) -> Option<String> {
+    description
+        .filter(|described| described.chars().count() > DATA_SOURCE_DESCRIPTION_MAX_LEN)
+        .map(|_| {
+            format!(
+                "Description cannot be longer than {DATA_SOURCE_DESCRIPTION_MAX_LEN} characters"
+            )
+        })
+}
+
 /// The resource portion of a data source's ARN: a data source is a child of its API,
 /// so it is named under the API's own `apis/{apiId}` path, as `GetDataSource`'s URI
 /// (`/v1/apis/{apiId}/datasources/{name}`) addresses it.

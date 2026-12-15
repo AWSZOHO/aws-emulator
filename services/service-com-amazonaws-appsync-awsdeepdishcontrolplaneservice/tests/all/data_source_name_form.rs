@@ -16,11 +16,16 @@
 //! so a client dispatching on the modelled error type never matches that code, and the
 //! constraint report's echo of the submitted name has nowhere to leak.
 //!
-//! The rows differ along what the rule generalises over: the OPERATION, WHICH character
-//! outside the expression the name carries and WHERE it sits, and the LENGTH (empty, one
-//! past the published maximum). The other half of the rule — a name INSIDE the declared
-//! form is served and round-trips through `GetDataSource` — is asserted over each
-//! character class the expression admits and both published length bounds.
+//! The rows differ along what the rule generalises over: the OPERATION, and WHICH character
+//! outside the expression the name carries and WHERE it sits — including the EMPTY name,
+//! which supplies none at all. The other half of the rule — a name INSIDE the declared form
+//! is served and round-trips through `GetDataSource` — is asserted over each character class
+//! the expression admits and the published length bounds.
+//!
+//! A name past the length any resource of this service could be named by is NOT one of these
+//! rows: such a value spells no resource for the layer in FRONT of the service to decide
+//! about, so that layer refuses the call (401 `UnauthorizedException`) before the operation
+//! reads the member at all — recorded behaviour, asserted in `crate::front_door_refusals`.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -80,8 +85,10 @@ async fn get_data_source(router: &MultiServiceRouter, api_id: &str, name: &str) 
     call(router, "GET", &data_source_path(api_id, name), None).await
 }
 
-/// The names OUTSIDE the form `ResourceName` declares: each class of character the
-/// expression does not admit, at each position it can sit, and each length bound crossed.
+/// The names OUTSIDE the form `ResourceName` declares that the SERVICE refuses: each class
+/// of character the expression does not admit, at each position it can sit. A name past the
+/// length any resource of this service could be named by is not among them — see the module
+/// docs.
 fn malformed_names() -> Vec<(&'static str, String)> {
     vec![
         (
@@ -95,20 +102,13 @@ fn malformed_names() -> Vec<(&'static str, String)> {
         ("a non-ASCII letter", "cliënts".to_string()),
         ("an emoji", "orders🎉".to_string()),
         ("a newline inside the name", "orders\ntable".to_string()),
-        (
-            "one character past the maximum length",
-            "d".repeat(RESOURCE_NAME_MAX_LEN + 1),
-        ),
-        (
-            "the modelled ceiling itself, which this service does not admit",
-            "d".repeat(RESOURCE_NAME_MAX_LEN),
-        ),
     ]
 }
 
 /// The longest data-source name this service ADMITS, one character short of the ceiling
-/// `ResourceName` declares: recorded behaviour refuses a name of exactly that ceiling, so
-/// the window ends below it (`crate::state::ADMITTED_NAME_MAX_LEN` carries the same reading).
+/// `ResourceName` declares: recorded behaviour refuses a name of exactly that ceiling, so the
+/// window ends below it (`crate::state::ADMITTED_NAME_MAX_LEN` carries the same reading, and
+/// `crate::front_door_refusals` asserts WHICH layer refuses a name past it).
 const ADMITTED_NAME_MAX_LEN: usize = RESOURCE_NAME_MAX_LEN - 1;
 
 /// How long a name a request line still carries comfortably.

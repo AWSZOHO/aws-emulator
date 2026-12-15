@@ -279,6 +279,16 @@ const UNSPELLED_CHILD_SEGMENTS: &[&str] = &[
 /// `@required`, the same member `GetDomainName` binds to its path label.
 const DOMAIN_NAME_MEMBER: &str = "domainName";
 
+/// The member a create names the DATA SOURCE it is about to create by, for the same reason
+/// the member above is read: `CreateDataSource` is bound to the data-source COLLECTION
+/// (`POST /v{n}/apis/{apiId}/datasources`), so the resource it acts on is carried in its
+/// input rather than in its URI.
+///
+/// Source: `smithy_query(query="operation", operation="CreateDataSource")` — `name`,
+/// `@required`, targeting `ResourceName`, the same member `GetDataSource` binds to its path
+/// label.
+const DATA_SOURCE_NAME_MEMBER: &str = "name";
+
 /// The ARN the request NAMES, which is what the action is judged against.
 ///
 /// Read from the REQUEST rather than from a stored record, so the decision does not depend
@@ -413,6 +423,15 @@ fn addressed(
                 (Some("datasources"), Some(name)) => {
                     crate::state::data_source_resource(&api_id, &name)
                 }
+                // The data-source COLLECTION, where a create names the data source it is
+                // about to create in its own input ([`DATA_SOURCE_NAME_MEMBER`]) — judged
+                // against that resource, the way every create of a resource this service
+                // spells an ARN for is. A call on the collection that names none (a listing)
+                // falls through to the API below.
+                (Some("datasources"), None) => match named(input, DATA_SOURCE_NAME_MEMBER) {
+                    Some(name) => crate::state::data_source_resource(&api_id, &name),
+                    None => crate::state::api_resource(&api_id),
+                },
                 (Some("types"), Some(type_name)) => crate::state::type_resource(&api_id, &type_name),
                 // Every other child space — the API keys, the schema, the source-API
                 // associations — is addressed under the API itself, which is the resource
@@ -456,6 +475,27 @@ fn member_path(segment: &impl Fn(usize) -> Option<String>) -> Option<String> {
         },
         _ => None,
     }
+}
+
+/// Whether `resource` is spelled from an identifier LONGER than any resource of this service
+/// could be named by ([`crate::state::ADMITTED_NAME_MAX_LEN`], the window this service admits
+/// a name within).
+///
+/// Such a value names no resource at all: no resource of this service can carry it, and no
+/// policy statement could be written about one — so the layer in front of the service has
+/// nothing to take a decision about, and the call is refused as unauthorized ahead of the
+/// operation's own reading of the member that carried it ([`Gated::run`]).
+///
+/// It is asked of the ARN the request NAMES rather than of one member, so the rule holds
+/// wherever an identifier becomes part of that spelling — a label the URI carries, or the
+/// member a create names the resource it mints by — and nowhere else: an over-long value
+/// that only REFERENCES another resource, or that spells no part of the resource the
+/// decision is taken about, reaches the operation and is stated by it
+/// (`crate::state::looked_up_identifier_refusal`).
+fn names_no_resource(resource: &str) -> bool {
+    resource
+        .split(['/', ':'])
+        .any(|segment| segment.chars().count() > crate::state::ADMITTED_NAME_MAX_LEN)
 }
 
 /// Authorize this request, where `operation` is the operation's own name
@@ -615,6 +655,14 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
             // resource is the one the REQUEST names. A refused request never reaches the
             // delegate, so it mints nothing, moves no status and reports nothing.
             let resource = judged_resource(ctx, req);
+            // A request that names no resource this layer could decide about is refused
+            // BEFORE that decision ([`names_no_resource`]): there is no resource to weigh the
+            // action against, so the caller is told it is not authorized — the layer's own
+            // 401 with its one fixed sentence — rather than being sent to the documentation
+            // for a member the service never evaluated.
+            if names_no_resource(&resource) {
+                return ::service_common::front_door::unauthorized_response();
+            }
             if let Err(denial) = authorize(&*self.engine, ctx, Op::NAME, &resource) {
                 // The protocol is read, used and dropped inside this one statement:
                 // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the

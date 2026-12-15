@@ -50,6 +50,11 @@ use std::sync::Arc;
 /// takes it there.
 pub mod authorization;
 
+/// The FRONT DOOR in front of this control plane: the refusals the layer ahead of every
+/// operation answers off the REQUEST LINE alone — an over-long URI the edge will not forward,
+/// and a method and path the authorization layer cannot place on any operation of the model.
+pub mod edge;
+
 /// The SENTENCE this service states a value outside a modelled enumerated type's value set
 /// in, for the members whose refusal AppSync words itself — and why a member absent from
 /// that table keeps the validating layer's own report.
@@ -1162,7 +1167,19 @@ fn gated_table<Eng: Send + Sync + 'static>(
             >::new(Arc::clone(engine)),
         )) as Box<dyn ErasedOperation>,
     );
+    // Every one of them is served BEHIND the front door ([`edge::BehindTheEdge`]): whether
+    // the edge in front of this control plane forwards a request at all is a property of its
+    // REQUEST LINE, so the reading is layered over the whole table at once rather than wired
+    // per operation — an operation added later cannot be left outside the door.
     wrappers
+        .into_iter()
+        .map(|(name, operation)| {
+            (
+                name,
+                Box::new(edge::BehindTheEdge::new(operation)) as Box<dyn ErasedOperation>,
+            )
+        })
+        .collect()
 }
 
 impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
@@ -1222,14 +1239,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<aws_smithy_runtime_api::http::Response> {
-        // The router calls this when a request reached this service but named no
-        // modeled operation — neither `override_operation` nor the generated
-        // routing table resolved it. Returning `None` renders the protocol-correct
-        // default for this service's envelope (query -> 400 InvalidAction text/xml,
-        // awsJson -> 404, rpcv2Cbor -> 404, rest -> 501). Return `Some(resp)` to
-        // word that routing failure in your own envelope instead.
-        let _ = req;
-        None
+        // The router calls this when a request reached this service but named no modeled
+        // operation — neither `override_operation` nor the generated routing table resolved
+        // it. The framework's default for a `restJson1` service is 501 `NotImplemented`,
+        // which says the operation exists and this emulator has not built it; a request whose
+        // method and path place it on NO operation of the model is a different fault, and the
+        // layer in front of this service answers it as the authorization failure it is
+        // ([`edge::unauthorizable_request_response`]) — leaving the 501 to the operations the
+        // model DOES name and this emulator has yet to implement, which answer it from their
+        // own handlers. A request the edge would not have forwarded at all never got as far
+        // as being placed on an operation, so the door's own answer comes first.
+        Some(
+            edge::refused_at_the_edge(req)
+                .unwrap_or_else(edge::unauthorizable_request_response),
+        )
     }
 
     fn override_framework_error(

@@ -209,6 +209,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The description a data source keeps is bounded by the length this service admits
+        // for one (`crate::state::data_source_description_refusal`, the one reading this
+        // create and `UpdateDataSource` share): a longer one is refused with the operation's
+        // own modelled client error naming that limit, before anything is stored.
+        if let Some(message) =
+            crate::state::data_source_description_refusal(input.description.as_deref())
+        {
+            return Err(CreateDataSourceErrorModeled::BadRequestException(BadRequestException {
+                message: Some(message),
+                ..Default::default()
+            })
+            .into());
+        }
+
         // The data source is reported in the region the caller addressed, so its ARN
         // is built from that region rather than from a fixed one.
         let region = crate::state::request_region(ctx);

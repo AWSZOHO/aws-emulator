@@ -209,6 +209,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mut guard = state.lock();
+        // The description an update writes is bounded by the same length the create admits
+        // one within (`crate::state::data_source_description_refusal`), so a data source
+        // cannot be updated into carrying a description a create could not have stored.
+        if let Some(message) =
+            crate::state::data_source_description_refusal(input.description.as_deref())
+        {
+            return Err(UpdateDataSourceErrorModeled::BadRequestException(BadRequestException {
+                message: Some(message),
+                ..Default::default()
+            })
+            .into());
+        }
+
         // The `apiId` label names ONE identifier space over both API resource families,
         // so it is resolved through `crate::state`'s single data-source lookup.
         let iam_api = guard.api_configures_auth(

@@ -77,13 +77,31 @@ pub(crate) fn router() -> MultiServiceRouter {
     router
 }
 
-/// Send one request and return what the emulator answered.
-pub(crate) async fn call(
+/// One answer from the emulator as the BYTES arrived, before anything reads them as JSON:
+/// the status, the two headers a client branches on, and the body itself.
+///
+/// Not every answer of this service is its `restJson1` envelope — the layer in FRONT of the
+/// service answers a request the edge refuses with an HTML document of its own — so a suite
+/// asserting one of those reads it through [`raw_call`] rather than through [`call`], which
+/// reads the body as JSON.
+#[derive(Debug)]
+pub(crate) struct RawAnswer {
+    pub(crate) status: u16,
+    /// The `x-amzn-errortype` header restJson1 resolves the error shape from, or the empty
+    /// string when the answer carries none.
+    pub(crate) error_type: String,
+    /// The announced media type, or `None` when the answer announces none.
+    pub(crate) content_type: Option<String>,
+    pub(crate) body: Bytes,
+}
+
+/// Send one request and return what the emulator answered, as the bytes arrived.
+pub(crate) async fn raw_call(
     router: &MultiServiceRouter,
     method: &str,
     path: &str,
     body: Option<Value>,
-) -> Answer {
+) -> RawAnswer {
     let payload = body.map_or_else(Bytes::new, |value| {
         Bytes::from(serde_json::to_vec(&value).expect("the request body serializes"))
     });
@@ -103,17 +121,36 @@ pub(crate) async fn call(
 
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
-    let error_type = response
-        .headers()
-        .get("x-amzn-errortype")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-        .to_string();
-    let bytes = response.into_body();
-    let body = if bytes.is_empty() {
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string)
+    };
+    let error_type = header("x-amzn-errortype").unwrap_or_default();
+    let content_type = header("content-type");
+    RawAnswer {
+        status,
+        error_type,
+        content_type,
+        body: response.into_body(),
+    }
+}
+
+/// Send one request and return what the emulator answered, read as the `restJson1` document
+/// this service answers with.
+pub(crate) async fn call(
+    router: &MultiServiceRouter,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> Answer {
+    let answered = raw_call(router, method, path, body).await;
+    let body = if answered.body.is_empty() {
         Value::Null
     } else {
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+        serde_json::from_slice(&answered.body).unwrap_or(Value::Null)
     };
     let message = body
         .get("message")
@@ -121,8 +158,8 @@ pub(crate) async fn call(
         .unwrap_or_default()
         .to_string();
     Answer {
-        status,
-        error_type,
+        status: answered.status,
+        error_type: answered.error_type,
         message,
         body,
     }

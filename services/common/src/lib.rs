@@ -475,6 +475,11 @@ pub mod cbor_wire_values;
 /// for every service that reports one, so a caller can hold a span open or cross it instead
 /// of waiting for it, and two services of one emulator cannot disagree about what time it is.
 pub mod clock;
+/// The ONE error page the CloudFront EDGE generates itself, for the edge's own service and
+/// for every service whose endpoint is published behind one — the HTML document and the
+/// media type a request the edge refused is answered with, so two services fronted by one
+/// edge cannot render two documents.
+pub mod cloudfront_error_page;
 /// The ONE rule for what a caller-supplied CloudWatch Logs log group NAME may be, for
 /// every service whose API takes one and then writes into the group it names — so two
 /// services asked whether CloudWatch Logs could hold a name cannot answer differently.
