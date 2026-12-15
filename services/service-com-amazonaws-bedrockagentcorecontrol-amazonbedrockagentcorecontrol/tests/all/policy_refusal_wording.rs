@@ -22,6 +22,11 @@
 //!   class states nothing of the value;
 //! * a `@range` or `@length` violation states the WINDOW the model declares, naming BOTH
 //!   bounds, rather than the single bound the value fell outside;
+//! * a `@pattern` violation publishes the expression exactly as the model spells it, the `^`
+//!   and `$` included — where every other backend of this endpoint drops them;
+//! * the refusal is keyed by the FIELD, not by the broken rule: a member outside both its
+//!   length window and its grammar is ONE clause and one entry, stating the first rule the
+//!   walk reported at it, while two different members are still two of each;
 //! * the body carries `fieldList`, one entry per clause, naming the member under `path` with
 //!   the same pointer its clause does and restating that clause as its own `message`.
 //!
@@ -58,9 +63,14 @@ const DESCRIPTION_WINDOW: &str = "Member must have length between 1 and 4096, in
 /// `PolicyEngineName` / `PolicyName`'s modelled `@length`, as the window a clause states.
 const NAME_WINDOW: &str = "Member must have length between 1 and 48, inclusive";
 
-/// `PolicyEngineName` / `PolicyName`'s modelled `@pattern`, quoted unanchored the way this
-/// service publishes an expression.
-const NAME_PATTERN: &str = "Member must satisfy regular expression pattern: [A-Za-z][A-Za-z0-9_]*";
+/// `PolicyEngineName` / `PolicyName`'s modelled `@pattern`, quoted exactly as the model spells
+/// it — the way this backend publishes an expression, anchors and all.
+const NAME_PATTERN: &str =
+    "Member must satisfy regular expression pattern: ^[A-Za-z][A-Za-z0-9_]*$";
+
+/// `ResourceId`'s modelled `@pattern`, quoted the same way ([`NAME_PATTERN`]).
+const RESOURCE_ID_PATTERN: &str =
+    "Member must satisfy regular expression pattern: ^[A-Za-z][A-Za-z0-9_]*-[a-z0-9_]{10}$";
 
 /// `ResourceId`'s `@length` maximum, so a row can send one character past it.
 const RESOURCE_ID_MAX: usize = 59;
@@ -82,6 +92,15 @@ const VALID_ID: &str = "Engine-abcdefghij";
 /// A Cedar statement inside `Statement`'s `@length(35, 10000)`, so a row refused for its
 /// `name` carries a `definition` the model accepts.
 const VALID_STATEMENT: &str = "permit(principal, action, resource);";
+
+/// An identifier inside `ResourceId`'s `@length` window that its `@pattern` does not admit —
+/// ten trailing characters of the wrong case — so the refusal states the grammar alone.
+const MISGRAMMARED_ID: &str = "Engine-ABCDEFGHIJ";
+
+/// An identifier BELOW `ResourceId`'s `@length` minimum, which its `@pattern` cannot admit
+/// either: no value shorter than the window's floor matches an expression whose own shortest
+/// match is that floor.
+const SHORT_ID: &str = "Engine-abc";
 
 /// An identifier one character past `ResourceId`'s `@length` maximum that still satisfies its
 /// `@pattern`, so the refusal states ONE clause: the name, a `-`, and ten trailing characters
@@ -351,6 +370,44 @@ async fn a_refused_policy_request_states_the_counted_pointer_clause_and_its_fiel
             pointer: "/name",
             length: None,
             requirement: NAME_PATTERN,
+        },
+        Row {
+            case: "an identifier outside its pattern, in a path label",
+            method: "GET",
+            uri: format!("/policy-engine-summaries/{MISGRAMMARED_ID}"),
+            body: None,
+            pointer: "/policyEngineId",
+            length: None,
+            requirement: RESOURCE_ID_PATTERN,
+        },
+        Row {
+            case: "an identifier outside its pattern, in a path label of the other family",
+            method: "GET",
+            uri: format!("/policy-engines/{VALID_ID}/policy-summaries/{MISGRAMMARED_ID}"),
+            body: None,
+            pointer: "/policyId",
+            length: None,
+            requirement: RESOURCE_ID_PATTERN,
+        },
+        Row {
+            case: "an identifier outside its pattern, in a path label of a mutation",
+            method: "PATCH",
+            uri: format!("/policy-engines/{MISGRAMMARED_ID}"),
+            body: Some(json!({"description": {"optionalValue": "a description"}})),
+            pointer: "/policyEngineId",
+            length: None,
+            requirement: RESOURCE_ID_PATTERN,
+        },
+        Row {
+            // Below the window's floor, so the GRAMMAR cannot admit it either: the refusal is
+            // keyed by the field, and the first rule the walk reported at it is the window.
+            case: "an identifier below its length minimum, which its pattern also rejects",
+            method: "GET",
+            uri: format!("/policy-engine-summaries/{SHORT_ID}"),
+            body: None,
+            pointer: "/policyEngineId",
+            length: Some(SHORT_ID.len()),
+            requirement: RESOURCE_ID_WINDOW,
         },
     ];
 

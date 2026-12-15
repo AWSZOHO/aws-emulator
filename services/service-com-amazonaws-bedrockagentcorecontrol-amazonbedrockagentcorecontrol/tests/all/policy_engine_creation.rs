@@ -574,12 +574,13 @@ fn one_clause(length: Option<usize>, pointer: &str, requirement: &str) -> String
 #[tokio::test]
 async fn a_request_outside_the_modelled_constraints_is_refused() {
     // Every requirement below is the one the named member's own constraint states, with a
-    // `@pattern` quoted unanchored, the way this service publishes it. Sources:
+    // `@pattern` quoted exactly as the model spells it, the way the policy backend publishes
+    // an expression. Sources:
     // `smithy_query(query="operation",operation="CreatePolicyEngine")` for `name`
     // (`^[A-Za-z][A-Za-z0-9_]*$`, 1..48), `clientToken` (33..256) and `encryptionKeyArn`.
-    let name_pattern = "Member must satisfy regular expression pattern: [A-Za-z][A-Za-z0-9_]*";
+    let name_pattern = "Member must satisfy regular expression pattern: ^[A-Za-z][A-Za-z0-9_]*$";
     let key_pattern = "Member must satisfy regular expression pattern: \
-                       arn:aws(|-cn|-us-gov):kms:[a-zA-Z0-9-]*:[0-9]{12}:key/[a-zA-Z0-9-]{36}";
+                       ^arn:aws(|-cn|-us-gov):kms:[a-zA-Z0-9-]*:[0-9]{12}:key/[a-zA-Z0-9-]{36}$";
     let too_long_name = format!("E{}", "x".repeat(MAX_NAME_LENGTH));
     let short_token = "tooshort";
     let malformed_key = "arn:aws:kms:us-east-1:000000000000:key/not-a-key";

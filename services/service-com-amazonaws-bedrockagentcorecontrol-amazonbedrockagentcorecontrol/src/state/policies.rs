@@ -18,7 +18,8 @@ use std::time::{Duration, SystemTime};
 use crate::ops::types::{
     ConflictException, CreatePolicyEngineInput, CreatePolicyEngineOutput, CreatePolicyInput,
     CreatePolicyOutput, CreatePolicyInformationProviderConfiguration, DeletePolicyEngineOutput,
-    DeletePolicyOutput, GetPolicyEngineOutput, GetPolicyOutput, GetPolicySummaryOutput, Policy,
+    DeletePolicyOutput, GetPolicyEngineOutput, GetPolicyEngineSummaryOutput, GetPolicyOutput,
+    GetPolicySummaryOutput, Policy,
     PolicyDefinition, PolicyEngine, PolicyInformationProviderConfiguration,
     PolicyInformationProviderCredentialProvider, ResourceNotFoundException,
     UpdatePolicyEngineOutput, UpdatePolicyOutput, UpdatedDescription,
@@ -727,6 +728,29 @@ impl PolicyEngineRecord {
             status_reasons: self.status_reasons_at(now),
             policy_information_provider_configuration: self
                 .policy_information_provider_configuration(parts, served_base),
+        }
+    }
+
+    /// This engine as `GetPolicyEngineSummary`'s response envelope: the metadata-only read,
+    /// which "returns resource identifiers, status, timestamps, and the encryption key ARN,
+    /// but does not include the description or status reasons" (`smithy_query doc
+    /// shape=GetPolicyEngineSummary`), and which names no policy information provider either
+    /// — the output shape declares none. It is rendered off the same stored record
+    /// [`Self::create_output`] renders, with the excluded members dropped: a member the
+    /// summary reported differently from the read of the same engine would be a difference no
+    /// stored state justifies.
+    ///
+    /// It needs neither the request nor the served base, because the members it drops are the
+    /// only ones that did.
+    pub fn summary_output(&self, now: SystemTime) -> GetPolicyEngineSummaryOutput {
+        GetPolicyEngineSummaryOutput {
+            policy_engine_id: self.policy_engine_id.clone(),
+            name: self.name.clone(),
+            created_at: timestamp(self.created_at),
+            updated_at: timestamp(self.updated_at),
+            policy_engine_arn: self.policy_engine_arn.clone(),
+            status: self.status_at(now).to_string(),
+            encryption_key_arn: self.encryption_key_arn.clone(),
         }
     }
 

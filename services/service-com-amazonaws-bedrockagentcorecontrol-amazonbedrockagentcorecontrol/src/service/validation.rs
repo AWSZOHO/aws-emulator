@@ -26,7 +26,10 @@
 //!    is the character grammar a value must satisfy, and a caller that lifts the expression
 //!    out of the message to re-validate locally must get the expression the service
 //!    publishes, not the model's way of making the match total. The check itself still uses
-//!    the model's pattern as written: only the RENDERING drops them;
+//!    the model's pattern as written: only the RENDERING drops them. The backend of
+//!    [`policy_form::FAMILIES`] is the one exception — its recorded refusals publish the
+//!    expression exactly as the model spells it, anchors and all
+//!    ([`policy_form::requirement`]);
 //! 4. a violation on the ELEMENTS of a collection is reported against the COLLECTION MEMBER
 //!    — no element position and no `member` step — with the ELEMENT SHAPE'S WHOLE
 //!    CONSTRAINT SET nested inside `Member must satisfy constraint: [ … ]`
@@ -75,7 +78,12 @@
 //!    them onto the rendered body ([`with_field_list`]). The entry names its member under
 //!    `path`: that is the member the recorded refusals of that backend carry, while the
 //!    snapshot of this endpoint's model declares `ValidationExceptionField` with `name`
-//!    instead, and a client of the policy surface reads the one the wire carries.
+//!    instead, and a client of the policy surface reads the one the wire carries. That
+//!    backend's refusal is keyed by the FIELD rather than by the broken rule, which is what
+//!    its recorded refusal of a member outside BOTH its `@length` window and its `@pattern`
+//!    shows: one entry, one clause and a count of one, stating the first rule the walk
+//!    reported at that member. Every other form states each broken rule of a member
+//!    separately (rule 4);
 //!
 //! 10. the MEMBER PATH every form names its member by — rule 2's dotted path, and the
 //!     pointer rules 6 and 9 build out of it — is the MODEL's own traversal from the
@@ -430,7 +438,7 @@ fn stated(
             (None, Form::Pointer) => pointer_form::requirement(path, &violation.kind)?,
             (None, Form::Policy) => policy_form::requirement(path, &violation.kind)?,
         };
-        if !stated.insert((path.to_string(), requirement.clone())) {
+        if !stated.insert(stated_key(form, path, &requirement)) {
             continue;
         }
         let clause = match form {
@@ -470,6 +478,18 @@ fn stated(
         Form::Policy => policy_form::envelope(&clauses),
     }?;
     Some(Stated { message, fields })
+}
+
+/// What a clause is kept apart by, so a refusal states each one once: the member and the
+/// requirement for every form but the policy backend's, whose refusal is keyed by the FIELD
+/// alone (rule 9) — a member that broke several rules states the first one the walk reported at
+/// it and nothing after.
+fn stated_key(form: Form, path: &str, requirement: &str) -> (String, String) {
+    match form {
+        // No requirement is ever empty, so this cannot collide with a stated one.
+        Form::Policy => (path.to_string(), String::new()),
+        Form::Counted | Form::Pointer => (path.to_string(), requirement.to_string()),
+    }
 }
 
 /// AWS's envelope over the clauses of one refusal: `1 validation error detected: <clause>`
@@ -637,13 +657,20 @@ fn min_value(min: &str) -> String {
     format!("Member must have value greater than or equal to {min}")
 }
 
+/// What every form's `@pattern` requirement opens with, before the expression itself.
+const PATTERN_REQUIREMENT: &str = "Member must satisfy regular expression pattern: ";
+
 /// The `@pattern`, as a requirement reads: the expression UNANCHORED (rule 3), through the
 /// tree's one implementation of that rendering.
 fn pattern_requirement(pattern: &str) -> String {
-    format!(
-        "Member must satisfy regular expression pattern: {}",
-        unanchored(pattern)
-    )
+    format!("{PATTERN_REQUIREMENT}{}", unanchored(pattern))
+}
+
+/// The `@pattern`, as the backend of rule 3's exception publishes it: the expression exactly as
+/// the model spells it, the `^` and `$` that make the match total included
+/// ([`policy_form::requirement`]).
+fn pattern_requirement_as_written(pattern: &str) -> String {
+    format!("{PATTERN_REQUIREMENT}{pattern}")
 }
 
 /// An enumerated value set, as a requirement reads.

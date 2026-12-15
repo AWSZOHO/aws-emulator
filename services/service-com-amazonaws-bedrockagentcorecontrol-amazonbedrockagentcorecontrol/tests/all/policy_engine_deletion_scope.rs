@@ -16,15 +16,13 @@
 //!    those engines hold, is exactly what it was both while the deletion is under way and
 //!    after the retirement comes due.
 //! 2. A path identifier INSIDE the published grammar of the member that names the resource
-//!    (`ResourceId`, pattern `^[A-Za-z][A-Za-z0-9_]*-[a-z0-9_]{10}$`, len 12..59) addresses a
-//!    resource of the family: within the published length window a delete carrying one no
+//!    (`ResourceId`, pattern `^[A-Za-z][A-Za-z0-9_]*-[a-z0-9_]{10}$`, len 12..59) and inside
+//!    its published length window addresses a resource of the family: a delete carrying one no
 //!    engine of this account answers to reaches the handler and is the modelled
-//!    `ResourceNotFoundException` (HTTP 404) naming it, and outside that window it is the
-//!    member's own modelled `ValidationException` (HTTP 400). An identifier outside the
-//!    grammar can address no resource of the family at all, so the call names none of the
-//!    account's resources and is decided on the caller's own grants, which for the credential
-//!    this emulator publishes is a 403 on the action reporting nothing about the member. None
-//!    of the three retires anything.
+//!    `ResourceNotFoundException` (HTTP 404) naming it. Every identifier OUTSIDE either is the
+//!    member's own modelled `ValidationException` (HTTP 400), naming the member and the
+//!    constraint it broke — the window for a value outside the length window, and the published
+//!    expression for one the grammar does not admit. Neither refusal retires anything.
 //!
 //! The rows differ along what each rule generalises over: how many engines the account
 //! holds and which of them the request names (rule 1), and the length and the shape of the
@@ -236,9 +234,12 @@ async fn assert_bystanders_intact(
 /// namespace — `smithy_query(query="service_info")`).
 const DELETE_ACTION: &str = "bedrock-agentcore:DeletePolicyEngine";
 
-/// The member the route addresses its engine by, which a constraint clause names and an
-/// authorization refusal does not.
+/// The member the route addresses its engine by, which every constraint clause below names.
 const MEMBER: &str = "policyEngineId";
+
+/// `ResourceId`'s published grammar, as the policy backend quotes it in a clause: the
+/// expression exactly as the model spells it (`policy_refusal_wording.rs` holds that rule).
+const RESOURCE_ID_PATTERN: &str = "^[A-Za-z][A-Za-z0-9_]*-[a-z0-9_]{10}$";
 
 /// One row of the identifier table: the identifier the path carries, and the refusal that
 /// identifier earns the request.
@@ -254,12 +255,11 @@ enum Refusal {
     /// Inside the member's published grammar and length window, so it addresses a resource of
     /// the family and reaches the handler, which holds no engine under it.
     NotFound,
-    /// Inside the grammar but outside the published length window, so the member's own
-    /// constraint clause is what the request is answered.
-    Constraint,
-    /// Outside the published grammar, so no resource of the family can be addressed by it and
-    /// the call names none of the account's resources.
-    Denied,
+    /// Outside the published length window, so the clause states that window.
+    Window,
+    /// Inside the window but outside the published grammar, so the clause states the
+    /// expression.
+    Grammar,
 }
 
 fn identifiers() -> Vec<Identifier> {
@@ -271,7 +271,7 @@ fn identifiers() -> Vec<Identifier> {
             // that suffix.
             case: "one character under the minimum length",
             id: format!("E-{}", &RESOURCE_ID_SUFFIX[..RESOURCE_ID_SUFFIX.len() - 1]),
-            refusal: Refusal::Denied,
+            refusal: Refusal::Window,
         },
         Identifier {
             case: "exactly the minimum length",
@@ -286,36 +286,35 @@ fn identifiers() -> Vec<Identifier> {
         Identifier {
             case: "one character over the maximum length",
             id: resource_id_of_length(RESOURCE_ID_MAX_LENGTH + 1),
-            refusal: Refusal::Constraint,
+            refusal: Refusal::Window,
         },
         Identifier {
             case: "an identifier that does not start with a letter",
             id: "0engine-abcdefghij".to_string(),
-            refusal: Refusal::Denied,
+            refusal: Refusal::Grammar,
         },
         Identifier {
             case: "an identifier whose suffix is not lower case",
             id: "Engine-ABCDEFGHIJ".to_string(),
-            refusal: Refusal::Denied,
+            refusal: Refusal::Grammar,
         },
         Identifier {
             case: "an identifier carrying no separator",
             id: "Engineabcdefghijk".to_string(),
-            refusal: Refusal::Denied,
+            refusal: Refusal::Grammar,
         },
         Identifier {
             case: "an identifier whose suffix is one character short",
             id: "Engine_name-abcdefghi".to_string(),
-            refusal: Refusal::Denied,
+            refusal: Refusal::Grammar,
         },
     ]
 }
 
 /// A delete whose identifier the modelled constraint admits, but which names no engine of
-/// this account, is the modelled 404 naming that identifier; one carrying an identifier no
-/// resource of the family can be addressed by names no resource of the account at all and is
-/// refused 403 on the action, with nothing reported about the member. Neither retires
-/// anything.
+/// this account, is the modelled 404 naming that identifier; one carrying an identifier the
+/// member cannot admit is the modelled 400 naming that member and the constraint it broke.
+/// Neither retires anything.
 #[tokio::test]
 async fn a_policy_engine_delete_naming_no_engine_of_the_account_retires_nothing() {
     let router = router();
@@ -357,48 +356,31 @@ async fn a_policy_engine_delete_naming_no_engine_of_the_account_retires_nothing(
                 refused.status,
                 refused.body
             ),
-            Refusal::Constraint => {
+            Refusal::Window | Refusal::Grammar => {
                 assert_eq!(
                     (refused.status, error_code(&refused.body)),
                     (400, "ValidationException".to_string()),
-                    "case {:?} ({}): an identifier outside the member's published length window \
-                     is the modelled 400, got {} ({})",
+                    "case {:?} ({}): an identifier the member cannot admit is the modelled 400, \
+                     got {} ({})",
                     row.case,
                     row.id,
                     refused.status,
                     refused.body
                 );
+                let stated = match row.refusal {
+                    Refusal::Window => RESOURCE_ID_MAX_LENGTH.to_string(),
+                    _ => RESOURCE_ID_PATTERN.to_string(),
+                };
                 assert!(
-                    message.contains(MEMBER)
-                        && message.contains(&RESOURCE_ID_MAX_LENGTH.to_string()),
-                    "case {:?} ({}): the clause names the member and the bound it failed, got {}",
-                    row.case,
-                    row.id,
-                    refused.body
-                );
-            }
-            Refusal::Denied => {
-                assert_eq!(
-                    (refused.status, error_code(&refused.body)),
-                    (403, "AccessDeniedException".to_string()),
-                    "case {:?} ({}): an identifier no resource of the family can carry addresses \
-                     none of the account's resources, so the call is refused on the action, got \
-                     {} ({})",
-                    row.case,
-                    row.id,
-                    refused.status,
-                    refused.body
-                );
-                assert!(
-                    message.contains(DELETE_ACTION),
-                    "case {:?} ({}): the refusal states the action it asked for, got {}",
+                    message.contains(MEMBER) && message.contains(&stated),
+                    "case {:?} ({}): the clause names the member and {stated:?}, got {}",
                     row.case,
                     row.id,
                     refused.body
                 );
                 assert!(
-                    !message.contains(MEMBER),
-                    "case {:?} ({}): the refusal reports nothing about the member, got {}",
+                    !message.contains(DELETE_ACTION),
+                    "case {:?} ({}): a constraint refusal states no access verdict, got {}",
                     row.case,
                     row.id,
                     refused.body

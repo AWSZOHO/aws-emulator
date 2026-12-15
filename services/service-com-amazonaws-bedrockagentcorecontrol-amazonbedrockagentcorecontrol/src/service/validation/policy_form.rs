@@ -6,7 +6,8 @@
 //! [`super`] owns the walk over the violations — which clauses a refusal states and in what
 //! order — and this module owns what this backend says differently: the envelope's full
 //! stop, the member addressed as a JSON pointer, the LENGTH a `@length` violation counted in
-//! place of the value, the window a bounded member states, and the per-field list.
+//! place of the value, the window a bounded member states, the `@pattern` published as the
+//! model spells it, and the per-field list.
 //!
 //! WHY A SEPARATE FORM: `bedrock-agentcore-control` is one endpoint in front of several
 //! AgentCore services, one per resource family (see [`super::VALUE_LESS_FAMILIES`]), and the
@@ -124,7 +125,16 @@ pub(super) fn stated_length(violation: &Violation, echo: &SubmittedEcho) -> Opti
 /// The requirement this form states for one violation at `path`, or `None` for a class
 /// [`super`] has no wording for — the window this family's model declares at that member,
 /// through the reading both window forms share ([`super::windows::requirement`]).
+///
+/// A `@pattern` is rule 3's one exception: this backend publishes the expression exactly as the
+/// model spells it, the `^` and `$` that make the match total included, where every other
+/// backend of this endpoint drops them. Attested by the recorded refusals of a
+/// `GetPolicySummary` and an `UpdatePolicyEngine` whose `policyEngineId` was outside
+/// `ResourceId`'s grammar, both of which quote the anchored expression.
 pub(super) fn requirement(path: &str, kind: &ViolationKind) -> Option<String> {
+    if let ViolationKind::Pattern(pattern) = kind {
+        return Some(super::pattern_requirement_as_written(pattern));
+    }
     windows::requirement(WINDOWS.at(path), kind)
 }
 
@@ -288,18 +298,14 @@ mod tests {
         }
     }
 
-    /// Every other class of violation states the sentence every backend of this endpoint
-    /// states: only a bounded member's window is this form's own.
+    /// Every other class but a `@pattern` states the sentence every backend of this endpoint
+    /// states: a bounded member's window and the anchored expression are this form's own.
     #[test]
     fn every_other_class_states_the_shared_requirement() {
-        let rows: [(&str, ViolationKind); 3] = [
+        let rows: [(&str, ViolationKind); 2] = [
             (
                 "an absent required member",
                 ViolationKind::MissingRequiredMember,
-            ),
-            (
-                "a @pattern violation",
-                ViolationKind::Pattern("^[A-Za-z][A-Za-z0-9_]*$".to_string()),
             ),
             ("a repeated element", ViolationKind::UniqueItems),
         ];
@@ -310,6 +316,49 @@ mod tests {
             assert_eq!(
                 actual, shared,
                 "case {case:?}: expected the shared requirement {shared:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// A `@pattern` is published as the model spells it — the anchors included — where every
+    /// other backend of this endpoint drops them, at whatever member and whatever the
+    /// expression.
+    #[test]
+    fn a_pattern_is_published_as_the_model_spells_it() {
+        // (case, the member the walk reported, the pattern the model declares). Sources:
+        // `smithy_query(query="operation", operation="GetPolicySummary,CreatePolicyEngine")`
+        // for `ResourceId`, `PolicyEngineName` and `KmsKeyArn`.
+        let rows: [(&str, &str, &str); 4] = [
+            (
+                "an identifier outside its grammar",
+                "policyEngineId",
+                "^[A-Za-z][A-Za-z0-9_]*-[a-z0-9_]{10}$",
+            ),
+            (
+                "another identifier of the same type",
+                "policyId",
+                "^[A-Za-z][A-Za-z0-9_]*-[a-z0-9_]{10}$",
+            ),
+            (
+                "a resource name",
+                "name",
+                "^[A-Za-z][A-Za-z0-9_]*$",
+            ),
+            (
+                "a key ARN, whose expression carries no trailing anchor of its own",
+                "encryptionKeyArn",
+                "^arn:aws(|-cn|-us-gov):kms:[a-zA-Z0-9-]*:[0-9]{12}:key/[a-zA-Z0-9-]{36}$",
+            ),
+        ];
+
+        for (case, path, pattern) in rows {
+            let actual = requirement(path, &ViolationKind::Pattern(pattern.to_string()));
+            let expected =
+                format!("Member must satisfy regular expression pattern: {pattern}");
+            assert_eq!(
+                actual.as_deref(),
+                Some(expected.as_str()),
+                "case {case:?}: expected {expected:?}, got {actual:?}"
             );
         }
     }

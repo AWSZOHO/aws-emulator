@@ -120,6 +120,20 @@ pub async fn get_policy_engine(router: &MultiServiceRouter, policy_engine: &str)
     send(router, "GET", &format!("/policy-engines/{policy_engine}"), None).await
 }
 
+/// `GetPolicyEngineSummary`: the metadata-only read of one engine, under its own route.
+pub async fn get_policy_engine_summary(
+    router: &MultiServiceRouter,
+    policy_engine: &str,
+) -> Answer {
+    send(
+        router,
+        "GET",
+        &format!("/policy-engine-summaries/{policy_engine}"),
+        None,
+    )
+    .await
+}
+
 pub async fn delete_policy_engine(router: &MultiServiceRouter, policy_engine: &str) -> Answer {
     send(
         router,

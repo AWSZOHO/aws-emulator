@@ -14,10 +14,13 @@
 //! for a malformed identifier — a caller-bug verdict — where AWS answers
 //! `AccessDeniedException`.
 //!
-//! One thing about the request IS read before the decision, and it decides no part of it: the
-//! identifier the route addresses its resource by is read for whether a resource of the family
-//! can be addressed by it at all, because that is what the account's own standing grant over
-//! its own resources can be in force over (see "The callers the decision cannot refuse").
+//! One thing about the request IS read before the decision, and it decides no part of it for
+//! most of this endpoint's families: the identifier the route addresses its resource by is read
+//! for whether a resource of the family can be addressed by it at all, because that is what the
+//! account's own standing grant over its own resources can be in force over (see "The callers
+//! the decision cannot refuse"), and the two families whose backend answers such a call before
+//! reporting the member are the only ones it bears on
+//! ([`ACCESS_DECISION_PRECEDES_CONSTRAINTS_FAMILIES`]).
 //!
 //! The three pieces, each held in exactly one place:
 //!
@@ -88,29 +91,37 @@
 //!
 //! A route addresses its resource by the identifier its path carries, and an identifier
 //! outside the modelled format of the member that names it is one no resource of the family
-//! can be addressed by: the call names no resource of this account. That is the one request
-//! the account's own standing exemption below does not reach — it stands in for the grants the
-//! account has over its own resources, and the call addresses none of them — so the decision
-//! is taken on what this gate can READ: a principal whose readable documents allow the action
-//! reaches the operation, and one no readable statement allows falls to IAM's own default deny
-//! and is refused `AccessDeniedException` at 403, in the wording that family states a denial
-//! in, with no report about the member at all. Every other caller is decided exactly as it is
-//! for any other request, including a principal carrying a grant this emulator cannot read.
+//! can be addressed by. For MOST of this endpoint's families that is reported as what it is:
+//! the member's own constraint clause, the modelled `ValidationException` at 400, stated ahead
+//! of the access decision — a client that cannot tell a malformed request from a missing grant
+//! grants itself permissions it already holds and never sees the identifier it got wrong. Two
+//! families order the two stages the other way round
+//! ([`ACCESS_DECISION_PRECEDES_CONSTRAINTS_FAMILIES`]), and for those the call names no
+//! resource of this account, which is the one request the account's own standing exemption
+//! below does not reach — it stands in for the grants the account has over its own resources,
+//! and the call addresses none of them. The decision is then taken on what this gate can READ:
+//! a principal whose readable documents allow the action reaches the operation, and one no
+//! readable statement allows falls to IAM's own default deny and is refused
+//! `AccessDeniedException` at 403, in the wording that family states a denial in, with no
+//! report about the member at all. Every other caller is decided exactly as it is for any other
+//! request, including a principal carrying a grant this emulator cannot read.
 //!
-//! It is the recorded answer of this endpoint, and of this tree's other services' tagging
-//! planes: a read of a runtime whose `agentRuntimeId` carries no identifier any runtime can
-//! have is answered 403 and not the member's constraint clause for the caller this emulator
-//! publishes — an IAM user ARN holding no document, which is the position IAM's default deny
-//! answers — a listing of a capacity provider's runtime versions is answered the same way for
-//! an identifier no provider of the account has, and a tag call naming a resource that is no
-//! ARN is refused the same way before its member's shape is reported at all. A request whose
-//! addressing identifier IS inside its member's format is judged as every other request is
-//! and, when it gets through, reaches the operation's own verdicts — where a member of the
-//! request that breaks a modelled constraint is the modelled `ValidationException`, and a
-//! well-formed identifier that names nothing is the modelled not-found refusal. Only the
-//! identifier the DECISION is taken against is read this way: a malformed CHILD identifier
-//! beside a well-formed parent leaves the parent named, so that request is validated and
-//! answered the member's clause.
+//! Both orders are the recorded answer of this endpoint, family by family: a read of a runtime
+//! whose `agentRuntimeId` carries no identifier any runtime can have is answered 403 and not
+//! the member's constraint clause for the caller this emulator publishes — an IAM user ARN
+//! holding no document, which is the position IAM's default deny answers — and a listing of a
+//! capacity provider's runtime versions is answered the same way for an identifier no provider
+//! of the account has, while the same caller's read of a configuration bundle, of a policy
+//! engine's summary or of a payment connector under an identifier the member cannot admit is
+//! answered the member's constraint clause instead. A caller no readable statement allows is
+//! refused 403 either way: the order only decides what the callers IAM does not refuse are
+//! told. A request whose addressing identifier IS inside its member's format is judged as every
+//! other request is and, when it gets through, reaches the operation's own verdicts — where a
+//! member of the request that breaks a modelled constraint is the modelled
+//! `ValidationException`, and a well-formed identifier that names nothing is the modelled
+//! not-found refusal. Only the identifier the DECISION is taken against is read this way: a
+//! malformed CHILD identifier beside a well-formed parent leaves the parent named, so that
+//! request is validated and answered the member's clause.
 //!
 //! ## How the refusal is worded
 //!
@@ -197,6 +208,24 @@ const EVERY_RESOURCE: &str = ANY_RESOURCE_OF_THE_FAMILY;
 /// ([`iam::not_authorized_by_identity_policy`]). A family not listed here keeps that shared
 /// sentence.
 const ACTION_ONLY_REFUSAL_FAMILIES: &[&str] = &["runtimes"];
+
+/// The resource families whose backend takes the access decision AHEAD of the constraint check
+/// on the identifier the route addresses its resource by, so a call carrying an identifier no
+/// resource of the family can be addressed by is still decided by IAM rather than reported
+/// against the member that names it.
+///
+/// This endpoint fronts several AgentCore backends, one per resource family, and they do not
+/// order the two stages alike — the same split this service's validation wording is keyed by
+/// ([`super::validation`]). The recorded refusals of the two families listed here answer such a
+/// call `AccessDeniedException` for a principal IAM's own evaluation does not grant, naming no
+/// member at all: a runtime read whose `agentRuntimeId` carries no minted suffix, and a listing
+/// of a capacity provider's runtime versions whose `capacityProviderId` is outside the
+/// published grammar. Every OTHER family's recorded refusal of the same kind of call is the
+/// modelled `ValidationException` naming that member and its constraint — a configuration
+/// bundle read and its version reads and listing, a policy engine's summary, update and policy
+/// summary, a dataset's example update, and a payment connector read — so for them the
+/// constraint check precedes the decision and a family not listed here keeps that order.
+const ACCESS_DECISION_PRECEDES_CONSTRAINTS_FAMILIES: &[&str] = &["runtimes", "capacity-providers"];
 
 /// The IAM action `operation` is performed under: `bedrock-agentcore:<OperationName>`.
 #[must_use]
@@ -424,9 +453,11 @@ pub fn not_authorized(principal: &str, action: &str) -> String {
 /// rather than falling to the action alone.
 ///
 /// What the SHAPE of the carried identifier decides is one thing only
-/// ([`Judged::names_a_resource`]): whether it can name a resource of the family at all, which
-/// settles whether the account credential's standing exemption reaches this decision — never
-/// which resource the decision is taken against, and never the decision itself.
+/// ([`Judged::names_a_resource`]), and only for the families whose backend takes this decision
+/// first ([`ACCESS_DECISION_PRECEDES_CONSTRAINTS_FAMILIES`]): whether it can name a resource of
+/// the family at all, which settles whether the account credential's standing exemption reaches
+/// this decision — never which resource the decision is taken against, and never the decision
+/// itself.
 fn judged(
     ctx: &OperationContext<'_>,
     input_schema: &Schema,
@@ -454,10 +485,13 @@ fn judged(
     };
     // An identifier outside its member's modelled format is one no resource of the family
     // can be addressed by: the call names a resource of this account only when the
-    // identifier it carries is one such a resource can carry (see the module docs). It is
-    // read off the ROUTE's own member, so it holds for every family alike — including the
-    // ones this layer builds no ARN type for, whose decision is taken over every resource.
-    let names_a_resource = !outside_the_modelled_format(label, violations);
+    // identifier it carries is one such a resource can carry (see the module docs). Only the
+    // families whose backend takes this decision ahead of the constraint check read it that
+    // way ([`ACCESS_DECISION_PRECEDES_CONSTRAINTS_FAMILIES`]); every other family reports the
+    // member's own constraint clause first, so for those the call is judged against the
+    // resource as carried and the account's standing exemption is untouched.
+    let names_a_resource = !(ACCESS_DECISION_PRECEDES_CONSTRAINTS_FAMILIES.contains(&family)
+        && outside_the_modelled_format(label, violations));
     // A family this layer names no ARN type for is judged on its action alone, over every
     // resource, by the reading below — carrying the same answer about the identifier.
     let addressed = member_arn(label, &carried, &region).map_or(
@@ -475,6 +509,10 @@ fn judged(
 
 /// Whether the identifier the request carried at the member `label` is outside that member's
 /// modelled format, read off the framework's OWN violations for this request.
+///
+/// Asked only for the families whose backend takes the access decision ahead of the constraint
+/// check ([`ACCESS_DECISION_PRECEDES_CONSTRAINTS_FAMILIES`]); every other family reports that
+/// member's clause instead, so nothing about its decision turns on the answer.
 ///
 /// The format of an identifier member is the character grammar its `@pattern` publishes: an
 /// identifier outside it is one no resource of the family can be addressed by. Taking it from
