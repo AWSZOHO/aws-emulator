@@ -223,15 +223,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // A bucket filter that is present has to name a bucket; `sortBy`,
         // `sortOrder` and `deployed` are modelled value sets, so the boundary
-        // already refused anything outside them.
+        // already refused anything outside them. The sentence states that the
+        // filter was SPECIFIED and says nothing, the same form the key-prefix
+        // filter above answers.
         if input.s3_bucket.as_deref().is_some_and(str::is_empty) {
             return Err(
                 ListApplicationRevisionsErrorModeled::InvalidBucketNameFilterException(
                     InvalidBucketNameFilterException {
                         message: Some(
-                            "The bucket name filter was specified in an invalid format: it names \
-                             no bucket"
-                                .to_string(),
+                            "S3 bucket name filter is specified but missing".to_string(),
                         ),
                     },
                 )
@@ -283,7 +283,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let Some((page, next_token)) = crate::state::paginate(&keys, token.as_deref()) else {
                 return Err(ListApplicationRevisionsErrorModeled::InvalidNextTokenException(
                     InvalidNextTokenException {
-                        message: Some("The next token was specified in an invalid format".to_string()),
+                        message: Some(
+                            crate::state::INVALID_NEXT_TOKEN_FOR_REVISIONS.to_string(),
+                        ),
                     },
                 ));
             };

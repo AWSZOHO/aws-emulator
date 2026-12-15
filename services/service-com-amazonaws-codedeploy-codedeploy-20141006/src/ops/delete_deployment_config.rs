@@ -179,11 +179,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 ));
             }
-            if state.deployment_config_is_in_use(&name) {
+            if let Some(held) = state.deployment_config_in_use_by(&name) {
                 return Err(
                     DeleteDeploymentConfigErrorModeled::DeploymentConfigInUseException(
                         DeploymentConfigInUseException {
-                            message: Some(crate::state::deployment_config_in_use(&name)),
+                            message: Some(crate::state::deployment_config_in_use(
+                                &held.deployment_config_id,
+                                held.holder_kind,
+                                &held.holder_id,
+                            )),
                         },
                     ),
                 );

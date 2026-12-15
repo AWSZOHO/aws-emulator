@@ -73,7 +73,7 @@ const HOOK_EXECUTION_ID_INVALID: &str = "The lifecycleEventHookExecutionId is in
 
 /// `InvalidRevisionException`'s whole sentence for an INLINE revision that states
 /// neither its content nor its digest.
-const EMPTY_INLINE_REVISION: &str = "Content and Sha256 value of the string can't both be empty";
+const EMPTY_INLINE_REVISION: &str = "Content can not be empty when registering new revision";
 
 /// The `errorInformation.message` of a deployment whose group resolved no target,
 /// which goes with the `NO_INSTANCES` error code.

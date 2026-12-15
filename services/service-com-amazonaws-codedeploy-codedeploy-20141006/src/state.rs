@@ -673,17 +673,25 @@ pub fn deployment_config_already_exists(deployment_config_name: &str) -> String 
 pub const PREDEFINED_DEPLOYMENT_CONFIG_UNDELETABLE: &str =
     "Can not delete a predefined deployment configuration";
 
-/// `DeploymentConfigInUseException` (HTTP 400): the name of the deployment
-/// configuration something still uses — "A deployment configuration cannot be
-/// deleted if it is currently in use"
+/// `DeploymentConfigInUseException` (HTTP 400): the deployment configuration
+/// something still uses and the resource holding the reference — "A deployment
+/// configuration cannot be deleted if it is currently in use"
 /// (`smithy_query(query="doc",shape="DeleteDeploymentConfig")`). See
-/// [`ComAmazonawsCodedeployCodedeploy20141006State::deployment_config_is_in_use`]
+/// [`ComAmazonawsCodedeployCodedeploy20141006State::deployment_config_in_use_by`]
 /// for what counts as using one.
-pub fn deployment_config_in_use(deployment_config_name: &str) -> String {
-    format!(
-        "The deployment configuration {deployment_config_name} is currently in use and cannot be \
-         deleted"
-    )
+///
+/// Both variable parts are the OPAQUE IDS this service assigned — the
+/// configuration's `DeploymentConfigId` and the holder's own id — rather than
+/// the caller-supplied names, so the sentence identifies the reference that
+/// blocks the deletion and a caller can go and read the holder back by it.
+/// `holder_kind` is the holder's resource as the service names it in prose
+/// ([`DeploymentConfigUse::holder_kind`]).
+pub fn deployment_config_in_use(
+    deployment_config_id: &str,
+    holder_kind: &str,
+    holder_id: &str,
+) -> String {
+    format!("Deployment configuration {deployment_config_id} is in use by {holder_kind} {holder_id}")
 }
 
 /// `ApplicationAlreadyExistsException` (HTTP 400): the conflicting name FIRST,
@@ -748,12 +756,66 @@ pub fn application_name_too_long_message(max: i64) -> String {
 /// the resource in its own prose, as `deployment_group_already_exists` does.
 pub const DEPLOYMENT_GROUP_NAME_MISSING: &str = "Deployment Group name is missing";
 
+/// `InvalidDeploymentGroupNameException` (HTTP 400): the sentence for a
+/// deployment group name longer than `DeploymentGroupName`'s modelled maximum,
+/// which is the figure the sentence states — taken from the constraint the value
+/// failed rather than written out, so model and message cannot disagree.
+///
+/// CodeDeploy states the LIMIT names of this kind have rather than echoing the
+/// name back, exactly as [`application_name_too_long_message`] does for an
+/// application name, so the sentence is the same whichever member carried it.
+pub fn deployment_group_name_too_long_message(max: i64) -> String {
+    format!("Deployment Group names have a maximum length of {max}.")
+}
+
+/// `InvalidDeployedStateFilterException` (HTTP 400): the value the request asked
+/// to filter on, QUOTED, which is the one thing the caller has to change —
+/// CodeDeploy states the filter and the value rather than echoing the member path
+/// and the value set. The values that exist are the members of
+/// `ListStateFilterAction` (the generated
+/// `crate::ops::types::LIST_STATE_FILTER_ACTION_VALUES`).
+pub fn invalid_deployed_state_filter_message(value: &str) -> String {
+    format!("Invalid deployed state filter \"{}\"", echoed(value))
+}
+
+/// `InvalidSortByException` (HTTP 400): the column the request asked a revision
+/// listing to sort on, QUOTED — CodeDeploy names the sort COLUMN and the value
+/// rather than echoing the member path and the value set. The columns that exist
+/// are the members of `ApplicationRevisionSortBy` (the generated
+/// `crate::ops::types::APPLICATION_REVISION_SORT_BY_VALUES`).
+pub fn invalid_sort_by_message(value: &str) -> String {
+    format!("Invalid column to sort by: \"{}\"", echoed(value))
+}
+
+/// `InvalidSortOrderException` (HTTP 400): the order the request asked for,
+/// quoted as [`invalid_sort_by_message`] quotes the column — the two halves of
+/// one sort are refused in the same form. The orders that exist are the members
+/// of `SortOrder` (the generated `crate::ops::types::SORT_ORDER_VALUES`).
+pub fn invalid_sort_order_message(value: &str) -> String {
+    format!("Invalid sort order: \"{}\"", echoed(value))
+}
+
+/// `DeploymentGroupNameRequiredException` (HTTP 400) as the BATCH reader words
+/// it: a `deploymentGroupNames` list that names no group at all — absent or
+/// empty — identifies nothing to look up, so CodeDeploy states the minimum the
+/// list has to carry rather than naming a missing member, exactly as
+/// [`AT_LEAST_ONE_REVISION_MISSING`] does for the batch revision reader.
+pub const AT_LEAST_ONE_DEPLOYMENT_GROUP_NAME_MISSING: &str =
+    "At least one Deployment Group name is required";
+
 /// `DeploymentConfigNameRequiredException` (HTTP 400). See
-/// [`APPLICATION_NAME_MISSING`].
-pub const DEPLOYMENT_CONFIG_NAME_MISSING: &str = "Deployment configuration name is missing";
+/// [`APPLICATION_NAME_MISSING`]; CodeDeploy abbreviates the resource to
+/// "Config" in this one sentence.
+pub const DEPLOYMENT_CONFIG_NAME_MISSING: &str = "Deployment Config name is missing";
 
 /// `DeploymentIdRequiredException` (HTTP 400). See [`APPLICATION_NAME_MISSING`].
-pub const DEPLOYMENT_ID_MISSING: &str = "Deployment ID is missing";
+pub const DEPLOYMENT_ID_MISSING: &str = "DeploymentId is required";
+
+/// `DeploymentIdRequiredException` (HTTP 400) as the BATCH reader words it: a
+/// `deploymentIds` list that names no deployment at all — absent, empty, or
+/// carrying a blank id — identifies nothing to look up. See
+/// [`AT_LEAST_ONE_DEPLOYMENT_GROUP_NAME_MISSING`].
+pub const AT_LEAST_ONE_DEPLOYMENT_ID_MISSING: &str = "At least one deployment Id is required";
 
 /// `InstanceNameRequiredException` (HTTP 400). See [`APPLICATION_NAME_MISSING`].
 pub const INSTANCE_NAME_MISSING: &str = "Instance name is missing";
@@ -2377,10 +2439,35 @@ pub fn is_predefined_deployment_config(name: &str) -> bool {
         .any(|builtin| builtin.name == name)
 }
 
+/// The reference that stops a deployment configuration being deleted: the
+/// configuration's own id, and the resource holding the reference, identified the
+/// way the service identifies it. Built by
+/// [`ComAmazonawsCodedeployCodedeploy20141006State::deployment_config_in_use_by`]
+/// and worded by [`deployment_config_in_use`].
+#[derive(Debug, Clone)]
+pub struct DeploymentConfigUse {
+    /// The `DeploymentConfigId` this service assigned the configuration.
+    pub deployment_config_id: String,
+    /// The holder's resource as the service names it in prose.
+    pub holder_kind: &'static str,
+    /// The id this service assigned the holder: a `DeploymentGroupId`, or a
+    /// deployment id.
+    pub holder_id: String,
+}
+
+/// The holder of a reference that is a DEPLOYMENT GROUP, named as CodeDeploy
+/// names the resource in its own prose (as `deployment_group_already_exists`
+/// does).
+pub const HOLDER_DEPLOYMENT_GROUP: &str = "Deployment Group";
+
+/// The holder of a reference that is a DEPLOYMENT still running under the
+/// configuration. See [`HOLDER_DEPLOYMENT_GROUP`].
+pub const HOLDER_DEPLOYMENT: &str = "Deployment";
+
 impl ComAmazonawsCodedeployCodedeploy20141006State {
-    /// Whether the deployment configuration `name` is one something still uses,
-    /// so that deleting it would leave a reference to a configuration that is
-    /// not there.
+    /// Which reference stops the deployment configuration `name` being deleted,
+    /// so that deleting it would not leave a reference to a configuration that is
+    /// not there; `None` when nothing uses it.
     ///
     /// Two things use a configuration: a deployment group, whose stored
     /// `deploymentConfigName` is the configuration its deployments run under
@@ -2389,18 +2476,44 @@ impl ComAmazonawsCodedeployCodedeploy20141006State {
     /// under the configuration right now. A deployment that already finished
     /// only RECORDS the configuration it ran under, as history, so it never
     /// blocks a deletion.
-    pub fn deployment_config_is_in_use(&self, name: &str) -> bool {
-        let named_by_a_group = self.applications.values().any(|application| {
-            application
-                .deployment_groups
-                .values()
-                .any(|group| group.deployment_config_name == name)
-        });
-        named_by_a_group
-            || self.deployments.values().any(|deployment| {
-                deployment.deployment_config_name == name
-                    && !deployment_is_terminal(&deployment.status)
+    ///
+    /// A group holds its reference for as long as it names the configuration, so
+    /// a group is reported ahead of a deployment, and among several holders the
+    /// one that has held the reference LONGEST is reported — the oldest record,
+    /// its id breaking a tie — so the refusal names the same reference however
+    /// the store happens to be laid out. A configuration this store does not
+    /// hold has no id to report and nothing to delete, so it is held by nothing.
+    pub fn deployment_config_in_use_by(&self, name: &str) -> Option<DeploymentConfigUse> {
+        let config = self.deployment_configs.get(name)?;
+        let group = self
+            .applications
+            .values()
+            .flat_map(|application| application.deployment_groups.values())
+            .filter(|group| group.deployment_config_name == name)
+            .min_by(|left, right| {
+                (left.create_time_ms, &left.deployment_group_id)
+                    .cmp(&(right.create_time_ms, &right.deployment_group_id))
             })
+            .map(|group| (HOLDER_DEPLOYMENT_GROUP, group.deployment_group_id.clone()));
+        let holder = group.or_else(|| {
+            self.deployments
+                .values()
+                .filter(|deployment| {
+                    deployment.deployment_config_name == name
+                        && !deployment_is_terminal(&deployment.status)
+                })
+                .min_by(|left, right| {
+                    (left.create_time_ms, &left.deployment_id)
+                        .cmp(&(right.create_time_ms, &right.deployment_id))
+                })
+                .map(|deployment| (HOLDER_DEPLOYMENT, deployment.deployment_id.clone()))
+        });
+        let (holder_kind, holder_id) = holder?;
+        Some(DeploymentConfigUse {
+            deployment_config_id: config.deployment_config_id.clone(),
+            holder_kind,
+            holder_id,
+        })
     }
 
     /// Seed the built-in deployment configurations, once per store.
@@ -4343,6 +4456,21 @@ pub fn instance_info(instance: &OnPremisesInstance) -> crate::ops::types::Instan
 /// CodeDeploy's list operations are `@paginated` on `nextToken` alone — neither
 /// the model nor the API reference states a page size — so this one is CHOSEN.
 pub const PAGE_SIZE: usize = 100;
+
+/// `InvalidNextTokenException` (HTTP 400): the fixed sentence every `@paginated`
+/// operation of this service answers a continuation token it did not issue with,
+/// interpolating NOTHING — the token itself is opaque and is not echoed, so a
+/// client matches the sentence rather than parsing it. See [`paginate`] for which
+/// tokens earn it.
+pub const INVALID_NEXT_TOKEN: &str =
+    "Invalid continuation token. The token does not correspond to a valid request.";
+
+/// `InvalidNextTokenException` (HTTP 400) as the APPLICATION REVISION listing
+/// words it: the same refusal, stated as the bare sentence without the second
+/// one the other listings add. CodeDeploy words this refusal per listing, so the
+/// sentence belongs to the operation that answers it, the way the batch and
+/// single-resource forms of a required-input error are each their own.
+pub const INVALID_NEXT_TOKEN_FOR_REVISIONS: &str = "Invalid continuation token";
 
 /// Cut `items` into the page `token` asks for, with the token for the next page.
 ///

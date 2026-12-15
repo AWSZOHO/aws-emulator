@@ -165,7 +165,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 BatchGetDeploymentsErrorModeled::DeploymentIdRequiredException(
                     DeploymentIdRequiredException {
-                        message: Some(crate::state::DEPLOYMENT_ID_MISSING.to_string()),
+                        message: Some(
+                            crate::state::AT_LEAST_ONE_DEPLOYMENT_ID_MISSING.to_string(),
+                        ),
                     },
                 )
                 .into(),

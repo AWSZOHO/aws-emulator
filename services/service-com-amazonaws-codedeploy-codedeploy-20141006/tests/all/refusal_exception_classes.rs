@@ -126,7 +126,7 @@ async fn an_unstated_part_of_a_revision_is_the_required_refusal_and_a_bad_one_is
             "an appSpecContent stating neither its content nor its digest",
             Some(json!({"revisionType": "AppSpecContent", "appSpecContent": {}})),
             "InvalidRevisionException",
-            "Content and Sha256 value of the string can't both be empty",
+            "Content can not be empty when registering new revision",
         ),
     ];
 

@@ -606,17 +606,20 @@ async fn a_member_the_request_did_not_give_is_answered_with_its_own_sentence() {
             "Application name is missing",
         ),
         (
+            // The BATCH reader's `deploymentIds` list is the same error shape
+            // about a different thing — a list that names no deployment at all
+            // — so it states the minimum the list has to carry.
             "BatchGetDeployments",
             json!({"deploymentIds": []}),
             "DeploymentIdRequiredException",
-            "Deployment ID is missing",
+            "At least one deployment Id is required",
         ),
         (
             // A blank id inside a non-empty list is the same refusal again.
             "BatchGetDeployments",
             json!({"deploymentIds": ["  "]}),
             "DeploymentIdRequiredException",
-            "Deployment ID is missing",
+            "At least one deployment Id is required",
         ),
         (
             "GetDeploymentGroup",
@@ -637,7 +640,7 @@ async fn a_member_the_request_did_not_give_is_answered_with_its_own_sentence() {
             "GetDeployment",
             json!({}),
             "DeploymentIdRequiredException",
-            "Deployment ID is missing",
+            "DeploymentId is required",
         ),
         (
             // `deploymentId` carries no modelled length, so the handler is what
@@ -645,13 +648,13 @@ async fn a_member_the_request_did_not_give_is_answered_with_its_own_sentence() {
             "GetDeployment",
             json!({"deploymentId": ""}),
             "DeploymentIdRequiredException",
-            "Deployment ID is missing",
+            "DeploymentId is required",
         ),
         (
             "GetDeploymentConfig",
             json!({"deploymentConfigName": ""}),
             "DeploymentConfigNameRequiredException",
-            "Deployment configuration name is missing",
+            "Deployment Config name is missing",
         ),
         (
             "CreateDeploymentGroup",
@@ -689,7 +692,7 @@ async fn a_member_the_request_did_not_give_is_answered_with_its_own_sentence() {
             "StopDeployment",
             json!({}),
             "DeploymentIdRequiredException",
-            "Deployment ID is missing",
+            "DeploymentId is required",
         ),
         (
             // `deploymentId` is modelled OPTIONAL on this operation, so its
@@ -697,7 +700,7 @@ async fn a_member_the_request_did_not_give_is_answered_with_its_own_sentence() {
             "SkipWaitTimeForInstanceTermination",
             json!({}),
             "DeploymentIdRequiredException",
-            "Deployment ID is missing",
+            "DeploymentId is required",
         ),
         (
             // `StopDeployment` reads an empty id the way `GetDeployment` does,
@@ -705,7 +708,7 @@ async fn a_member_the_request_did_not_give_is_answered_with_its_own_sentence() {
             "StopDeployment",
             json!({"deploymentId": ""}),
             "DeploymentIdRequiredException",
-            "Deployment ID is missing",
+            "DeploymentId is required",
         ),
         // The remaining members of the refusal table. Their operations are still
         // scaffolded 501s, but the boundary refuses a member the request did not
@@ -819,8 +822,11 @@ async fn a_value_the_service_will_not_accept_keeps_the_clause_naming_it() {
 
     let long_name = "n".repeat(101);
     // Rows span the refusal kinds a present value can fail that no error shape
-    // owns a sentence for: the pattern and the length maximum of a member whose
-    // error states no sentence of its own, and an enum's value set.
+    // owns a sentence for: the pattern of a member whose error states no sentence
+    // of its own, a length maximum, and an enum's value set. A DEPLOYMENT GROUP
+    // name past its maximum is not one of them — that error owns the sentence
+    // stating the limit, asserted in `refusal_sentences_for_required_inputs` —
+    // so the length row below carries a member whose error does not.
     let cases: Vec<(&str, Value, &str, &str)> = vec![
         (
             "GetDeploymentGroup",
@@ -829,10 +835,10 @@ async fn a_value_the_service_will_not_accept_keeps_the_clause_naming_it() {
             "deploymentGroupName",
         ),
         (
-            "GetDeploymentGroup",
-            json!({"applicationName": "invalid-values", "deploymentGroupName": long_name}),
-            "InvalidDeploymentGroupNameException",
-            "deploymentGroupName",
+            "GetDeploymentConfig",
+            json!({"deploymentConfigName": long_name}),
+            "InvalidDeploymentConfigNameException",
+            "deploymentConfigName",
         ),
         (
             "CreateApplication",

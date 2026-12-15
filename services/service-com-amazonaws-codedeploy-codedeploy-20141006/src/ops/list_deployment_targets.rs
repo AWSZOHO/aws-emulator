@@ -287,9 +287,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::paginate(&matching, token.as_deref()).ok_or_else(|| {
                 ListDeploymentTargetsErrorModeled::InvalidNextTokenException(
                     InvalidNextTokenException {
-                        message: Some(
-                            "The next token was specified in an invalid format".to_string(),
-                        ),
+                        message: Some(crate::state::INVALID_NEXT_TOKEN.to_string()),
                     },
                 )
             })

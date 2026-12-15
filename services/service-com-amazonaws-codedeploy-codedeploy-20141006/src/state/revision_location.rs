@@ -91,7 +91,11 @@ pub fn message(refusal: Refusal) -> String {
                                 GitHub, string or AppSpec content location"
             .to_string(),
         Refusal::EmptyInlineContent => {
-            "Content and Sha256 value of the string can't both be empty".to_string()
+            // CodeDeploy's own sentence for an inline revision that carries no
+            // document, in its own spelling ("can not", two words). The same
+            // error class is answered by every operation that reads a revision,
+            // so the sentence is the same whichever of them was called.
+            "Content can not be empty when registering new revision".to_string()
         }
         Refusal::IncompleteS3Location => "Bucket, Key and BundleType must be specified".to_string(),
     }
@@ -521,7 +525,7 @@ mod tests {
     fn the_refusals_carry_their_own_sentence() {
         let empty = message(Refusal::EmptyInlineContent);
         assert_eq!(
-            empty, "Content and Sha256 value of the string can't both be empty",
+            empty, "Content can not be empty when registering new revision",
             "case the empty inline revision: expected the sentence for an inline revision that \
              states nothing, got {empty:?}"
         );

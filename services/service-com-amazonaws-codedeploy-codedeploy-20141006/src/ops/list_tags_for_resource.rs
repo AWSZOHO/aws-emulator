@@ -212,9 +212,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // never hands out a continuation token: one presented here names no tag
         // of this resource, and the operation models no error for it.
         .ok_or_else(|| {
-            crate::scaffolded::Scaffolded::validation(
-                "The next token was specified in an invalid format",
-            )
+            crate::scaffolded::Scaffolded::validation(crate::state::INVALID_NEXT_TOKEN)
         })?;
 
         let (tags, next_token) = page;

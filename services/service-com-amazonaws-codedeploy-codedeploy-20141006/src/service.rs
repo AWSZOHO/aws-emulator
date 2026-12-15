@@ -85,6 +85,28 @@ fn invalid_auto_scaling_process(value: &str) -> String {
     crate::state::auto_scaling_processes::unsuspendable_process_message(value)
 }
 
+/// The `InvalidDeployedStateFilterException` sentence: the value the request
+/// asked a revision listing to filter on, stated as the error's own sentence
+/// rather than as the constraint validator's generic echo of the member path and
+/// the value set. The rule and the sentence live in
+/// [`crate::state::invalid_deployed_state_filter_message`].
+fn invalid_deployed_state_filter(value: &str) -> String {
+    crate::state::invalid_deployed_state_filter_message(value)
+}
+
+/// The `InvalidSortByException` sentence: the column the request asked a revision
+/// listing to sort on, as the error's own sentence. See
+/// [`crate::state::invalid_sort_by_message`].
+fn invalid_sort_by(value: &str) -> String {
+    crate::state::invalid_sort_by_message(value)
+}
+
+/// The `InvalidSortOrderException` sentence: the order the request asked for, as
+/// the error's own sentence. See [`crate::state::invalid_sort_order_message`].
+fn invalid_sort_order(value: &str) -> String {
+    crate::state::invalid_sort_order_message(value)
+}
+
 /// What CodeDeploy answers for a refused input member: the modelled error for an
 /// ABSENT (or empty) value — with the fixed sentence that error carries — and
 /// the modelled error for a value that is present but not one the service
@@ -140,11 +162,15 @@ const REFUSAL_CODES: &[(&str, AbsentAnswer, InvalidAnswer)] = &[
         )),
         Some(("InvalidDeploymentGroupNameException", None)),
     ),
+    // The BATCH reader's list of names (`BatchGetDeploymentGroups`): the same
+    // error shape about a different thing — a list naming no group at all — so
+    // it states the minimum the list has to carry, as `revisions` and
+    // `deploymentIds` do.
     (
         "deploymentGroupNames",
         Some((
             "DeploymentGroupNameRequiredException",
-            crate::state::DEPLOYMENT_GROUP_NAME_MISSING,
+            crate::state::AT_LEAST_ONE_DEPLOYMENT_GROUP_NAME_MISSING,
         )),
         Some(("InvalidDeploymentGroupNameException", None)),
     ),
@@ -164,11 +190,13 @@ const REFUSAL_CODES: &[(&str, AbsentAnswer, InvalidAnswer)] = &[
         )),
         Some(("InvalidDeploymentIdException", None)),
     ),
+    // See `deploymentGroupNames`: the batch reader's list of ids
+    // (`BatchGetDeployments`) has its own sentence.
     (
         "deploymentIds",
         Some((
             "DeploymentIdRequiredException",
-            crate::state::DEPLOYMENT_ID_MISSING,
+            crate::state::AT_LEAST_ONE_DEPLOYMENT_ID_MISSING,
         )),
         Some(("InvalidDeploymentIdException", None)),
     ),
@@ -305,12 +333,23 @@ const REFUSAL_CODES: &[(&str, AbsentAnswer, InvalidAnswer)] = &[
         None,
         Some(("InvalidLifecycleEventHookExecutionStatusException", None)),
     ),
-    ("sortBy", None, Some(("InvalidSortByException", None))),
-    ("sortOrder", None, Some(("InvalidSortOrderException", None))),
+    (
+        "sortBy",
+        None,
+        Some(("InvalidSortByException", Some(invalid_sort_by))),
+    ),
+    (
+        "sortOrder",
+        None,
+        Some(("InvalidSortOrderException", Some(invalid_sort_order))),
+    ),
     (
         "deployed",
         None,
-        Some(("InvalidDeployedStateFilterException", None)),
+        Some((
+            "InvalidDeployedStateFilterException",
+            Some(invalid_deployed_state_filter),
+        )),
     ),
     (
         "instanceStatusFilter",
@@ -349,6 +388,14 @@ const REFUSAL_CODES: &[(&str, AbsentAnswer, InvalidAnswer)] = &[
 const APPLICATION_NAME_MEMBERS: &[&str] =
     &["applicationName", "applicationNames", "newApplicationName"];
 
+/// Every member of this service that carries a DEPLOYMENT GROUP NAME and is
+/// answered from [`REFUSAL_CODES`]: the single-resource member and the batch
+/// reader's list, both refused with `InvalidDeploymentGroupNameException`. As
+/// with [`APPLICATION_NAME_MEMBERS`], the sentences [`invalid_sentence`] states
+/// for them are about the KIND of name rather than about the member, so none of
+/// them depends on which operation was called.
+const DEPLOYMENT_GROUP_NAME_MEMBERS: &[&str] = &["deploymentGroupName", "deploymentGroupNames"];
+
 /// The sentence a member's `Invalid…Exception` owns for the particular
 /// constraint the value failed, or `None` to keep the clause the framework built
 /// from the request.
@@ -361,12 +408,16 @@ const APPLICATION_NAME_MEMBERS: &[&str] =
 /// which names the member and what it failed.
 fn invalid_sentence(member: &str, kind: &ViolationKind) -> Option<String> {
     let application_name = APPLICATION_NAME_MEMBERS.contains(&member);
+    let deployment_group_name = DEPLOYMENT_GROUP_NAME_MEMBERS.contains(&member);
     match kind {
         ViolationKind::Pattern(_) if application_name => {
             Some(crate::state::APPLICATION_NAME_INVALID_CHARACTERS.to_string())
         }
         ViolationKind::MaxLength(max) if application_name => {
             Some(crate::state::application_name_too_long_message(*max))
+        }
+        ViolationKind::MaxLength(max) if deployment_group_name => {
+            Some(crate::state::deployment_group_name_too_long_message(*max))
         }
         _ => None,
     }

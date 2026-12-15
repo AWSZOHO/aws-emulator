@@ -204,7 +204,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 BatchGetDeploymentGroupsErrorModeled::DeploymentGroupNameRequiredException(
                     DeploymentGroupNameRequiredException {
-                        message: Some(crate::state::DEPLOYMENT_GROUP_NAME_MISSING.to_string()),
+                        message: Some(
+                            crate::state::AT_LEAST_ONE_DEPLOYMENT_GROUP_NAME_MISSING.to_string(),
+                        ),
                     },
                 )
                 .into(),
