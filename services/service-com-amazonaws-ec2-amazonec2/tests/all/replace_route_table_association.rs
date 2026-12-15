@@ -25,10 +25,13 @@
 //!    — an association id of EC2's own form, distinct from the one the request named — and
 //!    the state that association is reported in, which the next request can name in turn.
 //! 4. An id that resolves to nothing is a refusal, not an association made out of nothing: a
-//!    value this service could not have issued as an association id is unreadable
-//!    (`InvalidRouteTableAssociationId.Malformed`), an id it could have issued that names no
-//!    association is `InvalidAssociationID.NotFound`, and a route table id the account holds
-//!    no table for is `InvalidRouteTableID.NotFound`.
+//!    value printed in neither width EC2 prints an id at, and a LONG-form value whose
+//!    obfuscated identifier this service never issued, are unreadable
+//!    (`InvalidRouteTableAssociationId.Malformed`); every value INSIDE one of the two widths
+//!    the service reads — the retired SHORT form included, which carries no identifier to
+//!    decode — is LOOKED UP, so one that names no association is
+//!    `InvalidAssociationID.NotFound` ("The association ID '<id>' does not exist"); and a
+//!    route table id the account holds no table for is `InvalidRouteTableID.NotFound`.
 //! 5. A route table routes for one VPC (`RouteTable$VpcId`), so what an association binds can
 //!    only move onto a table of that same VPC: a request pairing the two across VPCs is
 //!    refused and moves nothing.
@@ -637,6 +640,21 @@ async fn a_request_that_cannot_be_served_moves_nothing() {
             INVALID_ASSOCIATION_ID_NOT_FOUND,
         ),
         (
+            // The retired SHORT form: EC2 reads it without unobfuscating anything, so an id
+            // printed in it is looked up rather than refused as unreadable, however little
+            // the service's own mint resembles it.
+            "a short-form association id no route table holds",
+            format!("{ROUTE_TABLE_ASSOCIATION_ID_PREFIX}-12345678"),
+            fixture.created_route_table_ids[1].clone(),
+            INVALID_ASSOCIATION_ID_NOT_FOUND,
+        ),
+        (
+            "a short-form association id of every hexadecimal digit",
+            format!("{ROUTE_TABLE_ASSOCIATION_ID_PREFIX}-abcdef09"),
+            fixture.created_route_table_ids[1].clone(),
+            INVALID_ASSOCIATION_ID_NOT_FOUND,
+        ),
+        (
             "a route table id the account holds no table for",
             held.association_id.clone(),
             UNHELD_ROUTE_TABLE_ID.to_string(),
@@ -678,6 +696,25 @@ async fn a_request_that_cannot_be_served_moves_nothing() {
             "case {case:?}: expected a refused request to move nothing, got {after:?}"
         );
     }
+
+    // The not-found half carries the sentence EC2 words that class with, naming the id the
+    // REQUEST sent: a client that matches on the message reads the same prose AWS answers.
+    let short_form = format!("{ROUTE_TABLE_ASSOCIATION_ID_PREFIX}-12345678");
+    let (_, body) = replace_association(
+        &router,
+        &short_form,
+        &fixture.created_route_table_ids[1],
+        &[],
+    )
+    .await;
+    let message = error_message(&body);
+    assert_eq!(
+        message,
+        format!("The association ID '{short_form}' does not exist"),
+        "case {case:?}: expected the not-found refusal to name the id the request sent, got \
+         {message:?}",
+        case = "a short-form association id no route table holds"
+    );
 
     // The cross-VPC refusal names the pair it collided on, so a caller can act on it.
     let (_, body) = replace_association(

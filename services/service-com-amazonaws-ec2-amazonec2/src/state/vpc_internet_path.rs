@@ -344,6 +344,29 @@ pub fn invalid_route_not_found<E>(
     )
 }
 
+/// Refuse REPLACING a route the named route table does not hold: HTTP 400
+/// [`super::INVALID_PARAMETER_VALUE`], naming the destination the REQUEST sent and the call
+/// that would add such a route instead.
+///
+/// A replacement is told WHICH route to re-point by its destination — "the value that you
+/// provide must match the CIDR of an existing route in the table"
+/// (`ReplaceRouteRequest$DestinationCidrBlock`) — so a destination the table holds no route
+/// for is a value the caller got wrong rather than a resource that has gone: EC2 answers it as
+/// a rejected parameter VALUE and names the create as the call that does hold for a
+/// destination with no route. That is a different class from the refusal a DELETE of such a
+/// route earns ([`invalid_route_not_found`], the missing-resource half), which is what lets a
+/// caller branch on the two: one says "add it", the other says "it is not there".
+///
+/// The destination is named as the request wrote it, the way every rejected-value refusal of
+/// this service names the value it rejected, bounded by the one ceiling this crate echoes a
+/// destination to ([`crate::ops::delete_coip_cidr::echoed_cidr`]).
+pub fn no_route_to_replace<E>(destination: &str) -> Scaffolded<E> {
+    super::invalid_parameter_value(format!(
+        "There is no route defined for '{}' in the route table. Use CreateRoute instead.",
+        crate::ops::delete_coip_cidr::echoed_cidr(destination)
+    ))
+}
+
 /// Whether one stored route matches on `destination` — the destination member it carries,
 /// whichever of the three that is.
 ///
@@ -448,10 +471,12 @@ pub fn gateway_not_attached_to_vpc<E>(vpc_id: &str) -> Scaffolded<E> {
 pub const INVALID_ASSOCIATION_ID_NOT_FOUND: &str = "InvalidAssociationID.NotFound";
 
 /// EC2's error code for a value the service cannot READ as a route table association id — one
-/// no issue of that kind could have produced
-/// ([`ComAmazonawsEc2Amazonec2State::id_was_issued`]): the `.Malformed` half of the pair whose
-/// not-found half is [`INVALID_ASSOCIATION_ID_NOT_FOUND`], spelled for the association's own
-/// id kind (`RouteTableAssociationId`) rather than for the route table it is an association of.
+/// printed in neither width this service prints an id at, or a long-form value no issue of
+/// that kind could have produced
+/// ([`ComAmazonawsEc2Amazonec2State::route_table_association_id_is_well_formed`]): the
+/// `.Malformed` half of the pair whose not-found half is
+/// [`INVALID_ASSOCIATION_ID_NOT_FOUND`], spelled for the association's own id kind
+/// (`RouteTableAssociationId`) rather than for the route table it is an association of.
 pub const INVALID_ROUTE_TABLE_ASSOCIATION_ID_MALFORMED: &str =
     "InvalidRouteTableAssociationId.Malformed";
 
@@ -1886,6 +1911,33 @@ impl ComAmazonawsEc2Amazonec2State {
                 association.route_table_association_id.as_deref() == Some(association_id)
             })
             .cloned()
+    }
+
+    /// Whether `association_id` is a route table association id EC2 could have ISSUED, which
+    /// is what an operation that resolves a `RouteTableAssociationId` reads one as.
+    ///
+    /// Two clauses, the pair every id kind read in BOTH of EC2's published widths is held to:
+    ///
+    /// * the printed id form ([`super::prefixed_id_is_well_formed`]) under this resource's own
+    ///   [`ROUTE_TABLE_ASSOCIATION_ID_PREFIX`] — the prefix and hexadecimal digits in one of the
+    ///   two widths EC2 prints ids at, so a value in neither is no association id at all;
+    /// * the DECODE of a LONG-form value: that form is an obfuscated identifier the service
+    ///   reads back before any lookup, so a long-form value whose identifier this service never
+    ///   issued names no association it could ever have held
+    ///   ([`ComAmazonawsEc2Amazonec2State::long_form_id_was_never_issued`], where that clause
+    ///   and its reasoning live).
+    ///
+    /// The retired SHORT form carries no identifier to decode — EC2 reads it without
+    /// unobfuscating it — so a short-form id, the `rtbassoc-12345678` shape a typo or a stale
+    /// note carries, is LOOKED UP and reported absent
+    /// ([`invalid_association_id_not_found`]) rather than refused as unreadable: the recorded
+    /// contract of `ReplaceRouteTableAssociation` answers `InvalidAssociationID.NotFound` for
+    /// one, which is what lets a caller tell a typo from an association that has since gone.
+    /// [`ComAmazonawsEc2Amazonec2State::network_interface_attachment_id_is_well_formed`] reads
+    /// its own kind through the same pair, on the recording cited there.
+    pub fn route_table_association_id_is_well_formed(&self, association_id: &str) -> bool {
+        super::prefixed_id_is_well_formed(ROUTE_TABLE_ASSOCIATION_ID_PREFIX, association_id)
+            && !self.long_form_id_was_never_issued(association_id)
     }
 
     /// Put the route table `route_table_id` in the place of the one the association

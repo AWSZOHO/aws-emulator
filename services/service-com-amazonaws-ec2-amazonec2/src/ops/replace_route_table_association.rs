@@ -151,13 +151,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.materialize_due_transitions();
 
         // "The association ID" (`$AssociationId`): a value this service could not have ISSUED
-        // as one is refused before anything is looked up — an EC2 id reaches the service
-        // encoded rather than as the identifier it stands for, so a value no issue of this
-        // kind could have produced is one the service cannot read rather than a resource that
-        // is not there ([`state::ComAmazonawsEc2Amazonec2State::id_was_issued`], the reading
-        // every id kind of this crate that answers `Invalid<Kind>.Malformed` for a merely
-        // well-printed value takes).
-        if !store.id_was_issued(state::ROUTE_TABLE_ASSOCIATION_ID_PREFIX, &input.association_id) {
+        // as one is refused before anything is looked up — a long-form EC2 id reaches the
+        // service encoded rather than as the identifier it stands for, so a long-form value no
+        // issue of this kind could have produced is one the service cannot read rather than a
+        // resource that is not there. The retired SHORT form carries no identifier to decode,
+        // so an id printed in it is LOOKED UP and reported absent below, which is the reading
+        // every id kind read in BOTH published widths takes
+        // ([`state::ComAmazonawsEc2Amazonec2State::route_table_association_id_is_well_formed`]).
+        if !store.route_table_association_id_is_well_formed(&input.association_id) {
             return Err(state::invalid_route_table_association_id_malformed(
                 &input.association_id,
             ));

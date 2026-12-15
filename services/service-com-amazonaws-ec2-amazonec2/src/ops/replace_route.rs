@@ -16,10 +16,11 @@
 //! no destination or no target, `InvalidParameterCombination` for one naming two of either,
 //! `InvalidParameterValue` for a destination that is not a CIDR block and for the local route
 //! no caller may re-point, `InvalidRouteTableID.NotFound` for a table this account does not
-//! hold, the target's own not-found code for a target it does not hold, `InvalidRoute.NotFound`
-//! for a destination the table holds no route for, and `DryRunOperation` for a dry run of a
-//! request that would have succeeded — which is why the route's own existence is read BEFORE
-//! that verdict.
+//! hold, the target's own not-found code for a target it does not hold, `InvalidParameterValue`
+//! again for a destination the table holds no route for — the value the caller got wrong, which
+//! is the class a replacement refuses that with ([`crate::state::no_route_to_replace`]) — and
+//! `DryRunOperation` for a dry run of a request that would have succeeded, which is why the
+//! route's own existence is read BEFORE that verdict.
 //!
 //! ## Shape of an operation
 //!
@@ -196,29 +197,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let destinations = [
             (
                 "destinationCidrBlock",
-                "destination-cidr-block",
                 input.destination_cidr_block.as_deref(),
             ),
             (
                 "destinationIpv6CidrBlock",
-                "destination-ipv6-cidr-block",
                 input.destination_ipv6_cidr_block.as_deref(),
             ),
             (
                 "destinationPrefixListId",
-                "destination-prefix-list-id",
                 input.destination_prefix_list_id.as_deref(),
             ),
         ];
-        let named: Vec<(&str, &str, &str)> = destinations
+        let named: Vec<(&str, &str)> = destinations
             .iter()
-            .filter_map(|(member, filter, value)| {
+            .filter_map(|(member, value)| {
                 value
                     .filter(|value| !value.is_empty())
-                    .map(|value| (*member, *filter, value))
+                    .map(|value| (*member, value))
             })
             .collect();
-        let Some(&(member, destination_name, destination)) = named.first() else {
+        // The destination AS THE REQUEST WROTE IT, which is what a refusal about that value
+        // names; the canonical reading below is what addresses the stored route.
+        let Some(&(member, destination_sent)) = named.first() else {
             return Err(state::missing_parameter(
                 "The request must contain either the parameter destinationCidrBlock, \
                  destinationIpv6CidrBlock or destinationPrefixListId",
@@ -229,7 +229,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "The parameters {named} cannot be used together",
                 named = named
                     .iter()
-                    .map(|(member, _, _)| *member)
+                    .map(|(member, _)| *member)
                     .collect::<Vec<&str>>()
                     .join(", "),
             )));
@@ -239,25 +239,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the same block written either way addresses the route that is there rather than one
         // the table is reported as not holding.
         let destination = match member {
-            "destinationCidrBlock" => match state::canonical_ipv4_cidr(destination) {
+            "destinationCidrBlock" => match state::canonical_ipv4_cidr(destination_sent) {
                 Ok(canonical) => canonical,
                 Err(_) => {
                     return Err(state::invalid_parameter_value(format!(
-                        "Value ({destination}) for parameter destinationCidrBlock is invalid. \
-                         This is not a valid CIDR block."
+                        "Value ({destination_sent}) for parameter destinationCidrBlock is \
+                         invalid. This is not a valid CIDR block."
                     )))
                 }
             },
-            "destinationIpv6CidrBlock" => match state::canonical_ipv6_cidr(destination) {
+            "destinationIpv6CidrBlock" => match state::canonical_ipv6_cidr(destination_sent) {
                 Ok(canonical) => canonical,
                 Err(_) => {
                     return Err(state::invalid_parameter_value(format!(
-                        "Value ({destination}) for parameter destinationIpv6CidrBlock is \
+                        "Value ({destination_sent}) for parameter destinationIpv6CidrBlock is \
                          invalid. This is not a valid IPv6 CIDR block."
                     )))
                 }
             },
-            _ => destination.to_string(),
+            _ => destination_sent.to_string(),
         };
 
         // "Specifies whether to reset the local route to its default target (local)"
@@ -382,13 +382,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The value that you provide must match the CIDR of an existing route in the table"
         // (`$DestinationCidrBlock`): a destination the table holds no route for has no route to
         // replace, which is read HERE — before the dry run below — so a dry run can never
-        // report that a request naming no route would have succeeded.
+        // report that a request naming no route would have succeeded. A replacement addresses
+        // the route it re-points BY that destination, so the fault is in the value the request
+        // sent rather than in a resource that has gone ([`state::no_route_to_replace`] carries
+        // that reading, and names the value as the request wrote it).
         if !store.route_table_holds_destination(&input.route_table_id, &destination) {
-            return Err(state::invalid_route_not_found(
-                destination_name,
-                &destination,
-                &input.route_table_id,
-            ));
+            return Err(state::no_route_to_replace(destination_sent));
         }
 
         // The same table-wide rule a CREATE of this route is held to: an egress-only internet
@@ -434,11 +433,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Unreachable: the table was asked for that very destination a moment ago, under
             // the same lock. Answered rather than unwrapped, so a store that somehow lost the
             // route can only ever refuse.
-            return Err(state::invalid_route_not_found(
-                destination_name,
-                &destination,
-                &input.route_table_id,
-            ));
+            return Err(state::no_route_to_replace(destination_sent));
         }
         // `ReplaceRoute` answers nothing but its status.
         Ok(ReplaceRouteOutput)

@@ -19,7 +19,9 @@
 //! attached to nothing is reported `blackhole` while one pointed at an attached gateway is
 //! `active`. And a request that names no route, or a target this account does not hold, is
 //! refused rather than written: the refusal ladder below is the same one the create of a route
-//! is held to, with `InvalidRoute.NotFound` for a destination the table holds no route for.
+//! is held to, with `InvalidParameterValue` for a destination the table holds no route for —
+//! the value the caller got wrong, which [`super::replace_route_missing_route`] pins the
+//! wording of.
 //!
 //! The rows differ along what the rule generalises over: which KIND of resource the new target
 //! is (an internet gateway, an elastic network interface, a NAT gateway), which member of the
@@ -43,9 +45,9 @@ use super::wire::{param, Param};
 /// The Region every call here is signed for.
 const REGION: &str = "us-east-1";
 
-/// Amazon EC2's code for a route the named table does not hold ("InvalidRoute.NotFound — the
-/// specified route does not exist", EC2 API "Error codes").
-const INVALID_ROUTE_NOT_FOUND: &str = "InvalidRoute.NotFound";
+/// Amazon EC2's code for a value a request got wrong, which is the class a replacement refuses
+/// a destination its table holds no route for with.
+const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 
 /// The block the VPC every row's table belongs to is created with, the subnet-sized block the
 /// interface and the NAT gateway of the estate live in, and the destination every row's route
@@ -518,7 +520,7 @@ async fn replace_route_refuses_the_requests_that_name_no_route() {
                 param("GatewayId", &estate.internet_gateway_id),
             ],
             400,
-            INVALID_ROUTE_NOT_FOUND,
+            INVALID_PARAMETER_VALUE,
         ),
         (
             "a network interface the account does not hold",
@@ -596,8 +598,8 @@ async fn replace_route_refuses_the_requests_that_name_no_route() {
     );
     assert_eq!(
         error_code(&body),
-        INVALID_ROUTE_NOT_FOUND,
-        "case {case:?}: expected {INVALID_ROUTE_NOT_FOUND}, got {body}"
+        INVALID_PARAMETER_VALUE,
+        "case {case:?}: expected {INVALID_PARAMETER_VALUE}, got {body}"
     );
 
     // Nothing any of the refusals asked for was written: the route still points where the
