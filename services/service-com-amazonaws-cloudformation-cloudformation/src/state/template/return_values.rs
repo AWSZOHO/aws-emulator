@@ -451,10 +451,14 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // Source: `AWS::Neptune::DBCluster`'s own "Return values" section — the resource id
         // that service minted, the cluster's two connection endpoints and the port its engine
         // listens on, published FLAT exactly as the Amazon DocumentDB cluster above publishes
-        // them. Stated beside the arms that fill them
-        // ([`crate::state::provisioner::neptune_relational`]).
+        // them — and `AWS::Neptune::DBInstance`'s, where a member instance publishes its own
+        // endpoint and the port it accepts connections on. Stated beside the arms that fill
+        // them ([`crate::state::provisioner::neptune_relational`]).
         crate::state::provisioner::neptune_relational::NEPTUNE_DB_CLUSTER => {
             crate::state::provisioner::neptune_relational::NEPTUNE_DB_CLUSTER_ATTRIBUTES
+        }
+        crate::state::provisioner::neptune_relational::NEPTUNE_DB_INSTANCE => {
+            crate::state::provisioner::neptune_relational::NEPTUNE_DB_INSTANCE_ATTRIBUTES
         }
         SECRETSMANAGER_SECRET => &["Id"],
         EC2_VPC => &["VpcId"],

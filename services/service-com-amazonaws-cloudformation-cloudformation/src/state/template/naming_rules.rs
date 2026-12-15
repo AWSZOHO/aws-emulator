@@ -370,8 +370,10 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         // created by the same call ([`crate::state::provisioner::neptune_relational`]), and
         // `com.amazonaws.neptune#CreateDBClusterMessage$DBClusterIdentifier` states the rules
         // in the same words ("Must contain from 1 to 63 letters, numbers, or hyphens", "This
-        // parameter is stored as a lowercase string").
-        | crate::state::provisioner::neptune_relational::NEPTUNE_DB_CLUSTER => {
+        // parameter is stored as a lowercase string") — as does
+        // `CreateDBInstanceMessage$DBInstanceIdentifier` for a member instance's.
+        | crate::state::provisioner::neptune_relational::NEPTUNE_DB_CLUSTER
+        | crate::state::provisioner::neptune_relational::NEPTUNE_DB_INSTANCE => {
             rules(63, Characters::LowercaseAlphanumeric)
         }
         // The Amazon RDS GROUP names, each created under a member whose own doc says "This

@@ -7,6 +7,11 @@
 //! beside it each stay inside the line bound this project holds a file to.
 
 use super::*;
+/// The Amazon AppIntegrations family's stand-in return values, carried in a file of their own
+/// so that family's rows live together and this one stays inside the line bound this project
+/// holds a file to.
+mod appintegrations;
+use appintegrations::*;
 
 /// What `Ref` returns for a resource of this type, and what `Fn::GetAtt` reads off it.
 ///
@@ -1711,6 +1716,30 @@ pub(crate) fn return_values(
             attributes.insert(
                 "ReadEndpoint".to_string(),
                 format!("{name}.cluster-ro-{label}.{region}.neptune.{URL_SUFFIX}"),
+            );
+            (name.to_string(), attributes)
+        }
+        // "Ref returns the resource name", which is the `DBInstanceIdentifier`; Fn::GetAtt:
+        // Endpoint, Port — a member instance's own connection endpoint and the port it accepts
+        // connections on, published flat for the reason the cluster's are, and standing in the
+        // same way until that service has answered for the instance
+        // ([`crate::state::provisioner::neptune_relational::db_instance_ready_attributes`]
+        // re-points both at it). The port stands in as the engine's documented default rather
+        // than as anything the declaration states: an instance of this engine publishes no port
+        // property, the port it is reached at being the CLUSTER's.
+        neptune_relational::NEPTUNE_DB_INSTANCE => {
+            let label = service_assigned_label(
+                RDS_ENDPOINT_LABEL_SALT,
+                name,
+                RDS_ENDPOINT_LABEL_HEX_DIGITS,
+            );
+            attributes.insert(
+                "Endpoint".to_string(),
+                format!("{name}.{label}.{region}.neptune.{URL_SUFFIX}"),
+            );
+            attributes.insert(
+                "Port".to_string(),
+                neptune_relational::NEPTUNE_DEFAULT_PORT.to_string(),
             );
             (name.to_string(), attributes)
         }
@@ -4944,56 +4973,4 @@ pub(crate) fn return_values(
         }
         _ => (name.to_string(), attributes),
     }
-}
-
-/// The stand-in `Ref` and `Fn::GetAtt` values of the Amazon AppIntegrations APPLICATION and EVENT
-/// INTEGRATION, computed off this match's own frame so neither type's locals sit in it.
-///
-/// The APPLICATION: "Ref returns the Application ARN" — the type's primary identifier — and
-/// `Fn::GetAtt` reads that ARN under `ApplicationArn` beside the `Id` inside it. That service
-/// MINTS both: `CreateApplication` takes the application's name, its namespace and its source
-/// configuration and no identifier at all, and answers the `Id` it assigned (a `UUID`) with the
-/// `Arn` built around it — `application/<id>` under that service's own ARN namespace. So both
-/// values are STAND-INS of those forms.
-///
-/// The EVENT INTEGRATION: "Ref returns the name of the event integration" — the handle every call
-/// of that service on one takes, so the physical id is that name — and
-/// `Fn::GetAtt EventIntegrationArn` reads the ARN AppIntegrations minted for it, which is
-/// `event-integration/<name>` under that same namespace: the very ARN that service mints, both
-/// being built from the one account id this emulator mints and the integration's name.
-///
-/// Either way `super::provisioning` re-points what is published here at what the create really
-/// answered ([`super::provisioner::Provisioner::AppIntegrationsResource`]).
-fn appintegrations_stand_in(
-    resource_type: &str,
-    name: &str,
-    region: &str,
-    mut attributes: BTreeMap<String, String>,
-) -> (String, BTreeMap<String, String>) {
-    if resource_type == appintegrations_resources::APPINTEGRATIONS_EVENT_INTEGRATION {
-        attributes.insert(
-            appintegrations_resources::EVENT_INTEGRATION_ARN_ATTRIBUTE.to_string(),
-            ::emulator_server::emulator_arn(
-                APPINTEGRATIONS_ARN_NAMESPACE,
-                region,
-                &format!("{APPINTEGRATIONS_EVENT_INTEGRATION_PATH}/{name}"),
-            ),
-        );
-        return (name.to_string(), attributes);
-    }
-    let id = generated_uuid(resource_type, name);
-    let arn = ::emulator_server::emulator_arn(
-        APPINTEGRATIONS_ARN_NAMESPACE,
-        region,
-        &format!("{APPINTEGRATIONS_APPLICATION_PATH}/{id}"),
-    );
-    attributes.insert(
-        appintegrations_resources::APPLICATION_ARN_ATTRIBUTE.to_string(),
-        arn.clone(),
-    );
-    attributes.insert(
-        appintegrations_resources::APPLICATION_ID_ATTRIBUTE.to_string(),
-        id,
-    );
-    (arn, attributes)
 }

@@ -426,6 +426,9 @@ impl Provisioner {
             Self::NeptuneDbCluster => {
                 Box::pin(read_db_cluster(ctx, region, physical_resource_id)).await
             }
+            Self::NeptuneDbInstance => {
+                describe_db_instance(ctx, region, physical_resource_id).await
+            }
             Self::NeptuneDbParameterGroup => {
                 describe_parameter_group(
                     ctx,

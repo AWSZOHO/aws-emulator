@@ -1190,6 +1190,19 @@ pub(super) enum Provisioner {
     /// publishes no endpoint, so the resource's creation is held open until that service
     /// reports it `available` and the endpoints the type publishes are read off it then.
     NeptuneDbCluster,
+    /// `AWS::Neptune::DBInstance`: a member instance of such a cluster, which `CreateDBInstance`
+    /// creates in the cluster its declaration names — on the same relational front door
+    /// ([`neptune_relational`]) — `DescribeDBInstances` reports and `DeleteDBInstance` removes.
+    /// Creating it THERE is what joins it to the cluster: that service resolves the
+    /// `DBClusterIdentifier` against the clusters it holds and reports the instance in the
+    /// cluster's own `DBClusterMembers` from then on, which is how a client discovers the
+    /// cluster's writer and its read replicas — so a stack that declares a cluster and its
+    /// instances publishes a topology that service really has.
+    ///
+    /// The create answers the instance `creating`, in which it serves no connection and
+    /// publishes no endpoint, so the resource's creation is held open until that service
+    /// reports it `available` and the endpoint the type publishes is read off it then.
+    NeptuneDbInstance,
     /// `AWS::Neptune::DBParameterGroup` and `AWS::Neptune::DBClusterParameterGroup`: the two
     /// levels of Amazon Neptune parameter group, created, written, read and deleted by the
     /// parameter-group operations of the one relational front door that serves this engine's

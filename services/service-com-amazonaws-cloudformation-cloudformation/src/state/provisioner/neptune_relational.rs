@@ -45,11 +45,14 @@
 //! ([`NEPTUNE_DB_CLUSTER_RENAMED_PROPERTIES`]) — and the type names no `Engine` property at
 //! all, this engine being the type's ([`NEPTUNE_ENGINE`]).
 //!
-//! ## Which Neptune types are NOT here
+//! ## The DB instance's own arm
 //!
-//! `AWS::Neptune::DBInstance`, which stays declared-only: it carries a
-//! `DBInstanceParameterGroupName` that is a member of no create at all, so it needs an arm of
-//! its own rather than a registration against one of these.
+//! `AWS::Neptune::DBInstance` has an arm of its own ([`create_neptune_db_instance`]) for the
+//! same reason: the type names no `Engine` property, its engine being the type's
+//! ([`NEPTUNE_ENGINE`]), and the properties it publishes are a small subset of what that
+//! front door's `CreateDBInstance` takes — the rest of the call's members are settings an
+//! instance of this engine does not own, because its port, its storage, its encryption and
+//! its master user are the CLUSTER's.
 
 use super::*;
 
@@ -57,6 +60,11 @@ use super::*;
 /// `DescribeDBClusters`, `ModifyDBCluster` and `DeleteDBCluster` each address one by — so
 /// this resource's physical id needs no replacing by what the create answered.
 pub(crate) const NEPTUNE_DB_CLUSTER: &str = "AWS::Neptune::DBCluster";
+
+/// `AWS::Neptune::DBInstance`: a member instance of such a cluster. "Ref returns the resource
+/// name", which is the `DBInstanceIdentifier` `DescribeDBInstances`, `ModifyDBInstance` and
+/// `DeleteDBInstance` each address one by — so this resource's physical id is that identifier.
+pub(crate) const NEPTUNE_DB_INSTANCE: &str = "AWS::Neptune::DBInstance";
 
 /// `AWS::Neptune::DBClusterParameterGroup`: "Ref returns the resource name", which is the DB
 /// cluster parameter group name every call on one takes — so this resource's physical id is
@@ -421,4 +429,145 @@ pub(crate) async fn update_neptune_db_cluster(
     // The cluster keeps the identity it was created with — the resource id and the endpoints
     // all follow the identifier — so a modification re-points no return value of this type.
     Ok(Some(Created::default()))
+}
+
+// ---------------------------------------------------------------------------
+// AWS::Neptune::DBInstance
+// ---------------------------------------------------------------------------
+
+/// The `Fn::GetAtt` attributes `AWS::Neptune::DBInstance` publishes, in the sorted order a
+/// resource's attribute map holds them in: the instance's own connection endpoint and the port
+/// it accepts connections on. Both are published FLAT, exactly as the Amazon DocumentDB
+/// instance publishes them ([`super::docdb_resources::DOCDB_DB_INSTANCE_ATTRIBUTES`]) and
+/// where the Amazon RDS instance publishes members of its read-only `Endpoint` structure.
+///
+/// Stated here, beside the arms that fill them, so the naming rules' stand-ins
+/// ([`crate::state::template::return_values`]) and the values read off the owning service
+/// ([`super::rds_published_endpoints::flat_db_instance_endpoint_attributes`]) cannot name the
+/// same attribute differently.
+pub(crate) const NEPTUNE_DB_INSTANCE_ATTRIBUTES: &[&str] = &["Endpoint", "Port"];
+
+/// The members of this control plane's `CreateDBInstance`
+/// (`smithy_query(query="operation", operation="CreateDBInstance")` on its model) that an
+/// `AWS::Neptune::DBInstance` declaration can carry, with each list's element name from its
+/// list shape's member `@xmlName` (`smithy_query(query="shape", shape="TagList")`: `Tag`).
+///
+/// This is the catalogue the declaration is walked against: the type's own properties ARE
+/// these members, under the same spellings, so a property whose name is one of them is passed
+/// through under it and one the catalogue does not carry is refused rather than dropped
+/// ([`query_members`]) — an instance created without something its declaration asked for being
+/// configured differently from what the template declared.
+///
+/// The create's remaining members are deliberately absent, because this type publishes no
+/// property for any of them: the ENGINE is the type's ([`NEPTUNE_ENGINE`]), and the port, the
+/// storage, the encryption key, the backup window and the master user are all the CLUSTER's
+/// ("Not applicable. The port is managed by the DB cluster", and the same sentence on each of
+/// the others), so a declaration naming one names a property of no Amazon Neptune instance.
+const NEPTUNE_CREATE_DB_INSTANCE_MEMBERS: &[(&str, QueryMember)] = &[
+    ("AutoMinorVersionUpgrade", QueryMember::Scalar),
+    ("AvailabilityZone", QueryMember::Scalar),
+    ("DBClusterIdentifier", QueryMember::Scalar),
+    ("DBInstanceClass", QueryMember::Scalar),
+    ("DBInstanceIdentifier", QueryMember::Scalar),
+    ("DBParameterGroupName", QueryMember::Scalar),
+    ("DBSubnetGroupName", QueryMember::Scalar),
+    ("PreferredMaintenanceWindow", QueryMember::Scalar),
+    ("Tags", QueryMember::List("Tag")),
+];
+
+/// The properties of `AWS::Neptune::DBInstance` the walk over the declaration does NOT turn
+/// into a `CreateDBInstance` member, each for a reason of its own — the same split the Amazon
+/// RDS instance's catalogue is in
+/// ([`super::DB_INSTANCE_PROPERTIES_NOT_SENT`]).
+const NEPTUNE_DB_INSTANCE_PROPERTIES_NOT_SENT: &[&str] = &[
+    // The identifier CloudFormation decides, which is this resource's physical id ("Ref
+    // returns the resource name"): the arm sets the member from that id, so the walk must not
+    // also push the declared spelling of it.
+    "DBInstanceIdentifier",
+    // The tag list carries the declared tags AND the ones CloudFormation propagates to the
+    // resource, so the arm builds it out of both.
+    "Tags",
+    // Members of a DIFFERENT call, which say nothing about the instance a create makes:
+    // `ModifyDBInstance` takes `AllowMajorVersionUpgrade` (it governs how a LATER modification
+    // reaches the instance), and `RestoreDBInstanceFromDBSnapshot` takes the snapshot an
+    // instance is rebuilt FROM.
+    "AllowMajorVersionUpgrade",
+    "DBSnapshotIdentifier",
+];
+
+/// Create the DB instance an `AWS::Neptune::DBInstance` declares.
+///
+/// The evaluated declaration IS the request ([`NEPTUNE_CREATE_DB_INSTANCE_MEMBERS`]), with the
+/// two values CloudFormation decides set on the way out: the `DBInstanceIdentifier`, which is
+/// this resource's physical id, and the ENGINE this type fixes ([`NEPTUNE_ENGINE`]). The tag
+/// list is built from the declared tags plus the ones CloudFormation propagates.
+///
+/// The instance is created in the CLUSTER its `DBClusterIdentifier` names, which the owning
+/// service resolves against the clusters it HOLDS before it will create one in it — so a stack
+/// declaring both can only reach `CREATE_COMPLETE` if the cluster really exists there, and the
+/// cluster's own `DBClusterMembers` reports the instance from then on, which is how a client
+/// discovers the cluster's writer and its replicas.
+///
+/// What the create ANSWERS replaces the identifier CloudFormation's naming rules had computed:
+/// the instance is held under the spelling that service answered it stored it under
+/// ([`stored_identity`]). The ENDPOINT is not read here — an instance that is still `creating`
+/// publishes none it serves on — so it is read once that service reports it up
+/// ([`super::rds_published_endpoints::flat_db_instance_endpoint_attributes`]).
+pub(crate) async fn create_neptune_db_instance(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    propagated: &[(String, String)],
+) -> Result<Created, Refusal> {
+    let mut parameters = query_members(
+        &resource.properties,
+        NEPTUNE_CREATE_DB_INSTANCE_MEMBERS,
+        // The type spells every property it publishes as the create's own member.
+        &[],
+        NEPTUNE_DB_INSTANCE_PROPERTIES_NOT_SENT,
+        NEPTUNE_DB_INSTANCE,
+    )?;
+    parameters.push((
+        "DBInstanceIdentifier".to_string(),
+        resource.physical_resource_id.clone(),
+    ));
+    parameters.push(("Engine".to_string(), NEPTUNE_ENGINE.to_string()));
+    push_tag_list(
+        &mut parameters,
+        "Tags",
+        "Tag",
+        &tags_of(&resource.properties, propagated),
+    );
+    let answered = call_query_as(
+        ctx,
+        RDS_SIGNING_NAME,
+        NEPTUNE_SDK_SERVICE,
+        region,
+        RDS_API_VERSION,
+        "CreateDBInstance",
+        &parameters,
+    )
+    .await?;
+    Ok(Created {
+        physical_resource_id: stored_identity(&answered, "DBInstanceIdentifier"),
+        attributes: BTreeMap::new(),
+    })
+}
+
+/// The endpoint attributes `AWS::Neptune::DBInstance` publishes, read off the instance once the
+/// owning service reports it `available` — the address and the port a client really connects
+/// to, which only that service can report
+/// ([`super::rds_published_endpoints::flat_db_instance_endpoint_attributes`]).
+pub(crate) async fn db_instance_ready_attributes(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    physical_resource_id: &str,
+) -> Result<BTreeMap<String, String>, Refusal> {
+    super::rds_published_endpoints::flat_db_instance_endpoint_attributes(
+        ctx,
+        NEPTUNE_SDK_SERVICE,
+        region,
+        physical_resource_id,
+    )
+    .await
 }

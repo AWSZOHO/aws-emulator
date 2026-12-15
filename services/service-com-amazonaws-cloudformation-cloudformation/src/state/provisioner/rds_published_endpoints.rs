@@ -153,3 +153,60 @@ pub(crate) async fn db_instance_ready_attributes(
     }
     Ok(attributes)
 }
+
+/// The endpoint attributes an INSTANCE type publishing them FLAT reads off the instance once
+/// the owning service reports it `available`: `Endpoint` and `Port`.
+///
+/// `AWS::DocDB::DBInstance` and `AWS::Neptune::DBInstance` both publish the instance's own
+/// connection endpoint and its port as plain return values, where the Amazon RDS instance
+/// above publishes members of its read-only `Endpoint` structure — and a client that reads one
+/// out of a stack output CONNECTS to it, so both are the values the service that owns the
+/// instance really published for it. One function, because the two types read the same members
+/// of the same record: an instance reports its endpoint as the STRUCTURE `Endpoint`, whose
+/// `Address` is "the DNS address for the instance" and whose `Port` is "the port that the
+/// database engine is listening on" (`smithy_query(query="shape", shape="Endpoint")`).
+///
+/// `sdk_service` is the name the calling type's provider reports the called service under,
+/// since three control planes share this front door and nothing on the wire tells them apart
+/// ([`call_query_as`]).
+pub(crate) async fn flat_db_instance_endpoint_attributes(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    sdk_service: &str,
+    region: &str,
+    physical_resource_id: &str,
+) -> Result<BTreeMap<String, String>, Refusal> {
+    let mut attributes = BTreeMap::new();
+    let parameters = vec![(
+        "DBInstanceIdentifier".to_string(),
+        physical_resource_id.to_string(),
+    )];
+    let answered = match call_query_as(
+        ctx,
+        RDS_SIGNING_NAME,
+        sdk_service,
+        region,
+        RDS_API_VERSION,
+        "DescribeDBInstances",
+        &parameters,
+    )
+    .await
+    {
+        Ok(answered) => answered,
+        // An instance that service no longer holds publishes no endpoint: the readiness arm
+        // beside this one is what reports the resource's own failure for it.
+        Err(refusal) if refusal.code == super::DB_INSTANCE_NOT_FOUND => return Ok(attributes),
+        Err(refusal) => return Err(refusal),
+    };
+    let endpoint = xml_scalar_children(&answered, "Endpoint");
+    for (attribute, member) in [("Endpoint", "Address"), ("Port", "Port")] {
+        let Some(value) = endpoint
+            .get(member)
+            .and_then(scalar_text)
+            .filter(|value| !value.is_empty())
+        else {
+            continue;
+        };
+        attributes.insert(attribute.to_string(), value);
+    }
+    Ok(attributes)
+}

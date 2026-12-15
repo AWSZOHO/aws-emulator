@@ -267,44 +267,19 @@ pub(crate) async fn db_cluster_ready_attributes(
 /// An instance reports its endpoint as the STRUCTURE `Endpoint`, whose `Address` is "specifies
 /// the DNS address for the instance" and whose `Port` is "specifies the port that the database
 /// engine is listening on" (`smithy_query(query="shape", shape="Endpoint")`), so the type's
-/// two flat return values are read out of that member by name.
+/// two flat return values are read out of that member by name — the reading every instance
+/// type publishing them FLAT shares
+/// ([`super::rds_published_endpoints::flat_db_instance_endpoint_attributes`]).
 pub(crate) async fn db_instance_ready_attributes(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     physical_resource_id: &str,
 ) -> Result<BTreeMap<String, String>, Refusal> {
-    let mut attributes = BTreeMap::new();
-    let parameters = vec![(
-        "DBInstanceIdentifier".to_string(),
-        physical_resource_id.to_string(),
-    )];
-    let answered = match call_query_as(
+    super::rds_published_endpoints::flat_db_instance_endpoint_attributes(
         ctx,
-        RDS_SIGNING_NAME,
         DOCDB_SDK_SERVICE,
         region,
-        RDS_API_VERSION,
-        "DescribeDBInstances",
-        &parameters,
+        physical_resource_id,
     )
     .await
-    {
-        Ok(answered) => answered,
-        // An instance that service no longer holds publishes no endpoint: the readiness arm
-        // beside this one is what reports the resource's own failure for it.
-        Err(refusal) if refusal.code == super::DB_INSTANCE_NOT_FOUND => return Ok(attributes),
-        Err(refusal) => return Err(refusal),
-    };
-    let endpoint = xml_scalar_children(&answered, "Endpoint");
-    for (attribute, member) in [("Endpoint", "Address"), ("Port", "Port")] {
-        let Some(value) = endpoint
-            .get(member)
-            .and_then(scalar_text)
-            .filter(|value| !value.is_empty())
-        else {
-            continue;
-        };
-        attributes.insert(attribute.to_string(), value);
-    }
-    Ok(attributes)
 }

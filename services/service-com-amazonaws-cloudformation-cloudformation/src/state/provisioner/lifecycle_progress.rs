@@ -195,6 +195,20 @@ impl Provisioner {
                 ))
                 .await
             }
+            // And the Amazon Neptune INSTANCE is in the position the Amazon RDS one is: its
+            // create is the same front door's and answers the instance `creating`, in which it
+            // serves no connection and publishes no endpoint a client can reach — so the
+            // resource's creation is finished once that service reports it `available`, which
+            // is also when the cluster it joined reports it as one of its members.
+            Self::NeptuneDbInstance => {
+                Box::pin(db_instance_readiness(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                    declared,
+                ))
+                .await
+            }
             // The Amazon DocumentDB cluster and instance are in exactly that position: their
             // creates are the same front door's, and each answers the resource `creating`, in
             // which it serves no connection and publishes no endpoint a client can reach —
@@ -877,6 +891,17 @@ impl Provisioner {
                         physical_resource_id,
                     ),
                 )
+                .await
+            }
+            // A member instance publishes its own endpoint the same way, under the FLAT names
+            // its type's return values carry
+            // ([`super::neptune_relational::NEPTUNE_DB_INSTANCE_ATTRIBUTES`]).
+            Self::NeptuneDbInstance => {
+                Box::pin(neptune_relational::db_instance_ready_attributes(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
                 .await
             }
             // The Amazon DocumentDB cluster and instance publish their endpoints the same

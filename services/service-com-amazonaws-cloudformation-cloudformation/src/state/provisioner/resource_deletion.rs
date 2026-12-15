@@ -470,6 +470,12 @@ impl Provisioner {
             Self::NeptuneDbCluster => {
                 Box::pin(delete_db_cluster(ctx, region, resource, final_snapshot)).await
             }
+            // The INSTANCE's delete is that same front door's arm, which carries what becomes
+            // of the data the same way — and removing the instance is what takes it out of the
+            // cluster's own member list.
+            Self::NeptuneDbInstance => {
+                delete_db_instance(ctx, region, resource, final_snapshot).await
+            }
             Self::NeptuneDbParameterGroup => {
                 delete_parameter_group(
                     ctx,

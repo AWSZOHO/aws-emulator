@@ -618,6 +618,16 @@ impl Provisioner {
                 ))
                 .await
             }
+            Self::NeptuneDbInstance => {
+                // Boxed for the reason the cluster arm above is.
+                Box::pin(neptune_relational::create_neptune_db_instance(
+                    ctx,
+                    region,
+                    resource,
+                    propagated,
+                ))
+                .await
+            }
             Self::NeptuneDbParameterGroup => {
                 create_parameter_group(
                     ctx,
