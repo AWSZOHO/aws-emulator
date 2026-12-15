@@ -65,7 +65,7 @@ const NOT_FOUND_STATUS: u16 = 404;
 /// One call of Amazon Managed Service for Prometheus over the `restJson1` wire its model
 /// declares, on the URI that operation's own `@http` binding names, signed for `aps` — that
 /// model's own `sigv4Name` — in the Region the stack's resources live in.
-async fn amp_get(router: &MultiServiceRouter, uri: &str) -> (u16, Value) {
+pub(crate) async fn amp_get(router: &MultiServiceRouter, uri: &str) -> (u16, Value) {
     let request = http::Request::builder()
         .method("GET")
         .uri(format!("https://aps.{REGION}.amazonaws.com{uri}"))
@@ -92,7 +92,7 @@ async fn amp_get(router: &MultiServiceRouter, uri: &str) -> (u16, Value) {
 
 /// The `ws-` id a workspace ARN carries, which is what every call of that service on the
 /// workspace takes.
-fn workspace_id_of(arn: &str) -> String {
+pub(crate) fn workspace_id_of(arn: &str) -> String {
     arn.rsplit_once(":workspace/")
         .unwrap_or_else(|| panic!("{arn:?} is no workspace ARN"))
         .1

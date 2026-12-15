@@ -231,16 +231,19 @@ const QSP_THRESHOLD_MEMBER: &str = "qspThreshold";
 const ANOMALY_DETECTOR_MEMBERS: &[(&str, &str)] = &[
     (APS_ALIAS_PROPERTY, ALIAS_MEMBER),
     ("EvaluationIntervalInSeconds", "evaluationIntervalInSeconds"),
-    ("Labels", "labels"),
 ];
 
 /// The members `PutAnomalyDetector` shares with the create, which is what a CHANGED declaration
 /// of one reaches the detector through: that call takes the interval, the missing-data action,
 /// the configuration and the labels, addressed by the workspace and the detector's own id.
-const ANOMALY_DETECTOR_UPDATE_MEMBERS: &[(&str, &str)] = &[
-    ("EvaluationIntervalInSeconds", "evaluationIntervalInSeconds"),
-    ("Labels", "labels"),
-];
+const ANOMALY_DETECTOR_UPDATE_MEMBERS: &[(&str, &str)] =
+    &[("EvaluationIntervalInSeconds", "evaluationIntervalInSeconds")];
+
+/// The property a detector states its Prometheus metric labels in, and the member the create and
+/// the put take them as: a MAP keyed by label name, which is why the declaration is MAPPED onto
+/// it ([`insert_labels`]) rather than copied across as the declaration wrote it.
+const LABELS_PROPERTY: &str = "Labels";
+const LABELS_MEMBER: &str = "labels";
 
 /// The two properties of that type whose value is a UNION or a nested structure and so is mapped
 /// one member at a time, and the members the API takes them as.
@@ -273,7 +276,7 @@ const ANOMALY_DETECTOR_PROPERTIES: &[&str] = &[
     APS_ALIAS_PROPERTY,
     CONFIGURATION_PROPERTY,
     "EvaluationIntervalInSeconds",
-    "Labels",
+    LABELS_PROPERTY,
     MISSING_DATA_ACTION_PROPERTY,
     "Tags",
     APS_WORKSPACE_PROPERTY,
@@ -799,13 +802,17 @@ async fn reconcile_workspace_configuration(
 
 /// One declared per-label-set limit as the member that call takes it as.
 ///
-/// The LABEL SET itself goes through VERBATIM: it is a map from label NAME to label value, whose
-/// keys are the caller's own data rather than modelled member names, so re-casing them would
-/// enforce the limit on another label set than the one declared.
+/// The LABEL SET is a map from label NAME to label value, whose keys are the caller's own data
+/// rather than modelled member names — so its names are never re-cased, and the declaration is
+/// mapped onto that map from either spelling CloudFormation publishes such a property in
+/// ([`declared_key_value_pairs`]), exactly as a detector's labels are ([`insert_labels`]).
 fn limits_per_label_set(declared: &Value) -> Value {
     let mut entry = Map::new();
     if let Some(label_set) = declared.get(LABEL_SET_PROPERTY) {
-        entry.insert(LABEL_SET_MEMBER.to_string(), label_set.clone());
+        entry.insert(
+            LABEL_SET_MEMBER.to_string(),
+            Value::Object(key_value_map(&declared_key_value_pairs(Some(label_set)))),
+        );
     }
     if let Some(limits) = declared.get(LIMITS_PROPERTY) {
         entry.insert(
@@ -844,6 +851,7 @@ pub(super) async fn create_aps_anomaly_detector(
         Value::String(client_token(resource)),
     );
     copy_members(&properties, ANOMALY_DETECTOR_MEMBERS, &mut request);
+    insert_labels(&properties, &mut request);
     // The ALIAS is `@required` on the create: a declaration that states none still describes a
     // detector, so the create is made under the name CloudFormation decided for the resource —
     // the same value the sibling types are named by ([`declared_name`]).
@@ -914,6 +922,7 @@ pub(super) async fn update_aps_anomaly_detector(
         .unwrap_or_else(Map::new);
     let mut request = Map::new();
     copy_members(&properties, ANOMALY_DETECTOR_UPDATE_MEMBERS, &mut request);
+    insert_labels(&properties, &mut request);
     insert_detector_configuration(&properties, &mut request);
     request.insert(
         CLIENT_TOKEN_MEMBER.to_string(),
@@ -992,6 +1001,26 @@ pub(super) async fn describe_aps_anomaly_detector(
                 ],
             )
         }))
+}
+
+/// The Prometheus metric labels a detector's declaration states, as the `labels` MAP the create
+/// and the put take them as.
+///
+/// The member is a map from label NAME to label value — keys of the REQUESTER's own rather than
+/// modelled member names — so the declaration is mapped onto it from either spelling
+/// CloudFormation publishes such a property in ([`declared_key_value_pairs`]): a declaration
+/// stating the `[{Key, Value}]` list reaches the same map as one stating the map itself, instead
+/// of travelling as a list that service has no member for. A declaration that states the
+/// property states the labels the detector is to carry, so an empty one asks for none; one that
+/// states no label property at all asks for no label.
+fn insert_labels(properties: &Map<String, Value>, request: &mut Map<String, Value>) {
+    let Some(declared) = properties.get(LABELS_PROPERTY) else {
+        return;
+    };
+    request.insert(
+        LABELS_MEMBER.to_string(),
+        Value::Object(key_value_map(&declared_key_value_pairs(Some(declared)))),
+    );
 }
 
 /// The detector's algorithm configuration and its missing-data action as the members the create
@@ -1721,7 +1750,7 @@ fn aps_modelled(property: &str) -> ModelledScalar {
         | MAX_SERIES_PROPERTY
         | QSP_THRESHOLD_PROPERTY => ModelledScalar::Number,
         "MarkAsAnomaly" | "Skip" => ModelledScalar::Boolean,
-        "Labels" | LABEL_SET_PROPERTY | "Tags" => ModelledScalar::TextThroughout,
+        LABELS_PROPERTY | LABEL_SET_PROPERTY | "Tags" => ModelledScalar::TextThroughout,
         _ => ModelledScalar::AsWritten,
     }
 }

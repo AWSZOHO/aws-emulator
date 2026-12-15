@@ -2235,49 +2235,61 @@ pub(super) fn is_cloudformation_tag(key: &str) -> bool {
     super::provisioning::is_stack_provenance_tag(key)
 }
 
-/// The tags a resource's own declaration asks for, in the order it writes them.
-///
-/// CloudFormation spells a type's `Tags` property either as the `[{Key, Value}]` list most
-/// types publish or as the MAP of tag key to value a few do
-/// (`AWS::FIS::ExperimentTemplate`), and both are read here, so a declaration reaches the
-/// owning service whichever spelling the type uses. A tag with no key is not a tag and is
-/// dropped rather than sent as an empty one; a value that is not a string is sent as the
-/// text it is, since a tag value is a string on every wire that takes one.
-///
-/// A key the LIST form states twice is one tag, not two — a tag set is a map from key to
-/// value, so a repeated key keeps its first position with the later value, which is the
-/// same rule [`super::provisioning::StackProvenance::tags_for`] applies to a stack's own
-/// tags. (The map form cannot state a key twice.)
+/// The tags a resource's own declaration asks for, in the order it writes them — its `Tags`
+/// property read as the collection of caller-keyed pairs it is
+/// ([`declared_key_value_pairs`]), so a declaration reaches the owning service whether the
+/// type spells the property as the `[{Key, Value}]` list most publish or as the MAP of tag key
+/// to value a few do (`AWS::FIS::ExperimentTemplate`).
 pub(super) fn declared_tags(properties: &Value) -> Vec<(String, String)> {
-    let declared: Vec<(String, String)> = match properties.get("Tags") {
-        Some(Value::Array(tags)) => tags
+    declared_key_value_pairs(properties.get("Tags"))
+}
+
+/// One declared collection of KEY/VALUE pairs whose keys are the CALLER's own — a tag set, a
+/// set of metric labels — as the ordered pairs the declaration states.
+///
+/// The rule: such a property is published in one of two spellings, the `[{Key, Value}]` LIST
+/// most types use or the MAP of key to value a few do, and both are read here, so a
+/// declaration reaches the map member the owning API takes whichever spelling the type uses.
+/// A pair with no key is not a pair and is dropped rather than sent as an empty one; a value
+/// that is not a string is sent as the text it is, since such a collection's values are
+/// strings on every wire that takes one.
+///
+/// A key the LIST form states twice is ONE pair, not two — the member it reaches is a map from
+/// key to value — so a repeated key keeps its first position with the later value, which is
+/// the same rule [`super::provisioning::StackProvenance::tags_for`] applies to a stack's own
+/// tags. (The map form cannot state a key twice.) The result is ORDERED, declaration order
+/// first, so the same declaration builds the same request however the maps behind it happen to
+/// iterate.
+pub(super) fn declared_key_value_pairs(declared: Option<&Value>) -> Vec<(String, String)> {
+    let stated: Vec<(String, String)> = match declared {
+        Some(Value::Array(entries)) => entries
             .iter()
-            .filter_map(|tag| {
-                let key = tag.get("Key").and_then(Value::as_str)?;
+            .filter_map(|entry| {
+                let key = entry.get("Key").and_then(Value::as_str)?;
                 if key.is_empty() {
                     return None;
                 }
                 Some((
                     key.to_string(),
-                    tag.get("Value").map(attribute_text).unwrap_or_default(),
+                    entry.get("Value").map(attribute_text).unwrap_or_default(),
                 ))
             })
             .collect(),
-        Some(Value::Object(tags)) => tags
+        Some(Value::Object(entries)) => entries
             .iter()
             .filter(|(key, _)| !key.is_empty())
             .map(|(key, value)| (key.clone(), attribute_text(value)))
             .collect(),
         _ => Vec::new(),
     };
-    let mut tags: Vec<(String, String)> = Vec::with_capacity(declared.len());
-    for (key, value) in declared {
-        match tags.iter().position(|(held, _)| *held == key) {
-            Some(index) => tags[index].1 = value,
-            None => tags.push((key, value)),
+    let mut pairs: Vec<(String, String)> = Vec::with_capacity(stated.len());
+    for (key, value) in stated {
+        match pairs.iter().position(|(held, _)| *held == key) {
+            Some(index) => pairs[index].1 = value,
+            None => pairs.push((key, value)),
         }
     }
-    tags
+    pairs
 }
 
 /// AWS's reserved tag-key namespace: "the `aws:` prefix is reserved for AWS use", so it is
@@ -2315,9 +2327,17 @@ pub(super) fn tags_as_list(tags: &[(String, String)], members: (&str, &str)) -> 
 }
 
 /// A tag set as the MAP of tag key to value a creating API that takes one takes (Amazon
-/// SQS's `tags`, AWS FIS's `tags`).
+/// SQS's `tags`, AWS FIS's `tags`) — one use of [`key_value_map`], which is the same reading
+/// for every member keyed by names of the caller's own.
 pub(crate) fn tags_as_map(tags: &[(String, String)]) -> Map<String, Value> {
-    tags.iter()
+    key_value_map(tags)
+}
+
+/// A collection of caller-keyed pairs as the MAP member an API that takes one takes: a tag
+/// set, a set of Prometheus metric labels, a label set a limit is enforced on.
+pub(crate) fn key_value_map(pairs: &[(String, String)]) -> Map<String, Value> {
+    pairs
+        .iter()
         .map(|(key, value)| (key.clone(), Value::String(value.clone())))
         .collect()
 }
