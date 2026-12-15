@@ -34,7 +34,8 @@
 //!   naming two of them asks for an identity of two back ends at once, which no pool can
 //!   serve ([`MULTIPLE_DEVELOPER_PROVIDERS_MESSAGE`]);
 //! * a developer-provider entry carries no token, so it buys no credential at the exchange
-//!   that redeems a login into one
+//!   that redeems a login into one — which the exchange says of the pool's OWN developer
+//!   domain, the one name it can place as a back end's
 //!   ([`super::IdentityPool::refuse_developer_provider_login`]).
 
 use std::collections::HashMap;

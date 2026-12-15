@@ -91,6 +91,7 @@
 //! [`unsigned_request`] owns that, at the definition layer — the only one handed both the
 //! layer's verdict and the request it refused.
 
+mod clause_order;
 pub mod error_type_header;
 mod map_length_clause;
 pub mod unsigned_request;

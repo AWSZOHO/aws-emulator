@@ -896,7 +896,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetCredentialsFor
                 access_key_id: Some(vended.access_key_id),
                 secret_key: Some(vended.secret_key),
                 session_token: Some(vended.session_token),
-                expiration: Some(::aws_smithy_types::DateTime::from(vended.expiration)),
+                expiration: Some(crate::state::reported_instant(vended.expiration)),
             }),
         })
     }

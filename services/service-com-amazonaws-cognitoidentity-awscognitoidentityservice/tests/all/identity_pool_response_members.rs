@@ -46,10 +46,17 @@ fn expected_arn(region: &str, identity_pool_id: &str) -> String {
 
 /// Seconds since the epoch, as an `awsJson` body writes an instant and as this suite reads
 /// one, so a reported instant can be compared against the clock the call ran under.
+///
+/// Read at the MILLISECOND the instant falls in, which is the resolution this service reports
+/// an instant at (`crate::state::reported_instant`, three fractional digits at most): a window
+/// stated at the host clock's own nanosecond resolution would not contain the millisecond the
+/// call inside it is reported at.
 fn epoch_seconds(at: SystemTime) -> f64 {
-    at.duration_since(UNIX_EPOCH)
+    let millis = at
+        .duration_since(UNIX_EPOCH)
         .expect("the clock is at or after the epoch")
-        .as_secs_f64()
+        .as_millis();
+    u64::try_from(millis).unwrap_or(u64::MAX) as f64 / 1_000.0
 }
 
 /// The instant `member` carries on `body`, asserting the member is there and is an instant.

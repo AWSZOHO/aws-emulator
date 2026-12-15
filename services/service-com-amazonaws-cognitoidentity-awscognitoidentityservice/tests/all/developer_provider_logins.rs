@@ -17,7 +17,10 @@
 //!   naming two of them is refused the bad input parameter it is, with no identity minted and
 //!   no token vended;
 //! * such an entry carries no token, so it buys no credential at the exchange that redeems a
-//!   login into one, whichever domain it names and whether or not it is the pool's own.
+//!   login into one. The exchange says so of the pool's OWN developer domain, which is the one
+//!   name it can place as a back end's rather than a provider's; an entry keyed by a domain the
+//!   pool's configuration does not hold at all names nothing this service can place, so the
+//!   exchange answers it the login mismatch it is instead.
 //!
 //! And the identity side of the same call: an UNAUTHENTICATED identity a developer-login call
 //! resolves AWAY from — because the developer user identifier it presents is already
@@ -78,6 +81,10 @@ const SEVERAL_DEVELOPER_PROVIDERS: &str =
     "An identity pool only supports one developer provider. The logins provided have more \
      than one developer provider.";
 const NOT_A_COGNITO_TOKEN: &str = "Invalid login token. Not a Cognito token.";
+/// The sentence the exchange refuses a `Logins` map with that is no login of the identity it
+/// names nor of a provider the pool declares. Fixed text, pinned here for the same reason.
+const UNMATCHED_LOGINS: &str = "Logins don't match. Please include at least one valid login \
+                               for this identity or identity pool.";
 const CANNOT_MERGE_IDENTITIES: &str = "Cannot merge these identities.";
 
 /// The sentinel a read of an identity a join absorbed opens its `Logins` list with.
@@ -340,10 +347,13 @@ async fn a_logins_map_naming_several_developer_providers_is_refused() {
     }
 }
 
-/// RULE: a developer-provider entry carries a developer user identifier and no token, so the
-/// credential exchange refuses it as the value it is — whichever domain names it, the pool's
-/// own included — while an entry of a provider this service can place is not refused for
-/// that reason.
+/// RULE: a `Logins` entry keyed by the pool's OWN developer provider carries a developer user
+/// identifier and no token, so the credential exchange refuses it as the value it is — while an
+/// entry keyed by a domain the pool's configuration does not hold names no provider this
+/// service can place at all, so nothing about it says its value is not a token: it is simply no
+/// login of the identity named or of a provider the pool declares, and the exchange answers it
+/// the login mismatch it is. An entry of a provider this service CAN place is not refused for
+/// either reason.
 #[tokio::test]
 async fn the_exchange_refuses_a_developer_provider_entry_whatever_domain_names_it() {
     let emulator = Emulator::new(false);
@@ -358,42 +368,41 @@ async fn the_exchange_refuses_a_developer_provider_entry_whatever_domain_names_i
         .expect("GetId answers an IdentityId")
         .to_string();
 
-    // (case, the logins presented)
-    let rows: Vec<(&str, Value)> = vec![
+    // (case, the logins presented, the sentence owed)
+    let rows: Vec<(&str, Value, &str)> = vec![
         (
             "the pool's own developer provider",
             json!({DEVELOPER_PROVIDER: "backend-user-1"}),
+            NOT_A_COGNITO_TOKEN,
         ),
         (
             "a domain the pool was never created with",
             json!({"login.example.other": "other-backend-user"}),
+            UNMATCHED_LOGINS,
         ),
         (
             "a bare back-end name",
             json!({"my_backend": "bare-name-user"}),
+            UNMATCHED_LOGINS,
         ),
         (
-            "such a domain beside a public provider's login",
+            "such a domain beside a second domain of nobody's",
             json!({
                 "login.example.other": "other-backend-user",
-                PUBLIC_PROVIDER: "an-oauth-access-token",
+                "login.example.third": "third-backend-user",
             }),
+            UNMATCHED_LOGINS,
         ),
     ];
 
-    for (case, logins) in &rows {
+    for (case, logins, owed) in &rows {
         let answered = answer(
             &emulator,
             EXCHANGE,
             &json!({"IdentityId": &guest, "Logins": logins}),
         )
         .await;
-        assert_refused(
-            case,
-            &answered,
-            "NotAuthorizedException",
-            NOT_A_COGNITO_TOKEN,
-        );
+        assert_refused(case, &answered, "NotAuthorizedException", owed);
         assert!(
             answered.1.get("Credentials").is_none(),
             "case {case:?}: a refused exchange vends nothing, got {}",

@@ -10,10 +10,12 @@
 //!   the pool's listing no longer reports it, and the login the pool had indexed against it
 //!   resolves nothing, so presenting that login again mints a NEW identity — while an
 //!   identity the batch did not name is untouched;
-//! * an id this service holds no identity for has nothing left to delete, so a batch
-//!   repeating an id, a batch mixing stored ids with ids nothing ever minted, and a second
-//!   call over an overlapping batch all answer success with nothing unprocessed and leave
+//! * an id this service holds no identity for has nothing left to delete, so a batch mixing
+//!   stored ids with ids nothing ever minted, and a second
+//!   call over an overlapping batch, answer success with nothing unprocessed and leave
 //!   the same final state;
+//! * the batch is a SET of identities, so a list naming one id more than once is refused the
+//!   modelled `InvalidParameterException` and deletes nothing;
 //! * one call deletes identities of more than one pool, each pool losing exactly the
 //!   identities the batch named;
 //! * the credentials and OpenID Connect tokens a deleted identity could be issued are no
@@ -50,6 +52,11 @@ const ABSENT_IDENTITY_IDS: [&str; 3] = [
 /// The most identities one call may name: `IdentityIdList` is modelled `length 1..60`
 /// (`smithy_query(query="shape",shape="IdentityIdList")`).
 const MAX_BATCH: usize = 60;
+
+/// AWS's fixed sentence for a batch naming one identity more than once, spelled as a literal
+/// so the wire-visible text is pinned by the test rather than read back out of the crate. It
+/// has no variable part: it names neither the repeated id nor how often it was named.
+const DUPLICATE_IDENTITY_IDS: &str = "List of identityIds contains duplicates.";
 
 /// A `Logins` map carrying the one federated login of the identity numbered `index` in a
 /// case's pool.
@@ -132,8 +139,8 @@ async fn populate(emulator: &Emulator, pool_id: &str, count: usize) -> Vec<Strin
 }
 
 /// One row of the deletion table: the case, how many identities the pool holds, and which
-/// of them (by index) the batch names — possibly more than once — beside how many ids
-/// naming no stored identity it also carries.
+/// of them (by index) the batch names, beside how many ids naming no stored identity it also
+/// carries.
 struct Case {
     name: &'static str,
     minted: usize,
@@ -151,7 +158,7 @@ async fn every_named_identity_is_deleted_with_everything_that_named_it() {
 
     // The rows differ along what the rule generalises over: the SIZE of the batch (one up
     // to the modelled maximum of 60), how much of the pool it names (one identity, some,
-    // every one), whether it repeats an id, and whether it also carries ids naming no
+    // every one), and whether it also carries ids naming no
     // stored identity.
     let cases: Vec<Case> = vec![
         Case {
@@ -179,9 +186,9 @@ async fn every_named_identity_is_deleted_with_everything_that_named_it() {
             absent: 0,
         },
         Case {
-            name: "a batch repeating the same id three times",
-            minted: 2,
-            named: vec![1, 1, 1],
+            name: "two identities of a pool holding three",
+            minted: 3,
+            named: vec![0, 2],
             absent: 0,
         },
         Case {
@@ -509,6 +516,102 @@ async fn a_deleted_identity_can_no_longer_be_issued_credentials_or_a_token() {
              {status} with {body}"
         );
     }
+}
+
+/// RULE: the batch is a SET of identities, so a list naming one id MORE THAN ONCE is refused
+/// the modelled `InvalidParameterException` with AWS's fixed sentence and deletes nothing —
+/// not even the entries beside the repeated one.
+///
+/// The rows span what the rule generalises over: WHERE the repeat sits in the batch (the first
+/// two entries, the last two, either side of another id), HOW OFTEN the id is repeated (twice,
+/// three times), WHETHER the repeated id names a stored identity at all, and the SIZE of the
+/// batch (two entries up to the modelled maximum of sixty).
+#[tokio::test]
+async fn a_batch_naming_one_identity_twice_is_refused_and_deletes_nothing() {
+    let emulator = Emulator::new();
+    let pool_id = emulator
+        .pool_with_providers("delete-identities-duplicates", true, &[PROVIDER])
+        .await;
+    let minted = populate(&emulator, &pool_id, 4).await;
+    let absent = ABSENT_IDENTITY_IDS[0].to_string();
+    // The modelled maximum batch with its last entry repeating its first.
+    let mut max_batch: Vec<String> = (1..MAX_BATCH)
+        .map(|index| format!("us-east-1:{index:0>8}-0000-0000-0000-000000000000"))
+        .collect();
+    max_batch.push(max_batch[0].clone());
+
+    // (case, the ids the batch names)
+    let cases: Vec<(&str, Vec<String>)> = vec![
+        (
+            "one stored id named twice",
+            vec![minted[0].clone(), minted[0].clone()],
+        ),
+        (
+            "one stored id named three times",
+            vec![minted[0].clone(), minted[0].clone(), minted[0].clone()],
+        ),
+        (
+            "the repeat on the last two entries",
+            vec![minted[0].clone(), minted[1].clone(), minted[1].clone()],
+        ),
+        (
+            "the repeat on either side of another id",
+            vec![minted[1].clone(), minted[2].clone(), minted[1].clone()],
+        ),
+        (
+            "an id nothing ever minted, named twice",
+            vec![absent.clone(), absent.clone()],
+        ),
+        (
+            "a stored id repeated beside one nothing minted",
+            vec![minted[2].clone(), absent.clone(), minted[2].clone()],
+        ),
+        ("the modelled maximum batch, repeating its first id", max_batch),
+    ];
+
+    for (case, batch) in &cases {
+        let (status, body) = emulator.call(OPERATION, &delete_request(batch)).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {body}"
+        );
+        assert!(
+            error_code(&body).contains("InvalidParameterException"),
+            "case {case:?}: expected InvalidParameterException, got {body}"
+        );
+        assert_eq!(
+            body["message"].as_str(),
+            Some(DUPLICATE_IDENTITY_IDS),
+            "case {case:?}: expected the fixed sentence {DUPLICATE_IDENTITY_IDS:?}, got {body}"
+        );
+    }
+
+    // Nothing of any refused batch was deleted: the pool still holds every identity it was
+    // populated with, each still read back on its own.
+    let after = listed(&emulator, &pool_id, 60).await;
+    assert_eq!(
+        after, minted,
+        "a refused batch deletes nothing: expected {minted:?}, got {after:?}"
+    );
+    for identity_id in &minted {
+        let (status, described) = emulator
+            .call("DescribeIdentity", &json!({ "IdentityId": identity_id }))
+            .await;
+        assert_eq!(
+            (status, described["IdentityId"].as_str()),
+            (200, Some(identity_id.as_str())),
+            "an identity of a refused batch is still read back, got {status} with {described}"
+        );
+    }
+
+    // The boundary: the SAME ids, each named once, are deleted — so the refusals above are
+    // about the repeat and not about the ids.
+    delete(
+        &emulator,
+        "the same ids, each named once",
+        &[minted[0].clone(), minted[1].clone(), minted[2].clone()],
+    )
+    .await;
 }
 
 /// RULE: a batch outside a constraint the MODEL states is refused ahead of the operation

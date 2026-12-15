@@ -477,6 +477,31 @@ pub type RefusingWithLeaves = (
     Vec<(String, String)>,
 );
 
+/// [`refusing_violations_with_mapped_echoes`], quoting one LEAF value up to the ceiling the
+/// SERVICE states instead of [`MAX_RESTORED_ECHO`].
+///
+/// The knob [`refusing_violations_quoting_up_to`] takes, on the mode that also renders a MAP
+/// and collects the request's lists, and it exists for the same reason: the flat bound is
+/// sized for the members most models declare, and a model that declares a `@length` maximum
+/// ABOVE it has refusals whose value could never be quoted in full — the one thing an AWS
+/// constraint message always does. A service whose model declares such a member states its own
+/// ceiling here, from that member's declared maximum, so the ceiling is a MODEL constant and
+/// no response is sized by the request.
+///
+/// The ceiling is the one a LEAF value is quoted up to, and with it the bytes one message may
+/// restore. A COMPOSITE's rendering keeps this module's own ceiling ([`MAX_RESTORED_ECHO`]).
+/// Everything else is [`refusing_violations_with_mapped_echoes`]'s: the same collecting walk,
+/// the same violations, the same lists on the same condition and the same position count.
+#[must_use]
+pub fn refusing_violations_with_mapped_echoes_quoting_up_to<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    max_echo: usize,
+) -> (Vec<(Violation, SubmittedEcho)>, HashMap<String, String>) {
+    let refusing = walked!(O, protocol, req, Echoes::MappedRenderingsQuotingUpTo(max_echo));
+    echoed_with_collections(refusing)
+}
+
 /// [`refusing_violations_with_mapped_echoes`] and the request's own string LEAVES, from the
 /// ONE read of the request the violations come from.
 ///
@@ -973,6 +998,10 @@ pub(crate) enum Echoes {
     /// As [`Self::MappedRenderings`], over as many member positions as the SERVICE states
     /// ([`refusing_violations_with_mapped_echoes_over`]) instead of [`MAX_RECORDED_LEAVES`].
     MappedRenderingsOver(usize),
+    /// As [`Self::MappedRenderings`], quoting one LEAF value up to the ceiling the SERVICE
+    /// states ([`refusing_violations_with_mapped_echoes_quoting_up_to`]) instead of
+    /// [`MAX_RESTORED_ECHO`].
+    MappedRenderingsQuotingUpTo(usize),
     /// As [`Self::MappedRenderings`], with the renderings the service states for a STRUCTURE
     /// and for an INSTANT ([`refusing_violations_with_mapped_echoes_printing`]).
     MappedRenderingsPrinting(PrintedStructures, InstantRendering),
@@ -1514,6 +1543,36 @@ fn refusing_of_built_input(
                         StructureForm::MembersSet,
                         MapForm::Entries,
                         MAX_RESTORED_ECHO,
+                        None,
+                    )
+                    .into_iter()
+                    .unzip();
+                    Refusing {
+                        violations,
+                        lists,
+                        echoes,
+                    }
+                }
+                Echoes::MappedRenderingsQuotingUpTo(max_echo) => {
+                    // The same one read as `MappedRenderings`, quoting one leaf value up to
+                    // the ceiling the service states: the lists are collected on the same
+                    // condition and from the same built input.
+                    let wanted = violations
+                        .iter()
+                        .any(|violation| list_of_element(&violation.path).is_some());
+                    let lists = if wanted {
+                        submitted_lists(input, schema)
+                    } else {
+                        HashMap::new()
+                    };
+                    let (violations, echoes) = echoed_over(
+                        violations,
+                        input,
+                        schema,
+                        MAX_RECORDED_LEAVES,
+                        StructureForm::MembersSet,
+                        MapForm::Entries,
+                        max_echo,
                         None,
                     )
                     .into_iter()

@@ -100,10 +100,8 @@ impl From<&crate::state::IdentityPool> for IdentityPoolShortDescription {
             identity_pool_id: Some(pool.identity_pool_id.clone()),
             identity_pool_name: Some(pool.identity_pool_name.clone()),
             identity_pool_arn: Some(crate::state::identity_pool_arn(&pool.identity_pool_id)),
-            creation_date: Some(::aws_smithy_types::DateTime::from(pool.creation_date)),
-            last_modified_date: Some(::aws_smithy_types::DateTime::from(
-                pool.last_modified_date,
-            )),
+            creation_date: Some(crate::state::reported_instant(pool.creation_date)),
+            last_modified_date: Some(crate::state::reported_instant(pool.last_modified_date)),
         }
     }
 }

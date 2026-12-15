@@ -20,10 +20,14 @@
 //!   identity or of a provider the pool declares — "at least one valid login for this identity
 //!   or identity pool", which is the sentence it is refused with. So a vend for a guest
 //!   identity presenting a login no provider of its pool could have issued is refused
-//!   `Logins don't match. …` rather than served a session; an entry keyed by a name this
-//!   service reads as the "domain" of some back end carries a developer user IDENTIFIER where
-//!   the exchange needs a token, so that one keeps the sentence reserved for a value that is
-//!   no Cognito token at all.
+//!   `Logins don't match. …` rather than served a session, whatever FORM that value takes and
+//!   whatever name it is keyed by: a name the pool's configuration does not hold names no
+//!   provider this service can resolve, so nothing about such an entry says its value is not
+//!   a token — only that it is no login of this identity or of a provider the pool declares.
+//!   The narrower `Invalid login token. Not a Cognito token.` stays reserved for the values
+//!   this service CAN say are no Cognito token, which no row here presents: one under the
+//!   pool's own developer-provider domain, and one under this service's own provider name
+//!   that no issuance of the pool resolves.
 //!
 //! The rows differ along what the rules generalise over: the FORM of the value presented
 //! (an opaque credential, a compact JWS of a foreign issuer, a value that is not a token at
@@ -53,11 +57,6 @@ fn no_identity_providers_message(identity_pool_id: &str) -> String {
 const UNMATCHED_LOGINS_MESSAGE: &str = "Logins don't match. Please include at least one valid \
                                         login for this identity or identity pool.";
 
-/// The sentence a value presented where a TOKEN has to be is refused with — the value of an
-/// entry keyed by the "domain" of some back end, which carries a developer user identifier.
-/// Fixed text, pinned here for the same reason.
-const NOT_A_COGNITO_TOKEN_MESSAGE: &str = "Invalid login token. Not a Cognito token.";
-
 /// A compact JWS of `issuer`: three base64url segments with a filled signature, as an
 /// issuer's identity token carries — nothing here verifies it.
 fn foreign_identity_token(issuer: &str) -> String {
@@ -83,10 +82,6 @@ enum VendRefusal {
     /// decides it is whether it is a login of the identity named or of a provider the pool
     /// declares — and it is neither.
     LoginsDontMatch,
-    /// The entry is keyed by a name this service reads as the "domain" of some back end
-    /// rather than as an identity provider, so the value it carries is a developer user
-    /// IDENTIFIER where the exchange needs a token: no Cognito token at all.
-    NotACognitoToken,
 }
 
 /// One row: the provider name a login is presented under, the value presented for it, and
@@ -135,13 +130,13 @@ const ROWS: &[Row] = &[
         case: "a value that is no token at all, under a domain of nobody's",
         provider: SOME_DOMAIN,
         login: || "not.a.token".to_string(),
-        vend_refusal: VendRefusal::NotACognitoToken,
+        vend_refusal: VendRefusal::LoginsDontMatch,
     },
     Row {
         case: "a developer user identifier, under a domain of nobody's",
         provider: SOME_DOMAIN,
         login: || "backend-user-1".to_string(),
-        vend_refusal: VendRefusal::NotACognitoToken,
+        vend_refusal: VendRefusal::LoginsDontMatch,
     },
 ];
 
@@ -295,7 +290,6 @@ async fn a_vend_presenting_a_login_of_no_provider_of_the_pool_is_a_login_mismatc
         let expected = match row.vend_refusal {
             VendRefusal::OnThePool => no_identity_providers_message(&pool_id),
             VendRefusal::LoginsDontMatch => UNMATCHED_LOGINS_MESSAGE.to_string(),
-            VendRefusal::NotACognitoToken => NOT_A_COGNITO_TOKEN_MESSAGE.to_string(),
         };
         assert_eq!(
             refusal_message(row.case, &body),

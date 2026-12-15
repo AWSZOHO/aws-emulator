@@ -72,15 +72,18 @@ use service_common::query_error_envelope::with_request_id_header;
 use service_common::submitted_collections::{
     in_hashed_entry_order, quoting_submitted_maps, stated_map_value_clauses,
 };
-use service_common::validation::{refusing_violations_with_mapped_echoes, unanchored};
+use service_common::validation::{
+    refusing_violations_with_mapped_echoes_quoting_up_to, unanchored, SubmittedEcho,
+};
 use service_common::validation_message::{
     aws_validation_refusal_over_collections_quoting, aws_validation_refusal_with,
-    in_hashed_enum_order, quoting_the_submitted_collection,
+    in_hashed_enum_order, quoting_the_submitted_collection, quoting_the_whole_submitted_value,
 };
 use smithy_server_runtime::{
     BoxFuture, ErasedOperation, Operation, OperationContext, Refusal, Refused, Service, Violation,
 };
 
+use super::clause_order::{in_recorded_clause_order, REFUSED_BEFORE_AN_OPERATION_WAS_RESOLVED};
 use super::error_type_header::with_error_type_header;
 use super::map_length_clause::quoting_printed_map_entries;
 
@@ -90,6 +93,21 @@ use super::map_length_clause::quoting_printed_map_entries;
 /// protocol's, not one of the service's own modelled failures — see
 /// `crate::service::EmulatedService::override_refusal`.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
+
+/// The largest `@length` maximum any member of this model declares: `PaginationKey`, the
+/// token `ListIdentities` and `LookupDeveloperIdentity` page with
+/// (`smithy_query(query="shape",shape="PaginationKey")`).
+const LARGEST_DECLARED_LENGTH: usize = 65_535;
+
+/// The largest single value one clause of this service quotes.
+///
+/// An AWS constraint clause quotes the value the request carried, and a value that BREAKS a
+/// declared maximum is longer than that maximum — so a ceiling able to quote the refusal of
+/// this model's largest member has to sit above [`LARGEST_DECLARED_LENGTH`]. Twice it, so a
+/// value a little past the largest member's bound is quoted whole while one clause can never
+/// carry request-sized content: a MODEL constant rather than a request-sized one. Past it the
+/// framework's own elided rendering stands, which is the fail-safe direction.
+const MAX_QUOTED_VALUE: usize = 2 * LARGEST_DECLARED_LENGTH;
 
 /// The message a constraint refusal carries: how many of the request's values failed, then
 /// one clause per failure — each naming the member, the value the request gave it and the
@@ -102,8 +120,9 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// it a whole-value match, which "must satisfy regular expression pattern" already says), an
 /// enumerated type's value set is listed in the order the table of admissible values is
 /// walked whatever order the model declares its members in
-/// (`service_common::validation_message::in_hashed_enum_order`), and a constraint broken by
-/// a list's ELEMENTS is stated once at the list.
+/// (`service_common::validation_message::in_hashed_enum_order`), a constraint broken by
+/// a list's ELEMENTS is stated once at the list, and the clauses of ONE member are stated in
+/// the order that operation states that member's requirements in ([`stated_order`]).
 ///
 /// `quoted_collection` answers, for a member path a clause is stated at, the collection that
 /// member held — the one value no violation carries. `None` from it states the clause
@@ -114,12 +133,13 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// shape's whole declared set as the requirement — and `None` keeps the framework's own
 /// per-entry clause.
 pub fn validation_error_message(
+    operation: &str,
     violations: &[Violation],
     quoted_collection: impl Fn(&str) -> Option<String>,
     map_value_clause: impl Fn(&str) -> Option<String>,
     input_schema: &'static ::aws_smithy_schema::Schema,
 ) -> Option<String> {
-    let stated: Vec<Violation> = violations.iter().map(in_hashed_enum_order).collect();
+    let stated: Vec<Violation> = stated_order(operation, violations);
     aws_validation_refusal_over_collections_quoting(
         &Refusal::Invalid(stated),
         &[input_schema],
@@ -128,6 +148,50 @@ pub fn validation_error_message(
         map_value_clause,
     )
     .map(|refused| refused.message)
+}
+
+/// The violations of one refusal of `operation` in the ORDER this service states its clauses
+/// in: the members in the order the validating walk found them, and within one member the
+/// order that operation states THAT member's requirements in ([`super::clause_order`], which
+/// owns both orders). An enumerated type's value set is listed in the order the table of
+/// admissible values is walked (`in_hashed_enum_order`).
+///
+/// Only the ORDER is this service's: each clause, its member path and its requirement stay the
+/// framework's own.
+fn stated_order(operation: &str, violations: &[Violation]) -> Vec<Violation> {
+    let enumerated: Vec<Violation> = violations.iter().map(in_hashed_enum_order).collect();
+    in_recorded_clause_order(operation, &enumerated)
+        .into_iter()
+        .cloned()
+        .collect()
+}
+
+/// `violation` with the value half of its clause as AWS states one: the WHOLE value the
+/// caller submitted where the framework's own walk elided it, and the collection the caller
+/// submitted where that walk summarised one.
+///
+/// The framework's constraint walk cuts a long value off at a ceiling of its own and appends
+/// a marker naming the value's byte count (`vendor/smithy-schema-server/src/constraints.rs`),
+/// which is wire text AWS never emits: an AWS constraint clause quotes the value the request
+/// carried, however long that value was, because that clause is the ONE place the offending
+/// input is reported back and a caller recovers it from between the two fixed halves around
+/// it. Both restorings are the tree's shared ones
+/// (`service_common::validation_message`), and they are about DIFFERENT clauses — one about a
+/// value the walk elided, the other about a collection it summarised — so each leaves the
+/// other's alone.
+///
+/// A value the walk WITHHELD is left exactly as it wrote it: the members this service
+/// withholds are the ones its model declares `@sensitive` — a `Logins` entry carries an
+/// `IdentityProviderToken` (`smithy_query(query="shape",shape="LoginsMap")`), a bearer
+/// credential of the caller's identity provider — and quoting one back would put that
+/// credential in a response. Such a clause states the member and the requirement alone, which
+/// is the fail-safe direction.
+fn quoted_value_half(violation: Violation, echo: SubmittedEcho) -> Violation {
+    if violation.sensitive {
+        return quoting_the_submitted_collection(violation, echo);
+    }
+    let whole = quoting_the_whole_submitted_value(violation, &echo);
+    quoting_the_submitted_collection(whole, echo)
 }
 
 /// The refusal this service states for one the framework raised with no request at hand —
@@ -142,7 +206,7 @@ pub fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
     };
-    let stated: Vec<Violation> = violations.iter().map(in_hashed_enum_order).collect();
+    let stated: Vec<Violation> = stated_order(REFUSED_BEFORE_AN_OPERATION_WAS_RESOLVED, violations);
     aws_validation_refusal_with(&Refusal::Invalid(stated), unanchored)
 }
 
@@ -192,7 +256,11 @@ where
             // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the await
             // below would make this future non-`Send`.
             let (refused, submitted_lists) =
-                refusing_violations_with_mapped_echoes::<Op>(svc.definition().protocol(), req);
+                refusing_violations_with_mapped_echoes_quoting_up_to::<Op>(
+                    svc.definition().protocol(),
+                    req,
+                    MAX_QUOTED_VALUE,
+                );
             let (reported_violations, echoes): (Vec<Violation>, Vec<_>) =
                 refused.into_iter().unzip();
             // A clause about a MAP member first: the walk's own rendering of such a member
@@ -210,7 +278,7 @@ where
             let refused: Vec<Violation> = quoted_maps
                 .into_iter()
                 .zip(echoes)
-                .map(|(violation, echo)| quoting_the_submitted_collection(violation, echo))
+                .map(|(violation, echo)| quoted_value_half(violation, echo))
                 .collect();
             if !refused.is_empty() {
                 // A clause stated at a collection quotes the list that member held, which
@@ -225,6 +293,7 @@ where
                     in_hashed_entry_order,
                 );
                 let message = validation_error_message(
+                    Op::NAME,
                     &refused,
                     |member| submitted_lists.get(member).cloned(),
                     |path| map_value_clauses.get(path).cloned(),

@@ -274,8 +274,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ListIdentities<En
             .map(|identity| DescribeIdentityOutput {
                 identity_id: Some(identity.identity_id.clone()),
                 logins: Some(identity.projected_logins()),
-                creation_date: Some(::aws_smithy_types::DateTime::from(identity.creation_date)),
-                last_modified_date: Some(::aws_smithy_types::DateTime::from(
+                creation_date: Some(crate::state::reported_instant(identity.creation_date)),
+                last_modified_date: Some(crate::state::reported_instant(
                     identity.last_modified_date,
                 )),
             })

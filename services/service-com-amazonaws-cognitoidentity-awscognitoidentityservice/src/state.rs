@@ -41,6 +41,10 @@ pub mod management_events;
 /// configuration this service will not store is refused.
 pub mod pool_configuration;
 
+/// The RESOLUTION every instant this service reports is reported at.
+pub mod reported_instants;
+pub use reported_instants::*;
+
 /// The session tags a vend asks its web-identity assume to attach, and the condition keys
 /// that request publishes to the assumed role's trust policy.
 pub mod session_tags;
@@ -610,14 +614,20 @@ impl IdentityPool {
     /// ([`NOT_A_COGNITO_TOKEN_MESSAGE`]), whatever identifier it is and whichever identity
     /// the pool has registered it under.
     ///
-    /// WHICH entries those are is the classification every reading of a presented map here
-    /// makes ([`IdentityPool::names_a_developer_provider`]): a name this service can say
-    /// names an identity PROVIDER — its own, a published public provider, an Amazon Cognito
-    /// user pool, or a provider this pool declares — keys a provider's credential, and every
-    /// other name is a "domain" of some back end, whose value is an identifier. So an entry
-    /// keyed by a developer provider the pool was never created with carries no token either,
-    /// and the exchange answers it the same way: the pool's own name is not what makes the
-    /// value an identifier, the absence of a provider that could have issued a token is.
+    /// WHICH entries those are is the pool's own `DeveloperProviderName`
+    /// ([`Self::names_developer_provider`]), and ONLY that name: it is this pool's "domain",
+    /// so this service knows the value under it is an identifier of the account's own back
+    /// end rather than a token, and says so. A name the pool's configuration does not hold at
+    /// all names nothing this service can resolve — it may be any issuer's, and the value
+    /// under it a credential only that issuer could check — so nothing about such an entry
+    /// says the value is not a token; what it is not is a login of the identity the call
+    /// names or of a provider the pool declares, which is the refusal the logins the exchange
+    /// presents are answered with
+    /// ([`ComAmazonawsCognitoidentityAwscognitoidentityserviceState::refuse_login_authorized_call`],
+    /// [`UNMATCHED_LOGINS_MESSAGE`]). The narrower sentence stays reserved for the two values
+    /// this service CAN say are no Cognito token: an identifier presented under the pool's own
+    /// developer domain, and a value presented under this service's own provider name that no
+    /// issuance of this pool resolves.
     ///
     /// The developer identity operations that TAKE such an identifier — the mint, the lookup,
     /// the merge and the developer unlink — are not this refusal's: they are the calls that
@@ -628,7 +638,7 @@ impl IdentityPool {
     ) -> Option<LoginTokenRefusal> {
         logins
             .keys()
-            .any(|provider_name| self.names_a_developer_provider(provider_name))
+            .any(|provider_name| self.names_developer_provider(provider_name))
             .then_some(LoginTokenRefusal::NotACognitoToken)
     }
 }

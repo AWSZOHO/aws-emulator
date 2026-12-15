@@ -6,7 +6,10 @@
 //! seen as a NEW user), the pool's listing no longer names it, and the OpenID Connect
 //! tokens issued for it speak for nobody. A named id this service holds no
 //! identity for is already deleted, so the call is idempotent and two overlapping batches
-//! leave the same final state. Being a developer-credentials operation that names no single
+//! leave the same final state. The batch itself is a SET of identities, so a list naming one
+//! id MORE THAN ONCE is refused as the bad input parameter it is
+//! ([`DUPLICATE_IDENTITY_IDS_MESSAGE`]) and nothing of it is deleted. Being a
+//! developer-credentials operation that names no single
 //! pool, the whole call is authorized once against the account's identity pools before
 //! anything is written.
 //!
@@ -179,6 +182,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
+/// How AWS words the refusal of a batch that names one identity MORE THAN ONCE.
+///
+/// `IdentityIdsToDelete` is "a list of 1-60 identities that you want to delete"
+/// (`smithy_query(query="doc",shape="DeleteIdentitiesInput",member="IdentityIdsToDelete")`) —
+/// the identities, so each named once — and a list repeating one names fewer identities than
+/// it carries entries, which is a request about the batch rather than about any identity in
+/// it: the modelled `InvalidParameterException`, "thrown for missing or bad input
+/// parameter(s)".
+///
+/// Fixed text with no request- or state-derived part: it states that the list broke the rule
+/// and names neither the id that was repeated nor how often.
+const DUPLICATE_IDENTITY_IDS_MESSAGE: &str = "List of identityIds contains duplicates.";
+
+/// Whether `identity_ids` names one identity more than once — the one thing a batch of
+/// identities cannot be.
+///
+/// Compared as the ids themselves: an `IdentityId` is the name of exactly one identity, so two
+/// equal entries name one identity twice whatever pool it belongs to.
+fn names_an_identity_twice(identity_ids: &[String]) -> bool {
+    let mut named: ::std::collections::HashSet<&str> = ::std::collections::HashSet::new();
+    !identity_ids
+        .iter()
+        .all(|identity_id| named.insert(identity_id.as_str()))
+}
+
 /// The `UnprocessedIdentityIds` of a served call, as the audit record names them: the id
 /// and the error code of each, which is every member the modelled shape carries.
 fn recorded_unprocessed(
@@ -228,10 +256,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteIdentities<
             .into());
         };
 
+        // The BATCH itself is decided before any identity is read: a list naming one id more
+        // than once names fewer identities than it carries entries, so it is refused as the
+        // bad input parameter it is and every identity of it survives the refusal
+        // ([`DUPLICATE_IDENTITY_IDS_MESSAGE`]). Fail-closed, so nothing of a refused batch is
+        // deleted — not even the entries before the repeated one.
+        if names_an_identity_twice(&input.identity_ids_to_delete) {
+            return Err(DeleteIdentitiesErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(DUPLICATE_IDENTITY_IDS_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
         // Each named identity is given up with everything that named it. An id this
-        // service holds no identity for has nothing left to delete — a batch repeating an
-        // id, and a second call over an overlapping batch, ask for a deletion that has
-        // already happened — so it is processed and leaves nothing to report.
+        // service holds no identity for has nothing left to delete — a second call over an
+        // overlapping batch asks for a deletion that has already happened — so it is
+        // processed and leaves nothing to report.
         let mut deleted: Vec<String> = Vec::new();
         {
             let mut store = state.lock();
