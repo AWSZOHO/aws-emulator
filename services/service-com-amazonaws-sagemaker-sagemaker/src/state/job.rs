@@ -57,6 +57,19 @@ pub const JOB_ARN_KIND: &str = "job";
 /// The kind label [`super::could_not_find`] names a job by.
 pub const JOB_KIND_LABEL: &str = "job";
 
+/// How this service states that the account already holds a job under the name a create
+/// named: the name AS THE CALLER SENT IT, single-quoted, in the sentence this resource kind
+/// answers a collision with.
+///
+/// Recorded behaviour: a second `CreateJob` under a held name is refused `ResourceInUse`
+/// with this sentence rather than with the generic one other resource kinds answer
+/// ([`super::RESOURCE_IN_USE_MESSAGE`]), so a client reading it learns WHICH name it has to
+/// change. The name is the only variable part.
+#[must_use]
+pub fn job_already_exists(name: &str) -> String {
+    format!("Job '{name}' already exists")
+}
+
 /// A job created by `CreateJob`, as `DescribeJob` replays it.
 ///
 /// Every request member the job was created with is kept, so the describe replays what

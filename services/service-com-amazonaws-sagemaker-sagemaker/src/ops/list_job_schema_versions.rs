@@ -144,15 +144,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // A pure READ of the schema versions the SERVICE publishes: they are not resources
         // a caller creates, so nothing of this service's store is consulted and nothing is
-        // written. `JobCategory` selects the catalogue, and this service publishes the one
-        // schema for every modelled category (`crate::state::job_config_schema`), so no
-        // category resolves to no catalogue at all — which is the fact this operation's
-        // modelled `ResourceNotFound` would report.
-        let _ = (&input.job_category, ctx, &self.engine);
+        // written. `JobCategory` selects the catalogue — a schema is published per category
+        // (`crate::state::job_config_schema`), and every category the model declares has one
+        // of its own, so no category resolves to no catalogue at all, which is the fact this
+        // operation's modelled `ResourceNotFound` would report.
+        let _ = (ctx, &self.engine);
 
-        let versions = crate::state::job_config_schema::published_versions();
+        let versions = crate::state::job_config_schema::published_versions(&input.job_category);
         let (page, next_token) = crate::state::job_config_schema::version_page(
-            versions,
+            &versions,
             input.max_results,
             input.next_token.as_deref(),
         )

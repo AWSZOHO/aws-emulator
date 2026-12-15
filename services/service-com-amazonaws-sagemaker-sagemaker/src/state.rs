@@ -170,17 +170,16 @@ pub use ai_recommendation_job::{
 /// so a handler names them as `crate::state::…` like every other slice.
 pub mod job;
 pub use job::{
-    Job, JOB_ARN_KIND, JOB_KIND_LABEL, JOB_QUOTA, JOB_SECONDARY_STATUS_STARTING,
-    JOB_STATUS_IN_PROGRESS,
+    job_already_exists, Job, JOB_ARN_KIND, JOB_KIND_LABEL, JOB_QUOTA,
+    JOB_SECONDARY_STATUS_STARTING, JOB_STATUS_IN_PROGRESS,
 };
 
-/// The job configuration SCHEMA slice: the one schema `DescribeJobSchemaVersion` reports
-/// and `CreateJob` admits a `JobConfigDocument` against. Re-exported below for the same
-/// reason as the slice above.
+/// The job configuration SCHEMA slice: the schemas `DescribeJobSchemaVersion` reports and
+/// `CreateJob` admits a `JobConfigDocument` against, one per (`JobCategory`,
+/// `JobConfigSchemaVersion`) pair. Re-exported below for the same reason as the slice above.
 pub mod job_config_schema;
 pub use job_config_schema::{
-    document_refusal as job_config_document_refusal, schema_document as job_config_schema_document,
-    SCHEMA_VERSION as JOB_CONFIG_SCHEMA_VERSION,
+    published_schema as published_job_config_schema, PublishedSchema as PublishedJobConfigSchema,
 };
 
 /// The ADMISSION slice: the questions every create answers about the execution role and

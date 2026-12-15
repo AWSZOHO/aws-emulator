@@ -151,9 +151,9 @@ const SORT_BY_NAME: &str = "Name";
 ///
 /// Recorded behaviour: the operation's model marks neither `SourceUri` nor `ActionType`
 /// as excluding the other, and the service nonetheless refuses a request naming both
-/// rather than intersecting them, so the sentence names the two members as the request
-/// spells them.
-const BOTH_VALUE_FILTERS: &str = "Only one of SourceUri and ActionType may be specified.";
+/// rather than intersecting them. The sentence is entirely fixed text — the two names in it
+/// are the modelled member names, not values off the request.
+const BOTH_VALUE_FILTERS: &str = "Either SourceUri or ActionType can be given, but not both.";
 
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListActions<Eng>

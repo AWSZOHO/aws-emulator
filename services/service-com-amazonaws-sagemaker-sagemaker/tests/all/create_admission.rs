@@ -31,17 +31,17 @@ use crate::inference_deployment_lifecycle::{error_code, message, str_field, Emul
 /// `^arn:aws[a-z\-]*:iam::\d{12}:role/?[a-zA-Z_0-9+=,.@\-_/]+$`.
 const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/service-role/AmazonSageMaker-ExecutionRole";
 
-/// Every member of the `JobCategory` enum.
+/// The two reinforcement-fine-tuning members of the `JobCategory` enum, the categories this
+/// suite drives; `job_config_schema_per_category` drives every member of that enum.
 ///
-/// Catalog source: `smithy_query(query="operation", operation="CreateJob")` —
-/// `JobCategory` is `one of: AgentRFT | AgentRFTEvaluation`.
+/// Catalog source: `smithy_query(query="shape", shape="JobCategory")`.
 const JOB_CATEGORIES: [&str; 2] = ["AgentRFT", "AgentRFTEvaluation"];
 
-/// The properties the published job configuration schema requires, in the order its
-/// findings list them.
+/// The properties the job configuration schema published for the categories above requires,
+/// in the order its findings list them.
 ///
-/// Catalog source: the schema `DescribeJobSchemaVersion` reports, which the first test
-/// below reads back and compares against this list rather than assuming it.
+/// Catalog source: the schema `DescribeJobSchemaVersion` reports for those categories, which
+/// the first test below reads back and compares against this list rather than assuming it.
 const REQUIRED_PROPERTIES: [&str; 5] = [
     "AgentConfig",
     "InputDataConfig",

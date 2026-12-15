@@ -1,55 +1,165 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The JOB CONFIG SCHEMA slice of this service's state: the schema a model-customization
-//! job's `JobConfigDocument` has to conform to, the one `DescribeJobSchemaVersion` reports
+//! The JOB CONFIG SCHEMA slice of this service's state: the schemas a model-customization
+//! job's `JobConfigDocument` has to conform to, the ones `DescribeJobSchemaVersion` reports
 //! and `CreateJob` admits a document against, under the versions `ListJobSchemaVersions`
-//! lists.
+//! lists for a job category.
 //!
 //! `CreateJob`'s own doc: "Before creating a job, call `ListJobSchemaVersions` and
 //! `DescribeJobSchemaVersion` to retrieve the configuration schema for your job category.
 //! The `JobConfigDocument` must conform to the schema specified by
-//! `JobConfigSchemaVersion`." So the schema is a resource of the service rather than of any
-//! one operation: it is stated once here, the reader reports it and the create judges a
-//! document against it, which is why neither of them can describe a different schema from
-//! the other.
+//! `JobConfigSchemaVersion`." So a schema is addressed by the PAIR a request carries — the
+//! job category and the version within it, which is why both readers take `JobCategory` as a
+//! required member — and it is stated once here: the listing publishes a category's
+//! versions, the reader reports the schema of one pair and the create judges a document
+//! against the schema of the pair its own request names, so no two of them can describe
+//! different schemas.
 //!
-//! # What the schema requires
+//! # What a schema requires
 //!
-//! The service answers a non-conforming document with the schema layer's own diagnostic,
-//! and that diagnostic is the evidence for what the schema declares: its required
-//! properties, and that it allows no others
-//! (`object instance has properties which are not allowed by the schema`). The recorded
-//! refusal names [`REQUIRED_PROPERTIES`]; no recording covers a second shape, so the one
-//! schema version the service publishes ([`SCHEMA_VERSION`]) is the schema of every
-//! `JobCategory`. The INNER shape of each property is not evidenced by any recording and is
+//! A schema states the properties a conforming document carries, and whether it allows any
+//! other. A non-conforming document is answered with the schema layer's own diagnostic, and
+//! that diagnostic is the evidence for what a schema declares: its required properties, and
+//! whether it allows others
+//! (`object instance has properties which are not allowed by the schema`). Where no
+//! recording evidences a category's schema, the catalogue claims only what every evidenced
+//! schema shares ([`WORKLOAD_CORE_PROPERTIES`]) and allows the rest, so a document written
+//! against that category's real schema is not refused for a property this emulator never saw
+//! published. The INNER shape of a property is not evidenced by any recording and is
 //! therefore not claimed: a document carrying the properties the schema names conforms.
 
-/// The version the service publishes its job configuration schema under, in the
-/// `JobSchemaVersion` form (`pattern ^\d+\.\d+\.\d+$`): the first, since this emulator has
-/// published no revision of it.
-pub const SCHEMA_VERSION: &str = "1.0.0";
-
-/// The schema versions this service publishes, LATEST FIRST: the order
-/// `ListJobSchemaVersions` walks them in, so the first entry is the version
-/// `DescribeJobSchemaVersion` answers a request that names none with.
-///
-/// One entry, because this emulator has published no revision of the schema
-/// ([`SCHEMA_VERSION`]), and the module doc above is why the catalogue is not keyed by job
-/// category: the one version it holds is the schema of every one of them.
-const PUBLISHED_VERSIONS: [&str; 1] = [SCHEMA_VERSION];
-
-/// [`PUBLISHED_VERSIONS`], as the listing and the reader walk it — the one catalogue both
-/// resolve a version against, so neither can publish a version the other does not.
-#[must_use]
-pub fn published_versions() -> &'static [&'static str] {
-    &PUBLISHED_VERSIONS
+/// One job configuration schema this service publishes: the version it is published under
+/// and what a conforming `JobConfigDocument` carries.
+#[derive(Clone, Copy, Debug)]
+pub struct PublishedSchema {
+    /// The `JobSchemaVersion` the schema is published under (`pattern ^\d+\.\d+\.\d+$`).
+    pub version: &'static str,
+    /// The properties a conforming document has to carry, in the order the schema layer's
+    /// diagnostic lists them (a total order on the names, so one document is refused with
+    /// one sentence however its own members happened to be ordered).
+    pub required_properties: &'static [&'static str],
+    /// Whether the schema allows a property it does not name. A closed schema is one a
+    /// recording shows refusing an unknown property; an open one is a category whose
+    /// published schema no recording covers.
+    pub allows_other_properties: bool,
 }
 
-/// Whether this service publishes `version`. A version it does not publish names a schema
-/// it does not hold, which is `DescribeJobSchemaVersion`'s modelled `ResourceNotFound`.
+/// The properties a FINE-TUNING category's schema requires: the agent, the data in and out,
+/// the model package the customization starts from and the training settings.
+///
+/// Read off the recorded schema diagnostic for such a category, which lists exactly these as
+/// the document's required properties and allows no other.
+const FINE_TUNING_PROPERTIES: [&str; 5] = [
+    "AgentConfig",
+    "InputDataConfig",
+    "ModelPackageConfig",
+    "OutputDataConfig",
+    "TrainingConfig",
+];
+
+/// The properties a DATA QUALITY EVALUATION schema requires: the evaluation to run, and the
+/// data it reads and writes.
+///
+/// Read off the recorded configuration document such a job is accepted with, which carries
+/// exactly these.
+const DATA_QUALITY_PROPERTIES: [&str; 3] = [
+    "EvaluationConfig",
+    "InputDataConfig",
+    "OutputDataConfig",
+];
+
+/// The properties EVERY evidenced schema requires: a job reads input data and writes output
+/// data whatever workload its category runs. The schema of a category no recording covers
+/// requires these and allows whatever else that category's own schema declares, so such a
+/// document is never refused for a property this emulator cannot have published.
+const WORKLOAD_CORE_PROPERTIES: [&str; 2] = ["InputDataConfig", "OutputDataConfig"];
+
+/// The schemas published for the fine-tuning categories, LATEST FIRST.
+const FINE_TUNING_SCHEMAS: [PublishedSchema; 1] = [PublishedSchema {
+    version: "1.0.0",
+    required_properties: &FINE_TUNING_PROPERTIES,
+    allows_other_properties: false,
+}];
+
+/// The schemas published for `DataQualityEvaluation`, LATEST FIRST. Its published version is
+/// the one a recorded `CreateJob` of that category is accepted under.
+const DATA_QUALITY_SCHEMAS: [PublishedSchema; 1] = [PublishedSchema {
+    version: "3.0.0",
+    required_properties: &DATA_QUALITY_PROPERTIES,
+    allows_other_properties: true,
+}];
+
+/// The schemas published for a category whose own schema no recording covers, LATEST FIRST.
+const WORKLOAD_CORE_SCHEMAS: [PublishedSchema; 1] = [PublishedSchema {
+    version: "1.0.0",
+    required_properties: &WORKLOAD_CORE_PROPERTIES,
+    allows_other_properties: true,
+}];
+
+/// The catalogue, keyed by `JobCategory`: which schemas this service publishes for each
+/// category the model declares, LATEST FIRST — the order `ListJobSchemaVersions` walks them
+/// in, so the first entry is the schema `DescribeJobSchemaVersion` answers a request that
+/// names no version with.
+///
+/// Category source: `smithy_query(query="shape", shape="JobCategory")`.
+const CATALOGUE: [(&str, &[PublishedSchema]); 7] = [
+    ("AgentRFT", &FINE_TUNING_SCHEMAS),
+    ("AgentRFTEvaluation", &FINE_TUNING_SCHEMAS),
+    ("DataQualityEvaluation", &DATA_QUALITY_SCHEMAS),
+    ("SyntheticDataGeneration", &WORKLOAD_CORE_SCHEMAS),
+    ("GenAIEvaluation", &WORKLOAD_CORE_SCHEMAS),
+    ("GapAnalysis", &WORKLOAD_CORE_SCHEMAS),
+    ("DataTransformation", &WORKLOAD_CORE_SCHEMAS),
+];
+
+/// The schemas this service publishes for `job_category`, LATEST FIRST — the one catalogue
+/// the listing, the reader and the create all resolve a version against, so none of them can
+/// publish a version another does not.
+///
+/// Every category the model declares has an entry; a value outside the `JobCategory` enum
+/// never reaches a handler (the boundary validator refuses it), and is answered with the
+/// schema of a category no recording covers rather than with no catalogue at all.
 #[must_use]
-pub fn is_published(version: &str) -> bool {
-    PUBLISHED_VERSIONS.contains(&version)
+pub fn published_schemas(job_category: &str) -> &'static [PublishedSchema] {
+    CATALOGUE
+        .iter()
+        .find(|(category, _)| *category == job_category)
+        .map_or(&WORKLOAD_CORE_SCHEMAS, |(_, schemas)| *schemas)
+}
+
+/// The versions this service publishes for `job_category`, LATEST FIRST.
+#[must_use]
+pub fn published_versions(job_category: &str) -> Vec<&'static str> {
+    published_schemas(job_category)
+        .iter()
+        .map(|schema| schema.version)
+        .collect()
+}
+
+/// The LATEST version this service publishes for `job_category`: the first of its
+/// catalogue, which is the version `DescribeJobSchemaVersion` answers a request naming none
+/// with.
+#[must_use]
+pub fn latest_version(job_category: &str) -> &'static str {
+    published_schemas(job_category)
+        .first()
+        .map_or(WORKLOAD_CORE_SCHEMAS[0].version, |schema| schema.version)
+}
+
+/// The schema this service publishes for the (`job_category`, `version`) PAIR, or `None`
+/// where it publishes none — which names a schema the service does not hold, the fact every
+/// job operation reports as `ResourceNotFound`.
+#[must_use]
+pub fn published_schema(job_category: &str, version: &str) -> Option<&'static PublishedSchema> {
+    published_schemas(job_category)
+        .iter()
+        .find(|schema| schema.version == version)
+}
+
+/// Whether this service publishes a schema for the (`job_category`, `version`) pair.
+#[must_use]
+pub fn is_published(job_category: &str, version: &str) -> bool {
+    published_schema(job_category, version).is_some()
 }
 
 /// How this service states that it publishes no schema under the version a request named:
@@ -114,20 +224,6 @@ pub fn version_page(
     Some((page, next_token))
 }
 
-/// The properties a job configuration document has to carry, in the order the schema
-/// layer's diagnostic lists them (a total order on the names, so one document is refused
-/// with one sentence however its own members happened to be ordered).
-///
-/// Read off the recorded schema diagnostic, which lists exactly these as the document's
-/// required properties.
-pub const REQUIRED_PROPERTIES: [&str; 5] = [
-    "AgentConfig",
-    "InputDataConfig",
-    "ModelPackageConfig",
-    "OutputDataConfig",
-    "TrainingConfig",
-];
-
 /// The fixed text the refusal of a non-conforming document opens with, before the schema
 /// layer's own findings.
 const SCHEMA_VALIDATION_FAILED: &str = "Job config document failed schema validation: ";
@@ -145,74 +241,83 @@ const FINDING_SEPARATOR: &str = "; ";
 /// its own nesting — so this is the only growth this check has.
 const MAX_REPORTED_PROPERTIES: usize = 10;
 
-/// The JSON Schema document `DescribeJobSchemaVersion` reports for a job category: the
-/// object of [`REQUIRED_PROPERTIES`], every one of them required and no other property
-/// allowed — which is what the refusal diagnostic says the schema declares.
-#[must_use]
-pub fn schema_document() -> String {
-    let properties: Vec<String> = REQUIRED_PROPERTIES
-        .iter()
-        .map(|property| format!("\"{property}\":{{\"type\":\"object\"}}"))
-        .collect();
-    let required: Vec<String> = REQUIRED_PROPERTIES
-        .iter()
-        .map(|property| format!("\"{property}\""))
-        .collect();
-    format!(
-        "{{\"$schema\":\"http://json-schema.org/draft-07/schema#\",\"type\":\"object\",\
-         \"properties\":{{{}}},\"required\":[{}],\"additionalProperties\":false}}",
-        properties.join(","),
-        required.join(",")
-    )
-}
-
-/// Why `document` does not conform to the job configuration schema, or `None` when it
-/// does.
-///
-/// The sentence is the schema layer's: the fixed opening, then each finding in the order
-/// that layer reports them — the properties the schema does not allow, then the required
-/// properties the document is missing. A document that is not a JSON object carries none of
-/// the schema's properties at all, so that is the one finding reported for it.
-#[must_use]
-pub fn document_refusal(document: &str) -> Option<String> {
-    let findings = findings(document);
-    (!findings.is_empty())
-        .then(|| format!("{SCHEMA_VALIDATION_FAILED}{}", findings.join(FINDING_SEPARATOR)))
-}
-
-/// The schema layer's findings against `document`, in the order it reports them. Empty for
-/// a document that conforms.
-fn findings(document: &str) -> Vec<String> {
-    let Ok(value) = ::serde_json::from_str::<::serde_json::Value>(document) else {
-        return vec![type_finding("string")];
-    };
-    let Some(members) = value.as_object() else {
-        return vec![type_finding(primitive_type(&value))];
-    };
-    let mut findings = Vec::new();
-    let unknown: Vec<&String> = members
-        .keys()
-        .filter(|name| !REQUIRED_PROPERTIES.contains(&name.as_str()))
-        .take(MAX_REPORTED_PROPERTIES)
-        .collect();
-    if !unknown.is_empty() {
-        findings.push(format!(
-            "object instance has properties which are not allowed by the schema: {}",
-            quoted_list(unknown.into_iter().map(String::as_str))
-        ));
+impl PublishedSchema {
+    /// The JSON Schema document `DescribeJobSchemaVersion` reports for this schema: the
+    /// object of its required properties, every one of them required, allowing another
+    /// property only where this schema does — which is what its refusal diagnostic says the
+    /// schema declares.
+    #[must_use]
+    pub fn document(&self) -> String {
+        let properties: Vec<String> = self
+            .required_properties
+            .iter()
+            .map(|property| format!("\"{property}\":{{\"type\":\"object\"}}"))
+            .collect();
+        let required: Vec<String> = self
+            .required_properties
+            .iter()
+            .map(|property| format!("\"{property}\""))
+            .collect();
+        format!(
+            "{{\"$schema\":\"http://json-schema.org/draft-07/schema#\",\"type\":\"object\",\
+             \"properties\":{{{}}},\"required\":[{}],\"additionalProperties\":{}}}",
+            properties.join(","),
+            required.join(","),
+            self.allows_other_properties
+        )
     }
-    let missing: Vec<&str> = REQUIRED_PROPERTIES
-        .iter()
-        .copied()
-        .filter(|property| !members.contains_key(*property))
-        .collect();
-    if !missing.is_empty() {
-        findings.push(format!(
-            "object has missing required properties ({})",
-            quoted_list(missing.into_iter())
-        ));
+
+    /// Why `document` does not conform to this schema, or `None` when it does.
+    ///
+    /// The sentence is the schema layer's: the fixed opening, then each finding in the
+    /// order that layer reports them — the properties the schema does not allow, then the
+    /// required properties the document is missing. A document that is not a JSON object
+    /// carries none of the schema's properties at all, so that is the one finding reported
+    /// for it.
+    #[must_use]
+    pub fn document_refusal(&self, document: &str) -> Option<String> {
+        let findings = self.findings(document);
+        (!findings.is_empty())
+            .then(|| format!("{SCHEMA_VALIDATION_FAILED}{}", findings.join(FINDING_SEPARATOR)))
     }
-    findings
+
+    /// The schema layer's findings against `document`, in the order it reports them. Empty
+    /// for a document that conforms.
+    fn findings(&self, document: &str) -> Vec<String> {
+        let Ok(value) = ::serde_json::from_str::<::serde_json::Value>(document) else {
+            return vec![type_finding("string")];
+        };
+        let Some(members) = value.as_object() else {
+            return vec![type_finding(primitive_type(&value))];
+        };
+        let mut findings = Vec::new();
+        if !self.allows_other_properties {
+            let unknown: Vec<&String> = members
+                .keys()
+                .filter(|name| !self.required_properties.contains(&name.as_str()))
+                .take(MAX_REPORTED_PROPERTIES)
+                .collect();
+            if !unknown.is_empty() {
+                findings.push(format!(
+                    "object instance has properties which are not allowed by the schema: {}",
+                    quoted_list(unknown.into_iter().map(String::as_str))
+                ));
+            }
+        }
+        let missing: Vec<&str> = self
+            .required_properties
+            .iter()
+            .copied()
+            .filter(|property| !members.contains_key(*property))
+            .collect();
+        if !missing.is_empty() {
+            findings.push(format!(
+                "object has missing required properties ({})",
+                quoted_list(missing.into_iter())
+            ));
+        }
+        findings
+    }
 }
 
 /// The finding the schema layer reports for a document of the wrong type: the type it
@@ -247,9 +352,22 @@ fn quoted_list<'a>(names: impl Iterator<Item = &'a str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        document_refusal, is_published, published_versions, schema_document, version_page,
-        DEFAULT_PAGE_SIZE, REQUIRED_PROPERTIES, SCHEMA_VERSION,
+        is_published, latest_version, published_schema, published_schemas, published_versions,
+        version_page, DEFAULT_PAGE_SIZE,
     };
+
+    /// Every member of the `JobCategory` enum.
+    ///
+    /// Catalog source: `smithy_query(query="shape", shape="JobCategory")`.
+    const JOB_CATEGORIES: [&str; 7] = [
+        "AgentRFT",
+        "SyntheticDataGeneration",
+        "DataQualityEvaluation",
+        "AgentRFTEvaluation",
+        "GenAIEvaluation",
+        "GapAnalysis",
+        "DataTransformation",
+    ];
 
     /// A catalogue of `count` distinct `JobSchemaVersion`s, latest first, as the published
     /// one is ordered.
@@ -359,55 +477,144 @@ mod tests {
         );
     }
 
-    /// RULE: the catalogue the listing walks is the one the reader resolves a version
-    /// against, latest first.
+    /// RULE: every modelled job category has a catalogue of its own, led by the version the
+    /// reader answers a request naming none with, and a pair the catalogue does not hold
+    /// resolves to no schema.
     #[test]
-    fn the_published_catalogue_leads_with_the_latest_version() {
-        let published = published_versions();
-        assert_eq!(
-            published.first().copied(),
-            Some(SCHEMA_VERSION),
-            "expected the latest version first, got {published:?}"
-        );
-        for version in published {
+    fn every_category_publishes_a_catalogue_led_by_its_latest_version() {
+        for category in JOB_CATEGORIES {
+            let published = published_versions(category);
             assert!(
-                is_published(version),
-                "expected {version:?} to be published, got {published:?}"
+                !published.is_empty(),
+                "case {category:?}: expected a published catalogue, got {published:?}"
+            );
+            assert_eq!(
+                published.first().copied(),
+                Some(latest_version(category)),
+                "case {category:?}: expected the latest version first, got {published:?}"
+            );
+            for version in &published {
+                assert!(
+                    is_published(category, version),
+                    "case {category:?}: expected {version:?} to be published, got {published:?}"
+                );
+            }
+            assert!(
+                !is_published(category, "9.9.9"),
+                "case {category:?}: expected an unpublished version to resolve to no schema, \
+                 got {published:?}"
             );
         }
-        assert!(
-            !is_published("9.9.9"),
-            "expected an unpublished version to be rejected, got {published:?}"
-        );
     }
 
-    /// The schema the reader reports is the one the create judges against: every property
-    /// the refusal names is in it, and it parses as JSON.
+    /// RULE: the schema a pair resolves to is the one a document is judged against — every
+    /// property it names is in the document it publishes, a document carrying exactly those
+    /// properties conforms, and a property it does not name is refused only where that
+    /// schema allows no other.
     #[test]
-    fn the_published_schema_names_the_properties_the_refusal_does() {
-        let document = schema_document();
-        let parsed: ::serde_json::Value =
-            ::serde_json::from_str(&document).expect("the published schema is a JSON document");
-        for property in REQUIRED_PROPERTIES {
-            assert!(
-                parsed["properties"].get(property).is_some(),
-                "expected the published schema to declare {property:?}, got {document}"
-            );
+    fn the_published_schema_is_the_one_a_document_is_judged_against() {
+        for category in JOB_CATEGORIES {
+            for version in published_versions(category) {
+                let case = format!("{category}/{version}");
+                let schema =
+                    published_schema(category, version).expect("a published version resolves");
+                let document = schema.document();
+                let parsed: ::serde_json::Value = ::serde_json::from_str(&document)
+                    .unwrap_or_else(|error| panic!("case {case:?}: schema must be JSON: {error}"));
+                for property in schema.required_properties {
+                    assert!(
+                        parsed["properties"].get(*property).is_some(),
+                        "case {case:?}: expected the published schema to declare \
+                         {property:?}, got {document}"
+                    );
+                }
+
+                // A document of exactly the required properties conforms.
+                let conforming = document_of(schema.required_properties);
+                let refusal = schema.document_refusal(&conforming);
+                assert!(
+                    refusal.is_none(),
+                    "case {case:?}: expected a document of every required property to \
+                     conform, got {refusal:?}"
+                );
+
+                // One further property is refused exactly where the schema allows no other.
+                let extended: Vec<&str> = schema
+                    .required_properties
+                    .iter()
+                    .copied()
+                    .chain(::std::iter::once("SomeOtherConfig"))
+                    .collect();
+                let refusal = schema.document_refusal(&document_of(&extended));
+                assert_eq!(
+                    refusal.is_none(),
+                    schema.allows_other_properties,
+                    "case {case:?}: expected a further property to be allowed=\
+                     {}, got {refusal:?}",
+                    schema.allows_other_properties
+                );
+            }
         }
-        // A document carrying every property the schema requires conforms, so the schema
-        // and the admission check cannot disagree about what a valid document is.
-        let conforming = format!(
-            "{{{}}}",
-            REQUIRED_PROPERTIES
-                .iter()
-                .map(|property| format!("\"{property}\":{{}}"))
-                .collect::<Vec<String>>()
-                .join(",")
-        );
-        let refusal = document_refusal(&conforming);
+    }
+
+    /// RULE: the schema is selected by the PAIR, so a document conforming to one category's
+    /// schema is judged against THAT schema and is refused under a category whose schema
+    /// requires a property the document does not carry.
+    #[test]
+    fn a_document_is_judged_against_its_own_categorys_schema() {
+        // Rows are every ordered pair of categories' latest schemas: the document is built
+        // from the first's required set and judged against the second's schema.
+        for written_for in JOB_CATEGORIES {
+            let document = document_of(
+                published_schema(written_for, latest_version(written_for))
+                    .expect("the latest version resolves")
+                    .required_properties,
+            );
+            for judged_by in JOB_CATEGORIES {
+                let case = format!("written for {written_for}, judged by {judged_by}");
+                let schema = published_schema(judged_by, latest_version(judged_by))
+                    .expect("the latest version resolves");
+                let refusal = schema.document_refusal(&document);
+                if judged_by == written_for {
+                    assert!(
+                        refusal.is_none(),
+                        "case {case:?}: expected the category's own document to conform, got \
+                         {refusal:?}"
+                    );
+                    continue;
+                }
+                let missing_a_required_property = schema
+                    .required_properties
+                    .iter()
+                    .any(|property| !document.contains(property));
+                assert_eq!(
+                    refusal.is_some(),
+                    missing_a_required_property,
+                    "case {case:?}: expected refused={missing_a_required_property}, got \
+                     {refusal:?}"
+                );
+            }
+        }
+    }
+
+    /// A configuration document carrying exactly `properties`, each as an empty object.
+    fn document_of(properties: &[&str]) -> String {
+        let members: Vec<String> = properties
+            .iter()
+            .map(|property| format!("\"{property}\":{{}}"))
+            .collect();
+        format!("{{{}}}", members.join(","))
+    }
+
+    /// RULE: a category the catalogue does not name is still answered with a catalogue
+    /// rather than with none — the boundary validator refuses such a value before a handler
+    /// sees it, so no caller reaches this.
+    #[test]
+    fn an_unmodelled_category_still_resolves_to_a_catalogue() {
+        let schemas = published_schemas("AgentRFTTraining");
         assert!(
-            refusal.is_none(),
-            "expected a document of every required property to conform, got {refusal:?}"
+            !schemas.is_empty(),
+            "expected an unmodelled category to resolve to a catalogue, got {schemas:?}"
         );
     }
 }

@@ -147,14 +147,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = (ctx, &self.engine);
 
         // "The version of the schema to retrieve. If not specified, the latest version is
-        // returned." The latest is the first of the versions this service publishes
-        // (`crate::state::job_config_schema`, the catalogue `ListJobSchemaVersions` walks);
-        // a request naming a version that catalogue does not hold names a schema the
-        // service does not hold, which is the modelled `ResourceNotFound`.
-        let requested = input
-            .job_config_schema_version
-            .unwrap_or_else(|| crate::state::JOB_CONFIG_SCHEMA_VERSION.to_string());
-        if !crate::state::job_config_schema::is_published(&requested) {
+        // returned." The latest is the first version this service publishes FOR THE
+        // CATEGORY asked about (`crate::state::job_config_schema`, the catalogue
+        // `ListJobSchemaVersions` walks); a (category, version) pair that catalogue does not
+        // hold names a schema the service does not hold, which is the modelled
+        // `ResourceNotFound`.
+        let requested = input.job_config_schema_version.unwrap_or_else(|| {
+            crate::state::job_config_schema::latest_version(&input.job_category).to_string()
+        });
+        let Some(schema) =
+            crate::state::published_job_config_schema(&input.job_category, &requested)
+        else {
             return Err(DescribeJobSchemaVersionErrorModeled::ResourceNotFound(ResourceNotFound {
                 message: Some(crate::state::job_config_schema::version_not_found(
                     &requested,
@@ -162,15 +165,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )),
             })
             .into());
-        }
+        };
 
         Ok(DescribeJobSchemaVersionOutput {
             job_category: input.job_category,
             job_config_schema_version: requested,
-            // The one schema this service judges a `JobConfigDocument` against
+            // The schema this service judges a `JobConfigDocument` of this pair against
             // (`crate::state::job_config_schema`), so the document a caller validates
             // against this answer is the document `CreateJob` accepts.
-            job_config_schema: crate::state::job_config_schema_document(),
+            job_config_schema: schema.document(),
         })
     }
 }

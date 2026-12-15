@@ -28,10 +28,10 @@ const ROLE_ARN: &str = "arn:aws:iam::123456789012:role/service-role/AmazonSageMa
 /// A `JobConfigSchemaVersion` satisfying the modelled `^\d+\.\d+\.\d+$` and `len 5..16`.
 const SCHEMA_VERSION: &str = "1.0.0";
 
-/// Every member of the `JobCategory` enum.
+/// The two reinforcement-fine-tuning members of the `JobCategory` enum, the categories this
+/// suite drives. Every member of that enum is driven by `job_config_schema_per_category`.
 ///
-/// Catalog source: `smithy_query(query="shape", shape="JobCategory")` — exactly `AgentRFT`
-/// and `AgentRFTEvaluation`.
+/// Catalog source: `smithy_query(query="shape", shape="JobCategory")`.
 const JOB_CATEGORIES: [&str; 2] = ["AgentRFT", "AgentRFTEvaluation"];
 
 /// A `JobConfigDocument` that conforms to the schema this service publishes through
@@ -240,29 +240,43 @@ async fn a_created_job_is_registered_for_the_job_runtime_data_plane() {
 }
 
 /// RULE: `JobName` is unique to the account and Region, so a second create under a name
-/// already held is refused `ResourceInUse` — whatever category it names — and the stored
-/// job is left exactly as it was.
+/// already held is refused `ResourceInUse` — whatever category it names — naming the name
+/// the caller has to change, and the stored job is left exactly as it was.
 #[tokio::test]
 async fn a_name_already_held_is_refused_as_in_use() {
-    // Rows differ along what the second create changes: nothing, the category, or the
-    // configuration document.
-    let rows: [(&str, &str, String); 3] = [
-        ("the same request again", JOB_CATEGORIES[0], config_document()),
-        ("another category", JOB_CATEGORIES[1], config_document()),
+    // Rows differ along what the second create changes — nothing, the category or the
+    // configuration document — and along the shape of the name already held (`JobName` is
+    // `len 1..63`, pattern `^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}$`).
+    let at_max_name = "a234567890123456789012345678901234567890123456789012345678901b";
+    let rows: [(&str, &str, &str, String); 4] = [
+        (
+            "the same request again",
+            "rollout-1",
+            JOB_CATEGORIES[0],
+            config_document(),
+        ),
+        ("another category", "j", JOB_CATEGORIES[1], config_document()),
         (
             "another configuration",
+            "rft2run3",
             JOB_CATEGORIES[0],
             config_document_naming("other"),
         ),
+        (
+            "the 63-character maximum",
+            at_max_name,
+            JOB_CATEGORIES[0],
+            config_document(),
+        ),
     ];
 
-    for (case, category, document) in rows {
+    for (case, name, category, document) in rows {
         let emulator = Emulator::new();
         let first = emulator
-            .ok("CreateJob", &create_body("rollout-1", JOB_CATEGORIES[0]))
+            .ok("CreateJob", &create_body(name, JOB_CATEGORIES[0]))
             .await;
 
-        let mut body = create_body("rollout-1", category);
+        let mut body = create_body(name, category);
         body["JobConfigDocument"] = json!(document);
         let (status, refused) = emulator.call("CreateJob", &body).await;
         assert_eq!(
@@ -270,11 +284,17 @@ async fn a_name_already_held_is_refused_as_in_use() {
             (400, "ResourceInUse"),
             "case {case:?}: expected 400 ResourceInUse, got {status} with {refused}"
         );
+        // The name the caller sent is the only variable part of the sentence.
+        assert_eq!(
+            message(&refused),
+            format!("Job '{name}' already exists"),
+            "case {case:?}: refusal sentence, got {refused}"
+        );
 
         let described = emulator
             .ok(
                 "DescribeJob",
-                &json!({ "JobName": "rollout-1", "JobCategory": JOB_CATEGORIES[0] }),
+                &json!({ "JobName": name, "JobCategory": JOB_CATEGORIES[0] }),
             )
             .await;
         assert_eq!(

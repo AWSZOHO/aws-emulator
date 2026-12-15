@@ -25,7 +25,7 @@ use service_com_amazonaws_sagemaker_sagemaker::ops::types::{
 };
 use service_com_amazonaws_sagemaker_sagemaker::state::{self, MAX_PAGE_SIZE};
 
-use crate::inference_deployment_lifecycle::{error_code, str_field, Emulator};
+use crate::inference_deployment_lifecycle::{error_code, message, str_field, Emulator};
 
 /// The service's own server-side page ceiling, read from the service rather than
 /// restated, so changing it does not fail these tests for an unrelated reason.
@@ -543,7 +543,9 @@ async fn list_actions_filters_on_the_created_time_bounds() {
 
 /// RULE: this listing narrows by ONE value filter, so a request naming both `SourceUri`
 /// and `ActionType` is refused with HTTP 400 `ValidationException` instead of being
-/// answered with their intersection — whatever the two values select on their own.
+/// answered with their intersection — whatever the two values select on their own — and the
+/// refusal states the one fixed sentence the service answers for that pair, so a client
+/// matching on it tells this refusal from any other validation failure.
 #[tokio::test]
 async fn list_actions_refuses_both_value_filters_at_once() {
     let emulator = Emulator::new();
@@ -595,6 +597,13 @@ async fn list_actions_refuses_both_value_filters_at_once() {
             error_code(&parsed),
             "ValidationException",
             "case {case}: refusal code, got {parsed}"
+        );
+        // The sentence carries no value off the request: the two names in it are the
+        // modelled member names.
+        assert_eq!(
+            message(&parsed),
+            "Either SourceUri or ActionType can be given, but not both.",
+            "case {case}: refusal sentence, got {parsed}"
         );
     }
 

@@ -208,9 +208,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // full the store is.
         if store.jobs.contains_key(&input.job_name) {
             return Err(CreateJobErrorModeled::ResourceInUse(ResourceInUse {
-                // The crate's one wording for this refusal: SageMaker answers the same
-                // sentence whatever resource kind and name the caller asked for.
-                message: Some(crate::state::RESOURCE_IN_USE_MESSAGE.to_string()),
+                // The sentence this resource kind answers a collision with, naming the one
+                // name the caller has to change (`crate::state::job_already_exists`).
+                message: Some(crate::state::job_already_exists(&input.job_name)),
             })
             .into());
         }
@@ -278,18 +278,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// the service's job configuration schema is not a member constraint, and neither is the
 /// uniqueness of a tag key.
 ///
-/// All of them refuse with 400 `ValidationException` — the code the real service answers
-/// for a request it understood and will not accept. This operation's three modelled errors
-/// each say something else (a name in use, a quota, a resource that does not resolve), so
-/// none fits.
+/// A schema version the service publishes no schema under names a resource it does not
+/// hold, which is this operation's modelled `ResourceNotFound`; the rest refuse with 400
+/// `ValidationException` — the code the real service answers for a request it understood and
+/// will not accept, since a non-conforming document is neither a name in use nor a quota.
 fn validate_request(input: &CreateJobInput) -> Result<(), CreateJobError> {
     // `JobConfigDocument`: "The JSON configuration document for the job. The document
     // must conform to the schema specified by JobConfigSchemaVersion." The schema is the
-    // one this service publishes through `DescribeJobSchemaVersion`, and the refusal is
-    // the schema layer's own diagnostic over the document the request carried — both
-    // stated once in `crate::state::job_config_schema`, so the reader and this admission
-    // cannot describe different schemas.
-    if let Some(refusal) = crate::state::job_config_document_refusal(&input.job_config_document) {
+    // one this service publishes for the (`JobCategory`, `JobConfigSchemaVersion`) PAIR the
+    // request names — "call ListJobSchemaVersions and DescribeJobSchemaVersion to retrieve
+    // the configuration schema for your job category" — so a document is judged against the
+    // SAME schema those readers report for that pair, never against another category's.
+    // The catalogue is stated once in `crate::state::job_config_schema`, so no two of them
+    // can describe different schemas.
+    let Some(schema) = crate::state::published_job_config_schema(
+        &input.job_category,
+        &input.job_config_schema_version,
+    ) else {
+        // A pair the service publishes no schema under: there is nothing to judge the
+        // document against, which is the fact `DescribeJobSchemaVersion` reports in the
+        // same sentence for the same pair.
+        return Err(CreateJobErrorModeled::ResourceNotFound(ResourceNotFound {
+            message: Some(crate::state::job_config_schema::version_not_found(
+                &input.job_config_schema_version,
+                &input.job_category,
+            )),
+        })
+        .into());
+    };
+    // The refusal is the schema layer's own diagnostic over the document the request
+    // carried.
+    if let Some(refusal) = schema.document_refusal(&input.job_config_document) {
         return Err(crate::scaffolded::Scaffolded::validation(refusal));
     }
 
