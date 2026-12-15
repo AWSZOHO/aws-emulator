@@ -244,6 +244,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // A change is made from a state this operation acts on, and this one is documented
+        // by the state it returns the record to: "The subscription returns to its state
+        // before the change was scheduled" — so it is admitted in the statuses a
+        // subscription stands in while it holds a change to drop and its own state is still
+        // intact. A record that is applying a change instead is one to wait out —
+        // "SYNC_IN_PROGRESS — A change is being applied to the subscription. Wait for the
+        // operation to complete before making additional changes." So the status is weighed
+        // before anything is written, by the same rule every other mutator of a subscription
+        // asks, through the one shared gate. It is asked of the record's own change rather
+        // than of a record that has none: a subscription carrying nothing to cancel is
+        // answered above with the fixed sentence this operation's own class has, in whatever
+        // status it stands.
+        if !crate::state::status_admits_change(
+            crate::state::SubscriptionChange::PendingChange,
+            record.status,
+        ) {
+            return Err(CancelSubscriptionChangeErrorModeled::ValidationException(
+                crate::state::status_admission_refusal(
+                    crate::state::SubscriptionChange::PendingChange,
+                    &arn,
+                    record.status,
+                ),
+            )
+            .into());
+        }
+
         // "You cannot cancel a scheduled change close to its effective date. If the
         // change is within the processing window, this operation returns an error." A
         // change the billing system has not dated yet is in no window: its

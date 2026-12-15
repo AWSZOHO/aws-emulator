@@ -15,7 +15,10 @@
 //! (`smithy_query(query="doc", shape="ApprovePaidSubscription")`), "Changes the plan tier of
 //! an existing subscription. Upgrades take effect immediately. Downgrades are scheduled and
 //! the current tier remains unchanged until the end of the billing cycle (calendar month)"
-//! (`smithy_query(query="doc", shape="UpdateSubscription")`) — and it documents the
+//! (`smithy_query(query="doc", shape="UpdateSubscription")`), "Cancels a pending scheduled
+//! change on a subscription, such as a pending downgrade or cancellation. The subscription
+//! returns to its state before the change was scheduled"
+//! (`smithy_query(query="doc", shape="CancelSubscriptionChange")`) — and it documents the
 //! status a caller has to wait out before asking for anything else: "`SYNC_IN_PROGRESS` — A
 //! change is being applied to the subscription. Wait for the operation to complete before
 //! making additional changes." (`smithy_query(query="doc", shape="Status")`).
@@ -66,6 +69,8 @@ pub enum SubscriptionChange {
     Approval,
     /// The subscription's plan tier (`UpdateSubscription`).
     PlanTier,
+    /// The change the subscription already has pending (`CancelSubscriptionChange`).
+    PendingChange,
 }
 
 impl SubscriptionChange {
@@ -94,6 +99,18 @@ impl SubscriptionChange {
             // billing cycle to move a tier at for a subscription that is not yet active, and
             // no second branch for one still applying a change.
             Self::PlanTier => &[CHANGE_ADMITTING_STATUS],
+            // Documented by the state it returns the record to rather than by a status of
+            // its own: "The subscription returns to its state before the change was
+            // scheduled" (`smithy_query(query="doc", shape="CancelSubscriptionChange")`) —
+            // so the statuses are the ones a subscription stands in while it holds a change
+            // for this call to drop and its own state is still intact, which are the
+            // statuses the model names a branch for the mutators that schedule one: the
+            // active status a change is scheduled from, and the status a subscription held
+            // for approval stands in. A record that is applying a change is one the model
+            // tells the caller to wait out before asking for anything else, and a record in
+            // the error status is not one whose earlier state this call returns it to, so
+            // neither admits the drop.
+            Self::PendingChange => &[CHANGE_ADMITTING_STATUS, Status::PendingApproval],
         }
     }
 
@@ -104,6 +121,7 @@ impl SubscriptionChange {
             Self::Cancellation => "cancel",
             Self::Approval => "approve",
             Self::PlanTier => "change the plan tier of",
+            Self::PendingChange => "cancel the pending change on",
         }
     }
 
@@ -115,6 +133,7 @@ impl SubscriptionChange {
             Self::Cancellation => "it can be cancelled",
             Self::Approval => "it can be approved",
             Self::PlanTier => "its plan tier can be changed",
+            Self::PendingChange => "its pending change can be cancelled",
         }
     }
 }
@@ -255,6 +274,26 @@ mod tests {
                 status: Status::Failed,
                 admitted: false,
             },
+            Case {
+                change: SubscriptionChange::PendingChange,
+                status: Status::Active,
+                admitted: true,
+            },
+            Case {
+                change: SubscriptionChange::PendingChange,
+                status: Status::PendingApproval,
+                admitted: true,
+            },
+            Case {
+                change: SubscriptionChange::PendingChange,
+                status: Status::SyncInProgress,
+                admitted: false,
+            },
+            Case {
+                change: SubscriptionChange::PendingChange,
+                status: Status::Failed,
+                admitted: false,
+            },
         ];
 
         for case in cases {
@@ -331,6 +370,24 @@ mod tests {
                 format!(
                     "Cannot change the plan tier of subscription {ARN}: the subscription is \
                      PENDING_APPROVAL; its plan tier can be changed only while it is ACTIVE."
+                ),
+            ),
+            (
+                SubscriptionChange::PendingChange,
+                Status::SyncInProgress,
+                format!(
+                    "Cannot cancel the pending change on subscription {ARN}: the subscription \
+                     is SYNC_IN_PROGRESS; its pending change can be cancelled only while it \
+                     is ACTIVE or PENDING_APPROVAL."
+                ),
+            ),
+            (
+                SubscriptionChange::PendingChange,
+                Status::Failed,
+                format!(
+                    "Cannot cancel the pending change on subscription {ARN}: the subscription \
+                     is FAILED; its pending change can be cancelled only while it is ACTIVE \
+                     or PENDING_APPROVAL."
                 ),
             ),
         ];
