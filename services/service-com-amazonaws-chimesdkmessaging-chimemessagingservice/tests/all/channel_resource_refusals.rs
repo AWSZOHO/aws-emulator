@@ -19,6 +19,10 @@
 //! this slice implements that resolves a channel resource: reads, lists, creates, updates
 //! and deletes), the reason the resource cannot be resolved (never created, deleted, the
 //! sub-resource absent, the channel unreadable, the caller banned), and the HTTP method.
+//! A second table carries the rest of that surface — every other operation this crate
+//! implements that resolves a channel ARN — against a channel this service holds none for,
+//! so the one gate's answer is pinned for the WHOLE channel-addressed surface and no
+//! operation can report such an ARN as an absence.
 //!
 //! The suite also covers the refusal a RESOLVED channel owes a request that addresses a
 //! resource dimension it does not have: a `SubChannelId` names a sub-channel, which only an
@@ -625,6 +629,309 @@ async fn a_channel_resource_the_bearer_cannot_resolve_is_refused_as_forbidden() 
             "case {label:?}: expected Message {:?}, got {:?}",
             case.message,
             reply.body["Message"]
+        );
+    }
+}
+
+/// The SAME rule over the rest of the channel-addressed surface: a channel ARN this service
+/// resolves no channel for is answered by the crate's ONE channel-resolution gate on EVERY
+/// operation addressed at a channel — the modelled `ForbiddenException`, HTTP 403, `Code`
+/// `Forbidden`, `x-amzn-errortype` `ForbiddenException`, carrying the fixed
+/// insufficient-access sentence — whatever else that operation's own error list declares, so
+/// no operation reports such an ARN as an ABSENCE while its siblings decide it as access.
+///
+/// The table above spans the read/create/delete slice; these rows are every OTHER operation
+/// this crate implements that resolves a channel ARN (the two updates, both membership
+/// preference operations, the expiration settings, both channel-flow association operations,
+/// the sub-channel list, the processor callback and the two per-identity describes), plus the
+/// two membership creates on the same `…/memberships` resource — pinned here as well as in the
+/// table above because these rows also assert what that one does not: that the sentence carries
+/// no value the request sent — over both reasons the ARN
+/// cannot be resolved (a channel this service never minted, and one it minted and deleted).
+/// Every row also asserts the sentence carries NO value from the request: neither the ARN it
+/// sent nor the id inside it.
+#[tokio::test]
+async fn every_channel_addressed_operation_answers_an_unresolvable_channel_as_forbidden() {
+    let emulator = Emulator::new();
+
+    // A channel this service minted and then took away.
+    let deleted = emulator
+        .channel("gone", "gone-token", "RESTRICTED", "PUBLIC")
+        .await;
+    let removed = emulator
+        .call(
+            CREATOR,
+            "DELETE",
+            &format!("/channels/{}", encode(&deleted)),
+            None,
+        )
+        .await;
+    assert_eq!(
+        removed.status, 204,
+        "seeding the deleted channel: DeleteChannel must answer 204, got {} {:?}",
+        removed.status, removed.body
+    );
+    // A channel this service never minted at all.
+    let never = format!("{APP_INSTANCE}/channel/never-minted");
+    // A well-formed channel-flow ARN, so the channel-flow operations are refused on the
+    // CHANNEL they address rather than on the shape of the flow they name.
+    let flow = format!("{APP_INSTANCE}/channel-flow/never-minted");
+    // `CallbackId` is modelled `len 32..64`
+    // (`smithy_query(query="operation",operation="ChannelFlowCallback")`), so the callback
+    // rows carry one long enough to reach the handler.
+    let callback_id = "callback-0123456789abcdef0123456789";
+
+    /// One row: the unresolvable channel the request addresses, and the request itself.
+    struct Unresolvable {
+        label: &'static str,
+        bearer: &'static str,
+        method: &'static str,
+        channel: String,
+        uri: String,
+        body: Option<Value>,
+    }
+
+    let cases = vec![
+        Unresolvable {
+            label: "UpdateChannel, never minted",
+            bearer: CREATOR,
+            method: "PUT",
+            channel: never.clone(),
+            uri: format!("/channels/{}", encode(&never)),
+            body: Some(json!({ "Name": "renamed", "Mode": "RESTRICTED" })),
+        },
+        Unresolvable {
+            label: "UpdateChannel, deleted",
+            bearer: CREATOR,
+            method: "PUT",
+            channel: deleted.clone(),
+            uri: format!("/channels/{}", encode(&deleted)),
+            body: Some(json!({ "Metadata": "rewritten" })),
+        },
+        Unresolvable {
+            label: "UpdateChannelReadMarker, deleted",
+            bearer: CREATOR,
+            method: "PUT",
+            channel: deleted.clone(),
+            uri: format!("/channels/{}/readMarker", encode(&deleted)),
+            body: None,
+        },
+        Unresolvable {
+            label: "UpdateChannelReadMarker, never minted",
+            bearer: MEMBER,
+            method: "PUT",
+            channel: never.clone(),
+            uri: format!("/channels/{}/readMarker", encode(&never)),
+            body: None,
+        },
+        Unresolvable {
+            label: "GetChannelMessageStatus, deleted",
+            bearer: CREATOR,
+            method: "GET",
+            channel: deleted.clone(),
+            uri: format!(
+                "/channels/{}/messages/{}?scope=message-status",
+                encode(&deleted),
+                encode(ABSENT_MESSAGE_ID)
+            ),
+            body: None,
+        },
+        Unresolvable {
+            label: "GetChannelMembershipPreferences, never minted",
+            bearer: CREATOR,
+            method: "GET",
+            channel: never.clone(),
+            uri: format!(
+                "/channels/{}/memberships/{}/preferences",
+                encode(&never),
+                encode(CREATOR)
+            ),
+            body: None,
+        },
+        Unresolvable {
+            label: "PutChannelMembershipPreferences, deleted",
+            bearer: CREATOR,
+            method: "PUT",
+            channel: deleted.clone(),
+            uri: format!(
+                "/channels/{}/memberships/{}/preferences",
+                encode(&deleted),
+                encode(CREATOR)
+            ),
+            body: Some(
+                json!({ "Preferences": { "PushNotifications": { "AllowNotifications": "ALL" } } }),
+            ),
+        },
+        Unresolvable {
+            label: "PutChannelExpirationSettings, never minted",
+            bearer: CREATOR,
+            method: "PUT",
+            channel: never.clone(),
+            uri: format!("/channels/{}/expiration-settings", encode(&never)),
+            body: Some(
+                json!({ "ExpirationSettings": {
+                    "ExpirationDays": 1,
+                    "ExpirationCriterion": "CREATED_TIMESTAMP",
+                } }),
+            ),
+        },
+        Unresolvable {
+            label: "AssociateChannelFlow, deleted",
+            bearer: CREATOR,
+            method: "PUT",
+            channel: deleted.clone(),
+            uri: format!("/channels/{}/channel-flow", encode(&deleted)),
+            body: Some(json!({ "ChannelFlowArn": flow })),
+        },
+        Unresolvable {
+            label: "DisassociateChannelFlow, never minted",
+            bearer: CREATOR,
+            method: "DELETE",
+            channel: never.clone(),
+            uri: format!(
+                "/channels/{}/channel-flow/{}",
+                encode(&never),
+                encode(&flow)
+            ),
+            body: None,
+        },
+        Unresolvable {
+            label: "ListSubChannels, deleted",
+            bearer: CREATOR,
+            method: "GET",
+            channel: deleted.clone(),
+            uri: format!("/channels/{}/subchannels", encode(&deleted)),
+            body: None,
+        },
+        Unresolvable {
+            label: "ChannelFlowCallback, never minted",
+            bearer: CREATOR,
+            method: "POST",
+            channel: never.clone(),
+            uri: format!(
+                "/channels/{}?operation=channel-flow-callback",
+                encode(&never)
+            ),
+            body: Some(json!({
+                "CallbackId": callback_id,
+                "ChannelMessage": { "MessageId": ABSENT_MESSAGE_ID },
+            })),
+        },
+        Unresolvable {
+            label: "DescribeChannelMembershipForAppInstanceUser, deleted",
+            bearer: CREATOR,
+            method: "GET",
+            channel: deleted.clone(),
+            uri: format!(
+                "/channels/{}?scope=app-instance-user-membership&app-instance-user-arn={}",
+                encode(&deleted),
+                encode(CREATOR)
+            ),
+            body: None,
+        },
+        Unresolvable {
+            label: "DescribeChannelModeratedByAppInstanceUser, never minted",
+            bearer: CREATOR,
+            method: "GET",
+            channel: never.clone(),
+            uri: format!(
+                "/channels/{}?scope=app-instance-user-moderated-channel&app-instance-user-arn={}",
+                encode(&never),
+                encode(CREATOR)
+            ),
+            body: None,
+        },
+        // The two membership creates on the `…/memberships` resource, whose sibling
+        // `DeleteChannelMembership` answers the same ARN with the same refusal.
+        Unresolvable {
+            label: "CreateChannelMembership, deleted",
+            bearer: CREATOR,
+            method: "POST",
+            channel: deleted.clone(),
+            uri: format!("/channels/{}/memberships", encode(&deleted)),
+            body: Some(json!({ "MemberArn": MEMBER, "Type": "DEFAULT" })),
+        },
+        Unresolvable {
+            label: "CreateChannelMembership, never minted",
+            bearer: CREATOR,
+            method: "POST",
+            channel: never.clone(),
+            uri: format!("/channels/{}/memberships", encode(&never)),
+            body: Some(json!({ "MemberArn": OUTSIDER, "Type": "HIDDEN" })),
+        },
+        Unresolvable {
+            label: "BatchCreateChannelMembership, deleted",
+            bearer: CREATOR,
+            method: "POST",
+            channel: deleted.clone(),
+            uri: format!(
+                "/channels/{}/memberships?operation=batch-create",
+                encode(&deleted)
+            ),
+            body: Some(json!({ "MemberArns": [MEMBER, OUTSIDER], "Type": "DEFAULT" })),
+        },
+        Unresolvable {
+            label: "BatchCreateChannelMembership, never minted",
+            bearer: CREATOR,
+            method: "POST",
+            channel: never.clone(),
+            uri: format!(
+                "/channels/{}/memberships?operation=batch-create",
+                encode(&never)
+            ),
+            body: Some(json!({ "MemberArns": [MEMBER] })),
+        },
+    ];
+
+    for case in &cases {
+        let reply = emulator
+            .call(case.bearer, case.method, &case.uri, case.body.as_ref())
+            .await;
+        let label = case.label;
+        assert_eq!(
+            reply.status, 403,
+            "case {label:?}: expected status 403, got {} {:?}",
+            reply.status, reply.body
+        );
+        assert_eq!(
+            reply.error_type, "ForbiddenException",
+            "case {label:?}: expected x-amzn-errortype \"ForbiddenException\", got {:?}",
+            reply.error_type
+        );
+        assert_eq!(
+            reply.error_code(),
+            "ForbiddenException",
+            "case {label:?}: expected the restJson1 __type \"ForbiddenException\", got {:?}",
+            reply.error_code()
+        );
+        assert_eq!(
+            reply.body["Code"].as_str(),
+            Some("Forbidden"),
+            "case {label:?}: expected Code \"Forbidden\", got {:?}",
+            reply.body["Code"]
+        );
+        assert_eq!(
+            reply.body["Message"].as_str(),
+            Some(INSUFFICIENT_ACCESS),
+            "case {label:?}: expected Message {INSUFFICIENT_ACCESS:?}, got {:?}",
+            reply.body["Message"]
+        );
+        // The sentence is fixed text: no value the request sent appears in it — neither the
+        // whole ARN nor the channel id inside it.
+        let message = reply.error_message();
+        assert!(
+            !message.contains(&case.channel),
+            "case {label:?}: the Message must carry no value from the request, got {message:?}"
+        );
+        let channel_id = case
+            .channel
+            .rsplit('/')
+            .next()
+            .expect("the channel ARN ends in an id segment");
+        assert!(
+            !message.contains(channel_id),
+            "case {label:?}: the Message must carry no part of the request's ARN, got \
+             {message:?}"
         );
     }
 }
