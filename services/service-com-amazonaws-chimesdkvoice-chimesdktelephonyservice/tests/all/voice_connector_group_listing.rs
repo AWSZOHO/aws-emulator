@@ -72,7 +72,11 @@ fn seed_group_body(n: usize, connectors: &[String]) -> Value {
 /// Walk the whole listing at `page_size` and hand back the groups it reported, in the order
 /// it reported them. Asserts the per-page invariants on the way: 200, a list, no page longer
 /// than asked for, and a walk that terminates.
-async fn walk(router: &MultiServiceRouter, case: &str, page_size: usize) -> Vec<Value> {
+pub(crate) async fn walk(
+    router: &MultiServiceRouter,
+    case: &str,
+    page_size: usize,
+) -> Vec<Value> {
     let mut seen: Vec<Value> = Vec::new();
     let mut next_token: Option<String> = None;
     let mut pages = 0_usize;
