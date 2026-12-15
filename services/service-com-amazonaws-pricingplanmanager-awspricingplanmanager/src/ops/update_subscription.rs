@@ -275,13 +275,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdateSubscriptionErrorModeled::ValidationException(refusal).into());
         }
 
-        // "You cannot update a subscription while a scheduled change is pending. To make
-        // a new change, first cancel the pending change using CancelSubscriptionChange."
-        if record.scheduled_change.is_some() {
-            return Err(UpdateSubscriptionErrorModeled::ConflictException(
-                crate::state::scheduled_change_pending(&arn),
-            )
-            .into());
+        // A change is never stacked on one the record already has pending, by the one gate
+        // every mutator of a subscription asks: "You cannot update a subscription while a
+        // scheduled change is pending. To make a new change, first cancel the pending change
+        // using CancelSubscriptionChange."
+        if let Some(conflict) = crate::state::pending_change_refusal(record, &arn) {
+            return Err(UpdateSubscriptionErrorModeled::ConflictException(conflict).into());
         }
 
         // Which resources a subscription may hold is decided by the PLAN it is on, so the

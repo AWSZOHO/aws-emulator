@@ -599,7 +599,8 @@ pub fn invalid_subscription_arn(arn: &str) -> ValidationException {
 /// A change cannot be stacked on a pending one — "You cannot update a subscription while a
 /// scheduled change is pending. To make a new change, first cancel the pending change
 /// using CancelSubscriptionChange" — so every mutator states it identically through this
-/// one constructor.
+/// one constructor, reached through [`pending_change_refusal`], the gate that decides when
+/// it applies.
 pub fn scheduled_change_pending(arn: &str) -> ConflictException {
     ConflictException {
         message: "the subscription has a scheduled change pending; cancel it with \
@@ -607,6 +608,32 @@ pub fn scheduled_change_pending(arn: &str) -> ConflictException {
             .to_string(),
         resource_id: arn.to_string(),
     }
+}
+
+/// Whether another change may be STACKED on the one `record` already carries: `None` when it
+/// carries none, and the refusal naming `arn` ([`scheduled_change_pending`]) when it does.
+///
+/// Both halves of that question — WHICH records carry a pending change, and which class the
+/// answer is — are ONE rule, the same for every operation that changes a subscription
+/// ("You cannot update a subscription while a scheduled change is pending. To make a new
+/// change, first cancel the pending change using CancelSubscriptionChange", and "The
+/// subscription must be in an active state that is not pending other changes"), so they are
+/// stated here rather than once per handler: a handler names only its own conflict variant,
+/// and a condition added to the gate, or a change of which class it answers with, is made in
+/// a single place instead of having to be repeated in each operation that could drift from
+/// it.
+///
+/// The sibling halves of the same admission question are stated once in the same spirit:
+/// [`subscription_change_admission::admits`] owns the record's STATUS, and
+/// [`PreconditionFailure::into_operation_error`] the precondition the call was weighed under.
+pub fn pending_change_refusal(
+    record: &SubscriptionRecord,
+    arn: &str,
+) -> Option<ConflictException> {
+    record
+        .scheduled_change
+        .is_some()
+        .then(|| scheduled_change_pending(arn))
 }
 
 /// How every `If-Match`-bearing operation refuses a tag that is not the subscription's

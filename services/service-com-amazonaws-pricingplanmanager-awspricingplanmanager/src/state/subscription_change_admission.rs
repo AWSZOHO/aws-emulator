@@ -34,8 +34,9 @@
 //!
 //! Whether a change may be STACKED on one the record already has pending is a question
 //! about the pending change rather than about the status, and it is the modelled conflict
-//! (`ConflictException`, HTTP 409) rather than this refusal: [`super::scheduled_change_pending`]
-//! owns it.
+//! (`ConflictException`, HTTP 409) rather than this refusal:
+//! [`super::pending_change_refusal`] owns it, in the same single place this module owns the
+//! status half.
 
 use super::Status;
 use crate::ops::types::ValidationException;

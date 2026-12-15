@@ -256,15 +256,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A change is never stacked on one the record already has pending: "You cannot
         // update a subscription while a scheduled change is pending. To make a new change,
         // first cancel the pending change using CancelSubscriptionChange" — the rule every
-        // mutator of a subscription states through the one shared constructor, so a record
-        // already carrying a change answers this call the same conflict it answers the
-        // others with, and the change it carries (a downgrade's target tier and usage level
-        // live only there) is left for `CancelSubscriptionChange` to drop.
-        if record.scheduled_change.is_some() {
-            return Err(CancelSubscriptionErrorModeled::ConflictException(
-                crate::state::scheduled_change_pending(&arn),
-            )
-            .into());
+        // mutator of a subscription asks through the one shared gate, so a record already
+        // carrying a change answers this call the same conflict it answers the others with,
+        // and the change it carries (a downgrade's target tier and usage level live only
+        // there) is left for `CancelSubscriptionChange` to drop.
+        if let Some(conflict) = crate::state::pending_change_refusal(record, &arn) {
+            return Err(CancelSubscriptionErrorModeled::ConflictException(conflict).into());
         }
 
         // "For subscriptions in PENDING_APPROVAL status, the subscription is deleted

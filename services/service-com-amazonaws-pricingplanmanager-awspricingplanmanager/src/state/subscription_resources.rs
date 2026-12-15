@@ -66,7 +66,10 @@ use super::subscription_change_admission::{
     admits as status_admits_change, refusal as status_admission_refusal, SubscriptionChange,
     CHANGE_ADMITTING_STATUS,
 };
-use super::{scheduled_change_pending, Status, SubscriptionRecord, MAX_SUBSCRIPTION_RESOURCES};
+use super::{
+    pending_change_refusal, scheduled_change_pending, Status, SubscriptionRecord,
+    MAX_SUBSCRIPTION_RESOURCES,
+};
 use crate::ops::types::{ConflictException, ValidationException};
 
 /// The status in which a subscription's resource set may be changed: the one in which
@@ -253,6 +256,9 @@ impl ResourceChangeRefusal {
     /// when the failure is about its own state or about its set as a whole.
     pub fn into_modelled(self, arn: &str) -> ResourceChangeError {
         match self {
+            // The refusal the shared pending-change gate hands back
+            // ([`super::pending_change_refusal`]), stated here because this enum is how the
+            // two operations this module serves reach their own error channels.
             Self::ChangePending => {
                 ResourceChangeError::Conflict(scheduled_change_pending(arn))
             }
@@ -335,8 +341,14 @@ fn state_admits_a_resource_change(
     if !status_admits_change(SubscriptionChange::Resources, record.status) {
         return Err(ResourceChangeRefusal::Status(record.status));
     }
-    // A subscription with a downgrade or a cancellation already scheduled is pending one.
-    if record.scheduled_change.is_some() {
+    // A subscription with a downgrade or a cancellation already scheduled is pending one —
+    // asked through the one gate every mutator of a subscription asks
+    // ([`super::pending_change_refusal`]), so this path and the handlers that answer their
+    // own conflict variant cannot come to disagree about which records carry a change. The
+    // arm is named rather than the refusal carried: the two operations this module serves
+    // state every refusal through [`ResourceChangeRefusal::into_modelled`], whose
+    // `ChangePending` arm is that same shared refusal.
+    if pending_change_refusal(record, &record.arn).is_some() {
         return Err(ResourceChangeRefusal::ChangePending);
     }
     Ok(())
