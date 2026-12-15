@@ -350,10 +350,21 @@ pub fn invalid_request_parameter(key: &str) -> String {
     invalid_mapping_expression(key)
 }
 
-/// The `BadRequestException` message for a method whose `authorizationType` is authorized
-/// by an `Authorizer` ([`AUTHORIZATION_BY_AUTHORIZER`]) and which names none: API Gateway's
-/// own sentence for it, which states the rule as well as the refusal.
-pub const MISSING_METHOD_AUTHORIZER: &str = "Invalid authorizer ID specified. Setting the \
+/// The `BadRequestException` message for a method whose `authorizerId` names no `Authorizer`
+/// OF THE API the method belongs to — because the member names none at all while the
+/// `authorizationType` is one an `Authorizer` authorizes ([`AUTHORIZATION_BY_AUTHORIZER`]), or
+/// because the identifier it carries is not one of that api's: API Gateway's own sentence for
+/// it, which states the rule as well as the refusal.
+///
+/// One sentence for both, because both are the same finding about the record — the method
+/// names no VALID authorizer of its own api — and API Gateway answers it as the invalid
+/// authorizer ID the declaration or the request stated. An identifier that resolves nowhere
+/// and one that resolves to ANOTHER api's authorizer are the same thing to a method: the
+/// authorizers of an api are held inside it ([`crate::state::RestApiEntry::authorizers`]), so
+/// neither names an authorizer this method could ever be decided by. The not-found sentence a
+/// READ of an authorizer id earns ([`crate::state::NO_SUCH_AUTHORIZER`]) belongs to the
+/// operations addressed BY that id, which this is not.
+pub const INVALID_METHOD_AUTHORIZER: &str = "Invalid authorizer ID specified. Setting the \
      authorization type to CUSTOM or COGNITO_USER_POOLS requires a valid authorizer.";
 
 /// The `Authorizer` `method` USES, or `None` when it uses none.
@@ -425,18 +436,20 @@ pub fn validate_method(
     }
     // A member set to the empty string names no authorizer, so it is the same unnamed
     // authorizer an absent member is.
-    match method.authorizer_id.as_deref().filter(|id| !id.is_empty()) {
-        // A reference that resolves to nothing authorizes nothing: the method would claim
-        // an authorization no record of the api can take, so it is refused with the
-        // sentence this service states for an authorizer identifier that names no record.
-        Some(id) if !api_authorizer_ids.contains(id) => {
-            Err(crate::state::NO_SUCH_AUTHORIZER.to_string())
-        }
-        None if AUTHORIZATION_BY_AUTHORIZER.contains(&method.authorization_type.as_str()) => {
-            Err(MISSING_METHOD_AUTHORIZER.to_string())
-        }
-        _ => Ok(()),
+    //
+    // A reference that resolves to no authorizer OF THIS API authorizes nothing — the method
+    // would claim an authorization no record of the api can take — and so does a method whose
+    // authorization type asks for an authorizer and names none. Both are the one finding
+    // API Gateway states as an invalid authorizer ID ([`INVALID_METHOD_AUTHORIZER`]).
+    let authorizer_reference_is_satisfiable =
+        match method.authorizer_id.as_deref().filter(|id| !id.is_empty()) {
+            Some(id) => api_authorizer_ids.contains(id),
+            None => !AUTHORIZATION_BY_AUTHORIZER.contains(&method.authorization_type.as_str()),
+        };
+    if !authorizer_reference_is_satisfiable {
+        return Err(INVALID_METHOD_AUTHORIZER.to_string());
     }
+    Ok(())
 }
 
 /// Refuse a request whose caller-sized members would grow the store past a bound.

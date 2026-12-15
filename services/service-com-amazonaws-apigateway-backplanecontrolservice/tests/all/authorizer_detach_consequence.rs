@@ -45,7 +45,7 @@
 //! of them is the detach-then-delete sequence this suite was written for, as one row of the set.
 
 use serde_json::{json, Value};
-use service_com_amazonaws_apigateway_backplanecontrolservice::ops::put_method::MISSING_METHOD_AUTHORIZER;
+use service_com_amazonaws_apigateway_backplanecontrolservice::ops::put_method::INVALID_METHOD_AUTHORIZER;
 use service_com_amazonaws_apigateway_backplanecontrolservice::state::NO_SUCH_AUTHORIZER;
 
 use crate::authorizer_in_use::delete_authorizer;
@@ -200,7 +200,7 @@ fn table() -> Vec<Row> {
             case: "a list that would leave a CUSTOM method naming no authorizer at all",
             operations: vec![remove("/authorizerId")],
             patch_status: 400,
-            refusal: Some(MISSING_METHOD_AUTHORIZER),
+            refusal: Some(INVALID_METHOD_AUTHORIZER),
             authorization_type: "CUSTOM",
             keeps_the_id: true,
             still_used: true,
@@ -209,7 +209,7 @@ fn table() -> Vec<Row> {
             case: "a list that would set the id to the empty string, which names none",
             operations: vec![replace("/authorizerId", "")],
             patch_status: 400,
-            refusal: Some(MISSING_METHOD_AUTHORIZER),
+            refusal: Some(INVALID_METHOD_AUTHORIZER),
             authorization_type: "CUSTOM",
             keeps_the_id: true,
             still_used: true,
@@ -477,9 +477,9 @@ async fn the_deleted_id_names_no_record_for_any_caller_that_resolves_it() {
     assert_failure(&put, 400, BAD_REQUEST, "PutMethod naming the deleted id");
     assert_eq!(
         put.body["message"].as_str(),
-        Some(NO_SUCH_AUTHORIZER),
+        Some(INVALID_METHOD_AUTHORIZER),
         "case PutMethod naming the deleted id: expected the sentence \
-         {NO_SUCH_AUTHORIZER:?}, got {:?}",
+         {INVALID_METHOD_AUTHORIZER:?}, got {:?}",
         put.body["message"]
     );
     let repointed = patch(
@@ -499,9 +499,9 @@ async fn the_deleted_id_names_no_record_for_any_caller_that_resolves_it() {
     );
     assert_eq!(
         repointed.body["message"].as_str(),
-        Some(NO_SUCH_AUTHORIZER),
+        Some(INVALID_METHOD_AUTHORIZER),
         "case UpdateMethod re-pointing at the deleted id: expected the sentence \
-         {NO_SUCH_AUTHORIZER:?}, got {:?}",
+         {INVALID_METHOD_AUTHORIZER:?}, got {:?}",
         repointed.body["message"]
     );
 

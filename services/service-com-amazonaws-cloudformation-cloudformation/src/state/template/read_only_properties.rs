@@ -62,6 +62,86 @@ pub const READ_ONLY_PROPERTIES: &[ReadOnlyProperties] = &[
         resource_type: super::APPLICATION_INSIGHTS_APPLICATION,
         read_only: &[super::APPLICATION_INSIGHTS_APPLICATION_ARN_ATTRIBUTE],
     },
+    // The `AWS::ApiGateway::*` types whose IDENTITY API Gateway assigns
+    // ([`super::identity_is_service_assigned`]): each create of one takes no identifier and
+    // answers the id that service minted, so the id is no member of any call the type makes and
+    // a declaration stating it is deployed as though it had not — the resource is made under
+    // the id API Gateway chose, which is what the type's own `Ref`, and its `Fn::GetAtt`
+    // attribute where it publishes one, then report.
+    //
+    // A REST API publishes two: the `RestApiId` that service assigned and the `RootResourceId`
+    // of the resource it created the api with, neither a member of `CreateRestApi`,
+    // `ImportRestApi` or `UpdateRestApi`.
+    ReadOnlyProperties {
+        resource_type: super::APIGATEWAY_REST_API,
+        read_only: &["RestApiId", "RootResourceId"],
+    },
+    // A RESOURCE of one publishes the `ResourceId` `CreateResource` answered; what a
+    // declaration states is the api, the parent resource and the path segment.
+    ReadOnlyProperties {
+        resource_type: super::APIGATEWAY_RESOURCE,
+        read_only: &["ResourceId"],
+    },
+    // A DEPLOYMENT publishes the `DeploymentId` `CreateDeployment` answered; what a declaration
+    // states is the api, the description and the stage the snapshot is deployed to.
+    ReadOnlyProperties {
+        resource_type: super::APIGATEWAY_DEPLOYMENT,
+        read_only: &["DeploymentId"],
+    },
+    // An API KEY publishes the `APIKeyId` `CreateApiKey` answered; what a declaration states is
+    // the key's own name, value and stage keys.
+    ReadOnlyProperties {
+        resource_type: super::APIGATEWAY_API_KEY,
+        read_only: &["APIKeyId"],
+    },
+    // An AUTHORIZER publishes the `AuthorizerId` `CreateAuthorizer` answered; what a
+    // declaration states is the api, the authorizer's name, type, identity source and the
+    // function or user pools behind it.
+    ReadOnlyProperties {
+        resource_type: super::APIGATEWAY_AUTHORIZER,
+        read_only: &["AuthorizerId"],
+    },
+    // A REQUEST VALIDATOR publishes the `RequestValidatorId` `CreateRequestValidator`
+    // answered; what a declaration states is the api, the validator's name and the halves of a
+    // request it checks.
+    ReadOnlyProperties {
+        resource_type: super::APIGATEWAY_REQUEST_VALIDATOR,
+        read_only: &["RequestValidatorId"],
+    },
+    // A CLIENT CERTIFICATE publishes the `ClientCertificateId` `GenerateClientCertificate`
+    // answered; what a declaration states is the certificate's description and its tags.
+    ReadOnlyProperties {
+        resource_type: super::APIGATEWAY_CLIENT_CERTIFICATE,
+        read_only: &["ClientCertificateId"],
+    },
+    // A VPC LINK publishes the `VpcLinkId` `CreateVpcLink` answered; what a declaration states
+    // is the link's name, description, tags and the load balancers it reaches. A DOCUMENTATION
+    // PART publishes the `DocumentationPartId` `CreateDocumentationPart` answered; what a
+    // declaration states is the api, the location inside it and the content.
+    ReadOnlyProperties {
+        resource_type: super::APIGATEWAY_VPC_LINK,
+        read_only: &["VpcLinkId"],
+    },
+    ReadOnlyProperties {
+        resource_type: super::APIGATEWAY_DOCUMENTATION_PART,
+        read_only: &["DocumentationPartId"],
+    },
+    // A USAGE PLAN, a USAGE PLAN KEY and the ACCOUNT's own settings each publish ONE read-only
+    // property, `Id`: the id `CreateUsagePlan` answered, the id of the association
+    // `CreateUsagePlanKey` made, and the identifier of the account's own API Gateway settings,
+    // which no call of that service takes at all.
+    ReadOnlyProperties {
+        resource_type: super::APIGATEWAY_USAGE_PLAN,
+        read_only: &[APIGATEWAY_ID],
+    },
+    ReadOnlyProperties {
+        resource_type: super::APIGATEWAY_USAGE_PLAN_KEY,
+        read_only: &[APIGATEWAY_ID],
+    },
+    ReadOnlyProperties {
+        resource_type: super::APIGATEWAY_ACCOUNT,
+        read_only: &[APIGATEWAY_ID],
+    },
     // `AWS::ApiGatewayV2::Api`: the api's own id, the endpoint API Gateway v2 serves it on —
     // "the default endpoint for an API" — and the ARN of that api's own invoke surface. That
     // service assigns the id when it makes the api and the other two are built from it, and
@@ -294,6 +374,10 @@ pub const READ_ONLY_PROPERTIES: &[ReadOnlyProperties] = &[
 /// The one read-only property the `AWS::SecretsManager::*` types above publish.
 const SECRETSMANAGER_ID: &str = "Id";
 
+/// The one read-only property the `AWS::ApiGateway::UsagePlan`,
+/// `AWS::ApiGateway::UsagePlanKey` and `AWS::ApiGateway::Account` types above publish.
+const APIGATEWAY_ID: &str = "Id";
+
 /// The id AWS AppSync mints for an API key, which `AWS::AppSync::ApiKey` publishes as a
 /// read-only property and its handler refuses a declaration for
 /// ([`REFUSED_READ_ONLY_PROPERTIES`]).
@@ -451,6 +535,128 @@ mod tests {
                 super::super::APIGATEWAYV2_STAGE,
                 json!({"ApiId": {"Ref": "Api"}, "StageName": "prod"}),
                 json!({"ApiId": {"Ref": "Api"}, "StageName": "prod"}),
+            ),
+        ];
+        for (case, resource_type, declared, applied) in rows {
+            let deployed = without_read_only(resource_type, declared.clone());
+            assert_eq!(
+                &deployed, applied,
+                "case {case:?}: expected the document the deployment applies, got {deployed:?}"
+            );
+        }
+    }
+
+    /// RULE: the identifier API Gateway ASSIGNS a REST-API resource is a read-only property of
+    /// that resource's type, so a declaration stating it is deployed as though it had not —
+    /// while the same name stated by a type that takes it as an INPUT is carried exactly as
+    /// declared, because the classification is the type's own.
+    ///
+    /// The rows span what the rule generalises over: which of these types the declaration is
+    /// of, which identifier it carries (the api's two, the id of a resource created under one,
+    /// the id of a record of the account, the plain `Id` three of them publish), the form of the
+    /// value (text, a number, an intrinsic), a declaration carrying nothing else, and the two
+    /// types that STATE one of those names as a settable property of their own — a method's
+    /// `AuthorizerId`, which names the authorizer the method uses, and a stage's
+    /// `DeploymentId`, which names the snapshot it serves.
+    #[test]
+    fn an_api_gateway_assigned_identifier_is_left_out_of_the_deployed_document() {
+        use crate::state::provisioning::apigateway_rest_api::{APIGATEWAY_METHOD, APIGATEWAY_STAGE};
+
+        // (case, resource type, the declaration, the document the deployment applies).
+        let rows: &[(&str, &str, Value, Value)] = &[
+            (
+                "an authorizer carrying the id its service mints, beside its own members",
+                super::super::APIGATEWAY_AUTHORIZER,
+                json!({"Name": "gate", "Type": "TOKEN", "AuthorizerId": "abc123"}),
+                json!({"Name": "gate", "Type": "TOKEN"}),
+            ),
+            (
+                "an authorizer carrying that id as the only member it states, as a number",
+                super::super::APIGATEWAY_AUTHORIZER,
+                json!({"AuthorizerId": 7}),
+                json!({}),
+            ),
+            (
+                "an api carrying both of the identifiers it publishes",
+                super::super::APIGATEWAY_REST_API,
+                json!({"Name": "an-api", "RestApiId": "abcde01234", "RootResourceId": "zyx987"}),
+                json!({"Name": "an-api"}),
+            ),
+            (
+                "a resource carrying the id its create answers",
+                super::super::APIGATEWAY_RESOURCE,
+                json!({"RestApiId": {"Ref": "Api"}, "PathPart": "items", "ResourceId": "r1"}),
+                json!({"RestApiId": {"Ref": "Api"}, "PathPart": "items"}),
+            ),
+            (
+                "a deployment carrying the id its create answers, stated as an intrinsic",
+                super::super::APIGATEWAY_DEPLOYMENT,
+                json!({"RestApiId": {"Ref": "Api"}, "DeploymentId": {"Fn::GetAtt": ["D", "Id"]}}),
+                json!({"RestApiId": {"Ref": "Api"}}),
+            ),
+            (
+                "an api key carrying the id API Gateway minted for it",
+                super::super::APIGATEWAY_API_KEY,
+                json!({"Name": "a-key", "Enabled": true, "APIKeyId": "abcde01234"}),
+                json!({"Name": "a-key", "Enabled": true}),
+            ),
+            (
+                "a request validator carrying the id its create answers",
+                super::super::APIGATEWAY_REQUEST_VALIDATOR,
+                json!({"Name": "body", "RequestValidatorId": "v12345"}),
+                json!({"Name": "body"}),
+            ),
+            (
+                "a client certificate carrying the id that service issued it under",
+                super::super::APIGATEWAY_CLIENT_CERTIFICATE,
+                json!({"Description": "a backend certificate", "ClientCertificateId": "c12345"}),
+                json!({"Description": "a backend certificate"}),
+            ),
+            (
+                "a VPC link carrying the id its create answers",
+                super::super::APIGATEWAY_VPC_LINK,
+                json!({"Name": "a-link", "TargetArns": ["arn:aws:elasticloadbalancing:::nlb"],
+                       "VpcLinkId": "l12345"}),
+                json!({"Name": "a-link", "TargetArns": ["arn:aws:elasticloadbalancing:::nlb"]}),
+            ),
+            (
+                "a documentation part carrying the id its create answers",
+                super::super::APIGATEWAY_DOCUMENTATION_PART,
+                json!({"RestApiId": {"Ref": "Api"}, "Location": {"Type": "API"},
+                       "DocumentationPartId": "d12345"}),
+                json!({"RestApiId": {"Ref": "Api"}, "Location": {"Type": "API"}}),
+            ),
+            (
+                "a usage plan carrying the plain Id it publishes",
+                super::super::APIGATEWAY_USAGE_PLAN,
+                json!({"UsagePlanName": "metered", "Id": "abcde01234"}),
+                json!({"UsagePlanName": "metered"}),
+            ),
+            (
+                "an association carrying that same Id beside the pair that addresses it",
+                super::super::APIGATEWAY_USAGE_PLAN_KEY,
+                json!({"KeyId": {"Ref": "Key"}, "KeyType": "API_KEY", "Id": "abcde01234"}),
+                json!({"KeyId": {"Ref": "Key"}, "KeyType": "API_KEY"}),
+            ),
+            (
+                "the account's own settings carrying that same Id",
+                super::super::APIGATEWAY_ACCOUNT,
+                json!({"CloudWatchRoleArn": {"Fn::GetAtt": ["Role", "Arn"]}, "Id": "acc"}),
+                json!({"CloudWatchRoleArn": {"Fn::GetAtt": ["Role", "Arn"]}}),
+            ),
+            (
+                "a method, whose own AuthorizerId names the authorizer it uses",
+                APIGATEWAY_METHOD,
+                json!({"HttpMethod": "GET", "AuthorizationType": "CUSTOM",
+                       "AuthorizerId": {"Ref": "Auth"}}),
+                json!({"HttpMethod": "GET", "AuthorizationType": "CUSTOM",
+                       "AuthorizerId": {"Ref": "Auth"}}),
+            ),
+            (
+                "a stage, whose own DeploymentId names the snapshot it serves",
+                APIGATEWAY_STAGE,
+                json!({"StageName": "live", "DeploymentId": {"Ref": "Deployment"}}),
+                json!({"StageName": "live", "DeploymentId": {"Ref": "Deployment"}}),
             ),
         ];
         for (case, resource_type, declared, applied) in rows {

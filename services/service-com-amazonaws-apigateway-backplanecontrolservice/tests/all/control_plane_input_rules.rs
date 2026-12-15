@@ -49,13 +49,10 @@ const INVALID_PATH_PART: &str = "Resource's path part only allow a-zA-Z0-9._-: o
 /// API Gateway's sentence for a `name` the request left empty.
 const EMPTY_NAME: &str = "Name cannot be an empty string";
 
-/// API Gateway's sentence for an `authorizerId` that names no `Authorizer` of the api — the
-/// same sentence a read of that identifier earns.
-const NO_SUCH_AUTHORIZER: &str = "Invalid Authorizer identifier specified";
-
-/// API Gateway's sentence for an authorization type that needs an authorizer and names
-/// none.
-const MISSING_METHOD_AUTHORIZER: &str = "Invalid authorizer ID specified. Setting the \
+/// API Gateway's sentence for a method that names no VALID `Authorizer` of its own api:
+/// an authorization type that needs an authorizer and names none, and an `authorizerId`
+/// that is not one the api holds.
+const INVALID_METHOD_AUTHORIZER: &str = "Invalid authorizer ID specified. Setting the \
      authorization type to CUSTOM or COGNITO_USER_POOLS requires a valid authorizer.";
 
 /// API Gateway's sentence for a member that must carry an ARN and does not.
@@ -322,37 +319,37 @@ fn authorizer_rows() -> Vec<AuthorizerRow> {
             case: "a custom-authorized method naming no authorizer",
             authorization_type: "CUSTOM",
             names: Names::Nothing,
-            refused_with: Some(MISSING_METHOD_AUTHORIZER),
+            refused_with: Some(INVALID_METHOD_AUTHORIZER),
         },
         AuthorizerRow {
             case: "a Cognito-authorized method naming no authorizer",
             authorization_type: "COGNITO_USER_POOLS",
             names: Names::Nothing,
-            refused_with: Some(MISSING_METHOD_AUTHORIZER),
+            refused_with: Some(INVALID_METHOD_AUTHORIZER),
         },
         AuthorizerRow {
             case: "a custom-authorized method whose authorizer id has no characters",
             authorization_type: "CUSTOM",
             names: Names::Empty,
-            refused_with: Some(MISSING_METHOD_AUTHORIZER),
+            refused_with: Some(INVALID_METHOD_AUTHORIZER),
         },
         AuthorizerRow {
             case: "a custom-authorized method naming an authorizer that does not exist",
             authorization_type: "CUSTOM",
             names: Names::NoRecord,
-            refused_with: Some(NO_SUCH_AUTHORIZER),
+            refused_with: Some(INVALID_METHOD_AUTHORIZER),
         },
         AuthorizerRow {
             case: "a custom-authorized method naming another api's authorizer",
             authorization_type: "CUSTOM",
             names: Names::AnotherApi,
-            refused_with: Some(NO_SUCH_AUTHORIZER),
+            refused_with: Some(INVALID_METHOD_AUTHORIZER),
         },
         AuthorizerRow {
             case: "an open method naming an authorizer that does not exist",
             authorization_type: "NONE",
             names: Names::NoRecord,
-            refused_with: Some(NO_SUCH_AUTHORIZER),
+            refused_with: Some(INVALID_METHOD_AUTHORIZER),
         },
         AuthorizerRow {
             case: "a custom-authorized method naming this api's authorizer",
@@ -429,7 +426,11 @@ async fn a_methods_authorizer_reference_resolves_against_its_own_api() {
 
 /// `case` as a path part: the grammar admits only letters, digits and `._-:`, so every
 /// other character of the case's own words becomes the hyphen it does admit.
-fn sanitized(case: &str) -> String {
+///
+/// `pub(crate)` so a sibling suite that also stands one resource up per row spells a path
+/// part the one way rather than keeping its own copy (the `method_authorizer_resolution`
+/// suite does).
+pub(crate) fn sanitized(case: &str) -> String {
     case.chars()
         .map(|character| {
             if character.is_ascii_alphanumeric() || "._-:".contains(character) {
@@ -463,12 +464,12 @@ async fn a_patched_method_is_held_to_the_same_authorizer_rule() {
         (
             "the type alone moves to an authorizer-backed one",
             vec![replace("/authorizationType", "CUSTOM")],
-            Some(MISSING_METHOD_AUTHORIZER),
+            Some(INVALID_METHOD_AUTHORIZER),
         ),
         (
             "the authorizer alone points at no record",
             vec![replace("/authorizerId", "deadbeef00")],
-            Some(NO_SUCH_AUTHORIZER),
+            Some(INVALID_METHOD_AUTHORIZER),
         ),
         (
             "the authorizer and the type in one request",
@@ -481,7 +482,7 @@ async fn a_patched_method_is_held_to_the_same_authorizer_rule() {
         (
             "the authorizer is removed from the method that needs one",
             vec![json!({ "op": "remove", "path": "/authorizerId" })],
-            Some(MISSING_METHOD_AUTHORIZER),
+            Some(INVALID_METHOD_AUTHORIZER),
         ),
     ];
 

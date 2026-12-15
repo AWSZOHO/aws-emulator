@@ -244,6 +244,9 @@ struct Row {
     key_value: Option<&'static str>,
     /// The `keyType` the association declares, which its own read reports as `type`.
     key_type: &'static str,
+    /// Whether the row's declarations IMPOSE the read-only identifier of their own type
+    /// ([`IMPOSED_ID`]), which the deployment must ignore.
+    imposes_read_only_ids: bool,
 }
 
 /// The key's properties whose declared value its own read reports verbatim, as
@@ -417,24 +420,93 @@ fn customer_keyed_resources(stack: &str) -> Value {
     })
 }
 
+/// The value a declaration IMPOSES for the read-only identifier its own type publishes — the
+/// api key's `APIKeyId`, the plan's and the association's `Id`, the authorizer's
+/// `AuthorizerId` — which is no identifier any API Gateway call would ever answer.
+///
+/// A read-only property is a value the owning service COMPUTES — it is a member of no create
+/// or update of the type — so a template that carries one is deployed as though it had not:
+/// the stack reaches `CREATE_COMPLETE` and the identifier every reader reports is the one API
+/// Gateway minted, which is what the assertions below already hold every row to.
+const IMPOSED_ID: &str = "not-a-minted-id";
+
+/// A key, a plan, an association and a `TOKEN` authorizer whose declarations each carry the
+/// read-only identifier of their own type beside the members the create really takes, in both
+/// a text and a numeric form.
+fn imposed_identifier_resources(stack: &str) -> Value {
+    json!({
+        "Key": {
+            "Type": "AWS::ApiGateway::ApiKey",
+            "Properties": {
+                "Name": format!("{stack}-imposed"),
+                "Description": "a key whose declaration states the id its service mints",
+                "Enabled": true,
+                "APIKeyId": IMPOSED_ID
+            }
+        },
+        "Plan": {
+            "Type": "AWS::ApiGateway::UsagePlan",
+            "Properties": {
+                "UsagePlanName": format!("{stack}-imposed"),
+                "Description": "a plan whose declaration states its own id",
+                "ApiStages": [{ "ApiId": { "Ref": "Api" }, "Stage": "live" }],
+                "Id": IMPOSED_ID
+            }
+        },
+        "PlanKey": {
+            "Type": "AWS::ApiGateway::UsagePlanKey",
+            "Properties": {
+                "KeyId": { "Ref": "Key" },
+                "KeyType": "API_KEY",
+                "UsagePlanId": { "Ref": "Plan" },
+                "Id": 7
+            }
+        },
+        "Auth": {
+            "Type": "AWS::ApiGateway::Authorizer",
+            "Properties": {
+                "Name": format!("{stack}-imposed"),
+                "RestApiId": { "Ref": "Api" },
+                "Type": "TOKEN",
+                "IdentitySource": "method.request.header.Authorization",
+                "AuthorizerResultTtlInSeconds": 300,
+                "AuthorizerId": IMPOSED_ID,
+                "AuthorizerUri": {
+                    "Fn::Sub": "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:gate/invocations"
+                }
+            }
+        }
+    })
+}
+
 const ROWS: &[Row] = &[
     Row {
         case: "a key whose value the template states, a plan with a quota and both throttles",
         resources: stated_value_resources,
         key_value: Some("stated-api-key-value-0001"),
         key_type: "API_KEY",
+        imposes_read_only_ids: false,
     },
     Row {
         case: "a key whose value API Gateway mints, a plan whose only setting is its api stage",
         resources: minted_value_resources,
         key_value: None,
         key_type: "API_KEY",
+        imposes_read_only_ids: false,
     },
     Row {
         case: "a disabled key with a customer id, a plan over no api stage, user-pool authorizer",
         resources: customer_keyed_resources,
         key_value: Some("customer-api-key-value-0002"),
         key_type: "API_KEY",
+        imposes_read_only_ids: false,
+    },
+    Row {
+        case: "declarations that impose the read-only identifier their own types publish",
+        resources: imposed_identifier_resources,
+        key_value: None,
+        key_type: "API_KEY",
+        imposes_read_only_ids: true,
     },
 ];
 
@@ -535,6 +607,24 @@ async fn a_stack_s_access_control_resources_are_created_in_api_gateway() {
                 "case {case:?}: expected {what}'s published id to be an identifier API Gateway \
                  minted ({width} lowercase alphanumerics), got {id:?}"
             );
+        }
+        // A declaration that IMPOSED one of those identifiers is deployed as though it had
+        // not: a read-only property is a member of no call of the type, so the identifier the
+        // stack publishes is still the one API Gateway minted.
+        if row.imposes_read_only_ids {
+            for (what, id) in [
+                ("the api key", &key_id),
+                ("the usage plan", &plan_id),
+                ("the usage plan key", &plan_key_id),
+                ("the authorizer", &authorizer_id),
+            ] {
+                assert_ne!(
+                    id.as_str(),
+                    IMPOSED_ID,
+                    "case {case:?}: expected {what}'s published id to be the one API Gateway \
+                     minted rather than the read-only value the declaration imposed, got {id:?}"
+                );
+            }
         }
         // An ASSOCIATION is addressed by a PAIR — `GetUsagePlanKey` takes the plan and the key
         // — so no single minted id names one: what the stack publishes for it is both halves,
