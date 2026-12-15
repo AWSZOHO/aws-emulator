@@ -5,6 +5,10 @@
 //! Serves one page of the rulesets this account holds, narrowed to those associated with
 //! the dataset a `TargetArn` names, computed from the stored records.
 //!
+//! The narrowing resolves that dataset first: a `TargetArn` naming a dataset this account
+//! holds none of is refused `ResourceNotFoundException` about that dataset rather than
+//! answered with an empty page.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -164,16 +168,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )?;
         let page_size = crate::state::page_size(input.max_results);
 
-        // The one narrowing parameter: a `TargetArn` "indicates to return only those
-        // rulesets that are associated with the specified resource" (model:
-        // `ListRulesetsRequest$TargetArn`), so a ruleset is reported when it targets the
-        // ARN the request carried — and every ruleset is reported when it carried none. An
-        // ARN nothing matches is not a refusal: the listing is then empty.
+        // The target is resolved to the DATASET it names before anything is reported: a
+        // value that is not a DataBrew dataset ARN at all is a bad input (400); one naming
+        // a dataset this account does not hold is refused about THAT dataset (404), rather
+        // than answered with an empty page a client cannot tell from "the dataset is there
+        // and holds no rulesets".
+        let targeted_dataset = match input.target_arn.as_deref() {
+            None => None,
+            Some(target_arn) => {
+                let Some(dataset_name) = crate::state::targeted_dataset_name(target_arn) else {
+                    return Err(ListRulesetsErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(crate::state::target_arn_not_a_dataset_message()),
+                        },
+                    )
+                    .into());
+                };
+                if !state.lock().datasets.contains_key(dataset_name) {
+                    return Err(ListRulesetsErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: Some(crate::state::not_found_message_stated_by(
+                                Self::NAME,
+                                "Dataset",
+                                dataset_name,
+                            )),
+                        },
+                    )
+                    .into());
+                }
+                Some(dataset_name)
+            }
+        };
+
+        // A ruleset is reported when it is associated with the dataset the request named —
+        // and every ruleset is reported when it named none. The narrowing is by the DATASET
+        // rather than by the ARN text, because both resource forms AWS writes name the same
+        // dataset (`crate::state::targeted_dataset_name`), so a target and a stored
+        // association that name one dataset in different forms are one association.
         let matches = |ruleset: &crate::state::RulesetRecord| {
-            input
-                .target_arn
-                .as_deref()
-                .is_none_or(|named| ruleset.target_arn == named)
+            targeted_dataset.is_none_or(|named| {
+                crate::state::targeted_dataset_name(&ruleset.target_arn) == Some(named)
+            })
         };
 
         // Pages straight out of the stored map's range: only this page's records are

@@ -9,6 +9,10 @@
 //! dataset first: a `TargetArn` naming a dataset this account holds none of is refused
 //! `ResourceNotFoundException` about that dataset and stores nothing.
 //!
+//! Each rule it stores must be evaluable: every substitution variable its check expression
+//! references is bound by that rule's own `SubstitutionMap`, and the threshold a
+//! non-aggregate rule is decided by is materialised onto what the request carried.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -172,6 +176,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // Every substitution variable a rule's check expression references must be bound by
+        // that rule's own `SubstitutionMap` (model: `Rule$CheckExpression`), so a write
+        // carrying a rule nothing could evaluate is refused before anything is stored.
+        if let Some(message) = crate::state::unbound_substitution_message(&input.rules) {
+            return Err(CreateRulesetErrorModeled::ValidationException(ValidationException {
+                message: Some(message),
+            })
+            .into());
+        }
+
         // `TargetArn` is "the Amazon Resource Name (ARN) of a resource (dataset) that the
         // ruleset is associated with" (model: `CreateRulesetRequest$TargetArn`), so a
         // value that names no dataset at all is a bad input rather than a missing
@@ -188,7 +202,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             name: input.name.clone(),
             description: input.description.clone(),
             target_arn: input.target_arn.clone(),
-            rules: input.rules.clone(),
+            rules: crate::state::stored_rules(input.rules.clone()),
             tags: crate::state::stored_tags(input.tags.as_ref()),
             resource_arn: crate::state::resource_arn(
                 &crate::state::request_region(ctx),

@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use super::{wire_date, wire_list, wire_tags, Audit};
-use crate::ops::types::{Rule, RulesetItem};
+use crate::ops::types::{Rule, RulesetItem, Threshold};
 
 /// The resource kind a ruleset's `TargetArn` names: "the Amazon Resource Name (ARN) of a
 /// resource (dataset) that the ruleset is associated with" (model:
@@ -57,6 +57,141 @@ pub fn target_arn_not_a_dataset_message() -> String {
     format!(
         "TargetArn must be the Amazon Resource Name of a DataBrew {TARGET_RESOURCE_KIND}."
     )
+}
+
+/// The prefix a SUBSTITUTION VARIABLE of a check expression carries: "column and value
+/// references are substitution variables that should start with the ':' symbol" (model:
+/// `Rule$CheckExpression`).
+const SUBSTITUTION_PREFIX: char = ':';
+
+/// The call an AGGREGATE check expression names its aggregate function with (model:
+/// `Rule$CheckExpression`, whose aggregate examples read `AGG(COUNT_DISTINCT, :col1)`).
+///
+/// An aggregate expression is evaluated over the whole column rather than per row, so it
+/// decides on its own whether the validation succeeded and carries no threshold
+/// ([`DEFAULT_THRESHOLD_VALUE`]).
+const AGGREGATE_CALL: &str = "agg(";
+
+/// The share of rows a NON-AGGREGATE rule that supplies no threshold is checked against:
+/// the whole sample, since a check applied "to each row in a specific column" (model:
+/// `Threshold`) that nothing narrows has to hold for every row for the validation to
+/// succeed.
+const DEFAULT_THRESHOLD_VALUE: f64 = 100.0;
+
+/// How a non-aggregate rule's row count is compared against its threshold value when the
+/// rule supplies no comparison: at or above it (model: `ThresholdType`), which with
+/// [`DEFAULT_THRESHOLD_VALUE`] of [`DEFAULT_THRESHOLD_UNIT`] is "every row satisfies the
+/// check".
+const DEFAULT_THRESHOLD_TYPE: &str = "GREATER_THAN_OR_EQUAL";
+
+/// What a threshold value counts when the rule supplies no unit: a share of "the full
+/// sample size used for validation" (model: `Threshold$Unit`) rather than a row count, so
+/// the default threshold is a proportion and holds whatever the sample's size.
+const DEFAULT_THRESHOLD_UNIT: &str = "PERCENTAGE";
+
+/// The rule list a ruleset WRITE stores: each rule as the request carried it, with the
+/// threshold a non-aggregate rule is validated by materialised, so every read of the
+/// ruleset reports the rule DataBrew will apply.
+///
+/// A non-aggregate check expression "will be applied to each row in a specific column. Then
+/// the threshold will be used to determine whether the validation succeeds" (model:
+/// `Threshold`), so such a rule is only decidable with a threshold: the service completes
+/// the one the write left out, and completes a partial one's comparison members, rather
+/// than storing a rule no run could evaluate. An AGGREGATE expression decides on its own
+/// and keeps whatever the write carried.
+pub fn stored_rules(rules: Vec<Rule>) -> Vec<Rule> {
+    rules.into_iter().map(stored_rule).collect()
+}
+
+/// One rule as it is stored: [`stored_rules`] for a single rule.
+fn stored_rule(mut rule: Rule) -> Rule {
+    if is_aggregate_expression(&rule.check_expression) {
+        return rule;
+    }
+    let threshold = rule.threshold.get_or_insert(Threshold {
+        value: DEFAULT_THRESHOLD_VALUE,
+        r#type: None,
+        unit: None,
+    });
+    if threshold.r#type.is_none() {
+        threshold.r#type = Some(DEFAULT_THRESHOLD_TYPE.to_string());
+    }
+    if threshold.unit.is_none() {
+        threshold.unit = Some(DEFAULT_THRESHOLD_UNIT.to_string());
+    }
+    rule
+}
+
+/// Whether `expression` aggregates over the column it checks rather than checking each row
+/// of it: an expression naming the aggregate call (model: `Rule$CheckExpression`). The call
+/// is matched without regard to case, because the expression's modelled character set
+/// (`^[<>0-9A-Za-z_.,:)(!= ]+$`) admits either spelling.
+fn is_aggregate_expression(expression: &str) -> bool {
+    expression.to_ascii_lowercase().contains(AGGREGATE_CALL)
+}
+
+/// The substitution variables `expression` references: every `:`-prefixed reference it
+/// makes, in the order it makes them and without repeats.
+///
+/// "Column and value references are substitution variables that should start with the ':'
+/// symbol" (model: `Rule$CheckExpression`), so a reference runs from a `:` to the end of its
+/// name, and the operators and separators the expression's modelled character set admits
+/// (`^[<>0-9A-Za-z_.,:)(!= ]+$`) end it.
+fn referenced_substitution_variables(expression: &str) -> Vec<String> {
+    let mut referenced: Vec<String> = Vec::new();
+    let mut rest = expression;
+    while let Some(start) = rest.find(SUBSTITUTION_PREFIX) {
+        let tail = &rest[start + SUBSTITUTION_PREFIX.len_utf8()..];
+        let end = tail
+            .find(|character: char| !is_variable_name_character(character))
+            .unwrap_or(tail.len());
+        let (name, remainder) = tail.split_at(end);
+        if !name.is_empty() {
+            let variable = format!("{SUBSTITUTION_PREFIX}{name}");
+            if !referenced.contains(&variable) {
+                referenced.push(variable);
+            }
+        }
+        rest = remainder;
+    }
+    referenced
+}
+
+/// Whether `character` continues a substitution variable's NAME: the word characters the
+/// expression's modelled character set admits, which is what separates `:col1` from the
+/// operators and separators around it.
+fn is_variable_name_character(character: char) -> bool {
+    character.is_ascii_alphanumeric() || character == '_'
+}
+
+/// The message a ruleset WRITE is refused with when one of its rules references a
+/// substitution variable that rule's own `SubstitutionMap` gives no value for, or `None`
+/// when every rule provides a value for everything it references.
+///
+/// A check expression's "column and value references are substitution variables that should
+/// start with the ':' symbol ... These values are defined in the SubstitutionMap" (model:
+/// `Rule$CheckExpression`), so the values a rule substitutes come from that rule's own map:
+/// a reference with no value in it has nothing to substitute and the rule cannot be
+/// evaluated, which the write is refused for rather than storing a rule no profile job
+/// could run. The sentence names the offending rule and the references left without a
+/// value, in the order the expression makes them, which is what a client needs in order to
+/// know what to add; the rules are examined in the order the request carried them, so the
+/// first unevaluable rule is the one reported.
+pub fn unbound_substitution_message(rules: &[Rule]) -> Option<String> {
+    rules.iter().find_map(|rule| {
+        let provided = rule.substitution_map.as_ref();
+        let unbound: Vec<String> = referenced_substitution_variables(&rule.check_expression)
+            .into_iter()
+            .filter(|variable| provided.is_none_or(|map| !map.contains_key(variable)))
+            .collect();
+        (!unbound.is_empty()).then(|| {
+            format!(
+                "Rule {} is invalid. Values for the following keys weren't provided: {}.",
+                rule.name,
+                unbound.join(", ")
+            )
+        })
+    })
 }
 
 /// A stored DataBrew ruleset: the rules it checks, the dataset it is associated with and

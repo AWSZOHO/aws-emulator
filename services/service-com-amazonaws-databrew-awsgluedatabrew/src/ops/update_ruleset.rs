@@ -160,6 +160,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let principal = crate::state::request_principal();
 
+        // The same rule the create holds every written rule to: a check expression's
+        // substitution variables are bound by that rule's own `SubstitutionMap` (model:
+        // `Rule$CheckExpression`), so an unevaluable rule is refused rather than written
+        // over the stored definition.
+        if let Some(message) = crate::state::unbound_substitution_message(&rules) {
+            return Err(UpdateRulesetErrorModeled::ValidationException(ValidationException {
+                message: Some(message),
+            })
+            .into());
+        }
+
         let mut store = state.lock();
         let Some(record) = store.rulesets.get_mut(&name) else {
             return Err(UpdateRulesetErrorModeled::ResourceNotFoundException(
@@ -170,7 +181,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        record.apply_update(description, rules, now, principal);
+        record.apply_update(
+            description,
+            crate::state::stored_rules(rules),
+            now,
+            principal,
+        );
 
         Ok(UpdateRulesetOutput { name })
     }

@@ -106,10 +106,29 @@ async fn list_rulesets(emulator: &Emulator, query: &str) -> Reply {
 }
 
 /// One rule naming a column check, the shape `Rule` takes with nothing but its required
-/// members (model: `smithy_query(query="shape", shape="Rule")` — `Name` and
-/// `CheckExpression` required).
+/// members and the values its expression substitutes (model:
+/// `smithy_query(query="shape", shape="Rule")` — `Name` and `CheckExpression` required,
+/// whose references "are defined in the SubstitutionMap").
+///
+/// Every expression passed here references `:col1` and `:val1`, which is what the map
+/// below provides values for: a rule that references a variable it provides no value for is
+/// refused (`a_rule_that_references_a_value_it_does_not_provide_is_refused`).
 fn simple_rule(name: &str, expression: &str) -> Value {
-    json!({"Name": name, "CheckExpression": expression})
+    json!({
+        "Name": name,
+        "CheckExpression": expression,
+        "SubstitutionMap": {":col1": "`amount`", ":val1": "0"},
+    })
+}
+
+/// The `Threshold` a read reports for a rule a write carried: the one the write carried,
+/// else the service's own, since a rule DataBrew applies to each row is decided by a
+/// threshold and is stored with one whether or not the write supplied it (the rule itself is
+/// pinned in `ruleset_rule_definition.rs`).
+fn expected_threshold(rule: &Value) -> Value {
+    rule.get("Threshold").cloned().unwrap_or_else(
+        || json!({"Value": 100.0, "Type": "GREATER_THAN_OR_EQUAL", "Unit": "PERCENTAGE"}),
+    )
 }
 
 /// The `Name`s of the rules a reply reports, in the order it reports them.
@@ -217,6 +236,7 @@ async fn a_created_ruleset_is_read_back_with_what_the_create_carried() {
                 {
                     "Name": "third",
                     "CheckExpression": ":col1 >= :val1",
+                    "SubstitutionMap": {":col1": "`amount`", ":val1": "0"},
                     "Disabled": true,
                 },
             ]),
@@ -230,6 +250,7 @@ async fn a_created_ruleset_is_read_back_with_what_the_create_carried() {
             rules: json!([{
                 "Name": "mostly-filled",
                 "CheckExpression": ":col1 is_not_missing",
+                "SubstitutionMap": {":col1": "`amount`"},
                 "Threshold": {"Value": 95.5, "Type": "GREATER_THAN_OR_EQUAL", "Unit": "PERCENTAGE"},
                 "ColumnSelectors": [{"Name": "amount"}],
             }]),
@@ -330,7 +351,7 @@ async fn a_created_ruleset_is_read_back_with_what_the_create_carried() {
             );
             assert_eq!(
                 served.get("Threshold"),
-                rule.get("Threshold"),
+                Some(&expected_threshold(rule)),
                 "case {case:?}: rule {index} must keep its Threshold, got {served:?}"
             );
             assert_eq!(

@@ -39,7 +39,10 @@ pub mod tabular_data;
 pub mod rulesets;
 
 pub use recipe_steps::recipe_step_error_message;
-pub use rulesets::{targeted_dataset_name, target_arn_not_a_dataset_message, RulesetRecord};
+pub use rulesets::{
+    stored_rules, target_arn_not_a_dataset_message, targeted_dataset_name,
+    unbound_substitution_message, RulesetRecord,
+};
 
 /// The forms DataBrew words a NOT-FOUND refusal in, each the whole sentence around the
 /// resource kind and the identifier the request carried.
@@ -67,6 +70,25 @@ enum NotFoundForm {
     /// That same sentence without its terminating period (`The project orders wasn't
     /// found`).
     ArticlePredicate,
+}
+
+impl NotFoundForm {
+    /// Whether this form is a full SENTENCE — one DataBrew ends with a period — rather
+    /// than the bare predicate forms it words without punctuation.
+    ///
+    /// The punctuation belongs to the form rather than to the predicate, so every refusal
+    /// DataBrew states about a kind in one form is punctuated alike: the not-found
+    /// sentence and the already-exists sentence of one kind either both end in a period or
+    /// neither does ([`already_exists_message`]).
+    fn ends_in_a_period(self) -> bool {
+        match self {
+            NotFoundForm::KindSentence | NotFoundForm::ArticleSentence => true,
+            NotFoundForm::ShortPredicate
+            | NotFoundForm::KindPredicate
+            | NotFoundForm::KindPastPredicate
+            | NotFoundForm::ArticlePredicate => false,
+        }
+    }
 }
 
 /// `form`'s sentence about `kind`'s `identifier`: the kind as DataBrew names it in prose,
@@ -120,11 +142,11 @@ fn kind_not_found_form(kind: &str) -> NotFoundForm {
         .map_or(NotFoundForm::KindSentence, |(_, form)| *form)
 }
 
-/// Whether DataBrew states refusals about `kind` in its short, period-less form — the form
-/// [`KIND_NOT_FOUND_FORMS`] records for it, which is the form that kind's already-exists
-/// sentence takes too.
-fn stated_in_short_form(kind: &str) -> bool {
-    kind_not_found_form(kind) == NotFoundForm::ShortPredicate
+/// Whether DataBrew punctuates its refusals about `kind` with a terminating period — the
+/// property of the form [`KIND_NOT_FOUND_FORMS`] records for it, which is the punctuation
+/// that kind's already-exists sentence takes too.
+fn stated_with_a_period(kind: &str) -> bool {
+    kind_not_found_form(kind).ends_in_a_period()
 }
 
 /// The message DataBrew answers a `ResourceNotFoundException` with: the kind of
@@ -155,7 +177,8 @@ pub fn not_found_message(kind: &str, identifier: &str) -> String {
 /// case where every lookup of the job itself states the bare kind (the run READ and the run
 /// LISTING ending in a period and the run STOP not), and the project-session START states
 /// the project sentence without its terminating period while every project read ends in one,
-/// and the ruleset CREATE states a missing DATASET in the past tense where every dataset
+/// and the ruleset writes and listings that resolve the DATASET a ruleset targets state a
+/// missing dataset in the past tense where every dataset
 /// lookup states `wasn't found.`. What decides those is therefore the site the refusal is
 /// stated at, and a site off this list keeps its kind's form, so one row here can never
 /// reword another operation.
@@ -165,7 +188,7 @@ pub fn not_found_message(kind: &str, identifier: &str) -> String {
 /// `POST /jobs/{Name}/jobRun/{RunId}/stopJobRun`); an operation bound at the job itself
 /// (`/jobs/{Name}`, `POST /jobs/{Name}/startJobRun`) is no run site and keeps the job
 /// kind's own sentence.
-const SITE_NOT_FOUND_FORMS: [(&str, &str, NotFoundForm); 6] = [
+const SITE_NOT_FOUND_FORMS: [(&str, &str, NotFoundForm); 7] = [
     ("PublishRecipe", "Recipe", NotFoundForm::KindPredicate),
     ("DescribeJobRun", "Job", NotFoundForm::ArticleSentence),
     ("ListJobRuns", "Job", NotFoundForm::ArticleSentence),
@@ -176,6 +199,7 @@ const SITE_NOT_FOUND_FORMS: [(&str, &str, NotFoundForm); 6] = [
         NotFoundForm::ArticlePredicate,
     ),
     ("CreateRuleset", "Dataset", NotFoundForm::KindPastPredicate),
+    ("ListRulesets", "Dataset", NotFoundForm::KindPastPredicate),
 ];
 
 /// The message the refusal STATED BY `operation` about `kind`'s `identifier` answers with:
@@ -320,10 +344,10 @@ pub fn job_not_found_message(name: &str) -> String {
 /// request carried, so the message states which resource conflicted. The predicate is
 /// the one DataBrew words that kind's refusals with ([`KIND_NOT_FOUND_FORMS`]).
 pub fn already_exists_message(kind: &str, name: &str) -> String {
-    if stated_in_short_form(kind) {
-        format!("{kind} {name} already exists")
-    } else {
+    if stated_with_a_period(kind) {
         format!("{kind} {name} already exists.")
+    } else {
+        format!("{kind} {name} already exists")
     }
 }
 
