@@ -425,10 +425,11 @@ async fn every_resource_publishes_the_support_code_of_its_backing_resource() {
 // The RSA fingerprint of a key pair
 // ---------------------------------------------------------------------------
 
-/// RULE: `KeyPair$fingerprint` is the SHA-1 digest of the key's DER-encoded
-/// public half, in the colon-separated hexadecimal an AWS key pair fingerprint is
-/// published in, and the digest is taken over the KEY — so an imported copy of a
-/// reported public half publishes the same value.
+/// RULE: `KeyPair$fingerprint` is a digest of the key's DER-encoded public half,
+/// in the colon-separated hexadecimal an AWS key pair fingerprint is published
+/// in, and the digest is taken over the KEY — so an imported copy of a reported
+/// public half publishes the value that key determines under the rule an imported
+/// pair is fingerprinted by.
 #[tokio::test]
 async fn a_key_pair_publishes_the_digest_of_its_public_key() {
     // Each row is one key pair created on a fresh account and read back through
@@ -485,7 +486,13 @@ async fn a_key_pair_publishes_the_digest_of_its_public_key() {
         );
 
         // The digest is taken over the key rather than over the record, so a pair
-        // holding the same public half publishes the same fingerprint.
+        // holding the same public half publishes the fingerprint that key
+        // determines — under the rule its own PROVENANCE fixes, an imported pair
+        // being fingerprinted by the digest AWS publishes for a key it was given
+        // ([`crate::key_pair_import_fingerprint`]).
+        let imported_fingerprint = crate::key_pair_import_fingerprint::imported_fingerprint(
+            &public_key_der(case, key.key_data()),
+        );
         let imported_name = format!("{name}-imported");
         emulator
             .ok_at(
@@ -506,9 +513,9 @@ async fn a_key_pair_publishes_the_digest_of_its_public_key() {
             .clone();
         assert_eq!(
             imported["fingerprint"].as_str(),
-            Some(fingerprint.as_str()),
-            "case {case}: expected the imported copy of this key to publish its fingerprint, \
-             got {imported:?}"
+            Some(imported_fingerprint.as_str()),
+            "case {case}: expected the imported copy of this key to publish the digest its DER \
+             public half determines, got {imported:?}"
         );
     }
 }

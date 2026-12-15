@@ -30,9 +30,11 @@
 //!   loser is refused that same way.
 //! * An import holds the public half the request submitted under the name it
 //!   names, as a key pair of the account like any other — the rules [`importing`]
-//!   states, which share the fingerprint rule and the name-uniqueness rule above,
-//!   which is why they are checked beside them rather than against a second copy
-//!   of each.
+//!   states, which share the name-uniqueness rule above, which is why they are
+//!   checked beside it rather than against a second copy of it. The digest an
+//!   IMPORTED pair's fingerprint is published as is its own rule, owned by
+//!   [`crate::key_pair_import_fingerprint`], because AWS fingerprints a key it
+//!   generated and a key it was given by different rules.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -724,12 +726,12 @@ async fn concurrent_creates_of_one_name_elect_exactly_one_winner() {
 ///
 /// * An import HOLDS the public half the request submitted, as the account's key
 ///   pair under the name the request names: a later `GetKeyPair` and `GetKeyPairs`
-///   report a record whose `fingerprint` is the SHA-1 digest of that key's
-///   DER-encoded public half in the colon-separated hex an AWS key pair
-///   fingerprint is
-///   published in — the SAME value the account that minted the key publishes for
-///   it, because the digest is taken over the key and not over the text it
-///   arrived in — and the call logs ONE terminal `ImportKeyPair` operation naming
+///   report a record whose `fingerprint` is the one an IMPORTED key pair is
+///   published with — the MD5 digest of that key's DER-encoded public half, in
+///   the colon-separated hex an AWS hex key fingerprint is published in, whose
+///   rule the sibling suite
+///   [`crate::key_pair_import_fingerprint`] owns — and the call logs ONE terminal
+///   `ImportKeyPair` operation naming
 ///   that key pair, its resource type and its location. The submitted value is
 ///   the key's own `ssh-rsa` encoding in base64, read in either rendering that
 ///   encoding is published in: the whole OpenSSH public key line a caller reads
@@ -762,19 +764,21 @@ mod importing {
     const NOT_A_PUBLIC_KEY_MESSAGE: &str =
         "publicKeyBase64 is not a base64-encoded public key of the ssh-rsa type";
 
-    /// A real `ssh-rsa` public key to import, and the fingerprint the service
-    /// publishes for the key pair it belongs to.
+    /// A real `ssh-rsa` public key to import, and the fingerprint an account
+    /// publishes for the key pair it is imported as.
     ///
     /// Both come from a `CreateKeyPair` call on a THROWAWAY account, so a row
     /// imports a key this service really minted rather than a canned string — and
-    /// the fingerprint is what the account that minted it publishes, which an
-    /// import of the same key has to publish too.
+    /// the expected fingerprint is the one the IMPORTED-pair rule fixes for that
+    /// key ([`crate::key_pair_import_fingerprint`]), computed from the key the
+    /// value carries rather than read back out of the service.
     struct MintedKey {
         /// The key's BODY: the base64 of its own `ssh-rsa` encoding, cut out of
         /// the OpenSSH line the reporting members carry, so each rendering a row
         /// submits is built from the key material alone.
         body: String,
-        /// The `fingerprint` the minting account's own record publishes.
+        /// The `fingerprint` an account publishes for this key once it is
+        /// IMPORTED: the MD5 of its DER public half in colon-separated hex.
         fingerprint: String,
         /// The private half that account was handed, which is NOT a public key
         /// and so is one of the values an import refuses.
@@ -807,10 +811,16 @@ mod importing {
             crate::key_pair_public_key_encoding::assert_reported_ssh_public_key(case, reported);
             let body =
                 crate::key_pair_public_key_encoding::reported_key_body(case, reported).to_string();
-            let fingerprint = created["keyPair"]["fingerprint"]
-                .as_str()
-                .unwrap_or_else(|| panic!("case {case}: expected a fingerprint, got {created:?}"))
-                .to_string();
+            // The fingerprint an IMPORT of this key publishes, computed from the
+            // key the value carries by the rule's own suite — not the one the
+            // MINTING record carries, which a pair AWS generated is fingerprinted
+            // by a different digest.
+            let key = crate::key_pair_public_key_encoding::assert_base64_ssh_public_key(
+                case, &body,
+            );
+            let fingerprint = crate::key_pair_import_fingerprint::imported_fingerprint(
+                &public_key_der(case, key.key_data()),
+            );
             let private_key = created["privateKeyBase64"]
                 .as_str()
                 .unwrap_or_else(|| {
@@ -1111,31 +1121,21 @@ mod importing {
         );
 
         // The fingerprint is the published digest of the key that was submitted:
-        // the SHA-1 of its DER public key, rebuilt here from the key the value
-        // carried, in the colon-separated hex it is published in.
+        // the MD5 of its DER public key, rebuilt here from the key the value
+        // carried, in the colon-separated hex it is published in. The digest is
+        // taken over the KEY, so it is the same value however the value was
+        // rendered and whatever name the pair is held under.
         let fingerprint = key_pair["fingerprint"]
             .as_str()
             .unwrap_or_else(|| panic!("case {case}: expected a fingerprint, got {key_pair:?}"));
         assert!(
-            is_sha1_colon_hex(fingerprint),
-            "case {case}: expected {SHA1_DIGEST_BYTES} colon-separated hex octets, got \
-             {fingerprint:?}"
+            crate::key_pair_import_fingerprint::is_md5_colon_hex(fingerprint),
+            "case {case}: expected {} colon-separated hex octets, got {fingerprint:?}",
+            crate::key_pair_import_fingerprint::MD5_DIGEST_BYTES
         );
-        let key = crate::key_pair_public_key_encoding::assert_base64_ssh_public_key(
-            case,
-            &minted.body,
-        );
-        assert_eq!(
-            fingerprint,
-            published_fingerprint(&public_key_der(case, key.key_data())),
-            "case {case}: expected the SHA-1 digest of the imported key's DER public key"
-        );
-        // And it is the value the account that MINTED this key publishes for it,
-        // so the digest is taken over the key rather than over the text it
-        // arrived in or the name it is held under.
         assert_eq!(
             fingerprint, minted.fingerprint,
-            "case {case}: expected the fingerprint the minting account publishes for this key"
+            "case {case}: expected the MD5 digest of the imported key's DER public key"
         );
     }
 

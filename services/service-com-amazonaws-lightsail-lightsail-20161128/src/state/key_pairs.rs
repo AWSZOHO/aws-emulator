@@ -103,11 +103,15 @@ pub struct MintedKeyPairMaterial {
     /// this key.
     ///
     /// Computed from the PUBLIC half alone, because that is all this service
-    /// holds once the call returns: the fingerprint of a stored key pair has to
-    /// be derivable from the record, whether the pair was minted here or
-    /// imported with its public half alone — which is also what lets a caller
-    /// that re-imports a reported public key be answered the same fingerprint
-    /// for it.
+    /// holds once the call returns: the fingerprint of a pair this service MINTED
+    /// has to be derivable from the record once the private half has been handed
+    /// to the caller.
+    ///
+    /// A pair whose public half the caller BROUGHT is fingerprinted by the rule
+    /// an imported pair's fingerprint follows instead
+    /// ([`imported_public_key_fingerprint`]), which is a different digest of the
+    /// same DER — AWS fingerprints a key it generated and a key it was given by
+    /// different rules, so the two are not expected to agree.
     pub fingerprint: String,
 }
 
@@ -166,14 +170,26 @@ impl MintedKeyPairMaterial {
 /// `None` when that value carries no public key of the `ssh-rsa` type this
 /// service holds key pairs of.
 ///
-/// The digest is the one [`MintedKeyPairMaterial::fingerprint`] documents: the
-/// SHA-1 of the key's DER-encoded public half, in colon-separated hexadecimal.
-/// It is
-/// computed from the key ALONE, so a pair whose public half a caller brought
-/// publishes the same fingerprint as a pair this service minted from the same
-/// key — and it is all an imported pair needs beside what the service assigns
-/// it, because the private half stays with the caller and the public half is
-/// reported by no read of a key pair ([`StoredKeyPair`]).
+/// The digest is the one AWS publishes for an RSA key pair whose public half was
+/// GIVEN to it: the MD5 of the key's DER-encoded public half — the `openssl rsa
+/// -pubout -outform DER | openssl md5 -c` value, which is also what `ssh-keygen
+/// -l -E md5` prints for that `.pub` file — rendered as the colon-separated
+/// lowercase hex octets an AWS hex fingerprint is published in
+/// ([`imported_rsa_fingerprint`]). It is SIXTEEN octets, an MD5 digest being 16
+/// bytes, where the digest of a pair this service minted is twenty.
+///
+/// It is computed from the key ALONE, so one imported key always publishes one
+/// fingerprint however the value was rendered, under whatever name and in
+/// whatever Region it was brought — and it is all an imported pair needs beside
+/// what the service assigns it, because the private half stays with the caller
+/// and the public half is reported by no read of a key pair
+/// ([`StoredKeyPair`]).
+///
+/// It is NOT the digest a pair this service minted publishes
+/// ([`MintedKeyPairMaterial::fingerprint`]): the two rules are the key's
+/// PROVENANCE, not the operation's rendering, so re-importing a public key this
+/// service reported publishes the imported pair's own fingerprint for it rather
+/// than the minting record's.
 ///
 /// `submitted` is a `publicKeyBase64` member — "a base64-encoded public key of
 /// the ssh-rsa type" — so what is read is the key's own SSH encoding, and BOTH
@@ -214,7 +230,21 @@ pub fn imported_public_key_fingerprint(submitted: &str) -> Option<String> {
         Some(_) => ::ssh_key::PublicKey::from_openssh(text).ok()?,
     };
     let rsa = key.key_data().rsa()?;
-    Some(rsa_fingerprint(&rsa_public_key_der(rsa)?))
+    Some(imported_rsa_fingerprint(&rsa_public_key_der(rsa)?))
+}
+
+/// The fingerprint an IMPORTED RSA key pair publishes for the key whose
+/// DER-encoded public half is `public_key_der`: the MD5 digest of that DER, in
+/// the colon-separated lowercase hexadecimal an AWS hex key fingerprint is
+/// published in — sixteen octets, which is the value a client holding the `.pub`
+/// file computes with `ssh-keygen -l -E md5` (dropping its `MD5:` prefix) or
+/// with `openssl md5 -c` over the same DER, and so the one it compares the
+/// reported member against.
+///
+/// The ONE owner of the imported rule, so every call that holds a key a caller
+/// brought publishes the same value for it.
+fn imported_rsa_fingerprint(public_key_der: &[u8]) -> String {
+    colon_hex(&::md5::Md5::digest(public_key_der))
 }
 
 /// "The RSA fingerprint of the key pair" (`KeyPair$fingerprint`) of the key whose
@@ -224,11 +254,13 @@ pub fn imported_public_key_fingerprint(submitted: &str) -> Option<String> {
 /// fingerprint of a key pair AWS itself generated is reported.
 ///
 /// The digest is taken over the DER-encoded PUBLIC half alone, which is all this
-/// service keeps once a create returns, so a pair this service minted and a pair
-/// whose public half a caller imported publish the SAME fingerprint for the same
-/// key — a client confirming which key the service holds compares the reported
-/// value with the digest it takes over the public key it has. The ONE owner of
-/// that form.
+/// service keeps once a create returns, so the record of a pair this service
+/// minted publishes one value for its key for as long as it is held — a client
+/// confirming which key the service holds compares the reported value with the
+/// digest it takes over the public key it has.
+///
+/// The ONE owner of the MINTED rule; a pair whose public half a caller brought
+/// is fingerprinted by [`imported_rsa_fingerprint`] instead.
 fn rsa_fingerprint(public_key_der: &[u8]) -> String {
     colon_hex(&::sha1::Sha1::digest(public_key_der))
 }
@@ -242,12 +274,12 @@ const SSH_RSA_ALGORITHM: &str = "ssh-rsa";
 /// The DER-encoded public half of the RSA public key `public` — the
 /// `SubjectPublicKeyInfo` that `openssl rsa -pubout -outform DER` writes, which
 /// an AWS RSA key pair fingerprint is the digest of
-/// ([`MintedKeyPairMaterial::fingerprint`]).
+/// ([`imported_rsa_fingerprint`], [`rsa_fingerprint`]).
 ///
 /// Built from the key's modulus and public exponent by the crates that implement
-/// those encodings, so a key pair whose public half a caller brought publishes
-/// the SAME fingerprint a pair this service minted does: the digest is taken
-/// over the key, never over the text it arrived in.
+/// those encodings, so one key always yields one DER and so one published
+/// fingerprint: the digest is taken over the key, never over the text it arrived
+/// in.
 fn rsa_public_key_der(public: &::ssh_key::public::RsaPublicKey) -> Option<Vec<u8>> {
     use ::der::Encode;
 
@@ -374,7 +406,8 @@ const KEY_PAIR_MODULUS_BITS: ::aws_lc_rs::rsa::KeySize = ::aws_lc_rs::rsa::KeySi
 ///
 /// It is also one of the two renderings `ImportKeyPair` reads a key back out of
 /// ([`imported_public_key_fingerprint`]), so a pair this service minted can be
-/// imported again exactly as it was reported.
+/// imported again exactly as it was reported — held then as an IMPORTED pair,
+/// with the fingerprint that rule publishes.
 fn ssh_rsa_public_key(private: &::pkcs1::RsaPrivateKey<'_>) -> Option<String> {
     let key = ::ssh_key::public::KeyData::Rsa(
         ::ssh_key::public::RsaPublicKey::new(

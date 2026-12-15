@@ -141,7 +141,8 @@ async fn published_fingerprint(
 /// RULE: a reported public half opens with the key-type token the key itself
 /// reports, so the OpenSSH text reader takes the value with nothing added to it
 /// — and the service's own reader of a submitted public key takes that same
-/// value, publishing for it the fingerprint the reported pair carries.
+/// value, publishing for the pair it holds the fingerprint that key's DER public
+/// half determines.
 #[tokio::test]
 async fn a_reported_public_key_carries_the_key_type_token_an_ssh_tool_reads() {
     for row in ROWS {
@@ -186,9 +187,10 @@ async fn a_reported_public_key_carries_the_key_type_token_an_ssh_tool_reads() {
             );
 
             // The value imports back into the service as it stands, and the
-            // account publishes for the imported pair the fingerprint it
-            // publishes for the pair the value was reported from — so the two
-            // sides of the round trip agree about the form and about the key.
+            // account publishes for the imported pair the fingerprint the
+            // IMPORTED-pair rule fixes for the key that value carries
+            // ([`crate::key_pair_import_fingerprint`]) — so the two sides of the
+            // round trip agree about the form and about the key.
             let imported_name = format!("{name}-token-reimported");
             let (status, imported) = emulator
                 .call_in(
@@ -201,13 +203,15 @@ async fn a_reported_public_key_carries_the_key_type_token_an_ssh_tool_reads() {
                 status, 200,
                 "case {case}: expected the reported value to import as it stands, got {imported:?}"
             );
-            let source = published_fingerprint(&emulator, case, row.region, name).await;
+            let expected = crate::key_pair_import_fingerprint::imported_fingerprint(
+                &crate::key_pair_create::public_key_der(case, key.key_data()),
+            );
             let round_tripped =
                 published_fingerprint(&emulator, case, row.region, &imported_name).await;
             assert_eq!(
-                round_tripped, source,
+                round_tripped, expected,
                 "case {case}: expected the imported value to carry the reported pair's key, whose \
-                 published fingerprint is {source:?}"
+                 imported fingerprint is {expected:?}"
             );
         }
     }

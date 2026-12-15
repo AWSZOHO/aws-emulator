@@ -61,6 +61,10 @@ rcgen = "0.13"
 # The SHA-1 digest an AWS RSA key pair fingerprint is published as, and the
 # SHA-1 half of a host key's two published fingerprints.
 sha1 = "0.10"
+# `md-5`: the digest AWS publishes an IMPORTED RSA key pair's fingerprint as —
+# the MD5 of the DER public key the import brought, which is the value a caller
+# computes for its own `.pub` file.
+md-5 = "0.10"
 # The operating system's own entropy, which the 32 secret bytes of a granted
 # Ed25519 key and the nonce of the certificate over it are drawn from — the
 # maintained reader of the OS CSPRNG this workspace already draws per-connection
@@ -107,6 +111,9 @@ der = { version = "0.7", features = ["alloc", "pem"] }
 # fingerprints are checked against.
 base64 = "0.22"
 sha1 = "0.10"
+# The MD5 an imported key pair's published fingerprint is recomputed from in the
+# suite that checks that rule, so the test states the rule rather than the code.
+md-5 = "0.10"
 # `time` for the tests that wait on a clock-owed instance transition, and the
 # socket and stream traits the database endpoint suite dials the published
 # endpoint and speaks the engine's wire over.

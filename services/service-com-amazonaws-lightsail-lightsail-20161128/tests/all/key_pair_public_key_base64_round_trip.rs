@@ -24,9 +24,11 @@
 //!   implements the SSH key formats, whose own OpenSSH text for that key is the
 //!   reported value;
 //! * emit/accept parity: `ImportKeyPair` holds the value exactly as it was
-//!   reported, under a second name, and publishes for it the same `fingerprint`
-//!   the account publishes for the pair the value came from — so the two sides of
-//!   a round trip agree about the form AND about the key.
+//!   reported, under a second name, and the pair it holds carries the key the
+//!   value names — published with the fingerprint that key's DER public half
+//!   determines under the IMPORTED-pair rule
+//!   ([`crate::key_pair_import_fingerprint`]) — so the two sides of a round trip
+//!   agree about the form AND about the key.
 //!
 //! The rows differ along what the rule generalises over: which call reports the
 //! key, the Region the call is made in — including the one a request carrying no
@@ -190,16 +192,21 @@ async fn a_reported_public_key_decodes_and_re_encodes_to_itself() {
 
 /// RULE: what a call EMITS for the public half is a value `ImportKeyPair` holds
 /// as it stands, and the key it carries is the pair's own — so the account that
-/// imports the reported value publishes for it the same fingerprint the account
-/// publishes for the pair it was reported from.
+/// imports the reported value publishes for the pair it holds the fingerprint the
+/// key the value names determines.
 #[tokio::test]
 async fn a_reported_public_key_imports_as_it_stands() {
     for row in ROWS {
         let case = row.case;
         let emulator = Emulator::new();
         let reported = row.report(&emulator).await;
-        let source = held_key_pair(&emulator, case, row.region, row.key_pair_name).await;
-        let source_fingerprint = fingerprint_of(case, &source);
+        // The key the value carries, read where the rendering rule lives, and the
+        // fingerprint an IMPORT of that key publishes — computed from the key
+        // rather than read back out of the service.
+        let key = assert_reported_ssh_public_key(case, &reported);
+        let expected = crate::key_pair_import_fingerprint::imported_fingerprint(
+            &crate::key_pair_create::public_key_der(case, key.key_data()),
+        );
 
         let imported_name = format!("{}-reimported", row.key_pair_name);
         let (status, body) = emulator
@@ -217,9 +224,9 @@ async fn a_reported_public_key_imports_as_it_stands() {
         let imported = held_key_pair(&emulator, case, row.region, &imported_name).await;
         assert_eq!(
             fingerprint_of(case, &imported),
-            source_fingerprint,
+            expected,
             "case {case}: expected the imported value to carry the reported pair's key, whose \
-             published fingerprint is {source_fingerprint:?}"
+             imported fingerprint is {expected:?}"
         );
 
         // The imported pair is held in the Region the call was made in, so the

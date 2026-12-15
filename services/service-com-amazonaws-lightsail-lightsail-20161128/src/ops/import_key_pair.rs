@@ -6,11 +6,11 @@
 //! itself is held as ([`crate::state::StoredKeyPair`]), so a later read cannot
 //! tell the two apart beyond the key each carries. The submitted value is read by
 //! the crate that implements the SSH key formats, and the `fingerprint` the
-//! record keeps is the digest of that key's DER-encoded public half, computed the
-//! way a minted pair's is
-//! ([`crate::state::imported_public_key_fingerprint`]). No private half is
-//! involved: the caller keeps it, which is why this call reports only the
-//! operation it logged.
+//! record keeps is the one AWS publishes for a key pair it was GIVEN the public
+//! half of: the MD5 digest of that key's DER-encoded public half, in
+//! colon-separated hex ([`crate::state::imported_public_key_fingerprint`]). No
+//! private half is involved: the caller keeps it, which is why this call reports
+//! only the operation it logged.
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -184,8 +184,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let name = input.key_pair_name;
         // The key is read BEFORE the store is reached, so a value carrying no
         // key leaves the account holding no name for it. What the record keeps
-        // of an imported pair is the fingerprint of that key: the private half
-        // stays with the caller, and no read of a key pair reports a public one.
+        // of an imported pair is the fingerprint an imported key publishes: the
+        // private half stays with the caller, and no read of a key pair reports
+        // a public one.
         let Some(fingerprint) =
             crate::state::imported_public_key_fingerprint(&input.public_key_base64)
         else {
