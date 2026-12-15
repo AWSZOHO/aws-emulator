@@ -26,6 +26,17 @@
 //! Every wait here is for a CONDITION — the domain answering on its data plane at all — looked
 //! at again until it holds or a generous deadline passes, so nothing the rows assert can be
 //! decided by how fast or how loaded this host happens to be.
+//!
+//! The second test here pins the same lifecycle driven the way a WORKLOAD drives it: at the
+//! value `DomainStatus$Endpoint` publishes and nothing else. That member is the
+//! "Domain-specific endpoint used to submit index, search, and data upload requests to the
+//! domain" (`smithy_query(query="shape",shape="DomainStatus")`), and manual snapshots to
+//! Amazon S3 have no control-plane API at all — they are registered and taken only over that
+//! data plane — so a client that holds only the published value has to be able to reach the
+//! `_snapshot` surface at the root of it. The address the control plane publishes is therefore
+//! asserted to be one a client can open a connection to (an authority carrying the port this
+//! process listens on, never a host Amazon Web Services serves) and then every leg of the
+//! lifecycle is driven there.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -605,5 +616,283 @@ async fn a_deleted_snapshot_takes_only_its_own_objects_out_of_the_bucket() {
                  document, got {status} with {counted:?}"
             );
         }
+    }
+}
+
+/// The value `DomainStatus$Endpoint` publishes for the domain, read through `DescribeDomain`
+/// the way a client reads it, split into the AUTHORITY a client opens its connection to and
+/// whatever the value carries after it, which prefixes every request path.
+///
+/// The published value has to be one a client can dial: it is an address and not a URL, its
+/// authority carries the port this process listens on, and it names no host Amazon Web
+/// Services serves — a client handed one of those leaves the emulated environment carrying the
+/// credentials it holds, and resolves nothing this process listens on either way.
+async fn dialable_published_address(router: &MultiServiceRouter) -> (String, String) {
+    // A domain publishes no address while its cluster is still being provisioned, so what is
+    // waited for here is the CONDITION a client waits for — an `Endpoint` in the status it
+    // reads — looked at again until it holds or a generous deadline passes.
+    let deadline = Instant::now() + READY_DEADLINE;
+    let published = loop {
+        let (status, body) = control_plane(
+            router,
+            "GET",
+            &format!("/2021-01-01/opensearch/domain/{DOMAIN}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "setup: DescribeDomain({DOMAIN:?}) must succeed, got {status} with {body:?}"
+        );
+        if let Some(endpoint) = body["DomainStatus"]["Endpoint"].as_str() {
+            break endpoint.to_string();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "setup: the domain never published an Endpoint, last status {:?}",
+            body["DomainStatus"]
+        );
+        tokio::time::sleep(LOOK).await;
+    };
+    assert!(
+        !published.contains("://"),
+        "expected an address to open a connection to rather than a URL, got {published:?}"
+    );
+    let (authority, prefix) = match published.find('/') {
+        Some(cut) => published.split_at(cut),
+        None => (published.as_str(), ""),
+    };
+    assert!(
+        !authority.ends_with("amazonaws.com"),
+        "a host Amazon Web Services serves is never published, got {published:?}"
+    );
+    assert!(
+        authority
+            .rsplit(':')
+            .next()
+            .and_then(|port| port.parse::<u16>().ok())
+            .is_some_and(|port| port != 0),
+        "expected the published address to carry the port it is served on, got {published:?}"
+    );
+    (authority.to_string(), prefix.to_string())
+}
+
+/// One request a client sends by DIALLING the published value: addressed to the authority that
+/// value names, with the path appended to whatever the value carries after that authority.
+async fn dialled(
+    router: &MultiServiceRouter,
+    authority: &str,
+    prefix: &str,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> (u16, Value) {
+    let payload = body.map(|value| value.to_string()).unwrap_or_default();
+    let request = http::Request::builder()
+        .method(method)
+        .uri(format!("https://{authority}{prefix}{path}"))
+        .header("host", authority)
+        .header("content-type", "application/json")
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential=AKIDTEST/20260101/{REGION}/es/aws4_request, \
+                 SignedHeaders=host, Signature=not-verified"
+            ),
+        )
+        .body(Bytes::from(payload))
+        .expect("a well-formed request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    (status, parsed(&response.into_body()))
+}
+
+/// One row of the published-address table: the base path a repository declares, the key prefix
+/// that earns in the bucket, and how many documents the index it snapshots holds.
+struct PublishedRow {
+    case: &'static str,
+    base_path: Option<&'static str>,
+    prefix: &'static str,
+    documents: usize,
+}
+
+/// The table: the base-path forms a repository registered over the PUBLISHED address declares,
+/// and the size of the index each snapshot copies — what the rule generalises over.
+const PUBLISHED_ROWS: &[PublishedRow] = &[
+    PublishedRow {
+        case: "a repository under a nested base path, one document",
+        base_path: Some("snapshots/nightly"),
+        prefix: "snapshots/nightly/",
+        documents: 1,
+    },
+    PublishedRow {
+        case: "a repository at the bucket root, which declares no base path, two documents",
+        base_path: None,
+        prefix: "",
+        documents: 2,
+    },
+    PublishedRow {
+        case: "a base path written with leading and trailing separators, three documents",
+        base_path: Some("/wrapped/base/"),
+        prefix: "wrapped/base/",
+        documents: 3,
+    },
+];
+
+/// RULE: the address a domain's control plane publishes as `DomainStatus$Endpoint` is one a
+/// client can open a connection to, and this emulator serves that domain's whole OpenSearch
+/// REST surface — the `_snapshot` repository and snapshot API included — at the root of it, so
+/// a client holding only the published value registers an Amazon S3 repository, takes a
+/// snapshot whose blobs land in the named bucket under the `base_path` that registration
+/// declared and nowhere else, and deletes it to take exactly those blobs back out.
+#[tokio::test]
+async fn the_published_endpoint_serves_the_whole_s3_snapshot_lifecycle() {
+    let router = emulator();
+    given_domain(&router).await;
+    let (authority, prefix) = dialable_published_address(&router).await;
+
+    for (ordinal, row) in PUBLISHED_ROWS.iter().enumerate() {
+        let case = row.case;
+        let bucket = format!("xsvc-published-snapshot-{ordinal}");
+        create_bucket(&router, &bucket).await;
+
+        // The index this row snapshots, loaded through the published address: the documents
+        // the member names ("index, search, and data upload requests") go to the same value.
+        let index = format!("published-{ordinal}");
+        let (status, body) = dialled(
+            &router,
+            &authority,
+            &prefix,
+            "PUT",
+            &format!("/{index}"),
+            Some(json!({ "settings": { "index": { "number_of_shards": 1 } } })),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the index create to be served at the published address, \
+             got {status} with {body:?}"
+        );
+        for document in 0..row.documents {
+            let (status, body) = dialled(
+                &router,
+                &authority,
+                &prefix,
+                "PUT",
+                &format!("/{index}/_doc/{document}"),
+                Some(json!({ "title": format!("document {document} of {index}") })),
+            )
+            .await;
+            assert!(
+                status == 200 || status == 201,
+                "case {case:?}: expected the document write to be served at the published \
+                 address, got {status} with {body:?}"
+            );
+        }
+
+        // The repository registration, which on Amazon OpenSearch Service exists ONLY here.
+        let repository = format!("published-repo-{ordinal}");
+        let (status, body) = dialled(
+            &router,
+            &authority,
+            &prefix,
+            "PUT",
+            &format!("/_snapshot/{repository}"),
+            Some(s3_definition(&bucket, row.base_path)),
+        )
+        .await;
+        assert_eq!(
+            (status, body["acknowledged"].as_bool()),
+            (200, Some(true)),
+            "case {case:?}: expected registering {repository:?} at the published address to be \
+             acknowledged, got {status} with {body:?}"
+        );
+
+        // The snapshot itself, taken at the published address.
+        let snapshot = format!("published-snap-{ordinal}");
+        let (status, body) = dialled(
+            &router,
+            &authority,
+            &prefix,
+            "PUT",
+            &format!("/_snapshot/{repository}/{snapshot}?wait_for_completion=true"),
+            Some(json!({ "indices": index })),
+        )
+        .await;
+        assert_eq!(
+            (status, body["snapshot"]["state"].as_str()),
+            (200, Some("SUCCESS")),
+            "case {case:?}: expected the snapshot taken at the published address to have been \
+             copied, got {status} with {body:?}"
+        );
+        let uuid = body["snapshot"]["uuid"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            !uuid.is_empty(),
+            "case {case:?}: expected the snapshot to report the uuid its blobs are named by, \
+             got {body:?}"
+        );
+
+        // What it wrote is in the bucket, under the declared base path and nowhere else — read
+        // through Amazon S3's own wire rather than any in-process store.
+        let written = held_objects(&router, &bucket).await;
+        assert!(
+            !written.is_empty(),
+            "case {case:?}: expected the snapshot to have written objects into {bucket:?}, got \
+             none"
+        );
+        for key in written.keys() {
+            assert!(
+                key.starts_with(row.prefix),
+                "case {case:?}: expected every object of {repository:?} under {:?}, got {key:?}",
+                row.prefix
+            );
+        }
+        assert!(
+            written.keys().any(|key| key.contains(&uuid)),
+            "case {case:?}: expected a blob named by the snapshot's uuid {uuid:?}, got {:?}",
+            written.keys().collect::<Vec<_>>()
+        );
+
+        // And the delete, at the published address, takes exactly those blobs back out.
+        let (status, body) = dialled(
+            &router,
+            &authority,
+            &prefix,
+            "DELETE",
+            &format!("/_snapshot/{repository}/{snapshot}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (status, body["acknowledged"].as_bool()),
+            (200, Some(true)),
+            "case {case:?}: expected the delete at the published address to be acknowledged, \
+             got {status} with {body:?}"
+        );
+        let left = held_objects(&router, &bucket).await;
+        for key in left.keys() {
+            assert!(
+                !key.contains(&uuid),
+                "case {case:?}: expected no blob of the deleted snapshot to be left, got {key:?}"
+            );
+        }
+        let (status, body) = dialled(
+            &router,
+            &authority,
+            &prefix,
+            "GET",
+            &format!("/_snapshot/{repository}/{snapshot}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (status, error_type(&body).as_str()),
+            (404, "snapshot_missing_exception"),
+            "case {case:?}: expected the deleted snapshot to be missing at the published \
+             address, got {status} with {body:?}"
+        );
     }
 }
