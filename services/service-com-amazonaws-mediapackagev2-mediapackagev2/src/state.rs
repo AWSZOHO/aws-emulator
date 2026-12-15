@@ -48,7 +48,8 @@ use sha2::{Digest, Sha256};
 use crate::ops::types::{
     CdnAuthConfiguration, ConflictException, CreateDashManifestConfiguration,
     CreateHlsManifestConfiguration, CreateLowLatencyHlsManifestConfiguration,
-    CreateMssManifestConfiguration, DashAvailabilityStartTimeConfiguration, Destination,
+    CreateMssManifestConfiguration, DashAvailabilityStartTimeConfiguration, DashBaseUrl,
+    Destination,
     Encryption, EncryptionMethod,
     FilterConfiguration, ForceEndpointErrorConfiguration,
     GetDashManifestConfiguration, GetHlsManifestConfiguration,
@@ -4785,6 +4786,12 @@ pub use manifest_filters::*;
 /// `crate::state::…`.
 mod manifest_start_tag;
 pub use manifest_start_tag::*;
+/// What a submitted DASH manifest's own members are judged against: the DVB-DASH-only ones
+/// against the manifest's profile list, and the fixed availability start time against the
+/// granularity and range its doc states. Re-exported here so every caller keeps reaching
+/// these rules at `crate::state::…`.
+mod manifest_dash;
+pub use manifest_dash::*;
 /// What an origin endpoint's `Segment` is judged against outside the encryption block: the
 /// parent channel's input type and the endpoint's container format. Re-exported here so
 /// every caller keeps reaching these rules at `crate::state::…`.

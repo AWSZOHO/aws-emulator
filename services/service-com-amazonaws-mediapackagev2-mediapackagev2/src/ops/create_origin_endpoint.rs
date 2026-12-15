@@ -442,6 +442,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateOriginEndpointErrorModeled::ValidationException(rejection).into());
         }
 
+        // The DASH family's own per-manifest rules, which relate members of one submitted
+        // manifest and so belong with the request-only rules too: the members only a
+        // DVB-DASH manifest carries are judged against that manifest's own profile list,
+        // and a fixed availability start time against the granularity and the range its
+        // member's doc states — judged at the instant this write is being made.
+        let submitted_dash = crate::state::submitted_dash_manifests(input.dash_manifests.as_deref());
+        if let Some(rejection) = crate::state::dash_dvb_profile_violation(&submitted_dash) {
+            return Err(CreateOriginEndpointErrorModeled::ValidationException(rejection).into());
+        }
+        if let Some(rejection) = crate::state::dash_availability_start_time_violation(
+            crate::state::now(),
+            &submitted_dash,
+        ) {
+            return Err(CreateOriginEndpointErrorModeled::ValidationException(rejection).into());
+        }
+
         // The tag map the request carries is read by nothing but the request either, so
         // it belongs with the refusals above rather than after the lookups below: the two
         // tag rules judge the member this request sent, and a request that breaks one is

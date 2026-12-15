@@ -527,6 +527,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.hls_manifests.as_deref(),
             input.low_latency_hls_manifests.as_deref(),
         );
+        // The DASH family's own per-manifest rules, off the reading the create reads: the
+        // members only a DVB-DASH manifest carries against the replacement manifest's own
+        // profile list, and a fixed availability start time against the granularity and the
+        // range its member's doc states — so one write cannot store a DASH manifest the
+        // other would refuse.
+        let submitted_dash = crate::state::submitted_dash_manifests(input.dash_manifests.as_deref());
+        if let Some(rejection) = crate::state::dash_dvb_profile_violation(&submitted_dash) {
+            return Err(UpdateOriginEndpointErrorModeled::ValidationException(rejection).into());
+        }
+        if let Some(rejection) =
+            crate::state::dash_availability_start_time_violation(now, &submitted_dash)
+        {
+            return Err(UpdateOriginEndpointErrorModeled::ValidationException(rejection).into());
+        }
 
         let Some(group) = store.channel_group_mut(&region, &input.channel_group_name) else {
             return Err(UpdateOriginEndpointErrorModeled::ResourceNotFoundException(
