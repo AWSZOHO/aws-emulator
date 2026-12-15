@@ -80,7 +80,7 @@ async fn emulator() -> Mgn {
 /// [`HELD_IMPORT_ID`], as if `StartImport` had placed it.
 ///
 /// `pub(crate)` because the sibling `served_account_is_onboarded_from_the_start.rs` asks what
-/// the same lookup answers with no onboarding call ahead of it, so the precondition is seeded
+/// the same lookup answers before and after the onboarding call, so the precondition is seeded
 /// in ONE place and the two suites cannot drift on what the account holds.
 pub(crate) fn seed_one_import(mgn: &Mgn) {
     let now = SystemTime::now();

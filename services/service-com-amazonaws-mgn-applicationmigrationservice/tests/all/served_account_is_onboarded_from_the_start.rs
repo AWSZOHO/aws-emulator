@@ -1,32 +1,34 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What the account-gated surface answers the account this emulator SERVES on a store nothing
-//! has called, end to end over HTTP.
+//! What the account-gated surface answers the account this emulator SERVES before and after the
+//! onboarding call that records it, end to end over HTTP.
 //!
-//! THE RULE UNDER TEST: this service holds an onboarding of the one account this emulator
-//! serves — the account whose credentials it presents — from the moment its store exists, so
-//! every operation whose model declares `UninitializedAccountException` answers that account by
-//! the operation's OWN contract with no `InitializeService` call ahead of it: a create mints its
-//! record, a listing answers its items list, and an operation that ADDRESSES a resource by its
-//! typed id answers an id the account holds no such resource under with this service's
-//! `ResourceNotFoundException` (HTTP 404, the sentence naming the kind and the id, `resourceId`
-//! the id the request asked for and `resourceType` that kind) rather than with the account
-//! refusal. The gate's refusal is for an account this service holds no onboarding of — the
-//! linked-account path an `accountID` member addresses, which this emulator presents no
-//! credentials for — and that is the last suite below; the whole refusal half of the gate is
-//! `account_gate_needs_onboarding.rs`.
+//! THE RULE UNDER TEST: this service holds an onboarding of an account only once something has
+//! RECORDED one, and `InitializeService` is the only thing that records it — so on a store
+//! nothing has called, every operation whose model declares `UninitializedAccountException`
+//! refuses the account this emulator serves with that shape, HTTP 400 and the fixed sentence
+//! `Account not initialized`, and from the record on, each of them answers that account by the
+//! operation's OWN contract: a create mints its record, a listing answers its items list, and an
+//! operation that ADDRESSES a resource by its typed id answers an id the account holds no such
+//! resource under with this service's `ResourceNotFoundException` (HTTP 404, the sentence naming
+//! the kind and the id, `resourceId` the id the request asked for and `resourceType` that kind).
+//! An account the caller cannot onboard — the linked-account path an `accountID` member
+//! addresses, which this emulator presents no credentials for — keeps answering the account
+//! refusal after the caller's own account has been onboarded, which is the last suite below.
 //!
 //! The rows differ along what the rule generalises over: WHICH operation reads the gate (a
 //! create, a listing, an update, two deletes, two import reads, across waves, applications,
 //! connectors, launch configuration templates, source servers, imports and exports), WHICH
-//! answer the operation owes it (a 201, a 200 items list, a 404 for an id nothing holds), the
-//! FORM of the request (members present or absent, filters, a page size, tags) and — for the
-//! not-found rows — the id asked for, across the modelled `ImportID` alphabet.
+//! answer the operation owes it once the record exists (a 201, a 200 items list, a 404 for an id
+//! nothing holds), the FORM of the request (members present or absent, filters, a page size,
+//! tags) and — for the not-found rows — the id asked for, across the modelled `ImportID`
+//! alphabet.
 //!
 //! Every assertion goes through the router's `dispatch`, so it exercises the same restJson1
 //! deserialize → handle → serialize path a client drives, and what the account holds is read
 //! back through this service's own listings. The harness (`Mgn`, `error_code`, the account
-//! constants) is the one `application_lifecycle.rs` defines.
+//! constants) is the one `application_lifecycle.rs` defines; where the gate sits in the order a
+//! request is answered in is `initialization_precedes_every_resource_answer.rs`.
 
 use serde_json::{json, Value};
 
@@ -35,8 +37,8 @@ use crate::import_not_found_refusal::{
     seed_one_import, unheld_ids, HELD_IMPORT_ID, IMPORT_RESOURCE_TYPE, UNHELD_IMPORT_IDS,
 };
 
-/// The refusal the account this emulator serves must never be answered with, and the one fixed
-/// sentence this service words it with
+/// The refusal every gated operation answers an account this service holds no onboarding of
+/// with, and the one fixed sentence this service words it with
 /// (`smithy_query(query="operation",operation="ListImportErrors")`:
 /// `UninitializedAccountException`, `httpError` 400).
 const UNINITIALIZED: &str = "UninitializedAccountException";
@@ -57,8 +59,8 @@ const UNHELD_APPLICATION: &str = "app-00000000000000000";
 const UNHELD_TEMPLATE: &str = "lct-00000000000000000";
 
 /// One gated call: the case, the operation, the request, the status the account this emulator
-/// serves must be answered with, the error shape among those answers that is a refusal, and
-/// whether the operation's model carries an `accountID` member at all
+/// serves must be answered with ONCE IT IS ONBOARDED, the error shape among those answers that is
+/// a refusal, and whether the operation's model carries an `accountID` member at all
 /// (`smithy_query(query="operation",…)`) — only such an operation can be asked about an
 /// account other than the one the request is signed for.
 struct GatedCall {
@@ -71,7 +73,8 @@ struct GatedCall {
 }
 
 /// The gated calls this suite spans: one per kind of answer a gated operation owes, each well
-/// formed, so what decides the answer is the operation's own contract and nothing else.
+/// formed, so what decides the answer is the account's record and then the operation's own
+/// contract and nothing else.
 ///
 /// `account` names the account the request addresses, for the operations whose model carries an
 /// `accountID` member; a request that names none acts on the account it was signed for.
@@ -199,31 +202,60 @@ fn gated_calls(account: Option<&str>) -> Vec<GatedCall> {
     ]
 }
 
-/// RULE: on a store nothing has called, every gated entry point answers the account this
-/// emulator serves by the operation's own contract — never the account refusal — whether the
-/// request leaves the account to the signature or names it explicitly.
+/// RULE: on a store nothing has called, every gated entry point refuses the account this
+/// emulator serves with the modelled account exception, and the `InitializeService` call a
+/// client makes is what turns each of them into the operation's own answer — whether the request
+/// leaves the account to the signature or names it explicitly.
 #[tokio::test]
-async fn every_gated_entry_point_serves_the_account_this_emulator_serves() {
+async fn every_gated_entry_point_is_refused_until_the_client_onboards_the_account() {
     // The account the request names explicitly, and the account it leaves to the signature:
-    // both are the account this emulator serves, so both are served.
+    // both are the account this emulator serves, so both are gated on the same record.
     for account in [None, Some(EMULATOR_ACCOUNT)] {
         for call in gated_calls(account) {
-            // A fresh emulator per row, with no `InitializeService` call on it: the rule is
-            // about the FIRST gated call of a store nothing has called.
+            // A fresh emulator per row: the rule is about the FIRST gated call of a store
+            // nothing has called, and then about the same call once the onboarding is recorded.
             let mgn = Mgn::new();
+            let (status, error_type, refused) = mgn
+                .call_reporting_error_type(call.operation, &call.body)
+                .await;
+            assert_eq!(
+                (status, error_code(&refused)),
+                (UNINITIALIZED_STATUS, UNINITIALIZED),
+                "case {:?} (accountID {account:?}): a gated call on a store nothing has \
+                 onboarded must be refused, got {status} with {refused:?}",
+                call.case
+            );
+            assert_eq!(
+                error_type.as_deref(),
+                Some(UNINITIALIZED),
+                "case {:?} (accountID {account:?}): the header must name the bare shape \
+                 {UNINITIALIZED:?}, got {error_type:?}",
+                call.case
+            );
+            assert_eq!(
+                refused["message"].as_str(),
+                Some(UNINITIALIZED_MESSAGE),
+                "case {:?} (accountID {account:?}): expected the fixed sentence \
+                 {UNINITIALIZED_MESSAGE:?}, got {:?}",
+                call.case,
+                refused["message"]
+            );
+
+            mgn.initialize().await;
             let (status, error_type, answer) = mgn
                 .call_reporting_error_type(call.operation, &call.body)
                 .await;
             assert_eq!(
                 status, call.status,
-                "case {:?} (accountID {account:?}): expected {}, got {status} with {answer:?}",
+                "case {:?} (accountID {account:?}): expected {} once the account is onboarded, \
+                 got {status} with {answer:?}",
                 call.case, call.status
             );
             assert_ne!(
                 error_code(&answer),
                 UNINITIALIZED,
-                "case {:?} (accountID {account:?}): the account this emulator serves must never \
-                 be told to onboard itself, got {answer:?}",
+                "case {:?} (accountID {account:?}): an onboarded account must never be told to \
+                 onboard itself, got {answer:?}",
                 call.case
             );
             match call.code {
@@ -245,21 +277,41 @@ async fn every_gated_entry_point_serves_the_account_this_emulator_serves() {
     }
 }
 
-/// RULE: `ListImportErrors` on a store nothing has called resolves its `importID` against the
+/// RULE: once the account is onboarded, `ListImportErrors` resolves its `importID` against the
 /// account's own imports — an id it holds none under is the not-found refusal naming the kind
-/// and the id, and the id of an import it DOES hold is served its (empty) error page.
+/// and the id, and the id of an import it DOES hold is served its (empty) error page — while the
+/// same reads are the account refusal before the onboarding is recorded.
 ///
 /// The id class and the seeding are the sibling `import_not_found_refusal.rs`'s, which reads the
-/// same lookup on an ONBOARDED account: what this row adds is the precondition, a store on which
-/// `InitializeService` was never called.
+/// same lookup over its own rows: what this suite adds is the pair of preconditions, a store
+/// nothing has called and the same store after the onboarding call.
 #[tokio::test]
-async fn list_import_errors_resolves_the_import_id_without_any_onboarding_call() {
+async fn list_import_errors_resolves_the_import_id_once_the_account_is_onboarded() {
     let mgn = Mgn::new();
     seed_one_import(&mgn);
 
+    // Before the onboarding, the account precondition is answered ahead of the lookup, so even
+    // the id the account HOLDS is answered about the account.
+    for (case, import_id) in [
+        ("the id the account holds", HELD_IMPORT_ID.to_string()),
+        ("an id nothing holds", UNHELD_IMPORT_IDS[0].1.to_string()),
+    ] {
+        let (status, refused) = mgn
+            .call("ListImportErrors", &json!({"importID": import_id}))
+            .await;
+        assert_eq!(
+            (status, error_code(&refused)),
+            (UNINITIALIZED_STATUS, UNINITIALIZED),
+            "case {case:?}: a gated read before the onboarding must be refused, got {status} \
+             with {refused:?}"
+        );
+    }
+
+    mgn.initialize().await;
+
     // The import the account holds is one this service's own listing reports, so the served row
     // below names an existing resource rather than something only this suite believes in — and
-    // that listing is itself a gated read answered on a store nothing has called.
+    // that listing is itself a gated read, answered now that the onboarding is recorded.
     let (status, listed) = mgn.call("ListImports", &json!({})).await;
     let held: Vec<&str> = listed["items"]
         .as_array()
@@ -315,13 +367,14 @@ async fn list_import_errors_resolves_the_import_id_without_any_onboarding_call()
     );
 }
 
-/// RULE: the gate still refuses an account this service holds no onboarding of — an account an
-/// `accountID` member names, which this emulator presents no credentials for and no call signed
-/// for its own account can onboard — with the modelled exception and its fixed sentence, so what
-/// the rows above assert is the served account's record and not an opened gate.
+/// RULE: the onboarding a call records is the CALLER's own account, so an account an `accountID`
+/// member names — one this emulator presents no credentials for, which no call signed for
+/// another account can onboard — keeps answering the modelled exception and its fixed sentence
+/// after the caller's own account has been onboarded.
 #[tokio::test]
 async fn an_account_this_emulator_presents_no_credentials_for_is_refused() {
     let mgn = Mgn::new();
+    mgn.initialize().await;
     for call in gated_calls(Some(OTHER_ACCOUNT)) {
         if !call.addresses_an_account {
             continue;

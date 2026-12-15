@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 
 use crate::application_lifecycle::{error_code, OTHER_ACCOUNT};
 use crate::inventory_export::{
-    recorded_errors, settled, started, EXPORT_KEY, RUNNING_STATUSES,
+    emulator, recorded_errors, settled, started, EXPORT_KEY, RUNNING_STATUSES,
 };
 use crate::inventory_import::Imports;
 
@@ -123,7 +123,7 @@ async fn the_listing_reports_what_the_export_ran_into() {
         errors,
     } in rows()
     {
-        let emulator = Imports::fresh().await;
+        let emulator = emulator().await;
         let task = started(&emulator, case, EXPORT_KEY, extra).await;
         let export_id = task["exportID"].as_str().unwrap_or_default().to_string();
 
@@ -182,7 +182,7 @@ async fn the_listing_reports_what_the_export_ran_into() {
 /// in `resourceId` and `resourceType`; the id of an export the account DOES hold is served.
 #[tokio::test]
 async fn an_export_id_the_account_holds_nothing_under_is_not_found() {
-    let emulator = Imports::fresh().await;
+    let emulator = emulator().await;
     let case = "an export the account holds";
     let task = started(&emulator, case, EXPORT_KEY, json!({})).await;
     let held = task["exportID"].as_str().unwrap_or_default().to_string();
@@ -243,7 +243,7 @@ async fn an_export_id_the_account_holds_nothing_under_is_not_found() {
 /// export the request named.
 #[tokio::test]
 async fn an_unissued_cursor_and_an_uninitialized_account_are_refused() {
-    let emulator = Imports::fresh().await;
+    let emulator = emulator().await;
     let case = "the export the cursor rows ask about";
     let task = started(&emulator, case, EXPORT_KEY, json!({})).await;
     let export_id = task["exportID"].as_str().unwrap_or_default().to_string();

@@ -81,7 +81,11 @@ const UNINITIALIZED: &str = "UninitializedAccountException";
 
 /// An emulator with this service AND the object store mounted on one engine, the account
 /// initialized and the destination bucket held.
-async fn emulator() -> Imports {
+///
+/// `pub(crate)` beside the start and settle helpers: the sibling `export_error_listing.rs`
+/// drives the same exports, and an export is a gated operation, so both suites onboard the
+/// account the one way.
+pub(crate) async fn emulator() -> Imports {
     let emulator = Imports::fresh().await;
     let (status, body) = emulator.call("InitializeService", &json!({})).await;
     assert_eq!(
