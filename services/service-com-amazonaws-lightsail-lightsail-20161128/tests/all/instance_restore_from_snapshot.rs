@@ -41,7 +41,7 @@ use serde_json::{json, Value};
 // rather than re-declared here, so the at-bound/past-bound pairs below stay
 // pinned to the implementation if a bound is ever retuned.
 use service_com_amazonaws_lightsail_lightsail_20161128::state::{
-    MAX_DISKS, MAX_INSTANCE_NAMES_PER_REQUEST,
+    self, MAX_DISKS, MAX_INSTANCE_NAMES_PER_REQUEST,
 };
 
 // The harness, the wire error code and the minted-id check this test target
@@ -730,11 +730,14 @@ async fn restored_instances_read_back_as_they_were_requested() {
                 arns.insert(arn.to_string()),
                 "case {case}: expected a fresh instance ARN, got the already-used {arn:?}"
             );
-            assert!(
-                restored["supportCode"]
-                    .as_str()
-                    .is_some_and(|code| code.contains(ACCOUNT)),
-                "case {case}: expected a support code carrying the account, got {restored:?}"
+            assert_eq!(
+                restored["supportCode"].as_str(),
+                Some(
+                    state::support_code(&state::backing_instance_id(&arn[want_prefix.len()..]))
+                        .as_str(),
+                ),
+                "case {case}: expected the support code to name the machine this instance runs \
+                 as, got {restored:?}"
             );
             for member in ["privateIpAddress", "publicIpAddress"] {
                 if let Some(address) = restored[member].as_str() {

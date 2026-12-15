@@ -472,7 +472,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let mut distribution = crate::state::StoredDistribution {
                 name: name.clone(),
                 arn: crate::state::distribution_arn(&id),
-                support_code: crate::state::support_code(&id),
+                support_code: crate::state::support_code(&name),
                 created_at_ms: now,
                 location: location.clone(),
                 tags,

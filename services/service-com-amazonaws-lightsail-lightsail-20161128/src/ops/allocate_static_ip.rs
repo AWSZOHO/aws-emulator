@@ -194,7 +194,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.insert_static_ip(crate::state::StoredStaticIp {
                 name: name.clone(),
                 arn: crate::state::static_ip_arn(&region, &id),
-                support_code: crate::state::support_code(&id),
+                support_code: crate::state::support_code(
+                    &crate::state::backing_address_allocation_id(&id),
+                ),
                 created_at_ms: now,
                 location: location.clone(),
                 ip_address,

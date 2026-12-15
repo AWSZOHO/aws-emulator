@@ -23,6 +23,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_lightsail_lightsail_20161128::state;
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The `X-Amz-Target` prefix this service routes on (`OPERATIONS.md`, "Wire
@@ -621,8 +622,9 @@ async fn an_instance_reads_back_as_it_was_created() {
         );
         assert_eq!(
             instance["supportCode"].as_str(),
-            Some(format!("{ACCOUNT}/{id}").as_str()),
-            "case {case}: expected the account/resource-id support code, got {:?}",
+            Some(state::support_code(&state::backing_instance_id(id)).as_str()),
+            "case {case}: expected the support code to name the machine this instance runs as, \
+             got {:?}",
             instance["supportCode"]
         );
         assert!(

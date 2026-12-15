@@ -226,7 +226,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
 
             let copied = copied_snapshot(store, &source, &source_region)?;
-            let location = copy_location(&copied.source_location, &target_region);
+            // Where the COPY lives: the Region the request was made in — "from
+            // one Amazon Web Services Region to another" — as a whole, because a
+            // snapshot of either kind is held by its Region and not by one zone
+            // of it (`crate::state::snapshot_location`). The source's own zone is
+            // the source's.
+            let location = crate::state::snapshot_location(&target_region);
             // A copy is not restorable yet: the clock owes it its terminal
             // state, which is why a read straight after this call still reports
             // the snapshot as being taken, exactly as it does against AWS.
@@ -247,7 +252,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     store.insert_disk_snapshot(crate::state::StoredDiskSnapshot {
                         name: target_name.clone(),
                         arn: crate::state::disk_snapshot_arn(&location.region_name, &id),
-                        support_code: crate::state::support_code(&id),
+                        support_code: crate::state::support_code(
+                            &crate::state::backing_snapshot_id(&id),
+                        ),
                         created_at_ms: now,
                         location: location.clone(),
                         // This input models no tags: a copy is a new manual
@@ -291,16 +298,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     );
                     // An instance snapshot is held by its Region and not by one
                     // zone of it, whichever Region the copy was made in
-                    // (`crate::state::instance_snapshot_location`).
-                    let snapshot_location =
-                        crate::state::instance_snapshot_location(&location.region_name);
+                    // (`crate::state::snapshot_location`).
+                    let snapshot_location = location.clone();
                     store.insert_instance_snapshot(crate::state::StoredInstanceSnapshot {
                         name: target_name.clone(),
                         arn: crate::state::instance_snapshot_arn(
                             &snapshot_location.region_name,
                             &id,
                         ),
-                        support_code: crate::state::support_code(&id),
+                        support_code: crate::state::support_code(
+                            &crate::state::backing_image_id(&id),
+                        ),
                         created_at_ms: now,
                         location: snapshot_location.clone(),
                         tags: Vec::new(),
@@ -402,9 +410,6 @@ enum Content {
 /// copied from lives, and whether that snapshot was an automatic one.
 struct Copied {
     content: Content,
-    /// Where the snapshot being copied lives, which is what decides whether this
-    /// copy is made within one Region or into another ([`copy_location`]).
-    source_location: crate::state::StoredLocation,
     /// `isFromAutoSnapshot` of the copy: true exactly when the snapshot being
     /// copied is one the `AutoSnapshot` add-on took, which is the case the
     /// modelled member describes ("whether the snapshot was created from an
@@ -467,9 +472,6 @@ fn manual_snapshot(
                 size_in_gb: snapshot.size_in_gb,
                 source: snapshot.source.clone(),
             },
-            source_location: snapshot.location.clone(),
-            // The snapshot being copied is a manual one, whatever it was itself
-            // created from.
             from_auto_snapshot: false,
         });
     }
@@ -494,7 +496,6 @@ fn manual_snapshot(
             from_bundle_id: snapshot.from_bundle_id.clone(),
             from_attached_disks: snapshot.from_attached_disks.clone(),
         },
-        source_location: snapshot.location.clone(),
         from_auto_snapshot: false,
     })
 }
@@ -566,7 +567,6 @@ fn automatic_snapshot(
                 from_bundle_id: instance.bundle_id.clone(),
                 from_attached_disks: copy.from_attached_disks.clone().unwrap_or_default(),
             },
-            source_location: instance.location.clone(),
             from_auto_snapshot: true,
         });
     }
@@ -581,29 +581,8 @@ fn automatic_snapshot(
                 arn: disk.arn.clone(),
             },
         },
-        source_location: disk.location.clone(),
         from_auto_snapshot: true,
     })
-}
-
-/// Where the copy lives: the Region the request was made in — "from one Amazon
-/// Web Services Region to another" — keeping the source's Availability Zone when
-/// that zone is one of that Region's, since a copy taken within one Region holds
-/// the same volume in the same zone, while a copy into another Region names no
-/// zone of the Region it came from.
-///
-/// A copy that is an INSTANCE snapshot is held by its Region whatever this
-/// answers, because no instance snapshot is pinned to a zone
-/// ([`crate::state::instance_snapshot_location`]).
-fn copy_location(
-    source_location: &crate::state::StoredLocation,
-    target_region: &str,
-) -> crate::state::StoredLocation {
-    if source_location.region_name == target_region {
-        source_location.clone()
-    } else {
-        crate::state::StoredLocation::regional(target_region)
-    }
 }
 
 /// Lightsail's refusal of a well-formed request its resources' state does not

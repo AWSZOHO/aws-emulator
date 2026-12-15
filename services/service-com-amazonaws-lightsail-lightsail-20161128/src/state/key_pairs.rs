@@ -96,10 +96,11 @@ pub struct MintedKeyPairMaterial {
     /// `privateKeyBase64` documents ("A base64-encoded RSA private key"), which
     /// is what an SSH client reads from the file a caller saves it to.
     pub private_key: String,
-    /// "The RSA fingerprint of the key pair" (`KeyPair$fingerprint`): the MD5
-    /// digest of the DER-encoded PUBLIC half, in the colon-separated hex an AWS
-    /// key pair fingerprint is published in — the digest `openssl rsa -pubout
-    /// -outform DER | openssl md5 -c` prints for this key.
+    /// "The RSA fingerprint of the key pair" (`KeyPair$fingerprint`): the SHA-1
+    /// digest of the DER-encoded PUBLIC half, in the colon-separated hexadecimal
+    /// an AWS key pair fingerprint is published in ([`rsa_fingerprint`]) — the
+    /// digest `openssl rsa -pubout -outform DER | openssl sha1 -c` prints for
+    /// this key.
     ///
     /// Computed from the PUBLIC half alone, because that is all this service
     /// holds once the call returns: the fingerprint of a stored key pair has to
@@ -153,7 +154,7 @@ impl MintedKeyPairMaterial {
         Some(Self {
             public_key,
             private_key,
-            fingerprint: colon_hex(&::md5::Md5::digest(&public_key_der)),
+            fingerprint: rsa_fingerprint(&public_key_der),
         })
     }
 }
@@ -164,7 +165,8 @@ impl MintedKeyPairMaterial {
 /// service holds key pairs of.
 ///
 /// The digest is the one [`MintedKeyPairMaterial::fingerprint`] documents: the
-/// MD5 of the key's DER-encoded public half in colon-separated hex. It is
+/// SHA-1 of the key's DER-encoded public half, in colon-separated hexadecimal.
+/// It is
 /// computed from the key ALONE, so a pair whose public half a caller brought
 /// publishes the same fingerprint as a pair this service minted from the same
 /// key — and it is all an imported pair needs beside what the service assigns
@@ -195,8 +197,6 @@ impl MintedKeyPairMaterial {
 /// algorithm, or whose OpenSSH label disagrees with the key its body carries, is
 /// refused rather than held as a key pair with no key behind it.
 pub fn imported_public_key_fingerprint(submitted: &str) -> Option<String> {
-    use ::md5::Digest;
-
     let text = submitted.trim();
     let mut fields = text.split_whitespace();
     let first = fields.next()?;
@@ -212,7 +212,23 @@ pub fn imported_public_key_fingerprint(submitted: &str) -> Option<String> {
         Some(_) => ::ssh_key::PublicKey::from_openssh(text).ok()?,
     };
     let rsa = key.key_data().rsa()?;
-    Some(colon_hex(&::md5::Md5::digest(rsa_public_key_der(rsa)?)))
+    Some(rsa_fingerprint(&rsa_public_key_der(rsa)?))
+}
+
+/// "The RSA fingerprint of the key pair" (`KeyPair$fingerprint`) of the key whose
+/// DER-encoded public half is `public_key_der`: the SHA-1 digest of that DER, in
+/// the colon-separated lowercase hexadecimal an AWS key pair fingerprint is
+/// published in — one hex octet per digest byte joined by `:`, which is how a
+/// fingerprint of a key pair AWS itself generated is reported.
+///
+/// The digest is taken over the DER-encoded PUBLIC half alone, which is all this
+/// service keeps once a create returns, so a pair this service minted and a pair
+/// whose public half a caller imported publish the SAME fingerprint for the same
+/// key — a client confirming which key the service holds compares the reported
+/// value with the digest it takes over the public key it has. The ONE owner of
+/// that form.
+fn rsa_fingerprint(public_key_der: &[u8]) -> String {
+    colon_hex(&::sha1::Sha1::digest(public_key_der))
 }
 
 /// The algorithm name of the key type a Lightsail key pair is of: "a

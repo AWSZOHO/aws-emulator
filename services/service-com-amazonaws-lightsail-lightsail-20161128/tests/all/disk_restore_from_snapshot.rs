@@ -35,6 +35,7 @@ use serde_json::{json, Value};
 // already exposes: a sibling suite drives the service through the same front
 // door rather than standing up a second one.
 use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
+use service_com_amazonaws_lightsail_lightsail_20161128::state;
 
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN and
 /// support code carries.
@@ -535,8 +536,8 @@ async fn a_restored_disk_reads_back_as_it_was_requested() {
         );
         assert_eq!(
             restored_disk["supportCode"].as_str(),
-            Some(format!("{ACCOUNT}/{id}").as_str()),
-            "case {case}: expected the account/resource-id support code, got {:?}",
+            Some(state::support_code(&state::backing_volume_id(id)).as_str()),
+            "case {case}: expected the support code to name the volume this disk is, got {:?}",
             restored_disk["supportCode"]
         );
         assert!(

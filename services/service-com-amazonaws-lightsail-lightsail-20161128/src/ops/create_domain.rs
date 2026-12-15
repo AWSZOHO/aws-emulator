@@ -201,7 +201,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             let id = store.mint_uuid();
             let arn = crate::state::domain_arn(&id);
-            let support_code = crate::state::support_code(&id);
+            let support_code = crate::state::support_code(&name);
             // The zone is created WITH the records that make it a zone: its
             // four name server records and its start of authority, minted from
             // the store's own allocator exactly as a later `CreateDomainEntry`

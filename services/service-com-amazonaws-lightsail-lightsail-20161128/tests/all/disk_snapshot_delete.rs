@@ -361,8 +361,9 @@ async fn deleting_a_snapshot_removes_that_one_record() {
         );
         assert_eq!(
             operation["location"]["availabilityZone"].as_str(),
-            Some(row.availability_zone),
-            "case {case}: expected the deleted snapshot's own zone, got {operation:?}"
+            Some("all"),
+            "case {case}: the deleted snapshot was held by its Region and not by one zone of \
+             it, got {operation:?}"
         );
         assert_eq!(
             operation["location"]["regionName"].as_str(),

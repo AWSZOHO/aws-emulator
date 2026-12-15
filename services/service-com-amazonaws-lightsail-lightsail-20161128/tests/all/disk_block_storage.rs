@@ -25,14 +25,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_lightsail_lightsail_20161128::state;
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The `X-Amz-Target` prefix this service routes on (`OPERATIONS.md`, "Wire
 /// protocol").
 const TARGET_PREFIX: &str = "Lightsail_20161128";
 
-/// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN and
-/// support code carries.
+/// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN
+/// carries.
 const ACCOUNT: &str = "000000000000";
 
 /// The published size range of a Lightsail block storage disk, in GB: 8 GB to
@@ -497,8 +498,8 @@ async fn a_disk_reads_back_as_it_was_created() {
         );
         assert_eq!(
             disk["supportCode"].as_str(),
-            Some(format!("{ACCOUNT}/{id}").as_str()),
-            "case {case}: expected the account/resource-id support code, got {:?}",
+            Some(state::support_code(&state::backing_volume_id(id)).as_str()),
+            "case {case}: expected the support code to name the volume this disk is, got {:?}",
             disk["supportCode"]
         );
         assert!(

@@ -282,7 +282,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let certificate = crate::state::StoredLoadBalancerCertificate {
                 name: certificate_name.clone(),
                 arn: crate::state::load_balancer_tls_certificate_arn(&region, &id),
-                support_code: crate::state::support_code(&id),
+                support_code: crate::state::support_code(&certificate_name),
                 created_at_ms: now,
                 // Where the certificate is: the load balancer that holds it is
                 // what locates it, and that load balancer cannot move Region.

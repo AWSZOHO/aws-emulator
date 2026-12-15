@@ -33,6 +33,7 @@ use serde_json::{json, Value};
 // second one.
 use crate::distribution_certificate_attachment::{certificate, wait_for_issued_certificate};
 use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
+use service_com_amazonaws_lightsail_lightsail_20161128::state;
 
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN and
 /// support code carries.
@@ -433,8 +434,8 @@ async fn requesting_a_certificate_stores_the_record_every_later_read_reports() {
         );
         assert_eq!(
             detail["supportCode"].as_str(),
-            Some(format!("{ACCOUNT}/{id}").as_str()),
-            "case {case}: the support code must name the account and this certificate's id, got \
+            Some(state::support_code(row.certificate_name).as_str()),
+            "case {case}: the support code must name this certificate, got \
              {detail:?}"
         );
         let want_serial = serial_number_of(id);

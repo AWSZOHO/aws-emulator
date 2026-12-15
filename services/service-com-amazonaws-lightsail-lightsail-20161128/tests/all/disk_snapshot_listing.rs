@@ -321,11 +321,12 @@ async fn created_disk_snapshots_are_listed_exactly() {
         );
 
         // Spot-check that the record is the stored one rather than a zeroed
-        // entry: the source's own location and the request's tags.
+        // entry: the snapshot's own region-wide location and the request's tags.
         assert_eq!(
             from_listing["location"]["availabilityZone"].as_str(),
-            Some(row.availability_zone),
-            "case {case}: expected the source's own zone, got {from_listing:?}"
+            Some("all"),
+            "case {case}: a snapshot is held by its Region and not by one zone of it, got \
+             {from_listing:?}"
         );
         assert_eq!(
             from_listing["location"]["regionName"].as_str(),

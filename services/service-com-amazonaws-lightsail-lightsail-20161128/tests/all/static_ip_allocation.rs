@@ -28,6 +28,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_lightsail_lightsail_20161128::state::MAX_STATIC_IPS;
 
 use crate::instance_lifecycle::{error_code, is_modelled_ipv4, is_uuid_shaped, Emulator};
+use service_com_amazonaws_lightsail_lightsail_20161128::state;
 
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN and
 /// support code carries.
@@ -279,8 +280,9 @@ async fn a_static_ip_reads_back_as_it_was_allocated() {
         );
         assert_eq!(
             static_ip["supportCode"].as_str(),
-            Some(format!("{ACCOUNT}/{id}").as_str()),
-            "case {case}: expected the account/resource-id support code, got {:?}",
+            Some(state::support_code(&state::backing_address_allocation_id(id)).as_str()),
+            "case {case}: expected the support code to name the address allocation this static \
+             IP reserves, got {:?}",
             static_ip["supportCode"]
         );
         assert!(

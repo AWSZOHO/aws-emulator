@@ -42,7 +42,9 @@ use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
 // The published fingerprint rule and the DER its digest is taken over are the
 // sibling create suite's own, so both suites check ONE rule rather than two
 // renderings of it.
-use crate::key_pair_create::{is_md5_colon_hex, public_key_der};
+use crate::key_pair_create::{
+    is_sha1_colon_hex, published_fingerprint, public_key_der, SHA1_DIGEST_BYTES,
+};
 
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN and
 /// support code carries.
@@ -187,14 +189,13 @@ fn assert_download_members(case: &str, body: &Value) {
 
 /// Assert the two halves `body` answered are one real RSA key pair of the types
 /// the modelled output fixes, and answer the fingerprint the published rule — the
-/// MD5 digest of that pair's DER-encoded public key, in colon-hex — makes of it.
+/// SHA-1 digest of that pair's DER-encoded public key, in colon-separated hex —
+/// makes of it.
 ///
 /// The material is re-read with the crates that implement each published
 /// encoding, so this asserts a real key pair rather than a string shaped like
 /// one.
 fn assert_real_key_pair(case: &str, body: &Value) -> String {
-    use ::md5::Digest;
-
     let public_key = body["publicKeyBase64"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case}: expected publicKeyBase64, got {body:?}"));
@@ -230,12 +231,11 @@ fn assert_real_key_pair(case: &str, body: &Value) -> String {
         "case {case}: expected the private half to carry the public half's modulus"
     );
 
-    let digest = ::md5::Md5::digest(public_key_der(case, public.key_data()));
-    let fingerprint: Vec<String> = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-    let fingerprint = fingerprint.join(":");
+    let fingerprint = published_fingerprint(&public_key_der(case, public.key_data()));
     assert!(
-        is_md5_colon_hex(&fingerprint),
-        "case {case}: expected sixteen colon-separated hex octets, got {fingerprint:?}"
+        is_sha1_colon_hex(&fingerprint),
+        "case {case}: expected {SHA1_DIGEST_BYTES} colon-separated hex octets, got \
+         {fingerprint:?}"
     );
     fingerprint
 }
@@ -301,8 +301,16 @@ fn assert_held_record(case: &str, row: &Row, key_pair: &Value, body: &Value, fin
     );
     assert_eq!(
         key_pair["supportCode"].as_str(),
-        Some(format!("{ACCOUNT}/{id}").as_str()),
-        "case {case}: expected the support code of the same resource id, got {key_pair:?}"
+        Some(state::support_code(DEFAULT_SSH_KEY_NAME).as_str()),
+        "case {case}: expected the support code to name the default key pair, got {key_pair:?}"
+    );
+    assert!(
+        !key_pair["supportCode"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(ACCOUNT),
+        "case {case}: a support code names the account the service holds the key pair in, not \
+         the caller's, got {key_pair:?}"
     );
 }
 

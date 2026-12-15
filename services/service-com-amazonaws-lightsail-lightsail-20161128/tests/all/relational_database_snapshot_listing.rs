@@ -33,6 +33,7 @@ use serde_json::{json, Value};
 // already exposes: a sibling suite drives the service through the same front
 // door rather than standing up a second one.
 use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
+use service_com_amazonaws_lightsail_lightsail_20161128::state;
 
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN and
 /// support code carries.
@@ -448,8 +449,8 @@ async fn created_snapshots_are_listed_exactly() {
         );
         assert_eq!(
             snapshot["supportCode"].as_str(),
-            Some(format!("{ACCOUNT}/{id}").as_str()),
-            "case {case}: expected the account/resource-id support code, got {:?}",
+            Some(state::support_code(row.snapshot_name).as_str()),
+            "case {case}: expected the support code to name this snapshot, got {:?}",
             snapshot["supportCode"]
         );
         assert!(

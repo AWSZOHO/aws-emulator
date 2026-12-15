@@ -28,6 +28,7 @@ use serde_json::{json, Value};
 // door rather than standing up a second one.
 use crate::disk_attachment::wait_for_instance_state;
 use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
+use service_com_amazonaws_lightsail_lightsail_20161128::state;
 
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN and
 /// support code carries.
@@ -429,8 +430,8 @@ async fn a_stored_snapshot_is_reported_member_for_member() {
         );
         assert_eq!(
             read["supportCode"].as_str(),
-            Some(format!("{ACCOUNT}/{id}").as_str()),
-            "case {case}: expected the account/resource-id support code, got {:?}",
+            Some(state::support_code(&state::backing_image_id(id)).as_str()),
+            "case {case}: expected the support code to name the image this snapshot is, got {:?}",
             read["supportCode"]
         );
         assert!(

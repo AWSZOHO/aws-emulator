@@ -549,7 +549,7 @@ async fn instances_restored_from_an_automatic_snapshot_copy_the_instance_it_was_
             );
 
             // Server-assigned identity: an ARN of the restore Region carrying a
-            // minted id, and a support code naming the account.
+            // minted id, and this resource's own opaque support code.
             let arn = restored["arn"].as_str().unwrap_or_default().to_string();
             let want_prefix = format!("arn:aws:lightsail:{}:{ACCOUNT}:Instance/", row.region);
             assert!(
@@ -560,11 +560,16 @@ async fn instances_restored_from_an_automatic_snapshot_copy_the_instance_it_was_
                 arns.insert(arn.clone()),
                 "case {case}: expected a fresh instance ARN, got the already-used {arn:?}"
             );
-            assert!(
-                restored["supportCode"]
-                    .as_str()
-                    .is_some_and(|code| code.contains(ACCOUNT)),
-                "case {case}: expected a support code carrying the account, got {restored:?}"
+            assert_eq!(
+                restored["supportCode"].as_str(),
+                Some(
+                    lightsail_state::support_code(&lightsail_state::backing_instance_id(
+                        &arn[want_prefix.len()..],
+                    ))
+                    .as_str(),
+                ),
+                "case {case}: expected the support code to name the machine this instance runs \
+                 as, got {restored:?}"
             );
 
             // The clock settles the restored instance, which the pending read

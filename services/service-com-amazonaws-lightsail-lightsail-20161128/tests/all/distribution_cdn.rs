@@ -36,6 +36,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_lightsail_lightsail_20161128::ops::types::REGION_NAME_VALUES;
+use service_com_amazonaws_lightsail_lightsail_20161128::state;
 
 use crate::distribution_certificate_attachment::{create_certificate, wait_for_issued_certificate};
 use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
@@ -751,8 +752,8 @@ fn assert_record(row: &Row, distribution: &Value, balancer_dns: &str, created_af
     );
     assert_eq!(
         distribution["supportCode"].as_str(),
-        Some(format!("{ACCOUNT}/{arn_id}").as_str()),
-        "case {case}: the support code must name the account and this distribution's id, \
+        Some(state::support_code(row.name).as_str()),
+        "case {case}: the support code must name this distribution, \
          got {distribution:?}"
     );
     let domain_name = distribution["domainName"]

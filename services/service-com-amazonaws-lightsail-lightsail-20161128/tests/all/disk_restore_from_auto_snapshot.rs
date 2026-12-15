@@ -423,8 +423,9 @@ async fn a_disk_restored_from_an_automatic_snapshot_copies_the_volume_it_was_tak
         );
         assert_eq!(
             restored["supportCode"].as_str(),
-            Some(format!("{ACCOUNT}/{id}").as_str()),
-            "case {case}: expected the account/resource-id support code, got {restored:?}"
+            Some(lightsail_state::support_code(&lightsail_state::backing_volume_id(id)).as_str()),
+            "case {case}: expected the support code to name the volume this disk is, got \
+             {restored:?}"
         );
         assert!(
             arns.insert(arn.clone()),

@@ -31,6 +31,7 @@ use serde_json::{json, Value};
 // exposes: a sibling suite drives the service through the same front door rather than
 // standing up a second one.
 use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
+use service_com_amazonaws_lightsail_lightsail_20161128::state;
 
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN and
 /// support code carries.
@@ -661,9 +662,10 @@ async fn an_alarm_reads_back_as_it_was_put() {
             "case {case}: {arn} was already handed to another alarm"
         );
         let support_code = stored["supportCode"].as_str().unwrap_or_default();
-        assert!(
-            support_code.starts_with(&format!("{ACCOUNT}/")),
-            "case {case}: expected a support code under this account, got {support_code:?}"
+        assert_eq!(
+            support_code,
+            state::support_code(row.alarm_name),
+            "case {case}: expected the support code to name this alarm, got {support_code:?}"
         );
         assert!(
             stored["createdAt"].as_f64().is_some_and(|at| at > 0.0),

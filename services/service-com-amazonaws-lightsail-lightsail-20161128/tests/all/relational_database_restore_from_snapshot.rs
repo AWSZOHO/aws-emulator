@@ -31,6 +31,7 @@ use serde_json::{json, Value};
 // already exposes: a sibling suite drives the service through the same front
 // door rather than standing up a second one.
 use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
+use service_com_amazonaws_lightsail_lightsail_20161128::state;
 
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN and
 /// support code carries.
@@ -555,8 +556,8 @@ async fn a_restored_database_is_read_back_exactly() {
         );
         assert_eq!(
             database["supportCode"].as_str(),
-            Some(format!("{ACCOUNT}/{id}").as_str()),
-            "case {case}: expected the support code to carry the same id as the arn, got \
+            Some(state::support_code(restored_name).as_str()),
+            "case {case}: expected the support code to name this database, got \
              {database:?}"
         );
         assert_ne!(

@@ -28,7 +28,7 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 
 use service_com_amazonaws_lightsail_lightsail_20161128::state::{
-    MAX_E164_DIGITS, SMS_SUPPORTED_REGIONS,
+    self, MAX_E164_DIGITS, SMS_SUPPORTED_REGIONS,
 };
 
 use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
@@ -375,13 +375,13 @@ async fn a_contact_method_reads_back_as_it_was_created() {
             arns.insert(arn.clone()),
             "case {case}: expected a fresh ARN, got the already-used {arn:?}"
         );
+        let name = method["name"].as_str().unwrap_or_default().to_string();
         assert_eq!(
             method["supportCode"].as_str(),
-            Some(format!("{ACCOUNT}/{id}").as_str()),
-            "case {case}: expected the account/resource-id support code, got {:?}",
+            Some(state::support_code(&name).as_str()),
+            "case {case}: expected the support code to name this contact method, got {:?}",
             method["supportCode"]
         );
-        let name = method["name"].as_str().unwrap_or_default().to_string();
         assert_eq!(
             name,
             format!("{}-{id}", row.protocol),

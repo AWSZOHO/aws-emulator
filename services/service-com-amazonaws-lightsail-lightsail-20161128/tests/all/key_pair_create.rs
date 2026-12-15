@@ -16,8 +16,8 @@
 //!   output documents: the `ssh-rsa` public key the sibling public-key-encoding
 //!   suite owns the rendering rule for, a PKCS#1
 //!   `RSA PRIVATE KEY` PEM carrying the same modulus for the private half, and a
-//!   `fingerprint` that is the MD5 digest of that pair's DER-encoded public key
-//!   in the colon-hex form an AWS key pair fingerprint is published in. The
+//!   `fingerprint` that is the SHA-1 digest of that pair's DER-encoded public key
+//!   in the colon-separated hex an AWS key pair fingerprint is published in. The
 //!   PUBLIC half alone is held, under the name the request named, so a later
 //!   `GetKeyPair` reports exactly the record the create stored.
 //! * A key pair name addresses one key pair of the account, so a create naming
@@ -216,8 +216,16 @@ fn assert_reported(case: &str, row: &Row, key_pair: &Value) {
     );
     assert_eq!(
         key_pair["supportCode"].as_str(),
-        Some(format!("{ACCOUNT}/{id}").as_str()),
-        "case {case}: expected the support code of the same resource id, got {key_pair:?}"
+        Some(state::support_code(row.key_pair_name).as_str()),
+        "case {case}: expected the support code to name this key pair, got {key_pair:?}"
+    );
+    assert!(
+        !key_pair["supportCode"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(ACCOUNT),
+        "case {case}: a support code names the account the service holds the key pair in, not \
+         the caller's, got {key_pair:?}"
     );
     assert!(
         key_pair["createdAt"].as_f64().unwrap_or_default() > 0.0,
@@ -258,16 +266,16 @@ const RSA_PRIVATE_KEY_END: &str = "-----END RSA PRIVATE KEY-----";
 /// response reports is a usable SSH key and not a toy one.
 const MODULUS_BITS: usize = 2048;
 
-/// Whether `value` is the form an AWS key pair fingerprint is published in:
-/// sixteen lowercase-hex octets separated by colons — the MD5 digest of the
-/// DER-encoded public key, which is what `KeyPair$fingerprint` ("The RSA
-/// fingerprint of the key pair") carries.
+/// Whether `value` is the form an AWS key pair fingerprint is published in: one
+/// lowercase-hex octet per byte of the SHA-1 digest of the key's DER-encoded
+/// public key, the octets joined by colons, which is what `KeyPair$fingerprint`
+/// ("The RSA fingerprint of the key pair") carries for a pair AWS generated.
 ///
 /// `pub(crate)` so a sibling suite in this test target checks a published
 /// fingerprint the same way.
-pub(crate) fn is_md5_colon_hex(value: &str) -> bool {
+pub(crate) fn is_sha1_colon_hex(value: &str) -> bool {
     let octets: Vec<&str> = value.split(':').collect();
-    octets.len() == 16
+    octets.len() == SHA1_DIGEST_BYTES
         && octets.iter().all(|octet| {
             octet.len() == 2
                 && octet
@@ -276,13 +284,33 @@ pub(crate) fn is_md5_colon_hex(value: &str) -> bool {
         })
 }
 
+/// How many bytes a SHA-1 digest is, and so how many octets a published
+/// fingerprint carries ([`is_sha1_colon_hex`]).
+pub(crate) const SHA1_DIGEST_BYTES: usize = 20;
+
+/// The fingerprint an account publishes for the key whose DER-encoded public key
+/// is `der`: its SHA-1 digest in colon-separated hex, computed here from the
+/// published rule rather than from whatever the implementation did.
+///
+/// `pub(crate)` so a sibling suite checks a published fingerprint the same way.
+pub(crate) fn published_fingerprint(der: &[u8]) -> String {
+    use ::sha1::Digest;
+
+    let octets: Vec<String> = ::sha1::Sha1::digest(der)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    octets.join(":")
+}
+
 /// The DER-encoded public key (a `SubjectPublicKeyInfo`, what `openssl rsa
 /// -pubout -outform DER` writes) of the RSA public half `public`, rebuilt here
 /// from the modulus and exponent the response reported.
 ///
 /// Built by the DER crates rather than by the handler's own call, so the
-/// fingerprint assertion below checks the published RULE — the MD5 digest of the
-/// DER public key — rather than repeating whatever the implementation computed.
+/// fingerprint assertion below checks the published RULE — the SHA-1 digest of
+/// the DER public key — rather than repeating whatever the implementation
+/// computed.
 ///
 /// `pub(crate)` so a sibling suite in this test target rebuilds it the same way.
 pub(crate) fn public_key_der(case: &str, public: &::ssh_key::public::KeyData) -> Vec<u8> {
@@ -323,15 +351,13 @@ pub(crate) fn public_key_der(case: &str, public: &::ssh_key::public::KeyData) ->
 
 /// Assert the two halves `body` answered are one real RSA key pair of the type
 /// the modelled output fixes, and that the `fingerprint` the record carries is
-/// the MD5 digest of that pair's DER-encoded public key; answer the public half
+/// the SHA-1 digest of that pair's DER-encoded public key; answer the public half
 /// as the response reported it.
 ///
 /// The material is re-read with the crates that implement each published
 /// encoding, so this asserts a real key of the documented type rather than a
 /// string shaped like one.
 fn assert_real_key_material(case: &str, body: &Value) -> String {
-    use ::md5::Digest;
-
     let public_key = body["publicKeyBase64"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case}: expected publicKeyBase64, got {body:?}"))
@@ -373,21 +399,20 @@ fn assert_real_key_material(case: &str, body: &Value) -> String {
         "case {case}: expected the private half to carry the public half's modulus"
     );
 
-    // The fingerprint: the MD5 digest of the DER-encoded public key, in the
-    // colon-hex form an AWS key pair fingerprint is published in.
+    // The fingerprint: the SHA-1 digest of the DER-encoded public key, in the
+    // colon-separated hex an AWS key pair fingerprint is published in.
     let fingerprint = body["keyPair"]["fingerprint"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case}: expected a fingerprint, got {body:?}"));
     assert!(
-        is_md5_colon_hex(fingerprint),
-        "case {case}: expected sixteen colon-separated hex octets, got {fingerprint:?}"
+        is_sha1_colon_hex(fingerprint),
+        "case {case}: expected {SHA1_DIGEST_BYTES} colon-separated hex octets, got \
+         {fingerprint:?}"
     );
-    let digest = ::md5::Md5::digest(public_key_der(case, public.key_data()));
-    let expected: Vec<String> = digest.iter().map(|byte| format!("{byte:02x}")).collect();
     assert_eq!(
         fingerprint,
-        expected.join(":"),
-        "case {case}: expected the MD5 digest of the DER public key"
+        published_fingerprint(&public_key_der(case, public.key_data())),
+        "case {case}: expected the SHA-1 digest of the DER public key"
     );
     public_key
 }
@@ -441,7 +466,7 @@ fn assert_create_operation(case: &str, row: &Row, body: &Value) {
 
 /// RULE: `CreateKeyPair` mints a real RSA key pair of the type its modelled
 /// output documents, answers both halves once, holds the public half under the
-/// requested name with the MD5 fingerprint of that half's DER encoding, and logs
+/// requested name with the SHA-1 fingerprint of that half's DER encoding, and logs
 /// ONE terminal `CreateKeyPair` operation — so a later `GetKeyPair` reports
 /// exactly what the create stored.
 #[tokio::test]
@@ -698,8 +723,9 @@ async fn concurrent_creates_of_one_name_elect_exactly_one_winner() {
 ///
 /// * An import HOLDS the public half the request submitted, as the account's key
 ///   pair under the name the request names: a later `GetKeyPair` and `GetKeyPairs`
-///   report a record whose `fingerprint` is the MD5 digest of that key's
-///   DER-encoded public half in the colon-hex an AWS key pair fingerprint is
+///   report a record whose `fingerprint` is the SHA-1 digest of that key's
+///   DER-encoded public half in the colon-separated hex an AWS key pair
+///   fingerprint is
 ///   published in — the SAME value the account that minted the key publishes for
 ///   it, because the digest is taken over the key and not over the text it
 ///   arrived in — and the call logs ONE terminal `ImportKeyPair` operation naming
@@ -1012,8 +1038,6 @@ mod importing {
         minted: &MintedKey,
         key_pair: &Value,
     ) {
-        use ::md5::Digest;
-
         let members: BTreeSet<&str> = key_pair
             .as_object()
             .unwrap_or_else(|| panic!("case {case}: expected a keyPair object, got {key_pair:?}"))
@@ -1053,8 +1077,8 @@ mod importing {
         );
         assert_eq!(
             key_pair["supportCode"].as_str(),
-            Some(format!("{ACCOUNT}/{id}").as_str()),
-            "case {case}: expected the support code of the same resource id, got {key_pair:?}"
+            Some(state::support_code(row.key_pair_name).as_str()),
+            "case {case}: expected the support code to name this key pair, got {key_pair:?}"
         );
         assert!(
             key_pair["createdAt"].as_f64().unwrap_or_default() > 0.0,
@@ -1086,25 +1110,24 @@ mod importing {
         );
 
         // The fingerprint is the published digest of the key that was submitted:
-        // the MD5 of its DER public key, rebuilt here from the key the value
-        // carried, in the colon-hex an AWS key pair fingerprint is published in.
+        // the SHA-1 of its DER public key, rebuilt here from the key the value
+        // carried, in the colon-separated hex it is published in.
         let fingerprint = key_pair["fingerprint"]
             .as_str()
             .unwrap_or_else(|| panic!("case {case}: expected a fingerprint, got {key_pair:?}"));
         assert!(
-            is_md5_colon_hex(fingerprint),
-            "case {case}: expected sixteen colon-separated hex octets, got {fingerprint:?}"
+            is_sha1_colon_hex(fingerprint),
+            "case {case}: expected {SHA1_DIGEST_BYTES} colon-separated hex octets, got \
+             {fingerprint:?}"
         );
         let key = crate::key_pair_public_key_encoding::assert_base64_ssh_public_key(
             case,
             &minted.body,
         );
-        let digest = ::md5::Md5::digest(public_key_der(case, key.key_data()));
-        let expected: Vec<String> = digest.iter().map(|byte| format!("{byte:02x}")).collect();
         assert_eq!(
             fingerprint,
-            expected.join(":"),
-            "case {case}: expected the MD5 digest of the imported key's DER public key"
+            published_fingerprint(&public_key_der(case, key.key_data())),
+            "case {case}: expected the SHA-1 digest of the imported key's DER public key"
         );
         // And it is the value the account that MINTED this key publishes for it,
         // so the digest is taken over the key rather than over the text it

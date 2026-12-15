@@ -352,7 +352,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     let id = store.mint_uuid();
                     (
                         crate::state::alarm_arn(&monitored.location.region_name, &id),
-                        crate::state::support_code(&id),
+                        crate::state::support_code(&input.alarm_name),
                         now,
                         // "When this action creates an alarm, the alarm state is
                         // immediately set to INSUFFICIENT_DATA."

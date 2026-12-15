@@ -252,20 +252,19 @@ async fn get_disk_snapshots_reports_the_snapshots_of_the_region_the_request_was_
         );
 
         // Every reported entry IS a record of this Region: the location it
-        // carries, and the zone inside it, are the Region's own.
+        // carries is the Region's own, and a snapshot is held by the whole of
+        // that Region rather than by one zone of it.
         for record in &records {
             assert_eq!(
                 record["location"]["regionName"].as_str(),
                 Some(row.region),
                 "case {case}: expected every entry to report its own Region, got {record:?}"
             );
-            let zone = record["location"]["availabilityZone"]
-                .as_str()
-                .unwrap_or_default();
-            assert!(
-                zones_of(row.region).iter().any(|published| published == zone),
-                "case {case}: expected a zone {} publishes, got {record:?}",
-                row.region
+            assert_eq!(
+                record["location"]["availabilityZone"].as_str(),
+                Some("all"),
+                "case {case}: a snapshot is held by its Region and not by one zone of it, got \
+                 {record:?}"
             );
         }
         reported_everywhere.extend(reported);

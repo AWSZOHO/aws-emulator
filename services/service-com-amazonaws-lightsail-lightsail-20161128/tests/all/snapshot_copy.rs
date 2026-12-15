@@ -32,6 +32,7 @@ use serde_json::{json, Value};
 // through the same front door rather than standing up a second one.
 use crate::auto_snapshots::{auto_snapshot_request, copies, wait_for_success};
 use crate::instance_lifecycle::{error_code, is_uuid_shaped, wait_for_state, Emulator};
+use service_com_amazonaws_lightsail_lightsail_20161128::state;
 
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN and
 /// support code carries.
@@ -66,6 +67,17 @@ impl Kind {
         match self {
             Self::DiskSnapshot => "DiskSnapshot",
             Self::InstanceSnapshot => "InstanceSnapshot",
+        }
+    }
+
+    /// The id of the AWS resource that BACKS a snapshot of this kind, which the
+    /// support code of that snapshot names: a volume snapshot for a disk
+    /// snapshot, and the machine image an instance is recreated from for an
+    /// instance snapshot.
+    pub(crate) fn backing_resource_id(self, id: &str) -> String {
+        match self {
+            Self::DiskSnapshot => state::backing_snapshot_id(id),
+            Self::InstanceSnapshot => state::backing_image_id(id),
         }
     }
 
@@ -669,25 +681,15 @@ async fn a_copied_snapshot_holds_what_the_snapshot_it_was_copied_from_holds() {
             "case {case}: expected the copy in the Region the request was made in, got {:?}",
             copy["location"]
         );
-        // Within one Region the copy holds the same volume in the same zone; a
-        // copy into another Region names no zone of the Region it came from, so
-        // it is reported in every zone of the Region it was made in.
-        if row.source_region == row.target_region {
-            assert_eq!(
-                copy["location"]["availabilityZone"].as_str(),
-                Some(row.source_zone),
-                "case {case}: expected the source's own zone, got {:?}",
-                copy["location"]
-            );
-        } else {
-            assert_eq!(
-                copy["location"]["availabilityZone"].as_str(),
-                Some("all"),
-                "case {case}: a copy into another Region names no zone of the source's, so \
-                 it is reported in every zone of its own, got {:?}",
-                copy["location"]
-            );
-        }
+        // A snapshot is held by its Region and not by one zone of it, whichever
+        // Region the copy was made in, so the copy is reported in every zone of
+        // the Region it was made in.
+        assert_eq!(
+            copy["location"]["availabilityZone"].as_str(),
+            Some("all"),
+            "case {case}: a snapshot is held by its Region and not by one zone of it, got {:?}",
+            copy["location"]
+        );
         assert_eq!(
             copy["isFromAutoSnapshot"].as_bool(),
             Some(row.from_auto_snapshot),
@@ -796,8 +798,9 @@ async fn a_copied_snapshot_holds_what_the_snapshot_it_was_copied_from_holds() {
         );
         assert_eq!(
             copy["supportCode"].as_str(),
-            Some(format!("{ACCOUNT}/{id}").as_str()),
-            "case {case}: expected the account/resource-id support code, got {:?}",
+            Some(state::support_code(&row.kind.backing_resource_id(id)).as_str()),
+            "case {case}: expected the support code to name the resource backing this \
+             snapshot, got {:?}",
             copy["supportCode"]
         );
         assert!(

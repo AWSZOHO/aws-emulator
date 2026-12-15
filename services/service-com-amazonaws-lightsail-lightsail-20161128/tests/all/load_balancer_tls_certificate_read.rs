@@ -42,6 +42,7 @@ use serde_json::{json, Value};
 use crate::certificate_request::serial_number_of;
 use crate::distribution_certificate_attachment::SignedCall;
 use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
+use service_com_amazonaws_lightsail_lightsail_20161128::state;
 
 /// The operation under test.
 const OPERATION: &str = "GetLoadBalancerTlsCertificates";
@@ -453,8 +454,8 @@ fn assert_identity(
     );
     assert_eq!(
         reported["supportCode"].as_str(),
-        Some(format!("{ACCOUNT}/{id}").as_str()),
-        "case {case}: expected the account/id support code, got {:?}",
+        Some(state::support_code(expected.name).as_str()),
+        "case {case}: expected the support code to name this certificate, got {:?}",
         reported["supportCode"]
     );
     assert_eq!(

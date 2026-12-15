@@ -16,7 +16,7 @@
 //! `authorized_keys` file or saves as a `.pub` file. No comment field follows
 //! the key and no whitespace surrounds the line. The key it carries is the one
 //! the account holds: that key's DER public key is what the stored record's
-//! `fingerprint` is the MD5 digest of.
+//! `fingerprint` is the SHA-1 digest of.
 //!
 //! The rows differ along what the rule generalises over: WHICH call reports the
 //! key (a create of a pair the request names, a download of the account's
@@ -33,7 +33,9 @@ use crate::instance_lifecycle::Emulator;
 // The published fingerprint rule and the DER its digest is taken over are the
 // create suite's own, so every suite checks ONE rule rather than a rendering of
 // it per suite.
-use crate::key_pair_create::{is_md5_colon_hex, public_key_der};
+use crate::key_pair_create::{
+    is_sha1_colon_hex, published_fingerprint, public_key_der, SHA1_DIGEST_BYTES,
+};
 
 /// The algorithm name the modelled output fixes for the public half: "A
 /// base64-encoded public key of the `ssh-rsa` type"
@@ -263,12 +265,10 @@ pub(crate) async fn held_key_pair(
 /// RULE: every call that reports an SSH public key reports the key's OpenSSH
 /// public-key line — the `ssh-rsa` key-type token, one space and the base64 of
 /// the key's own encoding — and the key that value carries is the one the account
-/// holds, whose DER public key the stored record's `fingerprint` is the MD5
+/// holds, whose DER public key the stored record's `fingerprint` is the SHA-1
 /// digest of.
 #[tokio::test]
 async fn a_reported_public_key_is_an_ssh_rsa_public_key() {
-    use ::md5::Digest;
-
     for row in ROWS {
         let case = row.case;
         // One emulator per row: a row is the FIRST call of its kind on a fresh
@@ -301,23 +301,22 @@ async fn a_reported_public_key_is_an_ssh_rsa_public_key() {
         );
 
         // The key the value carries is the pair the account now holds: the
-        // record's published fingerprint is the MD5 digest of this key's DER
+        // record's published fingerprint is the SHA-1 digest of this key's DER
         // public key.
         let held = held_key_pair(&emulator, case, row.region, row.key_pair_name).await;
         let fingerprint = held["fingerprint"]
             .as_str()
             .unwrap_or_else(|| panic!("case {case}: expected a fingerprint, got {held:?}"));
         assert!(
-            is_md5_colon_hex(fingerprint),
-            "case {case}: expected sixteen colon-separated hex octets, got {fingerprint:?}"
+            is_sha1_colon_hex(fingerprint),
+            "case {case}: expected {SHA1_DIGEST_BYTES} colon-separated hex octets, got \
+             {fingerprint:?}"
         );
-        let digest = ::md5::Md5::digest(public_key_der(case, key.key_data()));
-        let expected: Vec<String> = digest.iter().map(|byte| format!("{byte:02x}")).collect();
         assert_eq!(
             fingerprint,
-            expected.join(":"),
+            published_fingerprint(&public_key_der(case, key.key_data())),
             "case {case}: expected the reported public key to be the held pair's, whose \
-             fingerprint is the MD5 digest of its DER public key"
+             fingerprint is the SHA-1 digest of its DER public key"
         );
 
         // The pair is held in the Region the call was made in, so the record

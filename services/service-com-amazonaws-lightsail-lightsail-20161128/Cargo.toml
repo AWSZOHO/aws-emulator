@@ -52,15 +52,14 @@ aws-lc-rs = "1"
 pkcs1 = { version = "0.7", features = ["pkcs8"] }
 pkcs8 = "0.10"
 # The `SubjectPublicKeyInfo` an RSA public key is DER-encoded as, which an AWS
-# key pair fingerprint is the MD5 digest of.
+# key pair fingerprint is the SHA-1 digest of.
 spki = "0.7"
 # The DER and PEM framing those two encodings are written with.
 der = { version = "0.7", features = ["alloc", "pem"] }
-# The MD5 digest an AWS RSA key pair fingerprint is published as.
-md-5 = "0.10"
 # The X.509 RDP certificate an RDP access to a Windows instance witnesses.
 rcgen = "0.13"
-# The SHA-1 half of a host key's two published fingerprints.
+# The SHA-1 digest an AWS RSA key pair fingerprint is published as, and the
+# SHA-1 half of a host key's two published fingerprints.
 sha1 = "0.10"
 # The operating system's own entropy, which the 32 secret bytes of a granted
 # Ed25519 key and the nonce of the certificate over it are drawn from — the
@@ -104,7 +103,6 @@ ssh-key = { version = "=0.7.0-rc.12", default-features = false, features = ["all
 pkcs1 = { version = "0.7", features = ["pkcs8"] }
 spki = "0.7"
 der = { version = "0.7", features = ["alloc", "pem"] }
-md-5 = "0.10"
 # The DER behind a reported RDP certificate's PEM, which its published
 # fingerprints are checked against.
 base64 = "0.22"

@@ -392,9 +392,9 @@ async fn every_export_appends_one_record_describing_its_snapshot() {
             );
             assert_eq!(
                 operation["location"]["availabilityZone"].as_str(),
-                Some(row.availability_zone),
+                Some("all"),
                 "case {case} export {export}: expected the operation to be located where the \
-                 snapshot is, got {operation:?}"
+                 snapshot is — its Region as a whole — got {operation:?}"
             );
             let operation_id = operation["id"].as_str().unwrap_or_default().to_string();
             assert!(
@@ -467,8 +467,9 @@ async fn every_export_appends_one_record_describing_its_snapshot() {
             );
             assert_eq!(
                 record["location"]["availabilityZone"].as_str(),
-                Some(row.availability_zone),
-                "case {case} export {export}: expected the snapshot's own zone, got {:?}",
+                Some("all"),
+                "case {case} export {export}: a snapshot is held by its Region and not by one \
+                 zone of it, got {:?}",
                 record["location"]
             );
             assert_eq!(

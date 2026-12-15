@@ -177,7 +177,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // Nothing about this request is regional: a snapshot is taken of the
         // instance the request names and is held by that instance's Region
-        // (`crate::state::instance_snapshot_location`), which the stored source
+        // (`crate::state::snapshot_location`), which the stored source
         // record already names.
         let _ = ctx;
 
@@ -247,9 +247,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let instance_location = instance.location.clone();
             // Where the SNAPSHOT lives: the Region as a whole, because a
             // snapshot is not pinned to a zone
-            // (`crate::state::instance_snapshot_location`).
+            // (`crate::state::snapshot_location`).
             let snapshot_location =
-                crate::state::instance_snapshot_location(&instance_location.region_name);
+                crate::state::snapshot_location(&instance_location.region_name);
             let from_instance_name = instance.name.clone();
             let from_instance_arn = instance.arn.clone();
             let from_blueprint_id = instance.blueprint_id.clone();
@@ -269,7 +269,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.insert_instance_snapshot(crate::state::StoredInstanceSnapshot {
                 name: name.clone(),
                 arn: crate::state::instance_snapshot_arn(&snapshot_location.region_name, &id),
-                support_code: crate::state::support_code(&id),
+                support_code: crate::state::support_code(&crate::state::backing_image_id(&id)),
                 created_at_ms: now,
                 location: snapshot_location.clone(),
                 tags,

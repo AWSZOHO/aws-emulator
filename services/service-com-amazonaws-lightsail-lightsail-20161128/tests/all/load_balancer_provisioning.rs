@@ -23,6 +23,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_lightsail_lightsail_20161128::state;
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The `X-Amz-Target` prefix this service routes on (`OPERATIONS.md`, "Wire
@@ -370,8 +371,8 @@ fn assert_record(row: &Row, balancer: &Value) {
     );
     assert_eq!(
         balancer["supportCode"].as_str(),
-        Some(format!("{ACCOUNT}/{id}").as_str()),
-        "case {case}: expected the account/id support code, got {:?}",
+        Some(state::support_code(row.name).as_str()),
+        "case {case}: expected the support code to name this load balancer, got {:?}",
         balancer["supportCode"]
     );
     assert!(

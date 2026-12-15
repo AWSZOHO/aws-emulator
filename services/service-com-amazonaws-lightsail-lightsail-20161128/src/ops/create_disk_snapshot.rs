@@ -284,6 +284,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
 
             let id = store.mint_uuid();
+            // Where the SNAPSHOT lives: the Region as a whole, because a
+            // snapshot is not pinned to the zone the source it was taken of
+            // lives in (`crate::state::snapshot_location`). The source's own
+            // zone is reported by the mirror log entry below, which is keyed to
+            // the source.
+            let snapshot_location =
+                crate::state::snapshot_location(&location.region_name);
             // A snapshot is not restorable yet: the clock owes it `completed`,
             // which is why a read straight after this call still reports
             // `pending` — "You may remount and use your disk while the snapshot
@@ -294,10 +301,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
             store.insert_disk_snapshot(crate::state::StoredDiskSnapshot {
                 name: name.clone(),
-                arn: crate::state::disk_snapshot_arn(&location.region_name, &id),
-                support_code: crate::state::support_code(&id),
+                arn: crate::state::disk_snapshot_arn(&snapshot_location.region_name, &id),
+                support_code: crate::state::support_code(&crate::state::backing_snapshot_id(&id)),
                 created_at_ms: now,
-                location: location.clone(),
+                location: snapshot_location.clone(),
                 tags,
                 size_in_gb,
                 state: crate::state::DISK_SNAPSHOT_STATE_PENDING,
@@ -322,8 +329,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Region as a whole rather than one zone of it, because a snapshot
             // is not pinned to an Availability Zone — the source it was taken of
             // is, and the mirror entry keyed to that source says so.
-            let snapshot_location =
-                crate::state::StoredLocation::regional(&location.region_name);
             let operations = store.start_operation_pair(
                 now,
                 crate::state::OPERATION_TYPE_CREATE_DISK_SNAPSHOT,

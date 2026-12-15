@@ -31,6 +31,7 @@ use serde_json::{json, Value};
 // exposes: a sibling suite drives the service through the same front door rather than
 // standing up a second one.
 use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
+use service_com_amazonaws_lightsail_lightsail_20161128::state;
 
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN and
 /// support code carries.
@@ -374,8 +375,9 @@ async fn a_disk_snapshot_reads_back_as_it_was_created() {
         );
         assert_eq!(
             snapshot["location"]["availabilityZone"].as_str(),
-            Some(row.availability_zone),
-            "case {case}: expected the source's own zone, got {:?}",
+            Some("all"),
+            "case {case}: a snapshot is held by its Region and not by one zone of it, so it \
+             reports every zone of that Region, got {:?}",
             snapshot["location"]
         );
         assert_eq!(
@@ -457,7 +459,7 @@ async fn a_disk_snapshot_reads_back_as_it_was_created() {
 
         // The ARN carries the source's region and the canonical emulator
         // account, and ends in a uuid no other snapshot is using; the support
-        // code names the same id.
+        // code is this resource's own opaque code.
         let arn = snapshot["arn"].as_str().unwrap_or_default().to_string();
         let prefix = format!("arn:aws:lightsail:{}:{ACCOUNT}:DiskSnapshot/", row.region);
         let id = arn
@@ -473,8 +475,8 @@ async fn a_disk_snapshot_reads_back_as_it_was_created() {
         );
         assert_eq!(
             snapshot["supportCode"].as_str(),
-            Some(format!("{ACCOUNT}/{id}").as_str()),
-            "case {case}: expected the account/resource-id support code, got {:?}",
+            Some(state::support_code(&state::backing_snapshot_id(id)).as_str()),
+            "case {case}: expected the support code to name the snapshot this one is, got {:?}",
             snapshot["supportCode"]
         );
         assert!(

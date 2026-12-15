@@ -28,7 +28,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_lightsail_lightsail_20161128::state::{
-    BUCKET_BUNDLE_SPECS, BUCKET_PAGE_SIZE, MAX_BUCKETS, MAX_TAGS,
+    self, BUCKET_BUNDLE_SPECS, BUCKET_PAGE_SIZE, MAX_BUCKETS, MAX_TAGS,
 };
 
 use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
@@ -372,8 +372,8 @@ async fn a_created_bucket_reports_the_request_and_the_members_the_service_assign
             .unwrap_or_else(|| panic!("case {case}: expected a supportCode, got {bucket:?}"));
         assert_eq!(
             support_code,
-            format!("{ACCOUNT}/{arn_id}"),
-            "case {case}: the support code must name the account and this bucket's id"
+            state::support_code(row.name),
+            "case {case}: the support code must name this bucket"
         );
         assert_eq!(
             bucket["url"].as_str(),

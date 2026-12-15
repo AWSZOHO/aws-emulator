@@ -20,6 +20,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_lightsail_lightsail_20161128::state;
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The `X-Amz-Target` prefix this service routes on (`OPERATIONS.md`, "Wire
@@ -360,8 +361,8 @@ async fn a_domain_reads_back_as_it_was_created() {
         );
 
         // The ARN carries `global` and the canonical emulator account, and ends
-        // in a uuid no other recordset is using; the support code names the same
-        // id.
+        // in a uuid no other recordset is using; the support code names the zone
+        // the service holds.
         let arn = domain["arn"].as_str().unwrap_or_default().to_string();
         let prefix = format!("arn:aws:lightsail:{ARN_REGION}:{ACCOUNT}:Domain/");
         let id = arn.strip_prefix(&prefix).unwrap_or_else(|| {
@@ -377,8 +378,8 @@ async fn a_domain_reads_back_as_it_was_created() {
         );
         assert_eq!(
             domain["supportCode"].as_str(),
-            Some(format!("{ACCOUNT}/{id}").as_str()),
-            "case {case}: expected the account/resource-id support code, got {:?}",
+            Some(state::support_code(&name).as_str()),
+            "case {case}: expected the support code to name this DNS zone, got {:?}",
             domain["supportCode"]
         );
         assert!(

@@ -414,7 +414,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::StoredRelationalDatabase {
                     name: name.clone(),
                     arn: crate::state::relational_database_arn(&region, &id),
-                    support_code: crate::state::support_code(&id),
+                    support_code: crate::state::support_code(&name),
                     created_at_ms: now,
                     location: location.clone(),
                     tags,

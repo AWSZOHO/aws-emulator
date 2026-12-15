@@ -286,7 +286,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.insert_disk(crate::state::StoredDisk {
                 name: name.clone(),
                 arn: crate::state::disk_arn(region, &id),
-                support_code: crate::state::support_code(&id),
+                support_code: crate::state::support_code(&crate::state::backing_volume_id(&id)),
                 created_at_ms: now,
                 location: location.clone(),
                 tags,

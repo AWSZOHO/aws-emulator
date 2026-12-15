@@ -29,7 +29,7 @@
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use service_com_amazonaws_lightsail_lightsail_20161128::state::normalized_weekly_window;
+use service_com_amazonaws_lightsail_lightsail_20161128::state::{self, normalized_weekly_window};
 
 use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
 
@@ -516,7 +516,7 @@ async fn a_created_database_is_read_back_exactly() {
         }
 
         // Identity: the ARN carries this service, the database's region and a
-        // minted id, and the support code carries the same id under the account.
+        // minted id, and the support code names the database the service runs.
         let arn = database["arn"]
             .as_str()
             .unwrap_or_else(|| panic!("case {case}: expected an arn, got {database:?}"));
@@ -530,8 +530,8 @@ async fn a_created_database_is_read_back_exactly() {
         );
         assert_eq!(
             database["supportCode"].as_str(),
-            Some(format!("{ACCOUNT}/{id}").as_str()),
-            "case {case}: expected the support code to carry the same id as the arn, got \
+            Some(state::support_code(row.db_name).as_str()),
+            "case {case}: expected the support code to name this database, got \
              {database:?}"
         );
         assert_eq!(

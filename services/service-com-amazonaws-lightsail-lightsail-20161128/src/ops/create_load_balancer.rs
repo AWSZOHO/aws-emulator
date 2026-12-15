@@ -357,9 +357,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::LOAD_BALANCER_TLS_CERTIFICATE_STATUS_ISSUED,
                 );
                 crate::state::StoredLoadBalancerCertificate {
-                    name: certificate_name,
                     arn: crate::state::load_balancer_tls_certificate_arn(&region, &certificate_id),
-                    support_code: crate::state::support_code(&certificate_id),
+                    support_code: crate::state::support_code(&certificate_name),
+                    name: certificate_name,
                     created_at_ms: now,
                     // Where the certificate is: the load balancer this call
                     // creates is what holds and locates it.
@@ -381,7 +381,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.insert_load_balancer(crate::state::StoredLoadBalancer {
                 name: name.clone(),
                 arn: crate::state::load_balancer_arn(&region, &id),
-                support_code: crate::state::support_code(&id),
+                support_code: crate::state::support_code(&name),
                 created_at_ms: now,
                 location: location.clone(),
                 tags,
