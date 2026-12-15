@@ -764,11 +764,12 @@ async fn a_stack_provisions_the_efs_estate_its_template_declares() {
             );
             // The POSIX identifiers the type publishes as STRINGS reach Amazon EFS as the
             // numbers its own model types them as, at every depth the declaration nests them.
-            // The declaration names no secondary group, and `PosixUser$SecondaryGids` is
-            // optional with no default, so the identity carries no such list.
+            // The declaration names no secondary group, and this type's provider builds the
+            // create's group collection out of that list property, so the access point is
+            // created holding the EMPTY list — the rule the suite below spans.
             assert_eq!(
                 reported["PosixUser"],
-                json!({"Uid": 1001, "Gid": 1001}),
+                json!({"Uid": 1001, "Gid": 1001, "SecondaryGids": []}),
                 "case {case:?}: expected the declared POSIX user as the numbers that service \
                  types them as, got {:?}",
                 reported["PosixUser"]
@@ -1285,6 +1286,163 @@ async fn a_declared_lifecycle_configuration_is_applied_in_amazon_efs() {
             (404, Some("FileSystemNotFound"), Some(sentence.as_str())),
             "case {case:?}: expected the deleted file system's lifecycle read to be refused \
              FileSystemNotFound, got {status} with body {answered}"
+        );
+    }
+}
+
+/// One secondary-group row: the POSIX identity an `AWS::EFS::AccessPoint` declares, and the
+/// identity Amazon EFS has to report for the access point the stack created from it.
+///
+/// The rule the rows span: **`AWS::EFS::AccessPoint` publishes the secondary groups of its
+/// POSIX identity as a LIST property, and this type's provider builds the create's group
+/// collection out of that property — so a declaration that states an identity and leaves the
+/// group list out states the EMPTY collection, and the access point is created HOLDING an
+/// empty secondary-group list, which is what every read of it reports. A declaration that
+/// names groups is created with exactly the groups it named, and one that states no POSIX
+/// identity at all declares no user for a group list to belong to.**
+struct SecondaryGidRow {
+    case: &'static str,
+    /// The `PosixUser` property as the template declares it — the type publishes the
+    /// identifiers as strings — or `None` for a declaration that states no identity.
+    declared: Option<Value>,
+    /// The `PosixUser` the created access point must report, as Amazon EFS types it, or
+    /// `Null` for a description that carries no such member at all.
+    reported: Value,
+}
+
+/// The rows of the secondary-group rule, differing along what it generalises over: whether the
+/// declaration states an identity at all, whether it states the group list, and how many groups
+/// that list holds — none, the empty list stated outright, one, and the modelled maximum of
+/// sixteen (`SecondaryGids` is `@length` 0..16,
+/// `smithy_query(query="shape",shape="PosixUser")`) — at the middle and at both published ends
+/// of the identifiers ("values from 0 to 2^32 (4294967295)").
+fn secondary_gid_rows() -> Vec<SecondaryGidRow> {
+    vec![
+        SecondaryGidRow {
+            case: "an identity naming no secondary group",
+            declared: Some(json!({"Uid": "1500", "Gid": "1500"})),
+            reported: json!({"Uid": 1500, "Gid": 1500, "SecondaryGids": []}),
+        },
+        SecondaryGidRow {
+            case: "an identity naming no secondary group, at the published ends of the \
+                   identifiers",
+            declared: Some(json!({"Uid": "0", "Gid": "4294967295"})),
+            reported: json!({"Uid": 0, "Gid": 4_294_967_295u64, "SecondaryGids": []}),
+        },
+        SecondaryGidRow {
+            case: "an identity stating the empty secondary-group list outright",
+            declared: Some(json!({"Uid": "1", "Gid": "1", "SecondaryGids": []})),
+            reported: json!({"Uid": 1, "Gid": 1, "SecondaryGids": []}),
+        },
+        SecondaryGidRow {
+            case: "an identity naming one secondary group",
+            declared: Some(json!({"Uid": "2", "Gid": "3", "SecondaryGids": ["2001"]})),
+            reported: json!({"Uid": 2, "Gid": 3, "SecondaryGids": [2001]}),
+        },
+        SecondaryGidRow {
+            case: "an identity naming the modelled maximum of sixteen secondary groups",
+            declared: Some(json!({
+                "Uid": "4294967295",
+                "Gid": "0",
+                "SecondaryGids": (101..=116).map(|gid: i64| gid.to_string()).collect::<Vec<_>>(),
+            })),
+            reported: json!({
+                "Uid": 4_294_967_295u64,
+                "Gid": 0,
+                "SecondaryGids": (101..=116).collect::<Vec<i64>>(),
+            }),
+        },
+        SecondaryGidRow {
+            case: "no POSIX identity at all",
+            declared: None,
+            reported: Value::Null,
+        },
+    ]
+}
+
+/// The stack the secondary-group rule deploys: one file system, and one access point per row
+/// declaring that row's POSIX identity, each publishing its `Ref` as an output.
+fn secondary_gid_template(rows: &[SecondaryGidRow]) -> String {
+    let mut resources = serde_json::Map::new();
+    let mut outputs = serde_json::Map::new();
+    resources.insert(
+        "Fs".to_string(),
+        json!({
+            "Type": "AWS::EFS::FileSystem",
+            "Properties": {"Encrypted": true}
+        }),
+    );
+    for (index, row) in rows.iter().enumerate() {
+        let logical_id = format!("Ap{index}");
+        let mut properties = json!({
+            "FileSystemId": {"Ref": "Fs"},
+            "RootDirectory": {"Path": format!("/{logical_id}")}
+        });
+        if let Some(declared) = row.declared.clone() {
+            properties["PosixUser"] = declared;
+        }
+        resources.insert(
+            logical_id.clone(),
+            json!({"Type": "AWS::EFS::AccessPoint", "Properties": properties}),
+        );
+        outputs.insert(logical_id.clone(), json!({"Value": {"Ref": logical_id}}));
+    }
+    json!({
+        "AWSTemplateFormatVersion": "2010-09-09",
+        "Resources": resources,
+        "Outputs": outputs,
+    })
+    .to_string()
+}
+
+/// RULE: an access point a stack deploys holds the secondary-group list its declaration's
+/// POSIX identity states, and the EMPTY list where that identity states none — see
+/// [`SecondaryGidRow`].
+#[tokio::test]
+async fn a_deployed_access_point_holds_the_secondary_groups_its_declaration_states() {
+    let router = build_router();
+    let region = "us-west-2";
+    let stack = "efs-access-point-posix-stack";
+    let rows = secondary_gid_rows();
+    let template = secondary_gid_template(&rows);
+
+    let (status, body) = cloudformation(
+        &router,
+        region,
+        "CreateStack",
+        &[("StackName", stack), ("TemplateBody", &template)],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "expected HTTP 200 from CreateStack, got {status} with body {body}"
+    );
+    let described = wait_for_stack_status(&router, region, stack, "CREATE_COMPLETE").await;
+    let outputs = outputs_of(&described);
+
+    for (index, row) in rows.iter().enumerate() {
+        let case = row.case;
+        let access_point_id = output(&outputs, &format!("Ap{index}"), case);
+        assert!(
+            is_minted_id("fsap-", &access_point_id),
+            "case {case:?}: expected the fsap- id Amazon EFS minted, got {access_point_id:?}"
+        );
+        let reported = described_access_point(&router, region, &access_point_id, case).await;
+        // The record has to BE the one asked for before what it reports means anything: an
+        // absent description and an absent `PosixUser` both read as `Null`.
+        assert_eq!(
+            reported["AccessPointId"],
+            json!(access_point_id.clone()),
+            "case {case:?}: expected Amazon EFS to describe {access_point_id}, got {reported:?}"
+        );
+        let identity = reported
+            .get("PosixUser")
+            .cloned()
+            .unwrap_or(Value::Null);
+        assert_eq!(
+            identity, row.reported,
+            "case {case:?}: expected the described POSIX identity to be {}, got {identity}",
+            row.reported
         );
     }
 }

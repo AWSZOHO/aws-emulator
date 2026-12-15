@@ -51,6 +51,11 @@
 //! A mount target is not taggable at all: the type publishes no tag property, and the
 //! `ResourceId` of that service's tagging calls admits only a file system and an access point.
 //!
+//! The one member an access point's create carries that its declaration need not state is the
+//! secondary-group list nested in its POSIX identity ([`fill_secondary_gids`]): this type's
+//! provider builds that collection out of the list property, so a declaration that leaves it
+//! out states the EMPTY list and the access point is created holding one.
+//!
 //! A declared property none of those calls carries is REFUSED rather than dropped
 //! ([`refuse_unapplied_properties`]): a resource reported created with less than its
 //! declaration asked for is the shallow success these arms exist to avoid.
@@ -256,12 +261,18 @@ const ACCESS_POINT_PROPERTIES: &[&str] = &[
     "AccessPointTags",
     "ClientToken",
     "FileSystemId",
-    "PosixUser",
+    POSIX_USER,
     "RootDirectory",
 ];
 /// See [`ACCESS_POINT_PROPERTIES`].
 const ACCESS_POINT_CREATE_MEMBERS: &[&str] =
-    &["ClientToken", "FileSystemId", "PosixUser", "RootDirectory"];
+    &["ClientToken", "FileSystemId", POSIX_USER, "RootDirectory"];
+
+/// The property `AWS::EFS::AccessPoint` declares the operating-system user an access point
+/// applies under, and the list of extra groups nested inside it.
+const POSIX_USER: &str = "PosixUser";
+/// See [`POSIX_USER`].
+const SECONDARY_GIDS: &str = "SecondaryGids";
 
 /// Every property `AWS::EFS::MountTarget` publishes, which are the members of
 /// `CreateMountTarget` under the same name.
@@ -303,7 +314,7 @@ const FILE_SYSTEM_PROTECTION: &str = "FileSystemProtection";
 fn modelled_as(member: &str) -> ModelledScalar {
     match member {
         "Encrypted" | BYPASS_POLICY_LOCKOUT => ModelledScalar::Boolean,
-        "ProvisionedThroughputInMibps" | "Gid" | "Uid" | "SecondaryGids" | "OwnerGid"
+        "ProvisionedThroughputInMibps" | "Gid" | "Uid" | SECONDARY_GIDS | "OwnerGid"
         | "OwnerUid" => ModelledScalar::Number,
         // The octal mode bits, which that model types as text: a template that wrote them
         // unquoted states the number a `^[0-7]{3,4}$` member takes as its digits.
@@ -396,6 +407,7 @@ async fn create_access_point(
     propagated: &[(String, String)],
 ) -> Result<Created, Refusal> {
     let mut request = declared_members(&resource.properties, ACCESS_POINT_CREATE_MEMBERS);
+    fill_secondary_gids(&mut request);
     request
         .entry("ClientToken".to_string())
         .or_insert_with(|| Value::String(creation_token(resource)));
@@ -1082,6 +1094,29 @@ fn declared_and_propagated_tags(
         &serde_json::json!({ "Tags": declared }),
         propagated,
     ))
+}
+
+/// State the access-point create's secondary-group list as the EMPTY list when the
+/// declaration's POSIX identity names no group.
+///
+/// `AWS::EFS::AccessPoint` publishes the secondary groups as a LIST property of its POSIX
+/// identity, and this type's provider builds the create's collection out of that property —
+/// so a declaration that leaves the property out states the empty collection, not an absent
+/// member, and the access point is created HOLDING an empty secondary-group list. Amazon EFS
+/// then reports that list on the create's own answer and on every later read of the access
+/// point, which is the difference between a stack-deployed access point and the same create
+/// made DIRECTLY with the member left out: that one named no list at all and is reported with
+/// the member absent.
+///
+/// A declaration naming NO POSIX identity at all declares no user to fill a group list in for,
+/// and the create carries no identity member either.
+fn fill_secondary_gids(request: &mut Map<String, Value>) {
+    let Some(Value::Object(posix_user)) = request.get_mut(POSIX_USER) else {
+        return;
+    };
+    if posix_user.get(SECONDARY_GIDS).is_none_or(Value::is_null) {
+        posix_user.insert(SECONDARY_GIDS.to_string(), Value::Array(Vec::new()));
+    }
 }
 
 /// The idempotency token the create of a file system or an access point is made under:
