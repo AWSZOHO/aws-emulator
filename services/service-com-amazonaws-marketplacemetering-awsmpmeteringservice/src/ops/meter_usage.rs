@@ -339,13 +339,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let timestamp_secs = input.timestamp.secs();
         let allocations = input.usage_allocations.clone().unwrap_or_default();
 
-        let product = state.products.get(&input.product_code).ok_or_else(|| {
-            MeterUsageErrorModeled::InvalidProductCodeException(InvalidProductCodeException {
-                message: Some(crate::state::invalid_product_code_message(
-                    &input.product_code,
-                )),
-            })
-        })?;
+        // Whether the catalog holds the code the request named, and the sentence a code it
+        // does not hold is refused with, are the service's one decision
+        // ([`crate::state::ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState::published_product`]).
+        let product = state
+            .published_product(&input.product_code)
+            .map_err(MeterUsageErrorModeled::InvalidProductCodeException)?;
         // Whether this product's seller entitled this caller, and the sentence it is refused
         // with, are the service's one decision ([`crate::state::Product::entitlement_refusal`]).
         // The buyer's own credentials sign this call, so the caller is named by its account id.

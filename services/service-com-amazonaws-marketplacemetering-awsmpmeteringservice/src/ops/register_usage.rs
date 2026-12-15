@@ -262,13 +262,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(RegisterUsageError::validation(clause));
         }
 
-        let product = state.products.get(&input.product_code).ok_or_else(|| {
-            RegisterUsageErrorModeled::InvalidProductCodeException(InvalidProductCodeException {
-                message: Some(crate::state::invalid_product_code_message(
-                    &input.product_code,
-                )),
-            })
-        })?;
+        // Whether the catalog holds the code the request named, and the sentence a code it
+        // does not hold is refused with, are the service's one decision
+        // ([`crate::state::ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState::published_product`]).
+        let product = state
+            .published_product(&input.product_code)
+            .map_err(RegisterUsageErrorModeled::InvalidProductCodeException)?;
         let rotation_timestamp = product
             .public_key_versions
             .get(&input.public_key_version)

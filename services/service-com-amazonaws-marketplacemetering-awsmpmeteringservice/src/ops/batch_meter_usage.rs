@@ -330,16 +330,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ) {
                 return Err(BatchMeterUsageError::validation(clause));
             }
-            if !state.products.contains_key(&named_product_code) {
-                return Err(BatchMeterUsageErrorModeled::InvalidProductCodeException(
-                    InvalidProductCodeException {
-                        message: Some(crate::state::invalid_product_code_message(
-                            &named_product_code,
-                        )),
-                    },
-                )
-                .into());
-            }
+            // Whether the catalog holds the code, and the sentence a code it does not hold
+            // is refused with, are the service's one decision
+            // ([`crate::state::ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState::published_product`]).
+            state
+                .published_product(&named_product_code)
+                .map_err(BatchMeterUsageErrorModeled::InvalidProductCodeException)?;
             Some(named_product_code)
         };
 
@@ -436,13 +432,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // immutable borrow ends before the ledger writes without copying the whole
         // product record.
         let (dimensions, entitled_customers) = {
-            let product = state.products.get(&product_code).ok_or_else(|| {
-                BatchMeterUsageErrorModeled::InvalidProductCodeException(
-                    InvalidProductCodeException {
-                        message: Some(crate::state::invalid_product_code_message(&product_code)),
-                    },
-                )
-            })?;
+            // The same lookup as above, through the same accessor: whichever member
+            // identified the product, the catalog is what the code resolves against.
+            let product = state
+                .published_product(&product_code)
+                .map_err(BatchMeterUsageErrorModeled::InvalidProductCodeException)?;
             (
                 product.dimensions.clone(),
                 product.entitled_customers.clone(),

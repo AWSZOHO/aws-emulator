@@ -63,7 +63,12 @@ mod published_grants;
 /// not entitle is told.
 mod entitlement;
 
+/// Which published product a `ProductCode` names, and what a code nobody published here is
+/// refused with.
+mod catalog;
+
 pub use allocation_tags::*;
+pub use catalog::*;
 pub use customer_identity::*;
 pub use entitlement::*;
 pub use licenses::*;
@@ -156,18 +161,6 @@ pub struct Product {
     /// reads this set through).
     pub entitled_customers: BTreeSet<String>,
     pub public_key_versions: BTreeMap<i32, PublicKeyEntry>,
-}
-
-/// What a caller whose request names a product no seller published here is told.
-///
-/// The one wording for the whole service, so the three operations that resolve a product
-/// code cannot word their `InvalidProductCodeException` differently: the member that named
-/// the product, the code it carried, and the verdict. A request that named no code at all is
-/// refused before any lookup, as the request-level refusal it is, so there is no codeless
-/// form of this sentence.
-#[must_use]
-pub fn invalid_product_code_message(product_code: &str) -> String {
-    format!("ProductCode: {product_code} is invalid")
 }
 
 /// The key a `RegisterUsage` registration is stored under: the product, the public
@@ -414,7 +407,9 @@ pub struct ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState {
     /// never creates one, so no request grows this map.
     pub registration_tokens: BTreeMap<String, TokenEntry>,
     /// The published products, keyed by `ProductCode`. Published through the same seam;
-    /// no request grows it.
+    /// no request grows it. Read through
+    /// [`ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState::published_product`],
+    /// which is what every operation that resolves a product code looks a code up with.
     pub products: BTreeMap<String, Product>,
     /// The granted licenses, keyed by `LicenseArn`. Published through the same seam; a
     /// metering call only ever reads them, so no request grows this map.
