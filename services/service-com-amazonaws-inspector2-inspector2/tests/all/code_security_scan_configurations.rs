@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for the Amazon Inspector code security scan configuration slice:
-//! `CreateCodeSecurityScanConfiguration`, `GetCodeSecurityScanConfiguration`,
-//! `ListCodeSecurityScanConfigurations` and `DeleteCodeSecurityScanConfiguration`.
+//! End-to-end tests for the Amazon Inspector CODE SECURITY surface: the scan
+//! configuration slice — `CreateCodeSecurityScanConfiguration`,
+//! `GetCodeSecurityScanConfiguration`, `ListCodeSecurityScanConfigurations` and
+//! `DeleteCodeSecurityScanConfiguration` — and, in the second half of this file, the
+//! repository-provider INTEGRATION slice: `CreateCodeSecurityIntegration`,
+//! `GetCodeSecurityIntegration` and `ListCodeSecurityIntegrations`.
 //!
 //! The rule under test: a code security scan configuration is a stored resource — the
 //! create mints its `ScanConfigurationArn` and records the name, level, scan configuration,
@@ -1203,6 +1206,591 @@ async fn a_configuration_that_enables_either_scan_mode_is_created() {
             read["configuration"]["continuousIntegrationScanConfiguration"],
             configuration["continuousIntegrationScanConfiguration"],
             "case {case:?}: expected the continuous integration settings as sent, got {read}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The CODE SECURITY INTEGRATIONS with a source code repository provider:
+// `CreateCodeSecurityIntegration`, `GetCodeSecurityIntegration` and
+// `ListCodeSecurityIntegrations` — the other half of this service's code security
+// surface, and the slice these suites reach through the same signed-request harness.
+//
+// The rule under test: an integration is a stored resource of the calling account —
+// the create mints its `CodeSecurityIntegrationArn` and records the name, provider
+// type, provider instance details and tags it was sent, pending the authorization the
+// caller still owes its provider; both reads report that record and nothing else, the
+// list reports one summary per stored record and pages at `maxResults`, and an ARN no
+// create minted names no integration. A create from an account that has not switched
+// Amazon Inspector code repository scanning on is refused and records nothing.
+// ---------------------------------------------------------------------------
+
+/// The refusal text both reads answer for an integration ARN that names no stored
+/// integration: Amazon Inspector's own wording for an integration that does not exist.
+const INTEGRATION_NOT_FOUND_MESSAGE: &str = "The specified integration does not exist.";
+
+/// The refusal text a create answers an account that has not switched Amazon Inspector
+/// code repository scanning on.
+const NOT_CODE_SECURITY_ENABLED_MESSAGE: &str = "Invoking account is not Code Security enabled.";
+
+/// `CreateCodeSecurityIntegration` — `POST /codesecurity/integration/create`.
+async fn create_integration_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    body: &Value,
+) -> (u16, Option<String>, Value) {
+    post_in(router, region, "/codesecurity/integration/create", body).await
+}
+
+/// `GetCodeSecurityIntegration` — `POST /codesecurity/integration/get`.
+async fn get_integration_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    arn: &str,
+) -> (u16, Option<String>, Value) {
+    post_in(
+        router,
+        region,
+        "/codesecurity/integration/get",
+        &json!({ "integrationArn": arn }),
+    )
+    .await
+}
+
+/// `ListCodeSecurityIntegrations` — `POST /codesecurity/integration/list`.
+///
+/// Both input members are bound to the QUERY STRING, so `query` is sent there and the body
+/// carries nothing.
+/// Source: `smithy_query(query="operation", operation="ListCodeSecurityIntegrations")` —
+/// `nextToken` and `maxResults` are `httpQuery` members.
+async fn list_integrations_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    query: &str,
+) -> (u16, Option<String>, Value) {
+    let uri = if query.is_empty() {
+        "/codesecurity/integration/list".to_string()
+    } else {
+        format!("/codesecurity/integration/list?{query}")
+    };
+    post_in(router, region, &uri, &json!({})).await
+}
+
+/// Switch the named `ResourceScanType`s on for the calling account — `Enable`, which is how
+/// an account activates Amazon Inspector code repository scanning.
+async fn enable_scanning(router: &MultiServiceRouter, region: &str, resource_types: &[&str]) {
+    let (status, error_type, body) = post_in(
+        router,
+        region,
+        "/enable",
+        &json!({ "resourceTypes": resource_types }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "Enable {resource_types:?}: expected 200, got {status} / {body} ({error_type:?})"
+    );
+}
+
+/// Assert `arn` is a `CodeSecurityIntegrationArn` of `region` owned by this emulator's
+/// account, with the hyphenated 36-character UUID id segment the real service mints.
+///
+/// Source: `smithy_query(query="shape", shape="CodeSecurityIntegrationArn")` — pattern
+/// `^arn:(aws[a-zA-Z-]*)?:inspector2:[a-z]{2}(-gov)?-[a-z]+-\d{1}:\d{12}:codesecurity-integration/[a-f0-9-]{36}$`.
+fn assert_integration_arn(case: &str, arn: &str, region: &str) {
+    let prefix = format!("arn:aws:inspector2:{region}:{ACCOUNT}:codesecurity-integration/");
+    let id = arn.strip_prefix(&prefix).unwrap_or_else(|| {
+        panic!("case {case:?}: expected an ARN starting {prefix:?}, got {arn:?}")
+    });
+    assert_eq!(
+        id.len(),
+        36,
+        "case {case:?}: expected a 36-character id segment, got {id:?}"
+    );
+    assert!(
+        id.bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase() || byte == b'-'),
+        "case {case:?}: expected the id segment to be lower-case hex and hyphens, got {id:?}"
+    );
+}
+
+/// The `instanceUrl` the create's `details` named, which a read of the integration reports
+/// back — and `Value::Null` for a create whose details name none.
+/// Source: `smithy_query(query="shape", shape="CreateIntegrationDetail")` — the union's
+/// `gitlabSelfManaged` and `githubEnterprise` members each carry an `instanceUrl`.
+fn sent_instance_url(body: &Value) -> Value {
+    for member in ["gitlabSelfManaged", "githubEnterprise"] {
+        let sent = &body["details"][member]["instanceUrl"];
+        if !sent.is_null() {
+            return sent.clone();
+        }
+    }
+    Value::Null
+}
+
+/// The `vpcConfiguration` a read of the integration reports: the one the create's `details`
+/// carried WITHOUT the TLS certificate it supplied to trust the provider instance, which is
+/// connection material no read reports back. `Value::Null` for details that carried no VPC
+/// configuration at all.
+fn reported_vpc_configuration(body: &Value) -> Value {
+    for member in ["gitlabSelfManaged", "githubEnterprise"] {
+        let sent = &body["details"][member]["vpcConfiguration"];
+        if let Some(settings) = sent.as_object() {
+            let mut reported = settings.clone();
+            reported.remove("tlsCertificate");
+            return Value::Object(reported);
+        }
+    }
+    Value::Null
+}
+
+/// The creates this slice is tested over: rows differ along the provider type, whether the
+/// create carries provider `details` at all, whether those details carry a VPC
+/// configuration, the tags, the shape of the name (the modelled 1- and 60-character bounds
+/// and the punctuation its pattern admits) and the Region the call is signed for.
+/// Sources: `smithy_query(query="shape", shape="IntegrationType,IntegrationName,CreateIntegrationDetail,CodeSecurityIntegrationVpcConfiguration")`.
+fn integration_rows() -> Vec<(&'static str, &'static str, Value)> {
+    vec![
+        (
+            "github, no details, no tags",
+            "us-east-1",
+            json!({ "name": "github-integration", "type": "GITHUB" }),
+        ),
+        (
+            "gitlab self managed in a VPC, one tag, shortest name",
+            "eu-west-2",
+            json!({
+                "name": "g",
+                "type": "GITLAB_SELF_MANAGED",
+                "details": {
+                    "gitlabSelfManaged": {
+                        "instanceUrl": "https://gitlab.example.internal",
+                        "accessToken": "glpat-example-access-token",
+                        "vpcConfiguration": {
+                            "vpcId": "vpc-0123456789abcdef0",
+                            "vpcEndpointId": "vpce-0123456789abcdef0",
+                            "tlsCertificate": "-----BEGIN CERTIFICATE-----example-----END CERTIFICATE-----",
+                        },
+                    },
+                },
+                "tags": { "env": "prod" },
+            }),
+        ),
+        (
+            "github enterprise server reached without a VPC, two tags",
+            "ap-southeast-2",
+            json!({
+                "name": "ghes.integration-1$:_",
+                "type": "GITHUB_ENTERPRISE_SERVER",
+                "details": {
+                    "githubEnterprise": { "instanceUrl": "https://ghes.example.internal" },
+                },
+                "tags": { "team": "appsec", "env": "staging" },
+            }),
+        ),
+        (
+            "longest name the model admits",
+            "us-west-2",
+            json!({
+                "name": "a123456789-123456789_123456789$123456789:123456789.123456789",
+                "type": "GITHUB",
+                "tags": {},
+            }),
+        ),
+    ]
+}
+
+/// RULE: a created code security integration is a stored resource — the create mints its
+/// ARN in the Region the call is signed for and records what it was sent, and both reads
+/// report that record: the get every member of it, the list one summary of it.
+#[tokio::test]
+async fn a_created_integration_is_read_back_and_listed() {
+    for (case, region, body) in integration_rows() {
+        let router = router();
+        enable_scanning(&router, region, &["CODE_REPOSITORY"]).await;
+
+        let (status, error_type, created) = create_integration_in(&router, region, &body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: CreateCodeSecurityIntegration: expected 200, got {status} / \
+             {created} ({error_type:?})"
+        );
+        let arn = created["integrationArn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: no integrationArn in {created}"))
+            .to_string();
+        assert_integration_arn(case, &arn, region);
+        // The setup is a two-call flow, so a created integration is pending the
+        // authorization the caller completes with its provider.
+        assert_eq!(
+            created["status"], "PENDING",
+            "case {case:?}: expected a created integration to report PENDING, got {created}"
+        );
+
+        let (status, error_type, read) = get_integration_in(&router, region, &arn).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetCodeSecurityIntegration: expected 200, got {status} / {read} \
+             ({error_type:?})"
+        );
+        assert_eq!(
+            read["integrationArn"], arn,
+            "case {case:?}: expected the ARN the create minted, got {read}"
+        );
+        assert_eq!(
+            read["name"], body["name"],
+            "case {case:?}: expected the name the create sent, got {read}"
+        );
+        assert_eq!(
+            read["type"], body["type"],
+            "case {case:?}: expected the provider type the create sent, got {read}"
+        );
+        assert_eq!(
+            read["status"], created["status"],
+            "case {case:?}: expected the status the create reported, got {read}"
+        );
+        assert!(
+            read["statusReason"].as_str().is_some_and(|reason| !reason.is_empty()),
+            "case {case:?}: expected a statusReason beside the status, got {read}"
+        );
+        assert_eq!(
+            read["instanceUrl"],
+            sent_instance_url(&body),
+            "case {case:?}: expected the provider instance the create's details named, got \
+             {read}"
+        );
+        assert_eq!(
+            read["vpcConfiguration"],
+            reported_vpc_configuration(&body),
+            "case {case:?}: expected the network path the create's details carried, without \
+             the TLS certificate it supplied, got {read}"
+        );
+        // Nothing the caller handed over to authenticate the connection comes back out of
+        // the service: not the provider access token, and not the certificate.
+        let serialized = read.to_string();
+        for secret in ["glpat-example-access-token", "BEGIN CERTIFICATE"] {
+            assert!(
+                !serialized.contains(secret),
+                "case {case:?}: expected no connection credential in the read, got {read}"
+            );
+        }
+        assert_eq!(
+            read["tags"],
+            body["tags"].as_object().cloned().map_or_else(
+                || json!({}),
+                Value::Object
+            ),
+            "case {case:?}: expected the tags the create carried, got {read}"
+        );
+        // Nothing has updated the integration, so it reports the instant it was created as
+        // the instant it was last updated.
+        assert!(
+            read["createdOn"].is_number() && read["createdOn"] == read["lastUpdateOn"],
+            "case {case:?}: expected createdOn to equal lastUpdateOn on a never-updated \
+             integration, got {read}"
+        );
+
+        let (status, error_type, listed) = list_integrations_in(&router, region, "").await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: ListCodeSecurityIntegrations: expected 200, got {status} / \
+             {listed} ({error_type:?})"
+        );
+        let summaries = listed["integrations"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: no integrations array in {listed}"));
+        assert_eq!(
+            summaries.len(),
+            1,
+            "case {case:?}: expected exactly the one stored integration, got {listed}"
+        );
+        // Every member of the summary is one the get reports for the same integration, so
+        // the two reads cannot disagree about one record.
+        for member in [
+            "integrationArn",
+            "name",
+            "type",
+            "status",
+            "statusReason",
+            "createdOn",
+            "lastUpdateOn",
+        ] {
+            assert_eq!(
+                summaries[0][member], read[member],
+                "case {case:?}: expected the list's {member} to agree with the get, got \
+                 {listed}"
+            );
+        }
+        assert!(
+            listed["nextToken"].is_null(),
+            "case {case:?}: expected no page cursor for a single-page list, got {listed}"
+        );
+    }
+}
+
+/// RULE: every create mints a distinct integration, and the list reports each stored one
+/// exactly once, at most `maxResults` per page, walking the whole set through the cursors it
+/// hands out.
+///
+/// Rows differ along the page size, from one record per page to every record at once and
+/// one past that.
+#[tokio::test]
+async fn list_pages_at_max_results_and_yields_every_integration_once() {
+    const NAMES: [&str; 5] = ["alpha", "bravo", "charlie", "delta", "echo"];
+
+    for page_size in [1usize, 2, 5, 6] {
+        let case = format!("maxResults={page_size}");
+        let router = router();
+        enable_scanning(&router, "us-east-1", &["CODE_REPOSITORY"]).await;
+
+        let mut minted = BTreeSet::new();
+        for name in NAMES {
+            let (status, error_type, created) = create_integration_in(
+                &router,
+                "us-east-1",
+                &json!({ "name": name, "type": "GITHUB" }),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: create {name:?}: expected 200, got {status} / {created} \
+                 ({error_type:?})"
+            );
+            let arn = created["integrationArn"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: no integrationArn in {created}"))
+                .to_string();
+            assert!(
+                minted.insert(arn.clone()),
+                "case {case:?}: expected every create to mint a distinct ARN, {arn:?} repeated"
+            );
+        }
+
+        let mut walked: Vec<String> = Vec::new();
+        let mut query = format!("maxResults={page_size}");
+        loop {
+            let (status, error_type, page) =
+                list_integrations_in(&router, "us-east-1", &query).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: list: expected 200, got {status} / {page} ({error_type:?})"
+            );
+            let listed = page["integrations"]
+                .as_array()
+                .unwrap_or_else(|| panic!("case {case:?}: no integrations array in {page}"));
+            assert!(
+                listed.len() <= page_size,
+                "case {case:?}: expected at most {page_size} per page, got {page}"
+            );
+            for summary in listed {
+                walked.push(
+                    summary["integrationArn"]
+                        .as_str()
+                        .unwrap_or_else(|| panic!("case {case:?}: no ARN in {summary}"))
+                        .to_string(),
+                );
+            }
+            match page["nextToken"].as_str() {
+                Some(token) => query = format!("maxResults={page_size}&nextToken={token}"),
+                None => break,
+            }
+        }
+
+        assert_eq!(
+            walked.len(),
+            NAMES.len(),
+            "case {case:?}: expected each stored integration once, got {walked:?}"
+        );
+        assert_eq!(
+            walked.iter().cloned().collect::<BTreeSet<String>>(),
+            minted,
+            "case {case:?}: expected the pages to walk exactly the created integrations, got \
+             {walked:?}"
+        );
+    }
+}
+
+/// RULE: a `nextToken` this service did not mint names no position in the list, so it is
+/// refused as invalid input rather than answered from the start of the list.
+///
+/// Rows differ along the shape of the token: empty, not hex at all, hex of a value that is
+/// no ARN of this service, and hex of another service's ARN.
+#[tokio::test]
+async fn list_integrations_refuses_a_next_token_it_did_not_mint() {
+    // Each non-empty row is the hex coding the cursors of this service use, over bytes that
+    // are not one of its ARNs.
+    let tokens: [(&str, &str); 4] = [
+        ("empty", ""),
+        ("not hex at all", "nope-not-hex"),
+        // hex of "not-an-arn"
+        ("hex of a value that is no ARN", "6e6f742d616e2d61726e"),
+        // hex of "arn:aws:s3:::bucket"
+        (
+            "hex of another service's ARN",
+            "61726e3a6177733a73333a3a3a6275636b6574",
+        ),
+    ];
+
+    let router = router();
+    enable_scanning(&router, "us-east-1", &["CODE_REPOSITORY"]).await;
+    let (status, _, created) = create_integration_in(
+        &router,
+        "us-east-1",
+        &json!({ "name": "token-probe", "type": "GITHUB" }),
+    )
+    .await;
+    assert_eq!(status, 200, "a create for the token probe: got {created}");
+
+    for (case, token) in tokens {
+        let (status, error_type, refused) =
+            list_integrations_in(&router, "us-east-1", &format!("nextToken={token}")).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400 for a token this service did not mint, got {status} / \
+             {refused}"
+        );
+        assert_eq!(
+            error_type.as_deref().map(|value| value
+                .rsplit('#')
+                .next()
+                .unwrap_or(value)
+                .to_string()),
+            Some("ValidationException".to_string()),
+            "case {case:?}: expected ValidationException, got {error_type:?} / {refused}"
+        );
+    }
+}
+
+/// RULE: a code security integration belongs to an account that has Amazon Inspector code
+/// repository scanning switched on, so a create from an account that has not switched it on
+/// is refused and records nothing.
+///
+/// Rows differ along what the account did switch on: nothing at all, and other scan types
+/// but not code repository scanning — and, on the other side of the rule, code repository
+/// scanning alone and beside another type.
+#[tokio::test]
+async fn create_integration_is_gated_on_code_repository_scanning() {
+    let refused: [(&str, &[&str]); 3] = [
+        ("Amazon Inspector never enabled", &[]),
+        ("EC2 scanning only", &["EC2"]),
+        (
+            "every scan type but code repository scanning",
+            &["EC2", "ECR", "LAMBDA", "LAMBDA_CODE"],
+        ),
+    ];
+
+    for (case, enabled) in refused {
+        let router = router();
+        if !enabled.is_empty() {
+            enable_scanning(&router, "us-east-1", enabled).await;
+        }
+
+        let (status, error_type, body) = create_integration_in(
+            &router,
+            "us-east-1",
+            &json!({ "name": "gated", "type": "GITHUB" }),
+        )
+        .await;
+        assert_eq!(
+            status, 403,
+            "case {case:?}: expected 403 for an account without code repository scanning, got \
+             {status} / {body}"
+        );
+        assert_eq!(
+            body["message"], NOT_CODE_SECURITY_ENABLED_MESSAGE,
+            "case {case:?}: expected the access refusal wording, got {body} ({error_type:?})"
+        );
+
+        // Nothing was recorded for the refused create, so the list reports no integration.
+        let (status, _, listed) = list_integrations_in(&router, "us-east-1", "").await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: list after a refused create: expected 200, got {listed}"
+        );
+        assert_eq!(
+            listed["integrations"],
+            json!([]),
+            "case {case:?}: expected a refused create to store nothing, got {listed}"
+        );
+    }
+
+    let accepted: [(&str, &[&str]); 2] = [
+        ("code repository scanning alone", &["CODE_REPOSITORY"]),
+        (
+            "code repository scanning beside another type",
+            &["EC2", "CODE_REPOSITORY"],
+        ),
+    ];
+    for (case, enabled) in accepted {
+        let router = router();
+        enable_scanning(&router, "us-east-1", enabled).await;
+        let (status, error_type, created) = create_integration_in(
+            &router,
+            "us-east-1",
+            &json!({ "name": "gated", "type": "GITHUB" }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200 once code repository scanning is on, got {status} / \
+             {created} ({error_type:?})"
+        );
+    }
+}
+
+/// RULE: an ARN no create minted names no integration, so a read of one is refused as a
+/// missing resource — whatever Region or id it is well formed for.
+#[tokio::test]
+async fn get_integration_refuses_an_arn_it_never_minted() {
+    let unminted: [(&str, &str); 3] = [
+        (
+            "all-zero id",
+            "arn:aws:inspector2:us-east-1:000000000000:codesecurity-integration/\
+             00000000-0000-0000-0000-000000000000",
+        ),
+        (
+            "another Region",
+            "arn:aws:inspector2:eu-west-2:000000000000:codesecurity-integration/\
+             aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        ),
+        (
+            "another account",
+            "arn:aws:inspector2:us-east-1:123456789012:codesecurity-integration/\
+             1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d",
+        ),
+    ];
+
+    let router = router();
+    enable_scanning(&router, "us-east-1", &["CODE_REPOSITORY"]).await;
+    // One integration really is stored, so what the reads below report is "not this ARN"
+    // rather than "no integrations at all".
+    let (status, _, created) = create_integration_in(
+        &router,
+        "us-east-1",
+        &json!({ "name": "stored", "type": "GITHUB" }),
+    )
+    .await;
+    assert_eq!(status, 200, "a stored integration to read past: got {created}");
+
+    for (case, arn) in unminted {
+        let (status, error_type, refused) = get_integration_in(&router, "us-east-1", arn).await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: expected 404 for an ARN this emulator never minted, got {status} / \
+             {refused}"
+        );
+        assert_eq!(
+            error_type.as_deref().map(|value| value
+                .rsplit('#')
+                .next()
+                .unwrap_or(value)
+                .to_string()),
+            Some("ResourceNotFoundException".to_string()),
+            "case {case:?}: expected ResourceNotFoundException, got {error_type:?} / {refused}"
+        );
+        assert_eq!(
+            refused["message"], INTEGRATION_NOT_FOUND_MESSAGE,
+            "case {case:?}: expected the not-found wording, got {refused}"
         );
     }
 }

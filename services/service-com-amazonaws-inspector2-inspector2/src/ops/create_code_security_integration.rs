@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateCodeSecurityIntegration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateCodeSecurityIntegration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Records a code security integration with a source code repository provider for the
+//! calling account, and reports the ARN it minted for it and the status it recorded.
+//! This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateCodeSecurityIntegration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The integration is stored in this service's own state
+//! ([`crate::state::StoredCodeSecurityIntegration`]), which is what
+//! `GetCodeSecurityIntegration` reports and `ListCodeSecurityIntegrations` pages through.
 //!
 //! ## Shape of an operation
 //!
@@ -167,18 +165,104 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateCodeSecurityIntegration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateCodeSecurityIntegrationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateCodeSecurityIntegration"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateCodeSecurityIntegrationErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "Amazon Inspector code security integration state is unavailable"
+                        .to_string(),
+                    retry_after_seconds: None,
+                },
+            )
+        })?;
+
+        let region = crate::state::request_region(ctx.parts());
+        let account_id = ::engine::emulator_account_id().to_string();
+        let now = ::std::time::SystemTime::now();
+
+        let mut guard = state.lock();
+
+        // An integration feeds Amazon Inspector code repository scanning, so an account
+        // that has not switched that scanning on cannot own one: the request is refused
+        // with this operation's own modelled access error, BEFORE anything is minted or
+        // stored, so a refused create leaves no record and the name it asked for never
+        // appears in a later list.
+        if !guard.code_security_enabled(&account_id) {
+            return Err(
+                CreateCodeSecurityIntegrationErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: crate::state::NOT_CODE_SECURITY_ENABLED_MESSAGE.to_string(),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The store grows by one record per create, so the number of stored integrations is
+        // capped. Refused with the operation's own modelled quota error, BEFORE the ARN is
+        // minted, so a refused request neither stores a record nor consumes an id.
+        if guard.code_security_integrations.len() >= crate::state::MAX_CODE_SECURITY_INTEGRATIONS {
+            return Err(
+                CreateCodeSecurityIntegrationErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: crate::state::too_many_code_security_integrations_message(),
+                        resource_id: account_id,
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The provider instance this integration reaches, as the create's `details` named
+        // it: the union member carries the instance URL and, for an instance in a private
+        // network, the VPC configuration used to reach it. A create that carried no
+        // `details` at all stores neither, so a read reports exactly what the create was
+        // given. The material the caller hands over purely to AUTHENTICATE that connection
+        // — a provider access token, and the TLS certificate inside the VPC configuration
+        // ([`crate::state::stored_vpc_configuration`]) — is not part of the record: no read
+        // of an integration reports it, so nothing keeps it.
+        let (instance_url, vpc_configuration) = match input.details {
+            Some(CreateIntegrationDetail::gitlabSelfManaged(detail)) => {
+                (Some(detail.instance_url), detail.vpc_configuration)
+            }
+            Some(CreateIntegrationDetail::githubEnterprise(detail)) => {
+                (Some(detail.instance_url), detail.vpc_configuration)
+            }
+            None => (None, None),
+        };
+
+        let arn = guard.mint_code_security_integration_arn(&region);
+        // Setting an integration up is a TWO-call flow: this call records it, and the
+        // caller then completes authentication and authorization with the provider and
+        // calls `UpdateCodeSecurityIntegration` to finish the setup. So the integration is
+        // recorded pending that call, and the status this create reports is the status the
+        // record carries from here on.
+        let status = crate::state::INTEGRATION_PENDING.to_string();
+        guard.code_security_integrations.insert(
+            arn.clone(),
+            crate::state::StoredCodeSecurityIntegration {
+                arn: arn.clone(),
+                name: input.name,
+                integration_type: input.r#type,
+                status: status.clone(),
+                status_reason: crate::state::INTEGRATION_PENDING_STATUS_REASON.to_string(),
+                instance_url,
+                vpc_configuration: vpc_configuration.map(crate::state::stored_vpc_configuration),
+                tags: input.tags.map(|tags| tags.into_iter().collect()),
+                created_at: now,
+                // An integration nothing has updated reports its creation instant as its
+                // last update, which is what the real service returns.
+                updated_at: now,
+            },
+        );
+
+        Ok(CreateCodeSecurityIntegrationOutput {
+            integration_arn: arn,
+            status,
+            // The address the authorization step is performed at is the repository
+            // provider's own, on a host this emulator neither owns nor answers on, so none
+            // is published: `authorizationUrl` is an optional member, and publishing an
+            // address nothing serves would be worse than publishing none.
+            authorization_url: None,
+        })
     }
 }

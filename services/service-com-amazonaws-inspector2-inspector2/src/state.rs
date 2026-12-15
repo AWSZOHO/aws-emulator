@@ -21,6 +21,10 @@
 //!   `ListCisScanConfigurations` and removed by `DeleteCisScanConfiguration`.
 //! * `encryption_keys` — the customer managed KMS key in force per resource type and scan
 //!   type, written by `UpdateEncryptionKey` and read back by `GetEncryptionKey`.
+//! * `code_security_integrations` — the code security integrations with a source code
+//!   repository provider, keyed by their own ARN for the same reason, written by
+//!   `CreateCodeSecurityIntegration`, read back by `GetCodeSecurityIntegration` and paged
+//!   through by `ListCodeSecurityIntegrations` ([`code_security_integration`]).
 //! * `code_security_scan_configurations` — the code security scan configurations, keyed by
 //!   their own ARN for the same reason, written by
 //!   `CreateCodeSecurityScanConfiguration`, read back by
@@ -49,12 +53,14 @@
 //! calling identity alone and so reaches no store.
 
 mod cis_session;
+mod code_security_integration;
 mod on_demand_scan;
 mod sbom_export;
 mod scan_configuration;
 mod vulnerability_catalog;
 
 pub use cis_session::*;
+pub use code_security_integration::*;
 pub use on_demand_scan::*;
 pub use sbom_export::*;
 pub use scan_configuration::*;
@@ -565,6 +571,12 @@ pub struct ComAmazonawsInspector2Inspector2State {
     /// Monotonic source for the id segment of a minted code security scan configuration
     /// ARN.
     pub next_code_security_scan_configuration_id: u64,
+    /// Stored code security integrations, keyed by ARN. Bounded by
+    /// [`MAX_CODE_SECURITY_INTEGRATIONS`]: `CreateCodeSecurityIntegration`, the only
+    /// operation that adds one, refuses once the map holds that many.
+    pub code_security_integrations: BTreeMap<String, StoredCodeSecurityIntegration>,
+    /// Monotonic source for the id segment of a minted code security integration ARN.
+    pub next_code_security_integration_id: u64,
     /// The customer managed KMS key in force for one `ResourceType` / `ScanType` pair —
     /// the scope Amazon Inspector configures an encryption key at, for the single account
     /// this emulator presents (neither encryption-key operation carries an account
@@ -616,6 +628,8 @@ impl Default for ComAmazonawsInspector2Inspector2State {
             next_cis_scan_configuration_id: 0,
             code_security_scan_configurations: BTreeMap::new(),
             next_code_security_scan_configuration_id: 0,
+            code_security_integrations: BTreeMap::new(),
+            next_code_security_integration_id: 0,
             encryption_keys: BTreeMap::new(),
             org_package_paths: Vec::new(),
             vulnerabilities: seed_vulnerability_catalog(),
@@ -996,9 +1010,13 @@ impl ComAmazonawsInspector2Inspector2State {
         if let Some(configuration) = self.cis_scan_configurations.get_mut(resource_arn) {
             return Some(&mut configuration.tags);
         }
-        self.code_security_scan_configurations
+        if let Some(configuration) = self.code_security_scan_configurations.get_mut(resource_arn)
+        {
+            return Some(&mut configuration.tags);
+        }
+        self.code_security_integrations
             .get_mut(resource_arn)
-            .map(|configuration| &mut configuration.tags)
+            .map(|integration| &mut integration.tags)
     }
 
     /// The tag set of the resource `resource_arn` names, EMPTY for a stored resource
@@ -1010,11 +1028,11 @@ impl ComAmazonawsInspector2Inspector2State {
             &filter.tags
         } else if let Some(configuration) = self.cis_scan_configurations.get(resource_arn) {
             &configuration.tags
+        } else if let Some(configuration) = self.code_security_scan_configurations.get(resource_arn)
+        {
+            &configuration.tags
         } else {
-            &self
-                .code_security_scan_configurations
-                .get(resource_arn)?
-                .tags
+            &self.code_security_integrations.get(resource_arn)?.tags
         };
         Some(stored.clone().unwrap_or_default())
     }

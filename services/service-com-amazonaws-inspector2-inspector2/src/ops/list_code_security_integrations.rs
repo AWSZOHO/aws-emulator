@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListCodeSecurityIntegrations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListCodeSecurityIntegrations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListCodeSecurityIntegrations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Pages through the code security integrations stored for this account, out of this
+//! service's own state ([`crate::state::StoredCodeSecurityIntegration`]) — so it reports
+//! one summary per record `CreateCodeSecurityIntegration` wrote, and nothing else.
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -137,6 +132,22 @@ impl<Eng> ListCodeSecurityIntegrations<Eng> {
     }
 }
 
+/// This operation's page size when the request names no `maxResults`: the largest page the
+/// model allows (`ListCodeSecurityIntegrationsRequest$maxResults` range 1..100), so a
+/// caller that asks for no page size sees everything it can in one answer.
+/// Source: `smithy_query(query="operation", operation="ListCodeSecurityIntegrations")`.
+const DEFAULT_PAGE_SIZE: usize = 100;
+
+/// The integration ARN a cursor names, or `None` when the value is not a cursor this
+/// service minted. A token only decodes when it is hex AND the bytes are an ARN of this
+/// service, so an arbitrary even-length hex string is refused rather than read as a
+/// position. The hex coding itself is [`crate::state::decode_cursor`], shared with this
+/// service's other paginated operations.
+fn decode_token(token: &str) -> Option<String> {
+    let minted_prefix = format!("arn:aws:{}:", crate::state::SERVICE_NAMESPACE);
+    crate::state::decode_cursor(token, |value| value.starts_with(&minted_prefix))
+}
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListCodeSecurityIntegrations<Eng>
 {
@@ -154,18 +165,80 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListCodeSecurityIntegrations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListCodeSecurityIntegrationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListCodeSecurityIntegrations"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListCodeSecurityIntegrationsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "Amazon Inspector code security integration state is unavailable"
+                        .to_string(),
+                    retry_after_seconds: None,
+                },
+            )
+        })?;
+
+        // A token this service did not mint cannot name a position, so the request is
+        // refused rather than silently answered from the start of the list.
+        let after = match input.next_token.as_deref() {
+            Some(token) => Some(decode_token(token).ok_or_else(|| {
+                ListCodeSecurityIntegrationsErrorModeled::ValidationException(
+                    ValidationException {
+                        message: "nextToken is not a token returned by a previous \
+                                  ListCodeSecurityIntegrations call"
+                            .to_string(),
+                        reason: "CANNOT_PARSE".to_string(),
+                        fields: Some(vec![ValidationExceptionField {
+                            name: "nextToken".to_string(),
+                            message: "must be a nextToken returned by \
+                                      ListCodeSecurityIntegrations"
+                                .to_string(),
+                        }]),
+                    },
+                )
+            })?),
+            None => None,
+        };
+
+        // `maxResults` is modelled `range 1..100`, so the boundary validator has already
+        // refused anything outside that band by the time this runs.
+        let page_size = input
+            .max_results
+            .map_or(DEFAULT_PAGE_SIZE, |max| max.max(1) as usize);
+
+        // A pure read: the answer is built from the stored records, so reporting them
+        // writes nothing and a later caller sees exactly what this one did. The records are
+        // keyed by the ARN that identifies them, so walking the map is already the total
+        // order a page cursor is meaningful in. One more than the page is read, so the
+        // cursor is only emitted when a further integration really exists.
+        let guard = state.lock();
+        let selected: Vec<&crate::state::StoredCodeSecurityIntegration> = guard
+            .code_security_integrations
+            .values()
+            .filter(|stored| {
+                after
+                    .as_deref()
+                    .is_none_or(|cursor| stored.arn.as_str() > cursor)
+            })
+            .take(page_size + 1)
+            .collect();
+
+        let truncated = selected.len() > page_size;
+        let page = &selected[..selected.len().min(page_size)];
+        let next_token = truncated
+            .then(|| {
+                page.last()
+                    .map(|stored| crate::state::encode_cursor(&stored.arn))
+            })
+            .flatten();
+
+        Ok(ListCodeSecurityIntegrationsOutput {
+            // Always reported, and EMPTY for an account holding no integration, so the
+            // shape of the answer never depends on whether any were created.
+            integrations: Some(
+                page.iter()
+                    .map(|stored| crate::state::code_security_integration_summary(stored))
+                    .collect(),
+            ),
+            next_token,
+        })
     }
 }

@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetCodeSecurityIntegration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetCodeSecurityIntegration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetCodeSecurityIntegration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the code security integration an `integrationArn` names, out of this service's
+//! own state ([`crate::state::StoredCodeSecurityIntegration`]) — so it reports exactly what
+//! `CreateCodeSecurityIntegration` recorded, and refuses an ARN it holds no record for.
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -170,18 +165,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetCodeSecurityIntegration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetCodeSecurityIntegrationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetCodeSecurityIntegration"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetCodeSecurityIntegrationErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "Amazon Inspector code security integration state is unavailable"
+                        .to_string(),
+                    retry_after_seconds: None,
+                },
+            )
+        })?;
+
+        // A pure read: the answer is built from the stored record, so reporting it writes
+        // nothing and a later caller sees exactly what this one did.
+        let guard = state.lock();
+        let stored = guard
+            .code_security_integrations
+            .get(&input.integration_arn)
+            .ok_or_else(|| {
+                GetCodeSecurityIntegrationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::INTEGRATION_NOT_FOUND_MESSAGE.to_string(),
+                    },
+                )
+            })?;
+
+        Ok(GetCodeSecurityIntegrationOutput {
+            integration_arn: stored.arn.clone(),
+            name: stored.name.clone(),
+            r#type: stored.integration_type.clone(),
+            status: stored.status.clone(),
+            status_reason: stored.status_reason.clone(),
+            created_on: crate::state::timestamp(stored.created_at),
+            last_update_on: crate::state::timestamp(stored.updated_at),
+            // Reported only when reauthorization is required to fix a connection issue,
+            // and otherwise null — and the authorization step is performed at the
+            // repository provider's own address, which this emulator neither owns nor
+            // answers on, so none is published.
+            authorization_url: None,
+            // Both reported as the create recorded them, absent for a provider instance
+            // the create named neither for.
+            vpc_configuration: stored.vpc_configuration.clone(),
+            instance_url: stored.instance_url.clone(),
+            // Always reported, and empty for an integration created with no tags, so the
+            // shape of the answer never depends on whether tags were set.
+            tags: Some(crate::state::tag_map(stored.tags.as_ref())),
+        })
     }
 }
