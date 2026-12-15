@@ -2513,7 +2513,7 @@ const NANOS_PER_MICRO: u32 = 1_000;
 
 /// ACM's signing name and `X-Amz-Target` prefix, from its model (`sigv4Name: acm`,
 /// service shape `CertificateManager`), which speaks `awsJson1_1`.
-pub(super) const ACM_SIGNING_NAME: &str = "acm";
+pub(in crate::state) const ACM_SIGNING_NAME: &str = "acm";
 pub(super) const ACM_TARGET_PREFIX: &str = "CertificateManager";
 
 /// Create the ACME endpoint an `AWS::CertificateManager::AcmeEndpoint` declares.
@@ -2533,6 +2533,11 @@ pub(super) const ACM_TARGET_PREFIX: &str = "CertificateManager";
 /// physical id, which is what a client then passes to `DescribeAcmeEndpoint`, and as the
 /// ARN attributes read off the resource, so neither reports a value the naming rules
 /// computed instead.
+///
+/// The call STATES the operation it is making, because this type's provider reports a refusal
+/// of it with the refused call named in the diagnostic
+/// ([`super::super::provisioning::sdk_diagnostics`] records the wording and where it was read
+/// from), which is what a client reads when a replacement of the endpoint is refused.
 pub(super) async fn create_acme_endpoint(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -2547,12 +2552,13 @@ pub(super) async fn create_acme_endpoint(
     if !tags.is_empty() {
         request.insert("Tags".to_string(), tags_as_list(&tags, UPPER_CASED_TAG));
     }
-    let reported = call_json_rpc(
+    let reported = call_json_rpc_named(
         ctx,
         ACM_SIGNING_NAME,
         region,
         AWS_JSON_1_1,
         &format!("{ACM_TARGET_PREFIX}.CreateAcmeEndpoint"),
+        "CreateAcmeEndpoint",
         &Value::Object(request),
     )
     .await?;

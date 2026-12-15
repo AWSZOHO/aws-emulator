@@ -1603,15 +1603,17 @@ impl Provisioner {
                 .await
                 .map(Some)
             }
-            // `UpdateAcmeEndpoint` takes the ARN ACM minted together with the three members a
-            // live endpoint can be given a new value for — its authorization behavior, its
-            // contact requirement and its certificate authority — so a changed declaration of
-            // one of those is applied to the endpoint the stack created rather than replacing
-            // it. `UpdateCertificateOptions` is the certificate's one such call, carrying its
-            // transparency-logging preference. Every other property of either type is a member
-            // of that type's create alone, which is why a declaration restating one replaces
-            // the resource ([`super::template::replacement_properties`]); the tags of either
-            // travel separately ([`Self::retag`]).
+            // `UpdateAcmeEndpoint` takes the ARN ACM minted together with the two properties
+            // this type's provider applies to a live endpoint — its contact requirement and its
+            // certificate authority — so a changed declaration of one of those is applied to the
+            // endpoint the stack created rather than replacing it.
+            // `UpdateCertificateOptions` is the certificate's one such call, carrying its
+            // transparency-logging preference. Every other property of either type — the ACME
+            // endpoint's authorization behavior among them, which that type fixes when the
+            // endpoint is made — is one no call changes on the resource that exists, which is
+            // why a declaration restating one replaces the resource
+            // ([`super::template::replacement_properties`]); the tags of either travel
+            // separately ([`Self::retag`]).
             Self::AcmAcmeEndpoint => acm_resources::update_acme_endpoint(
                 ctx, region, resource, declared,
             )

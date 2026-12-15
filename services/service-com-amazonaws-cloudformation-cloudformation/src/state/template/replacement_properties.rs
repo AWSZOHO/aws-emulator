@@ -1817,14 +1817,26 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
             "SubjectAlternativeNames",
             "ValidationMethod",
         ],
-        // An ACME ENDPOINT keeps the `CertificateTags` it stamps the certificates issued
-        // through it with: that list is a member of `CreateAcmeEndpoint` and of no call ACM
-        // publishes for an endpoint that exists, `UpdateAcmeEndpoint` taking the endpoint's
-        // authorization behavior, its contact requirement and its certificate authority — so a
-        // declaration restating it asks for a DIFFERENT endpoint. (Those three reach the
-        // endpoint in place, and its own `Tags` are reconciled through that service's tagging
-        // calls.)
-        ACM_ACME_ENDPOINT => &["CertificateTags"],
+        // An ACME ENDPOINT keeps the AUTHORIZATION BEHAVIOR it was created under and the
+        // `CertificateTags` it stamps the certificates issued through it with. That tag list is
+        // a member of `CreateAcmeEndpoint` and of no call ACM publishes for an endpoint that
+        // exists, so a declaration restating it asks for a DIFFERENT endpoint. The
+        // authorization behavior is create-only for the TYPE even though ACM's own
+        // `UpdateAcmeEndpoint` publishes a member for it
+        // (`smithy_query(operation="UpdateAcmeEndpoint")`): which of a type's properties are
+        // fixed when the resource is made is the resource provider's, published per type by
+        // that provider's schema, and it is not a function of the owning service's call
+        // surface — a provider that does not hand a member to its service's update call fixes
+        // that property at create time. Recorded behaviour, read from the plan of a change set
+        // whose declared authorization behavior differs (in the behavioral corpus
+        // `simparity-behavioral-aws-v1`, check `acm__cloudformation.deploy-cfn-acme-endpoint-\
+        // authorization-behavior-replacement-rejected`, whose `Modify` carries `Replacement`
+        // `True` with the one `Properties` target `AuthorizationBehavior` at
+        // `RequiresRecreation` `Always`, against the `Contact` change of that same check
+        // reported `Never` with `Replacement` `False`). (The contact requirement and the
+        // certificate authority reach the endpoint in place through that call, and its own
+        // `Tags` are reconciled through that service's tagging calls.)
+        ACM_ACME_ENDPOINT => &["AuthorizationBehavior", "CertificateTags"],
         // An EXTERNAL ACCOUNT BINDING keeps every property but its tags, ACM publishing no
         // update of a binding at all
         // ([`crate::state::provisioner::acm_resources::ACME_EXTERNAL_ACCOUNT_BINDING_REPLACEMENT_PROPERTIES`],

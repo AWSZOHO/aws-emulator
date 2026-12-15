@@ -33,6 +33,23 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
         "AccessAnalyzer",
         SdkDiagnostic::Attempts,
     ),
+    // Certificate Manager's SDK names it by that model's own `sdkId` (`ACM`,
+    // `smithy_query(query="service_info")` on that service's model), which is neither its
+    // signing name (`acm`) nor the `cloudFormationName` the type names of its resources carry
+    // (`CertificateManager`). The shape is the one naming the refused OPERATION and that
+    // service's error code, as the recorded `ResourceStatusReason` of the
+    // `AWS::CertificateManager::AcmeEndpoint` whose replacement that service refused carries it
+    // (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `acm__cloudformation.deploy-cfn-acme-endpoint-authorization-behavior-replacement-\
+    // rejected`, whose reason names the create it was refused on, the status `400` and the code
+    // `ValidationException` under `HandlerErrorCode: InvalidRequest`). The diagnostic is worded
+    // only for a call whose arm STATES the operation it made ([`sdk_diagnostic`]), which is the
+    // arm that has recorded evidence of this wording.
+    (
+        crate::state::provisioner::ACM_SIGNING_NAME,
+        "ACM",
+        SdkDiagnostic::Operation,
+    ),
     // Amazon Web Services Private CA's SDK names it `AWSACMPCA` — the name that service's own
     // SDK client carries, which is neither its signing name (`acm-pca`) nor its `sdkId` (`ACM
     // PCA`, `smithy_query(query="service_info")` on that service's model). The shape is the

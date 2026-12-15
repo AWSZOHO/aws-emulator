@@ -27,10 +27,13 @@
 //!   `RemoveTagsFromCertificate`; the names it covers, how they are validated, the private CA
 //!   that issues it and the key it is generated with are members of `RequestCertificate`
 //!   alone;
-//! * an ACME ENDPOINT takes its authorization behavior, its contact requirement and its
-//!   certificate authority through `UpdateAcmeEndpoint`, and its tags through this service's
-//!   own `TagResource` / `UntagResource`; the `CertificateTags` it stamps issued certificates
-//!   with are a member of `CreateAcmeEndpoint` alone;
+//! * an ACME ENDPOINT takes its contact requirement and its certificate authority through
+//!   `UpdateAcmeEndpoint`, and its tags through this service's own `TagResource` /
+//!   `UntagResource`; the `CertificateTags` it stamps issued certificates with are a member of
+//!   `CreateAcmeEndpoint` alone, and its AUTHORIZATION BEHAVIOR is fixed when the endpoint is
+//!   made even though that update call publishes a member for it, so a declaration stating it
+//!   differently replaces the endpoint
+//!   ([`super::super::template::replacement_properties`] records why);
 //! * an EXTERNAL ACCOUNT BINDING takes only its tags that way: ACM publishes no update of a
 //!   binding at all, so the endpoint it belongs to, the role it authorizes and the expiration
 //!   it was minted with are create-only.
@@ -234,20 +237,20 @@ fn addressed_binding(arn: &str) -> Value {
 /// stack already has, through `UpdateAcmeEndpoint`.
 ///
 /// That call takes the `AcmeEndpointArn` — this resource's physical id — together with the
-/// three members a live endpoint can be given a new value for: `AuthorizationBehavior`,
-/// `Contact` and `CertificateAuthority`
-/// (`smithy_query(operation="UpdateAcmeEndpoint")`), each the identical property on both
-/// sides. Only the ones the declaration STATES travel, so a member it leaves out is not sent
-/// as an empty value, and the call is made only where the new declaration states one of them
-/// differently from the one in force: `UpdateAcmeEndpoint` is `@idempotent`, but a change to
-/// another property alone is no reason to reach ACM about these three.
+/// two properties of the type this provider applies to a live endpoint: `Contact` and
+/// `CertificateAuthority` (`smithy_query(operation="UpdateAcmeEndpoint")`), each the
+/// identical property on both sides. Only the ones the declaration STATES travel, so a member
+/// it leaves out is not sent as an empty value, and the call is made only where the new
+/// declaration states one of them differently from the one in force: `UpdateAcmeEndpoint` is
+/// `@idempotent`, but a change to another property alone is no reason to reach ACM about
+/// these two.
 ///
 /// The endpoint keeps the identity ACM minted — the call answers nothing at all — so the
 /// resource's physical id stands and the ARN attributes it publishes are reported off it.
-/// `CertificateTags` is no member of that call, which is why a declaration restating it
-/// replaces the resource
-/// ([`super::super::template::replacement_properties`]); the endpoint's own tags travel
-/// separately ([`retag_acme_resource`]).
+/// `CertificateTags` is no member of that call, and `AuthorizationBehavior` is one this type
+/// fixes when the endpoint is made, which is why a declaration restating either replaces the
+/// resource ([`super::super::template::replacement_properties`]) instead of reaching here with
+/// a new value for it; the endpoint's own tags travel separately ([`retag_acme_resource`]).
 pub(super) async fn update_acme_endpoint(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -280,11 +283,15 @@ pub(super) async fn update_acme_endpoint(
     )))
 }
 
-/// The properties of `AWS::CertificateManager::AcmeEndpoint` that are `UpdateAcmeEndpoint`'s
-/// own members, spelled identically on both sides — the three an endpoint that already exists
-/// can be given a new value for.
+/// The properties of `AWS::CertificateManager::AcmeEndpoint` this provider applies to an
+/// endpoint that already exists, spelled identically on both sides and both of them
+/// `UpdateAcmeEndpoint`'s own members.
+///
+/// That call publishes a third member, `AuthorizationBehavior`, which is NOT here: this type
+/// fixes that property when the endpoint is made, so a declaration stating it differently asks
+/// for another endpoint and is carried out as a replacement
+/// ([`super::super::template::replacement_properties`]) rather than sent to that call.
 pub(super) const ACME_ENDPOINT_UPDATE_MEMBERS: &[(&str, &str)] = &[
-    ("AuthorizationBehavior", "AuthorizationBehavior"),
     ("Contact", "Contact"),
     ("CertificateAuthority", "CertificateAuthority"),
 ];
