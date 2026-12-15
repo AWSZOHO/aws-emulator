@@ -18,16 +18,23 @@
 //! millisecond count saturates an `i64` in both directions, and one carrying a subsecond
 //! part.
 //!
-//! The second half of the suite pins the SOURCE of that instant, over events whose
-//! occurrence instant is nowhere near the moment their batch is received: every instant the
-//! reported document carries — `event_timestamp` and the `log_stream` instant beside it —
-//! is the one the delivering client supplied for THAT event, so the receipt clock reaches
-//! neither of them. An event whose instant is years before (or after) the moment its batch
-//! arrives is therefore reported by a window covering the instant SUPPLIED and by no window
-//! that covers only the moment of receipt, and two deliveries of the one event report the
-//! same instants.
+//! The second half of the suite pins the SOURCE of each instant the document carries, over
+//! events whose occurrence instant is nowhere near the moment their batch is received. The
+//! document carries TWO instants from two sources: `event_timestamp` is the one the
+//! delivering client supplied for THAT event, which the receipt clock never reaches, while
+//! the `log_stream` instant beside it is the one the SERVICE measured when the batch
+//! arrived, which no member of the request reaches. An event whose instant is years before
+//! (or after) the moment its batch arrives is therefore reported by a window covering the
+//! instant SUPPLIED and by no window that covers only the moment of receipt, two deliveries
+//! of the one event report the one supplied `event_timestamp`, and every delivery's
+//! `log_stream` is the moment that delivery arrived — never the instant any of its events
+//! says it occurred at. The batch's own `BatchId` is pinned beside them, for the same
+//! reason: it is the caller's value and is echoed, not minted.
+
+use std::time::Duration;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_rum_rum::state::rum_event::receipt_instant;
 
 use crate::authorization::{Emulator, ACCOUNT_KEY};
 
@@ -444,12 +451,16 @@ async fn every_delivered_instant_reaches_the_cloudwatch_logs_copy() {
 /// `log_stream` instant beside it carries whole seconds.
 const MILLIS_PER_SECOND: i64 = 1_000;
 
-/// How many nanoseconds one millisecond is: the scale the subsecond half of that
-/// `log_stream` instant is on.
-const NANOS_PER_MILLI: i64 = 1_000_000;
+/// How far outside the pair of clock readings a case takes around its own delivery that
+/// delivery's receipt instant may still fall, in seconds.
+///
+/// The readings come from the same clock the service stamps the batch from, so the instant
+/// is between them whatever the host is doing; the slack only keeps a case off any boundary
+/// (a reading taken in a different second from the stamp), and every occurrence instant a row
+/// delivers sits decades away, so no amount of slack can make a case pass by accident.
+const RECEIPT_SLACK_SECONDS: i64 = 600;
 
-/// One event whose occurrence instant sits far from the moment its batch is received, and
-/// every instant the reported document must then carry for it.
+/// One event whose occurrence instant sits far from the moment its batch is received.
 ///
 /// Its own table rather than more columns on [`Row`]: that one varies the VALUE of the
 /// instant (the unit it is carried in and the bounds it saturates at), while these rows vary
@@ -463,10 +474,9 @@ struct BackDated {
     delivered: Value,
     /// The document's `event_timestamp`: that instant in epoch milliseconds.
     millis: i64,
-    /// The whole seconds the document's `log_stream` instant carries...
+    /// The whole seconds that instant falls in, which the document must NOT report as the
+    /// moment the batch was received.
     seconds: i64,
-    /// ...and the nanoseconds within that second.
-    nanos: i64,
     /// Whether the instant is BEFORE the moment the batch is received. Every row below sits
     /// decades from any run's clock, so this is a property of the row rather than of when
     /// the suite runs.
@@ -475,8 +485,8 @@ struct BackDated {
 
 /// The occurrence instants the rows deliver: a decade before the batch is received, the
 /// epoch, a day before it, one carrying a subsecond part, and one far after the batch is
-/// received — so the rows span both directions away from the receipt moment, both sides of
-/// the epoch, and both halves of the `log_stream` instant.
+/// received — so the rows span both directions away from the receipt moment and both sides
+/// of the epoch.
 fn back_dated() -> Vec<BackDated> {
     vec![
         BackDated {
@@ -485,7 +495,6 @@ fn back_dated() -> Vec<BackDated> {
             delivered: json!(1_420_070_400_i64),
             millis: 1_420_070_400_000,
             seconds: 1_420_070_400,
-            nanos: 0,
             before_receipt: true,
         },
         BackDated {
@@ -493,7 +502,6 @@ fn back_dated() -> Vec<BackDated> {
             delivered: json!(0_i64),
             millis: 0,
             seconds: 0,
-            nanos: 0,
             before_receipt: true,
         },
         BackDated {
@@ -501,7 +509,6 @@ fn back_dated() -> Vec<BackDated> {
             delivered: json!(-86_400_i64),
             millis: -86_400_000,
             seconds: -86_400,
-            nanos: 0,
             before_receipt: true,
         },
         BackDated {
@@ -509,7 +516,6 @@ fn back_dated() -> Vec<BackDated> {
             delivered: json!(1_420_070_400.5_f64),
             millis: 1_420_070_400_500,
             seconds: 1_420_070_400,
-            nanos: 500_000_000,
             before_receipt: true,
         },
         BackDated {
@@ -518,7 +524,6 @@ fn back_dated() -> Vec<BackDated> {
             delivered: json!(4_102_444_800_i64),
             millis: 4_102_444_800_000,
             seconds: 4_102_444_800,
-            nanos: 0,
             before_receipt: false,
         },
     ]
@@ -538,11 +543,11 @@ fn window_excluding(millis: i64, before_receipt: bool) -> Value {
     }
 }
 
-/// The one instant a document carries, read off its `log_stream` member and put on the
-/// millisecond scale `event_timestamp` is expressed on. A member the document does not
-/// carry as an integer is no instant at all, so it fails the case rather than reading as
+/// The whole seconds the `log_stream` instant of `document` carries, asserting it is the
+/// `{seconds, nanos}` structure that field carries an instant as. A member the document does
+/// not carry as an integer is no instant at all, so it fails the case rather than reading as
 /// zero.
-fn log_stream_millis(case: &str, document: &Value) -> i64 {
+fn log_stream_seconds(case: &str, document: &Value) -> i64 {
     let half = |member: &str| {
         document["log_stream"][member].as_i64().unwrap_or_else(|| {
             panic!(
@@ -552,31 +557,56 @@ fn log_stream_millis(case: &str, document: &Value) -> i64 {
             )
         })
     };
+    // Both halves are read, so a document carrying only one of them fails the case. The
+    // subsecond half is zero: the recorded document reports the receipt instant at
+    // whole-second resolution.
+    assert_eq!(
+        half("nanos"),
+        0,
+        "case {case:?}: expected the receipt instant at whole-second resolution, got {}",
+        document["log_stream"]
+    );
     half("seconds")
-        .saturating_mul(MILLIS_PER_SECOND)
-        .saturating_add(half("nanos") / NANOS_PER_MILLI)
+}
+
+/// Now, in whole seconds since the epoch: a reading of the SAME clock the service stamps a
+/// delivery's receipt instant from, taken either side of a delivery to bound it.
+fn now_seconds() -> i64 {
+    i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .expect("a clock at or after the epoch")
+            .as_secs(),
+    )
+    .expect("an instant an i64 can hold")
 }
 
 #[tokio::test]
 async fn the_reported_instants_are_the_supplied_occurrence_instant_not_the_receipt_clock() {
     let emulator = Emulator::new();
+    let batch_id = "33333333-2222-4333-8444-555555555555";
     for (index, row) in back_dated().iter().enumerate() {
         // One monitor per row, so each window selects from that row's event alone.
         let monitor = format!("occurrence-{index}");
         let monitor_id = emulator.create_monitor(&monitor).await;
         let event_id = event_id(index);
+        // The delivery is bracketed by two readings of the clock the service stamps its
+        // receipt instant from, so the moment of receipt is known to the case without it
+        // depending on how long anything takes.
+        let received_from = now_seconds();
         deliver(
             &emulator,
             row.case,
             &monitor_id,
             batch(
-                "33333333-2222-4333-8444-555555555555",
+                batch_id,
                 &monitor,
                 &monitor_id,
                 vec![event_at(&event_id, &row.delivered)],
             ),
         )
         .await;
+        let received_to = now_seconds();
 
         // The window covering the instant the CLIENT supplied reports the event, and the
         // document places it at that instant on both of the scales it carries it on.
@@ -604,29 +634,40 @@ async fn the_reported_instants_are_the_supplied_occurrence_instant_not_the_recei
             row.millis,
             document["event_timestamp"]
         );
-        assert_eq!(
-            document["log_stream"]["seconds"].as_i64(),
-            Some(row.seconds),
-            "case {:?}: expected the log_stream instant to carry the supplied instant's {} \
-             whole seconds, got {}",
+        // And the OTHER instant the document carries is the service's own: the moment this
+        // delivery arrived, which is inside the pair of clock readings around it and is not
+        // the instant the client said the event occurred at.
+        let receipt = log_stream_seconds(row.case, document);
+        assert!(
+            (received_from - RECEIPT_SLACK_SECONDS..=received_to + RECEIPT_SLACK_SECONDS)
+                .contains(&receipt),
+            "case {:?}: expected the log_stream instant to be the moment the batch was \
+             received, inside {}..={}, got {} ({})",
             row.case,
-            row.seconds,
+            received_from - RECEIPT_SLACK_SECONDS,
+            received_to + RECEIPT_SLACK_SECONDS,
+            receipt,
             document["log_stream"]
         );
-        assert_eq!(
-            document["log_stream"]["nanos"].as_i64(),
-            Some(row.nanos),
-            "case {:?}: expected the log_stream instant to carry the supplied instant's {} \
-             nanoseconds within that second, got {}",
-            row.case,
-            row.nanos,
-            document["log_stream"]
+        assert_ne!(
+            receipt, row.seconds,
+            "case {:?}: the log_stream instant is the moment of RECEIPT, so it must not be \
+             the instant the client supplied for the event, got {}",
+            row.case, document["log_stream"]
         );
-        assert_eq!(
-            log_stream_millis(row.case, document),
+        assert_ne!(
+            receipt.saturating_mul(MILLIS_PER_SECOND),
             document["event_timestamp"].as_i64().unwrap_or_default(),
-            "case {:?}: the document's two instants are the ONE supplied instant on two \
-             scales, got {document}",
+            "case {:?}: the document's two instants come from two sources, so the receipt \
+             instant must not be reported as the event's own, got {document}",
+            row.case
+        );
+        // The batch's own identifier is the caller's too: echoed, not minted.
+        assert_eq!(
+            document["batch_id"].as_str(),
+            Some(batch_id),
+            "case {:?}: expected the document to carry the BatchId the call delivered, got \
+             {document}",
             row.case
         );
 
@@ -671,7 +712,7 @@ async fn two_deliveries_of_one_event_report_the_one_supplied_instant() {
     // The SAME event — one id, one instant — delivered twice: in a batch of its own to a
     // monitor of its own, created and written one after the other, so the two deliveries
     // are received at different moments.
-    let mut reported: Vec<(&str, Value, Value)> = Vec::new();
+    let mut reported: Vec<(&str, Value, i64, i64, i64)> = Vec::new();
     for (case, monitor, batch_id) in [
         (
             "the first delivery",
@@ -685,6 +726,7 @@ async fn two_deliveries_of_one_event_report_the_one_supplied_instant() {
         ),
     ] {
         let monitor_id = emulator.create_monitor(monitor).await;
+        let received_from = now_seconds();
         deliver(
             &emulator,
             case,
@@ -697,6 +739,7 @@ async fn two_deliveries_of_one_event_report_the_one_supplied_instant() {
             ),
         )
         .await;
+        let received_to = now_seconds();
         let documents = collected(&emulator, case, monitor, window_covering(supplied_millis)).await;
         assert_eq!(
             documents.len(),
@@ -714,22 +757,82 @@ async fn two_deliveries_of_one_event_report_the_one_supplied_instant() {
         reported.push((
             case,
             documents[0]["event_timestamp"].clone(),
-            documents[0]["log_stream"].clone(),
+            log_stream_seconds(case, &documents[0]),
+            received_from,
+            received_to,
         ));
     }
 
-    let (first_case, first_millis, first_log_stream) = &reported[0];
-    let (second_case, second_millis, second_log_stream) = &reported[1];
+    let (first_case, first_millis, first_receipt, first_from, first_to) = &reported[0];
+    let (second_case, second_millis, second_receipt, second_from, second_to) = &reported[1];
     assert_eq!(
         first_millis, second_millis,
         "case {first_case:?} vs {second_case:?}: the instant is the event's, so two \
          deliveries of it must report one event_timestamp, got {first_millis} and \
          {second_millis}"
     );
-    assert_eq!(
-        first_log_stream, second_log_stream,
-        "case {first_case:?} vs {second_case:?}: the instant is the event's, so two \
-         deliveries of it must report one log_stream instant, got {first_log_stream} and \
-         {second_log_stream}"
-    );
+    // The OTHER instant is each delivery's own moment of receipt, so each is inside the
+    // readings taken around THAT delivery rather than around the other one.
+    for (case, receipt, from, to) in [
+        (first_case, first_receipt, first_from, first_to),
+        (second_case, second_receipt, second_from, second_to),
+    ] {
+        assert!(
+            (from - RECEIPT_SLACK_SECONDS..=to + RECEIPT_SLACK_SECONDS).contains(receipt),
+            "case {case:?}: expected the log_stream instant to be the moment THIS delivery \
+             was received, inside {}..={}, got {receipt}",
+            from - RECEIPT_SLACK_SECONDS,
+            to + RECEIPT_SLACK_SECONDS
+        );
+        assert_ne!(
+            *receipt, supplied_seconds,
+            "case {case:?}: the log_stream instant is the moment of receipt, not the instant \
+             the client supplied, got {receipt}"
+        );
+    }
+}
+
+#[test]
+fn the_receipt_instant_is_the_service_clock_in_whole_seconds() {
+    // Each row: the case, the clock reading the service takes when a batch arrives as
+    // signed milliseconds from the epoch, and the whole seconds the document must then
+    // carry for it. The rows span what the reading can be — the epoch, an ordinary reading,
+    // one carrying a subsecond part, one before the epoch and one before the epoch carrying
+    // a subsecond part — because that is the whole input of this codec, and every row is
+    // asserted to carry NO subsecond part, which is the resolution the recorded document
+    // reports this instant at.
+    let rows: [(&str, i64, i64); 5] = [
+        ("the epoch itself", 0, 0),
+        ("an ordinary reading", 1_704_067_200_000, 1_704_067_200),
+        (
+            "a reading carrying a subsecond part",
+            1_704_067_200_500,
+            1_704_067_200,
+        ),
+        ("a reading a day before the epoch", -86_400_000, -86_400),
+        ("a reading 1.5 s before the epoch", -1_500, -1),
+    ];
+
+    for (case, millis, seconds) in rows {
+        let epoch = std::time::SystemTime::UNIX_EPOCH;
+        let reading = match u64::try_from(millis) {
+            Ok(since_epoch) => epoch + Duration::from_millis(since_epoch),
+            Err(_) => epoch - Duration::from_millis(millis.unsigned_abs()),
+        };
+        let instant = receipt_instant(reading);
+        assert_eq!(
+            instant.secs(),
+            seconds,
+            "case {case:?}: expected the receipt instant to carry {seconds} whole seconds, \
+             got {}",
+            instant.secs()
+        );
+        assert_eq!(
+            instant.subsec_nanos(),
+            0,
+            "case {case:?}: the receipt instant is reported at whole-second resolution, got \
+             {} nanoseconds",
+            instant.subsec_nanos()
+        );
+    }
 }

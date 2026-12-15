@@ -22,8 +22,9 @@
 //! Four of those fields are the SERVICE's own derivations rather than anything echoed, and
 //! each is pinned here and by a test of its own below:
 //!
-//! * `log_stream` carries the event's INSTANT as `{"seconds": …, "nanos": …}`, not the name
-//!   of the CloudWatch Logs stream a batch's copies accumulate in;
+//! * `log_stream` carries an INSTANT as `{"seconds": …, "nanos": …}` — the moment the
+//!   SERVICE received the batch, not the instant the client said the event occurred at and
+//!   not the name of the CloudWatch Logs stream a batch's copies accumulate in;
 //! * `metadata` is the client's document ENRICHED with the members RUM itself SETS at
 //!   ingestion, which are reported AFTER every member the client serialized, in RUM's own
 //!   order: the `domain` the telemetry is attributed to, and then where the caller is —
@@ -171,13 +172,15 @@ impl Row {
     }
 
     /// The whole document the read owes for this row's event, for the monitor
-    /// `monitor`/`monitor_id` it was delivered to and the members `service_set` the service
-    /// set on its metadata at ingestion.
+    /// `monitor`/`monitor_id` it was delivered to, the members `service_set` the service
+    /// set on its metadata at ingestion and the `receipt` instant it stamped the delivery
+    /// with.
     fn expected_document(
         &self,
         monitor: &str,
         monitor_id: &str,
         service_set: &Map<String, Value>,
+        receipt: Value,
     ) -> Value {
         let metadata = self.reported_metadata(service_set);
         let (keys, values) = projections(&metadata);
@@ -187,7 +190,7 @@ impl Row {
             "event_id": self.event_id,
             "event_timestamp": self.millis,
             "event_type": self.event_type,
-            "log_stream": instant_of(self.millis),
+            "log_stream": receipt,
             "batch_id": self.batch_id,
             "metadata": metadata,
             "metadata_keys": keys,
@@ -221,14 +224,56 @@ fn as_json(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or_else(|_| json!(text))
 }
 
-/// The instant `millis` since the epoch as `log_stream` carries it: the whole second it
-/// falls in and the nanoseconds within that second, so an instant with a subsecond part
-/// keeps it and one before the epoch names the second BELOW it.
+/// The instant `millis` since the epoch as an instant-valued document field carries it: the
+/// whole second it falls in and the nanoseconds within that second, so an instant with a
+/// subsecond part keeps it and one before the epoch names the second BELOW it.
 fn instant_of(millis: i64) -> Value {
     json!({
         "seconds": millis.div_euclid(MILLIS_PER_SECOND),
         "nanos": millis.rem_euclid(MILLIS_PER_SECOND) * NANOS_PER_MILLI,
     })
+}
+
+/// How far outside a pair of clock readings around a delivery that delivery's receipt
+/// instant may still fall, in seconds: the readings come from the same clock the service
+/// stamps it from, so the slack only keeps a case off a second boundary.
+const RECEIPT_SLACK_SECONDS: i64 = 600;
+
+/// The `log_stream` instant `document` carries, asserting it is the moment the service
+/// received the delivery — inside the clock readings `received_from`/`received_to` taken
+/// around that delivery — and answering it, so a document compared whole is compared on the
+/// instant the service measured rather than on a value this suite could only restate.
+fn receipt_instant(
+    case: &str,
+    document: &Value,
+    received_from: i64,
+    received_to: i64,
+) -> Value {
+    let carried = document["log_stream"].clone();
+    let seconds = carried["seconds"].as_i64().unwrap_or_else(|| {
+        panic!("case {case:?}: log_stream must carry an instant's seconds, got {carried}")
+    });
+    assert!(
+        (received_from - RECEIPT_SLACK_SECONDS..=received_to + RECEIPT_SLACK_SECONDS)
+            .contains(&seconds),
+        "case {case:?}: expected log_stream to be the moment the batch was received, inside \
+         {}..={}, got {carried}",
+        received_from - RECEIPT_SLACK_SECONDS,
+        received_to + RECEIPT_SLACK_SECONDS
+    );
+    carried
+}
+
+/// Now, in whole seconds since the epoch: a reading of the SAME clock the service stamps a
+/// delivery's receipt instant from.
+fn now_seconds() -> i64 {
+    i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .expect("a clock at or after the epoch")
+            .as_secs(),
+    )
+    .expect("an instant an i64 can hold")
 }
 
 /// The `metadata_keys` / `metadata_values` projections of a metadata document: its
@@ -576,6 +621,7 @@ async fn every_accepted_event_is_reported_as_the_rum_event_document() {
             json!({"Name": &monitor, "Domain": MONITOR_DOMAIN}),
         )
         .await;
+        let received_from = now_seconds();
         deliver(
             &router,
             row.case,
@@ -583,6 +629,7 @@ async fn every_accepted_event_is_reported_as_the_rum_event_document() {
             row.batch(&monitor, &monitor_id),
         )
         .await;
+        let received_to = now_seconds();
 
         // The window that covers the event is the one in MILLISECONDS: the single
         // millisecond the instant falls in, since both bounds are inclusive.
@@ -604,7 +651,12 @@ async fn every_accepted_event_is_reported_as_the_rum_event_document() {
         } else {
             service_set_members(row.case, &documents[0], Some(MONITOR_DOMAIN))
         };
-        let expected = row.expected_document(&monitor, &monitor_id, &service_set);
+        // The instant the service stamped the delivery with, asserted to be the moment the
+        // batch arrived and then compared as part of the whole document: like the caller
+        // location, it is the service's own measurement, so what is owed is that it IS that
+        // measurement.
+        let receipt = receipt_instant(row.case, &documents[0], received_from, received_to);
+        let expected = row.expected_document(&monitor, &monitor_id, &service_set, receipt);
         assert_eq!(
             fields(&documents[0]),
             fields(&expected),
@@ -651,11 +703,12 @@ async fn every_accepted_event_is_reported_as_the_rum_event_document() {
 }
 
 #[tokio::test]
-async fn log_stream_carries_the_events_own_instant() {
+async fn log_stream_carries_the_instant_the_service_received_the_batch() {
     // Each row: the case, `RumEvent$timestamp` as the wire carries it, and the instant in
     // milliseconds the document must then place the event at. The rows span the instant's
     // surface — a whole second, a subsecond part, the epoch itself, an instant before it,
-    // and one far in the future — because the instant is what this field carries.
+    // and one far in the future — and each sits nowhere near any run's clock, so an instant
+    // the client supplied can never be mistaken for the one the service measured.
     let rows: [(&str, Value, i64); 5] = [
         ("a whole second", json!(1_704_067_200_i64), 1_704_067_200_000),
         (
@@ -684,6 +737,7 @@ async fn log_stream_carries_the_events_own_instant() {
             json!({"Name": &monitor, "Domain": MONITOR_DOMAIN}),
         )
         .await;
+        let received_from = now_seconds();
         deliver(
             &router,
             case,
@@ -701,6 +755,7 @@ async fn log_stream_carries_the_events_own_instant() {
             }),
         )
         .await;
+        let received_to = now_seconds();
 
         let documents = reported(&router, case, &monitor, millis, millis).await;
         assert_eq!(
@@ -709,13 +764,16 @@ async fn log_stream_carries_the_events_own_instant() {
             "case {case:?}: expected the one delivered event, got {documents:?}"
         );
         let reported_stream = &documents[0]["log_stream"];
-        assert_eq!(
+        // The instant is the one the SERVICE measured when the batch arrived...
+        receipt_instant(case, &documents[0], received_from, received_to);
+        // ...which is neither the instant the client supplied for the event...
+        assert_ne!(
             *reported_stream,
             instant_of(millis),
-            "case {case:?}: expected log_stream to carry the event's instant {}, got \
-             {reported_stream}",
-            instant_of(millis)
+            "case {case:?}: log_stream is the moment of receipt, not the instant the client \
+             supplied, got {reported_stream}"
         );
+        // ...nor the name of the stream the copies accumulate in.
         assert_ne!(
             reported_stream.as_str(),
             Some(session),
@@ -1398,9 +1456,15 @@ async fn one_document_is_reported_for_every_event_of_a_batch() {
         );
         assert_eq!(
             document["log_stream"],
+            documents[0]["log_stream"],
+            "case {case:?}: one call is one delivery, so every document of this batch must \
+             carry the ONE instant the batch was received at, got {document}"
+        );
+        assert_ne!(
+            document["log_stream"],
             instant_of(instants[step]),
-            "case {case:?}: expected every document to carry its own event's instant, got \
-             {document}"
+            "case {case:?}: the received instant is the service's own, so it must not be the \
+             instant the client supplied for this event, got {document}"
         );
         assert_eq!(
             document["event_interaction"].as_str(),

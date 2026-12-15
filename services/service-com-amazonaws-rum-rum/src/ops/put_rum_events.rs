@@ -33,7 +33,9 @@
 //! accepted event is enriched once, here, with the batch's context — the attributes the
 //! batch declares for every one of its events included — and with what only the service
 //! knows — the app monitor the batch was delivered to (its id, its name and the domain it
-//! has authority over), the account that owns it and where the caller is — under the field
+//! has authority over), the account that owns it, where the caller is and WHEN the delivery
+//! arrived, which is the one instant of the document this service's own clock reaches:
+//! every event is reported at the instant its client said it occurred at — under the field
 //! names RUM publishes for a RUM event ([`crate::state::rum_event::event_document`]).
 //!
 //! ## Shape of an operation
@@ -382,6 +384,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             app_monitor_version: input.app_monitor_details.version.as_deref(),
             app_monitor_domain: target.domain.as_deref(),
             batch_id: &batch_id,
+            // The one instant of the document this service measures itself: when THIS call
+            // arrived. Taken once for the batch, since one call is one delivery, and it is
+            // the only instant the clock reaches — every event's own instant is the one its
+            // client supplied for it (`crate::state::rum_event::receipt_instant`).
+            received_at: crate::state::rum_event::received_now(),
             user_id: user_id.as_deref(),
             session_id: session_id.as_deref(),
             shared_attributes: shared_attributes.as_ref(),

@@ -71,13 +71,6 @@ impl Event {
             _ => json!(""),
         }
     }
-
-    /// The instant this event's document carries as `log_stream`: the whole seconds since
-    /// the epoch and the nanoseconds within that second, which is zero for every fixture
-    /// here, since the wire carries each of these instants as whole seconds.
-    fn instant(&self) -> Value {
-        json!({"seconds": self.timestamp, "nanos": 0})
-    }
 }
 
 /// One `PutRumEvents` call a row makes.
@@ -129,7 +122,8 @@ impl Delivery {
     /// document the monitor's own buffer holds for an event whose client serialized none of
     /// them: those members and their position after the client's own are the requirement,
     /// the place itself is the environment's, and what this asserts is that the COPY carries
-    /// the same bytes.
+    /// the same bytes. `log_stream`, the instant the service measured when the batch
+    /// arrived, is settled the same way ([`receipt_instant`]) and is not stated here.
     fn expected_copy(
         &self,
         event: &Event,
@@ -167,7 +161,6 @@ impl Delivery {
             "event_timestamp": event.instant_millis,
             "event_type": event.event_type,
             "event_details": parsed(event.details),
-            "log_stream": event.instant(),
             "metadata": metadata,
             "metadata_keys": keys,
             "metadata_values": values,
@@ -275,6 +268,30 @@ fn now_ms() -> i64 {
             .as_millis(),
     )
     .expect("the clock fits in a log event timestamp")
+}
+
+/// How far outside the clock readings taken around the deliveries a receipt instant may
+/// still fall, in seconds: the readings come from the same clock the service stamps it
+/// from, so the slack only keeps the assertion off a second boundary.
+const RECEIPT_SLACK_SECONDS: i64 = 600;
+
+/// The `log_stream` instant `document` carries, asserting it is the moment the service
+/// received the delivery — inside the clock readings taken around the deliveries, in
+/// milliseconds — and answering it, so a copy compared whole is compared on the instant the
+/// service measured rather than on one this suite could only restate.
+fn receipt_instant(case: &str, document: &Value, from_ms: i64, to_ms: i64) -> Value {
+    let carried = document["log_stream"].clone();
+    let seconds = carried["seconds"].as_i64().unwrap_or_else(|| {
+        panic!("case {case:?}: log_stream must carry an instant's seconds, got {carried}")
+    });
+    let from = from_ms / 1_000 - RECEIPT_SLACK_SECONDS;
+    let to = to_ms / 1_000 + RECEIPT_SLACK_SECONDS;
+    assert!(
+        (from..=to).contains(&seconds),
+        "case {case:?}: expected log_stream to be the moment the batch was received, inside \
+         {from}..={to}, got {carried}"
+    );
+    carried
 }
 
 /// Create one app monitor and answer its minted `Id`.
@@ -616,12 +633,24 @@ async fn every_delivered_event_is_copied_into_the_vended_log_group() {
     for (stream, owed) in &expected {
         let case = format!("stream {stream}");
         let events = log_events_in(&emulator, &case, &log_group, stream).await;
+        let copies = messages(&case, &events);
         assert_eq!(
-            messages(&case, &events),
-            *owed,
+            copies.len(),
+            owed.len(),
             "case {case:?}: expected one copy per delivered event, in delivery order, got \
              {events:?}"
         );
+        for (copy, expected_copy) in copies.iter().zip(owed) {
+            // The copy carries the instant the service measured when the batch arrived; what
+            // the comparison then asks of the rest of the document is that it is the same
+            // bytes the monitor's buffer holds.
+            let mut expected_copy = expected_copy.clone();
+            expected_copy["log_stream"] = receipt_instant(&case, copy, before, after);
+            assert_eq!(
+                *copy, expected_copy,
+                "case {case:?}: expected the copy {expected_copy}, got {copy}"
+            );
+        }
         for event in &events {
             let timestamp = event["timestamp"].as_i64().unwrap_or_default();
             assert!(

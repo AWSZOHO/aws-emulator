@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::multi_service_router::MultiServiceRouter;
 
 use service_com_amazonaws_rum_rum::ops::types::RumEvent;
-use service_com_amazonaws_rum_rum::state::rum_event::{event_document, Delivery};
+use service_com_amazonaws_rum_rum::state::rum_event::{event_document, received_now, Delivery};
 use service_com_amazonaws_rum_rum::state::{StoredRumEvent, MAX_EVENTS_PER_APP_MONITOR};
 use service_com_amazonaws_rum_rum::ComAmazonawsRumRumState;
 
@@ -108,6 +108,9 @@ fn stored_event(monitor_id: &str, index: usize, instant: i64) -> StoredRumEvent 
                 app_monitor_version: Some("1.0.0"),
                 app_monitor_domain: Some(MONITOR_DOMAIN),
                 batch_id: BATCH_ID,
+                // The seeded events stand for a batch this monitor received, so the
+                // receipt instant is the one the data plane would have stamped: now.
+                received_at: received_now(),
                 user_id: None,
                 session_id: None,
                 // This case seeds each event's own metadata, so the batch declares no

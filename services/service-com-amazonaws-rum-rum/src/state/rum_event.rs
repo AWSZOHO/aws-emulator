@@ -29,10 +29,17 @@
 //!
 //! * `event_timestamp` is an epoch instant in MILLISECONDS, which is the unit
 //!   `TimeRange`'s bounds are expressed in as well, so a query and an event are placed on
-//!   ONE scale ([`event_timestamp_millis`], [`event_instant_millis`]);
+//!   ONE scale ([`event_timestamp_millis`], [`event_instant_millis`]). WHICH instant it is
+//!   is the model's own: `RumEvent$timestamp` is `@required` and is "the exact time that
+//!   this event occurred", so the document carries the instant the DELIVERING CLIENT
+//!   supplied for that event — a client that buffers events and flushes them later has
+//!   every event placed at the instant it happened, and a query over the window it
+//!   happened in reports it;
 //! * `log_stream` carries an INSTANT rather than a name — the `{seconds, nanos}` structure
-//!   [`instant_document`] writes, holding the instant of the event itself — so the name of
-//!   the CloudWatch Logs stream a batch's copies accumulate in
+//!   [`instant_document`] writes, holding the instant the SERVICE received the delivery
+//!   ([`receipt_instant`]), which is the one instant of the document the service itself
+//!   measures and so is independent of the instant the client supplied for the event — so
+//!   the name of the CloudWatch Logs stream a batch's copies accumulate in
 //!   ([`super::cw_log_delivery::delivery_stream_name`]) is no part of the document;
 //! * `metadata` is the document the client serialized it as, MERGED with the attributes the
 //!   batch declared for every one of its events ([`shared_attributes`]) and ENRICHED with
@@ -173,6 +180,31 @@ fn whole_millis(millis: f64) -> i64 {
     millis.floor() as i64
 }
 
+/// The instant the service RECEIVED a delivery, as the document reports it under
+/// [`LOG_STREAM_FIELD`] — the one instant of the document the service measures itself, and
+/// so the one it must NOT take from the request.
+///
+/// `at` is the service's clock at the moment the batch arrived, reported at whole-second
+/// resolution: the resolution the recorded document carries this instant at (its `nanos` is
+/// zero beside a non-zero `seconds`). A clock an `i64` of seconds cannot hold lands on that
+/// type's bound rather than wrapping onto an instant on the other side of the epoch.
+pub fn receipt_instant(at: ::std::time::SystemTime) -> ::aws_smithy_types::DateTime {
+    let seconds = match at.duration_since(::std::time::SystemTime::UNIX_EPOCH) {
+        Ok(since_epoch) => i64::try_from(since_epoch.as_secs()).unwrap_or(i64::MAX),
+        // A clock BEFORE the epoch: the whole seconds it is before it, negated.
+        Err(before_epoch) => i64::try_from(before_epoch.duration().as_secs())
+            .map(i64::wrapping_neg)
+            .unwrap_or(i64::MIN),
+    };
+    ::aws_smithy_types::DateTime::from_secs(seconds)
+}
+
+/// [`receipt_instant`] of NOW: what a `PutRumEvents` call stamps the batch it is accepting
+/// with, taken ONCE per call.
+pub fn received_now() -> ::aws_smithy_types::DateTime {
+    receipt_instant(::std::time::SystemTime::now())
+}
+
 /// What ONE `PutRumEvents` call delivered, beside the events themselves: the context every
 /// event of that batch is enriched with.
 ///
@@ -198,6 +230,12 @@ pub struct Delivery<'a> {
     pub app_monitor_domain: Option<&'a str>,
     /// `PutRumEventsRequest$BatchId` of the call that delivered the event.
     pub batch_id: &'a str,
+    /// The instant the SERVICE received this delivery ([`receipt_instant`]): the document's
+    /// `log_stream`.
+    ///
+    /// One instant for the whole call, because one call is one delivery: every event it
+    /// carried arrived at the same moment, whatever instants the client stamped them with.
+    pub received_at: ::aws_smithy_types::DateTime,
     /// `UserDetails$userId` of the session the batch was collected from.
     pub user_id: Option<&'a str>,
     /// `UserDetails$sessionId` of that session.
@@ -315,7 +353,7 @@ pub fn event_document(delivery: &Delivery<'_>, event: &RumEvent) -> String {
     }
     document.insert(
         LOG_STREAM_FIELD.to_string(),
-        instant_document(&event.timestamp),
+        instant_document(&delivery.received_at),
     );
     document.insert(
         "batch_id".to_string(),
