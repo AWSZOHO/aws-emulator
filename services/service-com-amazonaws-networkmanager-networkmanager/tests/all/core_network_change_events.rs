@@ -681,3 +681,44 @@ async fn an_unknown_core_network_version_or_token_is_refused() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_version_this_core_network_does_not_hold_blames_the_policy_the_read_addresses() {
+    let emulator = Emulator::new();
+    let case = "a core network holding one executed version";
+    let core_network_id = core_network(&emulator, case, Some(&two_region_document())).await;
+
+    // Every version number the core network does not hold is a row: the one past its only
+    // version, the one below it, and two far beyond. Each refusal states the core network and
+    // the version the REQUEST named, and blames the policy this read reaches the version
+    // through — the request element AWS names for this operation, not the version selector.
+    for version_id in [0_i64, 2, 7, 97] {
+        let (status, body) = get_change_events(&emulator, &core_network_id, version_id, "").await;
+        assert_eq!(
+            status, 400,
+            "case version {version_id}: expected 400, got {status} with {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case version {version_id}: expected ValidationException, got {body}"
+        );
+        assert_eq!(
+            body["Reason"],
+            json!("FieldValidationFailed"),
+            "case version {version_id}: expected the field-failure reason, got {body}"
+        );
+        let expected_message = json!(format!(
+            "{core_network_id} does not have policy version {version_id}"
+        ));
+        assert_eq!(
+            body["Message"], expected_message,
+            "case version {version_id}: expected {expected_message}, got {body}"
+        );
+        assert_eq!(
+            body["Fields"],
+            json!([{ "Name": "cloudWanCoreNetworkPolicy", "Message": expected_message }]),
+            "case version {version_id}: expected exactly the blamed policy element, got {body}"
+        );
+    }
+}

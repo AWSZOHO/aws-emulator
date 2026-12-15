@@ -654,7 +654,9 @@ impl ComAmazonawsNetworkmanagerNetworkmanagerState {
     /// can name an offset into it.
     ///
     /// This is the half of the inventory this service OWNS — attachments, Connect peers,
-    /// connections, core networks, devices, links and sites — and it is also what the counts
+    /// connections, core networks, devices, links and sites — plus the customer gateways
+    /// ASSOCIATED with the global network, which this service holds the tie to rather than
+    /// the gateway itself, and it is also what the counts
     /// of those types are derived from, so the count of a type and the resources listed for
     /// it can never disagree. A kind whose creating operation is still a scaffold stub is
     /// held nowhere and therefore contributes nothing, not a placeholder. A connection
@@ -810,6 +812,31 @@ impl ComAmazonawsNetworkmanagerNetworkmanagerState {
                 NetworkResource {
                     definition: resource_definition(&Site::SCHEMA, &record.to_shape(now)),
                     ..network_resource(SITE_KIND, &record.id, &record.arn, &record.tags, now)
+                },
+            );
+        }
+        // A customer gateway is Amazon VPC's resource, and what ties one to this global
+        // network is the association a client made ([`CustomerGatewayAssociationRecord`]):
+        // from the instant that tie has SETTLED, the gateway is part of the global
+        // network's inventory, listed under the `customer-gateway` type its own ARN names.
+        // Only the three members the association establishes are reported — the type, the
+        // id and the ARN — because that ARN is the WHOLE of what this service holds about
+        // the gateway: nothing here describes it, so it carries no definition, no Region,
+        // no owning account and no tags, exactly as the recorded listing of an associated
+        // gateway carries none. A tie still `PENDING` has not taken effect, so a client
+        // that polls the inventory after associating sees the gateway appear when the
+        // association does.
+        for record in self.customer_gateway_associations.values().filter(|record| {
+            record.global_network_id == global_network_id && record.state_at(now) == STATE_AVAILABLE
+        }) {
+            let id = arn_resource_id(&record.customer_gateway_arn);
+            resources.insert(
+                network_resource_key(CUSTOMER_GATEWAY_KIND, id),
+                NetworkResource {
+                    resource_type: Some(CUSTOMER_GATEWAY_KIND.to_string()),
+                    resource_id: Some(id.to_string()),
+                    resource_arn: Some(record.customer_gateway_arn.clone()),
+                    ..NetworkResource::default()
                 },
             );
         }

@@ -191,9 +191,19 @@ fn gateway_tags(
 /// "Information about the resource, in JSON format. Network Manager gets this information by
 /// describing the resource using its Describe API call" (`smithy_query shape=NetworkResource`
 /// member=Definition), so the definition holds what that service holds about this gateway and
-/// nothing this service decided: a member it leaves out is left out here too. `state_owed`
-/// says whether the `available` move its clock owes the gateway has fallen due, which is the
-/// state its own describe would report.
+/// nothing this service decided: a member it leaves out is left out here too, and every key is
+/// the OWNING service's member name in the lower-camel spelling that service's own wire
+/// carries it under (`smithy_query shape=TransitGateway,TransitGatewayOptions`:
+/// `TransitGatewayId` is `transitGatewayId`), NOT this service's PascalCase. A list member is
+/// rendered as the list the gateway holds, the empty one included, because the description
+/// states a gateway with no CIDR blocks as an empty set rather than as a missing member. The
+/// gateway's creation time is NOT part of that description: the one instant this inventory
+/// reports for a resource is `NetworkResource$DefinitionTimestamp`, the instant the definition
+/// was retrieved. `state_owed` says whether the `available` move its clock owes the gateway has
+/// fallen due, which is the state its own describe would report.
+///
+/// The members are rendered in the order Amazon EC2's model declares them, which is the order
+/// its description lists them in.
 fn gateway_definition(
     gateway: &::service_com_amazonaws_ec2_amazonec2::ops::types::TransitGateway,
     state_owed: bool,
@@ -205,15 +215,15 @@ fn gateway_definition(
         }
     };
     put(
-        "TransitGatewayId",
+        "transitGatewayId",
         gateway.transit_gateway_id.clone().map(::serde_json::Value::from),
     );
     put(
-        "TransitGatewayArn",
+        "transitGatewayArn",
         gateway.transit_gateway_arn.clone().map(::serde_json::Value::from),
     );
     put(
-        "State",
+        "state",
         gateway.state.clone().map(|state| {
             let reached = if state_owed
                 && matches!(
@@ -229,21 +239,13 @@ fn gateway_definition(
             ::serde_json::Value::from(reached)
         }),
     );
-    put("OwnerId", gateway.owner_id.clone().map(::serde_json::Value::from));
+    put("ownerId", gateway.owner_id.clone().map(::serde_json::Value::from));
     put(
-        "Description",
+        "description",
         gateway.description.clone().map(::serde_json::Value::from),
     );
     put(
-        "CreationTime",
-        gateway
-            .creation_time
-            .as_ref()
-            .and_then(|at| at.fmt(::aws_smithy_types::date_time::Format::DateTime).ok())
-            .map(::serde_json::Value::from),
-    );
-    put(
-        "Options",
+        "options",
         gateway.options.as_ref().map(|options| {
             let mut stated = ::serde_json::Map::new();
             let mut state = |key: &str, value: Option<::serde_json::Value>| {
@@ -252,47 +254,61 @@ fn gateway_definition(
                 }
             };
             state(
-                "AmazonSideAsn",
+                "amazonSideAsn",
                 options.amazon_side_asn.map(::serde_json::Value::from),
+            );
+            state(
+                "transitGatewayCidrBlocks",
+                Some(::serde_json::json!(
+                    options.transit_gateway_cidr_blocks.clone().unwrap_or_default()
+                )),
             );
             for (key, value) in [
                 (
-                    "AssociationDefaultRouteTableId",
-                    options.association_default_route_table_id.clone(),
-                ),
-                (
-                    "PropagationDefaultRouteTableId",
-                    options.propagation_default_route_table_id.clone(),
-                ),
-                (
-                    "AutoAcceptSharedAttachments",
+                    "autoAcceptSharedAttachments",
                     options.auto_accept_shared_attachments.clone(),
                 ),
                 (
-                    "DefaultRouteTableAssociation",
+                    "defaultRouteTableAssociation",
                     options.default_route_table_association.clone(),
                 ),
                 (
-                    "DefaultRouteTablePropagation",
+                    "associationDefaultRouteTableId",
+                    options.association_default_route_table_id.clone(),
+                ),
+                (
+                    "defaultRouteTablePropagation",
                     options.default_route_table_propagation.clone(),
                 ),
-                ("VpnEcmpSupport", options.vpn_ecmp_support.clone()),
-                ("DnsSupport", options.dns_support.clone()),
                 (
-                    "SecurityGroupReferencingSupport",
+                    "propagationDefaultRouteTableId",
+                    options.propagation_default_route_table_id.clone(),
+                ),
+                ("vpnEcmpSupport", options.vpn_ecmp_support.clone()),
+                ("dnsSupport", options.dns_support.clone()),
+                (
+                    "securityGroupReferencingSupport",
                     options.security_group_referencing_support.clone(),
                 ),
-                ("MulticastSupport", options.multicast_support.clone()),
+                ("multicastSupport", options.multicast_support.clone()),
             ] {
                 state(key, value.map(::serde_json::Value::from));
             }
-            if let Some(blocks) = options
-                .transit_gateway_cidr_blocks
-                .as_ref()
-                .filter(|blocks| !blocks.is_empty())
-            {
-                state("TransitGatewayCidrBlocks", Some(::serde_json::json!(blocks)));
-            }
+            state(
+                "encryptionSupport",
+                options.encryption_support.as_ref().map(|support| {
+                    let mut reported = ::serde_json::Map::new();
+                    for (key, value) in [
+                        ("encryptionState", support.encryption_state.clone()),
+                        ("stateMessage", support.state_message.clone()),
+                    ] {
+                        if let Some(value) = value {
+                            reported.insert(key.to_string(), ::serde_json::Value::from(value));
+                        }
+                    }
+                    ::serde_json::Value::Object(reported)
+                }),
+            );
             ::serde_json::Value::Object(stated)
         }),
     );
@@ -302,13 +318,11 @@ fn gateway_definition(
         .flatten()
         .map(|tag| {
             ::serde_json::json!({
-                "Key": tag.key.clone().unwrap_or_default(),
-                "Value": tag.value.clone().unwrap_or_default(),
+                "key": tag.key.clone().unwrap_or_default(),
+                "value": tag.value.clone().unwrap_or_default(),
             })
         })
         .collect();
-    if !tags.is_empty() {
-        put("Tags", Some(::serde_json::Value::Array(tags)));
-    }
+    put("tags", Some(::serde_json::Value::Array(tags)));
     ::serde_json::to_string(&::serde_json::Value::Object(described)).ok()
 }

@@ -43,7 +43,7 @@ const MAX_FILTER_ARNS: usize = 10;
 /// `^arn:[^:]{1,63}:ec2:[^:]{0,63}:[^:]{0,63}:vpn-connection\/vpn-[0-9a-f]{8,17}$`
 /// (`smithy_query shape=VpnConnectionArn`), with the `customer-gateway` resource type and a
 /// `cgw-` id.
-fn cgw_arn(partition: &str, region: &str, account: &str, hex: &str) -> String {
+pub(crate) fn cgw_arn(partition: &str, region: &str, account: &str, hex: &str) -> String {
     format!("arn:{partition}:ec2:{region}:{account}:customer-gateway/cgw-{hex}")
 }
 

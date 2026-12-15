@@ -858,8 +858,12 @@ async fn a_registered_transit_gateway_is_the_network_resource_amazon_ec2_holds()
             "case {case:?}: expected the whole-second instant the definition was read, got {resource}"
         );
 
-        // The definition is EC2's own description of that gateway, so it names it and
-        // carries the options EC2 holds rather than anything this service made up.
+        // The definition is EC2's own description of that gateway, keyed by THAT service's
+        // member names in the lower-camel spelling its own wire carries them under, so a
+        // client parses the blob with the describing service's field names. It carries
+        // exactly the members that description holds and none this service added: no
+        // creation time, because the one instant the inventory reports for a resource is
+        // `DefinitionTimestamp`.
         let definition: Value = serde_json::from_str(
             resource["Definition"]
                 .as_str()
@@ -867,18 +871,62 @@ async fn a_registered_transit_gateway_is_the_network_resource_amazon_ec2_holds()
         )
         .unwrap_or_else(|_| panic!("case {case:?}: the Definition must be JSON, got {resource}"));
         for (member, expected) in [
-            ("TransitGatewayId", json!(gateway_id)),
-            ("TransitGatewayArn", json!(gateway_arn)),
+            ("transitGatewayId", json!(gateway_id)),
+            ("transitGatewayArn", json!(gateway_arn)),
+            ("state", json!("available")),
+            ("ownerId", json!(owner)),
+            (
+                "tags",
+                Value::Array(
+                    tags.iter()
+                        .map(|(key, value)| json!({ "key": key, "value": value }))
+                        .collect(),
+                ),
+            ),
         ] {
             assert_eq!(
                 definition[member], expected,
-                "case {case:?}: the definition must describe the registered gateway, got {definition}"
+                "case {case:?}: expected the description's {member} {expected}, got {definition}"
             );
         }
-        assert!(
-            definition["Options"]["AmazonSideAsn"].is_number(),
-            "case {case:?}: the definition carries the gateway's options, got {definition}"
-        );
+        // Every member of the gateway's options, as Amazon EC2's model names them
+        // (`smithy_query model_path=<the ec2 model> shape="TransitGatewayOptions"`): the
+        // CIDR blocks are the empty list a gateway created without any holds, and the
+        // encryption support is the state EC2 reports for one nothing has turned it on for.
+        for (member, expected) in [
+            ("amazonSideAsn", json!(64512)),
+            ("transitGatewayCidrBlocks", json!([])),
+            ("autoAcceptSharedAttachments", json!("disable")),
+            ("defaultRouteTableAssociation", json!("enable")),
+            ("defaultRouteTablePropagation", json!("enable")),
+            ("vpnEcmpSupport", json!("enable")),
+            ("dnsSupport", json!("enable")),
+            ("securityGroupReferencingSupport", json!("disable")),
+            ("multicastSupport", json!("disable")),
+            ("encryptionSupport", json!({ "encryptionState": "disabled" })),
+        ] {
+            assert_eq!(
+                definition["options"][member], expected,
+                "case {case:?}: expected options.{member} {expected}, got {definition}"
+            );
+        }
+        for route_table in [
+            "associationDefaultRouteTableId",
+            "propagationDefaultRouteTableId",
+        ] {
+            assert!(
+                definition["options"][route_table].is_string(),
+                "case {case:?}: expected options.{route_table} to name EC2's default route table, got {definition}"
+            );
+        }
+        // Not one key of the blob is this service's own PascalCase spelling, and the
+        // description carries no creation time.
+        for absent in ["TransitGatewayId", "Options", "Tags", "creationTime"] {
+            assert!(
+                definition[absent].is_null(),
+                "case {case:?}: {absent} is no member of the description, got {definition}"
+            );
+        }
 
         // The per-type count is taken over the same inventory, so it counts that gateway.
         let (status, counts) = networkmanager(

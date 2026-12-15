@@ -20,8 +20,12 @@
 use serde_json::{json, Value};
 
 use crate::core_network_lifecycle::create_core_network;
+use crate::customer_gateway_association_lifecycle::{
+    associate, cgw_arn, device_with_link, disassociate, plain_cgw_arn, register_vpn_carrier,
+    PLAIN_REGION,
+};
 use crate::global_network_lifecycle::{
-    error_code, expected_arn, expected_scoped_arn, Emulator, PAST_SETTLE,
+    error_code, expected_arn, expected_scoped_arn, poll_until, Emulator, PAST_SETTLE,
 };
 use crate::link_lifecycle::{create_link_ok, plain_link};
 use crate::network_resource_counts::SUPPORTED_TYPES;
@@ -838,4 +842,190 @@ async fn describing_resources_is_a_read_so_a_later_caller_sees_the_same_inventor
             resource.key()
         );
     }
+}
+
+/// One row of the customer-gateway table: the gateway ARN a client associates with a device
+/// of the global network, and the Region that ARN names — the Region the associate requires
+/// a VPN carrier in.
+struct Associated {
+    case: &'static str,
+    arn: String,
+    region: &'static str,
+}
+
+impl Associated {
+    /// The `ResourceId` the inventory reports for this gateway: the last path segment of its
+    /// ARN, which is the id Amazon VPC issued it.
+    fn id(&self) -> &str {
+        self.arn
+            .rsplit_once('/')
+            .map_or(self.arn.as_str(), |(_, id)| id)
+    }
+
+    /// The `<ResourceType>/<ResourceId>` key the inventory lists this gateway under.
+    fn key(&self) -> String {
+        format!("customer-gateway/{}", self.id())
+    }
+}
+
+/// The gateways the test below associates. The rows differ along what the rule generalises
+/// over — the ARN's partition, Region and account, and both published widths of a customer
+/// gateway id (8 and 17 hexadecimal digits) — so an inventory entry built from anything but
+/// the stored association would differ here.
+fn associated_gateways() -> Vec<Associated> {
+    vec![
+        Associated {
+            case: "the plain ARN shape, an 8-digit id",
+            arn: plain_cgw_arn("0123abcd"),
+            region: PLAIN_REGION,
+        },
+        Associated {
+            case: "a 17-digit id",
+            arn: plain_cgw_arn("0123456789abcdef0"),
+            region: PLAIN_REGION,
+        },
+        Associated {
+            case: "another partition and Region",
+            arn: cgw_arn("aws-cn", "cn-north-1", "123456789012", "0a1b2c3d"),
+            region: "cn-north-1",
+        },
+        Associated {
+            case: "another account",
+            arn: cgw_arn("aws", "eu-west-1", "210987654321", "00000000000000abc"),
+            region: "eu-west-1",
+        },
+    ]
+}
+
+#[tokio::test]
+async fn an_associated_customer_gateway_is_a_network_resource_of_its_global_network() {
+    let emulator = Emulator::new();
+    let network = emulator
+        .create_global_network("associated customer gateways")
+        .await;
+    let subject = device_with_link(&emulator, &network, "hq").await;
+    let rows = associated_gateways();
+    // A customer gateway is associated only where the global network carries, in the
+    // gateway's own Region, a transit gateway or core network edge its VPN attachment could
+    // be on (`device_with_link` registered the carrier for the plain Region).
+    for row in &rows {
+        if row.region != PLAIN_REGION {
+            register_vpn_carrier(&emulator, &network, row.region).await;
+        }
+    }
+
+    // Before any association the global network holds no customer gateway at all, so the
+    // type selects nothing.
+    let before = keys(&emulator, &network, "resourceType=customer-gateway").await;
+    assert!(
+        before.is_empty(),
+        "an unassociated gateway is no resource of the global network, got {before:?}"
+    );
+
+    for row in &rows {
+        let (status, body) = associate(
+            &emulator,
+            &network,
+            json!({ "CustomerGatewayArn": row.arn, "DeviceId": subject.device }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: AssociateCustomerGateway expected 200, got {status} with {body}",
+            row.case
+        );
+    }
+
+    // The association settles on the clock, so the inventory is looked at again until it
+    // holds every associated gateway rather than waited on for a span.
+    let mut expected: Vec<String> = rows.iter().map(Associated::key).collect();
+    expected.sort();
+    poll_until("every associated gateway is listed", || async {
+        keys(&emulator, &network, "resourceType=customer-gateway").await == expected
+    })
+    .await;
+
+    for row in &rows {
+        let selected = listed(
+            &emulator,
+            &network,
+            &format!("resourceArn={}", escape(&row.arn)),
+        )
+        .await
+        .0;
+        assert_eq!(
+            selected.len(),
+            1,
+            "case {:?}: the gateway's own ARN selects exactly it, got {selected:?}",
+            row.case
+        );
+        let entry = &selected[0];
+        for (member, expected) in [
+            ("ResourceType", json!("customer-gateway")),
+            ("ResourceId", json!(row.id())),
+            ("ResourceArn", json!(row.arn)),
+        ] {
+            assert_eq!(
+                entry[member], expected,
+                "case {:?}: expected {member} {expected}, got {entry}",
+                row.case
+            );
+        }
+        // The ARN the association records is the WHOLE of what this service holds about a
+        // gateway of Amazon VPC: nothing here describes it, so the entry carries no
+        // definition, no Region, no owning account and no tags — the members a resource
+        // this service does hold reports.
+        for absent in [
+            "Definition",
+            "DefinitionTimestamp",
+            "AwsRegion",
+            "AccountId",
+            "Tags",
+            "CoreNetworkId",
+            "RegisteredGatewayArn",
+            "Metadata",
+        ] {
+            assert!(
+                entry[absent].is_null(),
+                "case {:?}: {absent} is held nowhere for an associated gateway, so it must be absent, got {entry}",
+                row.case
+            );
+        }
+    }
+
+    // The per-type count is taken over the very same inventory, so it counts them too.
+    let (status, counts) = emulator
+        .get(&format!(
+            "/global-networks/{network}/network-resource-count?resourceType=customer-gateway"
+        ))
+        .await;
+    assert_eq!(
+        status, 200,
+        "GetNetworkResourceCounts expected 200, got {status} with {counts}"
+    );
+    assert_eq!(
+        counts["NetworkResourceCounts"][0],
+        json!({ "ResourceType": "customer-gateway", "Count": rows.len() }),
+        "expected every associated gateway counted once, got {counts}"
+    );
+
+    // A gateway lives in the inventory exactly as long as its association does.
+    let dropped = &rows[0];
+    let (status, removed) = disassociate(&emulator, &network, &dropped.arn).await;
+    assert_eq!(
+        status, 200,
+        "case {:?}: DisassociateCustomerGateway expected 200, got {status} with {removed}",
+        dropped.case
+    );
+    let left: Vec<String> = expected
+        .iter()
+        .filter(|key| *key != &dropped.key())
+        .cloned()
+        .collect();
+    let after = keys(&emulator, &network, "resourceType=customer-gateway").await;
+    assert_eq!(
+        after, left,
+        "case {:?}: a disassociated gateway leaves the inventory, got {after:?}",
+        dropped.case
+    );
 }
