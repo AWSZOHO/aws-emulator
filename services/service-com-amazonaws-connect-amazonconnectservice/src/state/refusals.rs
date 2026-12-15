@@ -15,7 +15,9 @@
 //! * a resource that does not exist: the one fixed sentence [`resource_not_found`] for a
 //!   resource INSIDE an instance, for one in the phone-number inventory, and for an
 //!   instance identifier this account never held, except a FLOW, whose plane names the
-//!   `ContactFlowId` the request carried ([`contact_flow_not_found`]); and
+//!   `ContactFlowId` the request carried ([`contact_flow_not_found`]), and a PROMPT an
+//!   earlier delete retired, which the prompt plane names ([`prompt_not_found`], chosen
+//!   through [`super::InstanceRecord::missing_prompt_refusal`]); and
 //!   [`instance_not_found`] — which names the instance the request addressed, in the one of
 //!   the two
 //!   [`RetiredInstanceSentence`] forms the addressing operation states — for an operation
@@ -578,6 +580,41 @@ pub fn contact_flow_not_found(contact_flow_id: &str) -> ResourceNotFoundExceptio
 pub fn duplicate_contact_flow_name(name: &str) -> DuplicateResourceException {
     DuplicateResourceException {
         message: Some(format!("A flow with the name {name} already exists")),
+    }
+}
+
+/// Connect's refusal for a `PromptId` the addressed instance does not hold: `Prompt not
+/// found: <PromptId>`.
+///
+/// Fixed text (`Prompt not found: `) plus one variable part — the `PromptId` the REQUEST
+/// carried, verbatim as the path label spelled it. The prompt plane, like the flow plane
+/// ([`contact_flow_not_found`]), names the resource it could not resolve rather than stating
+/// the service's fixed [`resource_not_found`] sentence, so every operation that resolves a
+/// prompt — the read, the delete and the download-address read — words its modelled 404 here
+/// and the service has exactly one spelling of it. The INSTANCE such an operation resolves
+/// first is another resource and keeps the fixed sentence: there the instance is the
+/// container rather than the addressed resource.
+pub fn prompt_not_found(prompt_id: &str) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(format!("Prompt not found: {prompt_id}")),
+    }
+}
+
+/// Connect's refusal for a prompt `Name` the instance already holds: the modelled
+/// `DuplicateResourceException` (HTTP 409) carrying `A prompt with name: <Name> already
+/// exists in Amazon Connect`.
+///
+/// Fixed text (`A prompt with name: `, ` already exists in Amazon Connect`) plus one variable
+/// part — the `Name` the REQUEST carried, which is the thing that was already taken. A prompt
+/// name is unique within its instance, so every operation of this plane that takes a prompt
+/// name states this one sentence. It is a DIFFERENT sentence from the flow plane's
+/// ([`duplicate_contact_flow_name`]): each resource plane of this service words its own
+/// duplicate-name refusal, and the two are not interchangeable.
+pub fn duplicate_prompt_name(name: &str) -> DuplicateResourceException {
+    DuplicateResourceException {
+        message: Some(format!(
+            "A prompt with name: {name} already exists in Amazon Connect"
+        )),
     }
 }
 

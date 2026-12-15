@@ -250,15 +250,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .get_mut(&input.instance_id)
                 .ok_or_else(instance_not_found)?;
 
-            // A prompt name is unique within its instance.
+            // A prompt name is unique within its instance, and the refusal is worded in the
+            // one sentence this plane states for a name it already holds
+            // (`crate::state::duplicate_prompt_name`), which names that name.
             if instance.prompt_id_named(&input.name).is_some() {
                 return Err(CreatePromptErrorModeled::DuplicateResourceException(
-                    DuplicateResourceException {
-                        message: Some(format!(
-                            "A prompt with the name {} already exists",
-                            input.name
-                        )),
-                    },
+                    crate::state::duplicate_prompt_name(&input.name),
                 )
                 .into());
             }

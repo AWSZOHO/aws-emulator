@@ -3,9 +3,10 @@
 //! @op DescribePrompt
 //!
 //! Reads one prompt of an instance back: a label the service could never have minted is a
-//! 400 refused before anything is resolved, and an instance or a prompt this account does
-//! not hold is this service's fixed 404. Reporting only — nothing about the prompt changes
-//! here.
+//! 400 refused before anything is resolved, and a prompt this instance does not hold is a 404
+//! — naming the prompt when a delete retired that identifier, and this service's fixed
+//! not-found sentence when the instance never held it or when the INSTANCE is what this
+//! account does not hold. Reporting only — nothing about the prompt changes here.
 //!
 //! ## Shape of an operation
 //!
@@ -164,19 +165,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
 
         // The instance is resolved on its own first, so a request naming an instance this
-        // account does not hold is refused rather than read as a prompt lookup. Connect
-        // states ONE not-found sentence for every resource inside an instance
-        // (`crate::state::resource_not_found`), quoting nothing the request carried, so the
-        // refusal is the same words whether the instance or the prompt inside it is the
-        // resource that resolved to nothing.
+        // account does not hold is refused rather than read as a prompt lookup. The instance
+        // is the CONTAINER here rather than the addressed resource, so that refusal is
+        // Connect's fixed not-found sentence (`crate::state::resource_not_found`), which
+        // quotes nothing the request carried; the PROMPT this read addresses is worded by
+        // what the instance knows of the identifier
+        // (`crate::state::InstanceRecord::missing_prompt_refusal`).
         let instance = store
             .instances
             .get(&input.instance_id)
-            .ok_or_else(prompt_not_found)?;
+            .ok_or_else(instance_not_found)?;
         let prompt = instance
             .prompts
             .get(&input.prompt_id)
-            .ok_or_else(prompt_not_found)?;
+            .ok_or_else(|| prompt_not_found(instance, &input.prompt_id))?;
 
         Ok(DescribePromptOutput {
             prompt: Some(prompt.to_prompt()),
@@ -191,10 +193,25 @@ fn invalid_parameter(member: &str) -> DescribePromptError {
         .into()
 }
 
-/// The modelled `ResourceNotFoundException` (HTTP 404) this read states for an instance or
-/// a prompt this account does not hold: this service's fixed not-found sentence, as every
-/// operation whose addressed resource lives INSIDE an instance words it
+/// The modelled `ResourceNotFoundException` (HTTP 404) this read states for the PROMPT it
+/// addresses and `instance` does not hold, worded by what that instance knows of the
+/// identifier ([`crate::state::InstanceRecord::missing_prompt_refusal`]): a prompt a delete
+/// retired is named, and one this instance never held takes the service's fixed sentence.
+fn prompt_not_found(
+    instance: &crate::state::InstanceRecord,
+    prompt_id: &str,
+) -> DescribePromptError {
+    DescribePromptErrorModeled::ResourceNotFoundException(
+        instance.missing_prompt_refusal(prompt_id),
+    )
+    .into()
+}
+
+/// The modelled `ResourceNotFoundException` (HTTP 404) this read states for an INSTANCE this
+/// account does not hold: there the instance is the container rather than the addressed
+/// resource, so it takes this service's fixed not-found sentence, as every operation whose
+/// addressed resource lives INSIDE an instance words it
 /// ([`crate::state::resource_not_found`]).
-fn prompt_not_found() -> DescribePromptError {
+fn instance_not_found() -> DescribePromptError {
     DescribePromptErrorModeled::ResourceNotFoundException(crate::state::resource_not_found()).into()
 }

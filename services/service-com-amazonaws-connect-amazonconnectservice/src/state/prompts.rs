@@ -38,13 +38,63 @@ use std::time::SystemTime;
 use ::service_common::s3_object_read::ObjectRead;
 use ::service_common::s3_uri::ObjectLocation;
 
-use super::{tags_out, to_date_time};
-use crate::ops::types::{Prompt, PromptSummary};
+use super::{prompt_not_found, resource_not_found, tags_out, to_date_time, InstanceRecord};
+use crate::ops::types::{Prompt, PromptSummary, ResourceNotFoundException};
 
 /// How many prompts one instance holds before `CreatePrompt` refuses with the modelled
 /// `LimitExceededException`. The emulator's own bound on the store, for the reason
 /// [`super::INSTANCE_QUOTA`] gives; released by deleting the instance.
 pub const PROMPTS_PER_INSTANCE_QUOTA: usize = 1_000;
+
+/// How many retired prompt identifiers one instance remembers, as
+/// [`InstanceRecord::retired_prompts`] holds them: as many as the instance can hold prompts
+/// at once ([`PROMPTS_PER_INSTANCE_QUOTA`]), so the record cannot outgrow the live store it
+/// accompanies. An identifier retired longer ago than that is one the instance no longer
+/// knows anything about.
+pub const RETIRED_PROMPT_RECORD: usize = PROMPTS_PER_INSTANCE_QUOTA;
+
+impl InstanceRecord {
+    /// Record that `prompt_id` named a prompt of this instance until a delete retired it,
+    /// dropping the oldest retirement once the record is full ([`RETIRED_PROMPT_RECORD`]).
+    ///
+    /// Idempotent in the identifier: one already recorded keeps its place, so a repeated
+    /// delete of the same identifier cannot push older retirements out.
+    pub fn retire_prompt(&mut self, prompt_id: &str) {
+        if self.is_retired_prompt(prompt_id) {
+            return;
+        }
+        self.retired_prompts.push_back(prompt_id.to_string());
+        while self.retired_prompts.len() > RETIRED_PROMPT_RECORD {
+            self.retired_prompts.pop_front();
+        }
+    }
+
+    /// Whether `prompt_id` named a prompt of this instance that a delete retired, as far
+    /// back as the instance remembers ([`RETIRED_PROMPT_RECORD`]).
+    pub fn is_retired_prompt(&self, prompt_id: &str) -> bool {
+        self.retired_prompts
+            .iter()
+            .any(|retired| retired == prompt_id)
+    }
+
+    /// The modelled 404 an operation that ADDRESSES A PROMPT raises for a `PromptId` that
+    /// resolved to no prompt of this instance, worded by what the instance knows about that
+    /// identifier.
+    ///
+    /// One function, so every such operation — the read, the delete and the download-address
+    /// read — applies ONE rule: an identifier this instance held until a `DeletePrompt`
+    /// retired it names the prompt that is gone ([`prompt_not_found`]), and an identifier the
+    /// instance was never given — anything it never minted, and anything retired longer ago
+    /// than it remembers — is the resource it never had, in the service's fixed not-found
+    /// sentence ([`resource_not_found`]), which quotes nothing the request carried.
+    pub fn missing_prompt_refusal(&self, prompt_id: &str) -> ResourceNotFoundException {
+        if self.is_retired_prompt(prompt_id) {
+            prompt_not_found(prompt_id)
+        } else {
+            resource_not_found()
+        }
+    }
+}
 
 /// The page size `ListPrompts` uses when the caller sends no `MaxResults`: the value its
 /// own page-size member documents — "The maximum number of results to return per page. The
@@ -414,6 +464,7 @@ async fn create_prompt_file_bucket(client: &::aws_sdk_s3::Client, bucket: &str, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::RESOURCE_NOT_FOUND_MESSAGE;
 
     /// RULE: the sentence a location is refused with is the object store's own for the
     /// part of the address it holds nothing of, and an answer that places nothing
@@ -443,6 +494,80 @@ mod tests {
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// One prompt identifier of the minted form, numbered.
+    fn prompt_identifier(index: usize) -> String {
+        format!("{index:08x}-0000-4000-8000-000000000000")
+    }
+
+    /// An instance record to retire prompts on; nothing about the refusal depends on the
+    /// instance's own members.
+    fn instance() -> InstanceRecord {
+        InstanceRecord::new(
+            "us-east-1",
+            "4cd1aa0d-5ae8-497f-901e-e5a6892bcee8",
+            "CONNECT_MANAGED",
+            None,
+            SystemTime::UNIX_EPOCH,
+            SystemTime::UNIX_EPOCH,
+        )
+    }
+
+    /// RULE: how a missing prompt is worded follows what the instance knows of the
+    /// identifier — one a delete retired, as far back as the record reaches, is NAMED, and
+    /// one the instance never held takes the service's fixed sentence — and the record the
+    /// instance keeps is bounded whatever a caller does.
+    ///
+    /// The rows span the bound the record is kept to: fewer retirements than it holds, exactly
+    /// as many, and more.
+    #[test]
+    fn a_retired_prompt_is_named_and_the_record_stays_bounded() {
+        for retired in [
+            0usize,
+            1,
+            RETIRED_PROMPT_RECORD - 1,
+            RETIRED_PROMPT_RECORD,
+            RETIRED_PROMPT_RECORD + 1,
+        ] {
+            let mut record = instance();
+            for index in 0..retired {
+                // Retiring the same identifier twice may not cost a place in the record.
+                record.retire_prompt(&prompt_identifier(index));
+                record.retire_prompt(&prompt_identifier(index));
+            }
+            let held = record.retired_prompts.len();
+            assert_eq!(
+                held,
+                retired.min(RETIRED_PROMPT_RECORD),
+                "case {retired} retired: the record holds at most {RETIRED_PROMPT_RECORD}, got {held}"
+            );
+            for index in 0..retired {
+                let identifier = prompt_identifier(index);
+                let remembered = index + RETIRED_PROMPT_RECORD >= retired;
+                let expected = if remembered {
+                    format!("Prompt not found: {identifier}")
+                } else {
+                    RESOURCE_NOT_FOUND_MESSAGE.to_string()
+                };
+                let actual = record.missing_prompt_refusal(&identifier).message;
+                assert_eq!(
+                    actual.as_deref(),
+                    Some(expected.as_str()),
+                    "case {retired} retired, identifier {index}: expected {expected:?}, got \
+                     {actual:?}"
+                );
+            }
+            // An identifier no delete ever retired is the resource the instance never had.
+            let never = prompt_identifier(retired);
+            let actual = record.missing_prompt_refusal(&never).message;
+            assert_eq!(
+                actual.as_deref(),
+                Some(RESOURCE_NOT_FOUND_MESSAGE),
+                "case {retired} retired: an identifier never retired takes the fixed sentence, \
+                 got {actual:?}"
             );
         }
     }

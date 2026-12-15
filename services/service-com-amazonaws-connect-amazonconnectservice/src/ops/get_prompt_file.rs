@@ -6,8 +6,9 @@
 //! this service ingested the prompt from and stored in its own object storage, pre-signed
 //! against the endpoint this emulator is reached on, beside the instant and Region the
 //! prompt was last modified at. A label the service could never have minted is a 400 refused
-//! before anything is resolved, and an instance or a prompt this account does not hold is
-//! this service's fixed 404.
+//! before anything is resolved, a prompt this instance does not hold is a 404 — naming the
+//! prompt when a delete retired that identifier — and an instance this account does not hold
+//! is this service's fixed not-found sentence.
 //!
 //! ## Shape of an operation
 //!
@@ -174,14 +175,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // changes nothing a later caller sees.
         let (last_modified_time, last_modified_region) = {
             let store = state.lock();
+            // The INSTANCE is the container rather than the addressed resource, so an
+            // instance this account does not hold is this service's fixed not-found
+            // sentence; the PROMPT this read addresses is reported by name.
             let instance = store
                 .instances
                 .get(&input.instance_id)
-                .ok_or_else(prompt_not_found)?;
+                .ok_or_else(instance_not_found)?;
             let prompt = instance
                 .prompts
                 .get(&input.prompt_id)
-                .ok_or_else(prompt_not_found)?;
+                .ok_or_else(|| prompt_not_found(instance, &input.prompt_id))?;
             (prompt.last_modified_time, prompt.last_modified_region.clone())
         };
 
@@ -211,10 +215,20 @@ fn invalid_parameter(member: &str) -> GetPromptFileError {
         .into()
 }
 
-/// The modelled `ResourceNotFoundException` (HTTP 404) this read states for an instance or
-/// a prompt this account does not hold: this service's fixed not-found sentence, as every
-/// operation whose addressed resource lives INSIDE an instance words it
+/// The modelled `ResourceNotFoundException` (HTTP 404) this read states for the PROMPT it
+/// addresses and `instance` does not hold, worded by what that instance knows of the
+/// identifier ([`crate::state::InstanceRecord::missing_prompt_refusal`]): a prompt a delete
+/// retired is named, and one this instance never held takes the service's fixed sentence.
+fn prompt_not_found(instance: &crate::state::InstanceRecord, prompt_id: &str) -> GetPromptFileError {
+    GetPromptFileErrorModeled::ResourceNotFoundException(instance.missing_prompt_refusal(prompt_id))
+        .into()
+}
+
+/// The modelled `ResourceNotFoundException` (HTTP 404) this read states for an INSTANCE this
+/// account does not hold: there the instance is the container rather than the addressed
+/// resource, so it takes this service's fixed not-found sentence, as every operation whose
+/// addressed resource lives INSIDE an instance words it
 /// ([`crate::state::resource_not_found`]).
-fn prompt_not_found() -> GetPromptFileError {
+fn instance_not_found() -> GetPromptFileError {
     GetPromptFileErrorModeled::ResourceNotFoundException(crate::state::resource_not_found()).into()
 }

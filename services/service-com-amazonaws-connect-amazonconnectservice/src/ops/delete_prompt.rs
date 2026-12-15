@@ -3,10 +3,13 @@
 //! @op DeletePrompt
 //!
 //! Removes one prompt of an instance, and with it the audio file this service ingested for
-//! that prompt ([`crate::state::withdraw_prompt_file`]) — so a later read of the prompt is
-//! this service's fixed 404 and nothing is served at the address its reads announced. A
-//! label the service could never have minted is a 400 refused before anything is resolved,
-//! and an instance or a prompt this account does not hold is that same 404.
+//! that prompt ([`crate::state::withdraw_prompt_file`]) — so a later read of the prompt is a
+//! 404 naming it and nothing is served at the address its reads announced. The identifier is
+//! RETIRED on the instance ([`crate::state::InstanceRecord::retire_prompt`]), which is what
+//! tells a later call addressing it from one addressing an identifier the instance never
+//! held. A label the service could never have minted is a 400 refused before anything is
+//! resolved, a prompt this instance does not hold is that same 404, and an instance this
+//! account does not hold is this service's fixed not-found sentence.
 //!
 //! ## Shape of an operation
 //!
@@ -182,17 +185,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The record is removed under the guard, which is dropped again before the object
         // store is asked to withdraw the file: a prompt this instance does not hold is the
-        // not-found refusal, and nothing is withdrawn for it.
+        // not-found refusal, and nothing is withdrawn for it. The INSTANCE is the container
+        // rather than the addressed resource, so it takes this service's fixed not-found
+        // sentence; the PROMPT this delete addresses is worded by what the instance knows of
+        // the identifier. The removed identifier is RETIRED on the instance, which is what
+        // tells a later read of it from one of an identifier that was never minted.
         let region = {
             let mut store = state.lock();
             let instance = store
                 .instances
                 .get_mut(&input.instance_id)
-                .ok_or_else(prompt_not_found)?;
-            let removed = instance
-                .prompts
-                .remove(&input.prompt_id)
-                .ok_or_else(prompt_not_found)?;
+                .ok_or_else(instance_not_found)?;
+            let Some(removed) = instance.prompts.remove(&input.prompt_id) else {
+                return Err(prompt_not_found(instance, &input.prompt_id));
+            };
+            instance.retire_prompt(&input.prompt_id);
             removed.last_modified_region
         };
 
@@ -213,10 +220,21 @@ fn invalid_parameter(member: &str) -> DeletePromptError {
         .into()
 }
 
-/// The modelled `ResourceNotFoundException` (HTTP 404) this delete states for an instance or
-/// a prompt this account does not hold: this service's fixed not-found sentence, as every
-/// operation whose addressed resource lives INSIDE an instance words it
+/// The modelled `ResourceNotFoundException` (HTTP 404) this delete states for the PROMPT it
+/// addresses and `instance` does not hold, worded by what that instance knows of the
+/// identifier ([`crate::state::InstanceRecord::missing_prompt_refusal`]): a prompt an earlier
+/// delete retired is named, and one this instance never held takes the service's fixed
+/// sentence.
+fn prompt_not_found(instance: &crate::state::InstanceRecord, prompt_id: &str) -> DeletePromptError {
+    DeletePromptErrorModeled::ResourceNotFoundException(instance.missing_prompt_refusal(prompt_id))
+        .into()
+}
+
+/// The modelled `ResourceNotFoundException` (HTTP 404) this delete states for an INSTANCE
+/// this account does not hold: there the instance is the container rather than the addressed
+/// resource, so it takes this service's fixed not-found sentence, as every operation whose
+/// addressed resource lives INSIDE an instance words it
 /// ([`crate::state::resource_not_found`]).
-fn prompt_not_found() -> DeletePromptError {
+fn instance_not_found() -> DeletePromptError {
     DeletePromptErrorModeled::ResourceNotFoundException(crate::state::resource_not_found()).into()
 }

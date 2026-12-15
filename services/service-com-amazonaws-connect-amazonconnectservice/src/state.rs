@@ -99,6 +99,7 @@ pub use prompts::{
     prompt_file_key, prompt_file_url, store_prompt_file, withdraw_prompt_file, PromptRecord,
     SourceAudio, LIST_PROMPTS_DEFAULT_PAGE_SIZE, MAX_PROMPT_SOURCE_BYTES, NO_SUCH_BUCKET_MESSAGE,
     NO_SUCH_KEY_MESSAGE, PROMPTS_PER_INSTANCE_QUOTA, PROMPT_FILE_URL_VALIDITY,
+    RETIRED_PROMPT_RECORD,
 };
 
 /// The audio FORMAT a prompt is stored in, and the conversion of a source object into it:
@@ -167,14 +168,14 @@ pub use phone_number_syntax::{
 mod refusals;
 pub use refusals::{
     addressed_instance_not_found, at_least_rule, at_most_rule, constraint_violation,
-    contact_flow_not_found, duplicate_contact_flow_name,
+    contact_flow_not_found, duplicate_contact_flow_name, duplicate_prompt_name,
     element_member_path, enum_value_set_rule, instance_id_is_not_valid, instance_label_refusal,
     instance_not_found, instance_not_owned, invalid_enum_value, invalid_parameter, invalid_request,
     invalid_next_token, invalid_next_token_request, invalid_request_body, length_at_least_rule,
     mandatory_parameter_values,
     max_results_above_maximum,
     max_results_below_minimum, missing_mandatory_parameter, missing_required_parameter,
-    not_null_rule, page_size_below_minimum,
+    not_null_rule, page_size_below_minimum, prompt_not_found,
     referenced_resource_not_found, resource_not_found, resource_not_found_of_type,
     specified_resource_not_found, storage_config_not_found, value_above_maximum_length,
     value_below_minimum, value_below_minimum_length,
@@ -1316,6 +1317,16 @@ pub struct InstanceRecord {
     /// This instance's prompts, keyed by prompt id — the records `CreatePrompt` writes and
     /// `DescribePrompt` projects. Bounded by [`PROMPTS_PER_INSTANCE_QUOTA`].
     pub prompts: BTreeMap<String, PromptRecord>,
+    /// The prompt identifiers a `DeletePrompt` has retired from this instance, oldest first,
+    /// which is what tells a prompt identifier this instance never held from one it held
+    /// until a delete dropped it.
+    ///
+    /// The two are refused in DIFFERENT words by the operations that address a prompt (see
+    /// [`Self::missing_prompt_refusal`]), so a delete has to leave the identifier behind for
+    /// the later refusal to recognise it. Bounded by [`RETIRED_PROMPT_RECORD`]:
+    /// [`Self::retire_prompt`] drops the oldest identifier once the record is full, so a
+    /// caller repeating create-and-delete cannot grow it.
+    pub retired_prompts: VecDeque<String>,
     /// This instance's quick connects (transfer destinations), keyed by quick connect id —
     /// the records `CreateQuickConnect` writes and `DescribeQuickConnect` projects. Bounded
     /// by [`QUICK_CONNECTS_PER_INSTANCE_QUOTA`].
@@ -1366,6 +1377,7 @@ impl InstanceRecord {
             test_case_executions: BTreeMap::new(),
             data_tables: BTreeMap::new(),
             prompts: BTreeMap::new(),
+            retired_prompts: VecDeque::new(),
             quick_connects: BTreeMap::new(),
         }
     }

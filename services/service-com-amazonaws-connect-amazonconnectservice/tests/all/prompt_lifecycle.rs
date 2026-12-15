@@ -363,7 +363,7 @@ async fn the_prompt_plane_refuses_what_it_cannot_resolve() {
             body: Some(json!({ "Name": "welcome", "S3Uri": held.clone() })),
             status: 409,
             code: "DuplicateResourceException",
-            message: "A prompt with the name welcome already exists".to_string(),
+            message: "A prompt with name: welcome already exists in Amazon Connect".to_string(),
         },
         RefusalRow {
             case: "CreatePrompt against an instance this account does not hold",
