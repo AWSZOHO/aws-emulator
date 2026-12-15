@@ -166,6 +166,9 @@ impl Cluster {
         let config = ServerlessConfig {
             vpc_configs: request.vpc_configs,
             client_authentication: request.client_authentication,
+            // A create brings every cluster up on the documented default network
+            // type; only an accepted `UpdateConnectivity` moves it off that.
+            network_type: DEFAULT_NETWORK_TYPE.to_string(),
         };
 
         Self {
@@ -663,9 +666,25 @@ impl Cluster {
     /// [`Self::storage_cluster_info`] follows.
     pub fn connectivity_cluster_info(&self) -> MutableClusterInfo {
         connectivity_cluster_info(
-            self.broker_node_group_info.connectivity_info.clone(),
+            self.reported_connectivity_info(),
             self.zookeeper_access_enabled,
         )
+    }
+
+    /// The broker-access configuration this cluster's connectivity surface is
+    /// reported through: a provisioned cluster's own, and for a cluster whose
+    /// brokers Amazon MSK runs itself the one part of the surface it has — the
+    /// network layer its clients reach it over, read off the stored
+    /// [`ServerlessConfig`].
+    fn reported_connectivity_info(&self) -> Option<ConnectivityInfo> {
+        match self.serverless.as_ref() {
+            Some(serverless) => Some(ConnectivityInfo {
+                network_type: Some(serverless.network_type.clone()),
+                public_access: None,
+                vpc_connectivity: None,
+            }),
+            None => self.broker_node_group_info.connectivity_info.clone(),
+        }
     }
 
     /// The same attributes as a submitted connectivity update leaves them.
@@ -684,7 +703,7 @@ impl Cluster {
         connectivity_cluster_info(
             connectivity_info
                 .cloned()
-                .or_else(|| self.broker_node_group_info.connectivity_info.clone()),
+                .or_else(|| self.reported_connectivity_info()),
             zookeeper_access.map_or(self.zookeeper_access_enabled, |access| {
                 access.enabled.unwrap_or(true)
             }),
@@ -880,7 +899,20 @@ impl Cluster {
                 zookeeper_access,
             } => {
                 if let Some(info) = connectivity_info {
-                    self.broker_node_group_info.connectivity_info = Some(info);
+                    match self.serverless.as_mut() {
+                        // A serverless cluster carries ONE part of this surface —
+                        // the network layer its clients reach it over — so that is
+                        // the part the change lands on, leaving the rest of the
+                        // record (which holds no broker configuration) alone.
+                        Some(serverless) => {
+                            if let Some(network_type) = info.network_type {
+                                serverless.network_type = network_type;
+                            }
+                        }
+                        // A submitted `ConnectivityInfo` REPLACES a provisioned
+                        // cluster's broker access configuration.
+                        None => self.broker_node_group_info.connectivity_info = Some(info),
+                    }
                 }
                 if let Some(access) = zookeeper_access {
                     // `ZookeeperAccess$Enabled` is optional; a request that

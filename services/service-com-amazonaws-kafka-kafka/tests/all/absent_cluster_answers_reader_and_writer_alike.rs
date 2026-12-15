@@ -28,6 +28,12 @@
 //! version token at all) and the connectivity BODY it carries, since none of those
 //! members is read for a target the call never resolves.
 //!
+//! One form is answered by the V1 reader on the form ITSELF: a reference of the
+//! serverless form names a cluster kind that read is not offered for, which is a
+//! decision about the API version rather than about the resource, so it is taken
+//! ahead of any lookup and the V2 reader goes on reporting what the same ARN
+//! resolves to ([`NOT_FOR_SERVERLESS`]).
+//!
 //! The boundaries are pinned beside it: the refusals are repeatable and register
 //! nothing (the ARNs above never appear in the cluster listing), the SAME ARN in
 //! ANOTHER account reaches no grant instead, and the
@@ -45,7 +51,8 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_kafka_kafka::state::authorization::caller_principal;
 use service_com_amazonaws_kafka_kafka::state::{
-    CLUSTER_ARN_MEMBER, RESOURCE_NOT_FOUND_MESSAGE, SERVERLESS_CLUSTER_ARN_SEGMENT,
+    CLUSTER_ARN_MEMBER, PROVISIONED_ONLY_MESSAGE, RESOURCE_NOT_FOUND_MESSAGE,
+    SERVERLESS_CLUSTER_ARN_SEGMENT,
 };
 
 use crate::kafka_harness::{
@@ -111,6 +118,31 @@ fn assert_reported_absent(reply: &Reply, case: &str) {
         refusal_facets(reply),
         REPORTED_ABSENT,
         "case {case:?}: expected {REPORTED_ABSENT:?}, got {} {}",
+        reply.status,
+        reply.body
+    );
+}
+
+/// What the V1 cluster read answers a reference of the SERVERLESS form, whatever it
+/// resolves to: that read reports the broker nodes, the ZooKeeper ensemble and the
+/// Apache Kafka version such a cluster has none of, so it refuses the reference on
+/// its FORM — HTTP 400 `BadRequestException` with the service's fixed sentence for an
+/// operation a serverless cluster is not served by, naming the member that carried
+/// the reference. Written out here rather than read from the service, like the
+/// not-found sentence above.
+const NOT_FOR_SERVERLESS: Refusal<'static> = (
+    400,
+    "BadRequestException",
+    "This operation cannot be performed on serverless clusters.",
+    Some(CLUSTER_ARN_MEMBER),
+);
+
+/// Assert `reply` is that refusal.
+fn assert_not_for_serverless(reply: &Reply, case: &str) {
+    assert_eq!(
+        refusal_facets(reply),
+        NOT_FOR_SERVERLESS,
+        "case {case:?}: expected {NOT_FOR_SERVERLESS:?}, got {} {}",
         reply.status,
         reply.body
     );
@@ -212,40 +244,47 @@ fn body(version: &str, members: &Value) -> Value {
     body
 }
 
-/// Every form of a well-formed cluster ARN the rows name, as `(case, ARN)`, none of
-/// which this endpoint holds a cluster under.
-fn absent_targets() -> Vec<(&'static str, String)> {
+/// Every form of a well-formed cluster ARN the rows name, as `(case, ARN, whether the
+/// form is the SERVERLESS one)`, none of which this endpoint holds a cluster under.
+fn absent_targets() -> Vec<(&'static str, String, bool)> {
     vec![
         (
             "a-uuid-with-the-first-ordinal",
             cluster_arn(ACCOUNT, "never-created", "11111111-2222-4333-8444-555555555555-1"),
+            false,
         ),
         (
             "a-uuid-with-a-later-ordinal",
             cluster_arn(ACCOUNT, "never-created", "11111111-2222-4333-8444-555555555555-9"),
+            false,
         ),
         (
             "no-type-segment-at-all",
             cluster_arn(ACCOUNT, "never-created", "11111111-2222-4333-8444-555555555555"),
+            false,
         ),
         (
             // The marker this service appends to a SERVERLESS cluster's ARN, so the
-            // row names a cluster of the other kind — which is a refusal about the
-            // cluster's kind only once a cluster has been resolved.
+            // row names a cluster of the other kind — which the V1 read refuses on
+            // the form, before anything is resolved, while the V2 read reports what
+            // the ARN resolves to.
             "the-serverless-marker",
             cluster_arn(
                 ACCOUNT,
                 "never-created",
                 &format!("11111111-2222-4333-8444-555555555555-{SERVERLESS_CLUSTER_ARN_SEGMENT}"),
             ),
+            true,
         ),
         (
             "an-upper-case-uuid",
             cluster_arn(ACCOUNT, "never-created", "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE-1"),
+            false,
         ),
         (
             "a-name-of-digits-and-hyphens",
             cluster_arn(ACCOUNT, "0-1-2-3", "99999999-8888-4777-8666-555555555555-2"),
+            false,
         ),
     ]
 }
@@ -263,6 +302,12 @@ async fn an_absent_clusters_answer_follows_what_could_grant_the_call() {
         "the service's not-found sentence must stay the one AWS answers, got \
          {RESOURCE_NOT_FOUND_MESSAGE:?}"
     );
+    // And the same for the sentence the V1 read answers a serverless reference with.
+    assert_eq!(
+        PROVISIONED_ONLY_MESSAGE, NOT_FOR_SERVERLESS.2,
+        "the service's serverless sentence must stay the one AWS answers, got \
+         {PROVISIONED_ONLY_MESSAGE:?}"
+    );
     let emulator = Emulator::new();
     // A cluster this endpoint really holds: its version is what one row quotes, and
     // the controls at the end are served for it.
@@ -272,7 +317,7 @@ async fn an_absent_clusters_answer_follows_what_could_grant_the_call() {
     let live_version = poll_until_active(&emulator, &live, "the created cluster").await;
 
     let targets = absent_targets();
-    for (target_case, target) in &targets {
+    for (target_case, target, serverless_form) in &targets {
         for (version_case, version) in current_versions(&live_version) {
             for (member_case, members) in connectivity_members() {
                 let case = format!("{target_case}/{version_case}/{member_case}");
@@ -286,7 +331,9 @@ async fn an_absent_clusters_answer_follows_what_could_grant_the_call() {
         // same ARN — which also shows the refusal is a DECISION, since the calls above
         // neither created the cluster nor spent anything — and then each READER of
         // that ARN, which rests on the caller's own documents and so reports the
-        // absence instead.
+        // absence instead. A reference of the SERVERLESS form is the one the V1 read
+        // answers on the form itself, whatever it resolves to, while the V2 read —
+        // the one that serves both cluster kinds — still reports the absence.
         let written = update_connectivity(
             &emulator,
             target,
@@ -298,12 +345,17 @@ async fn an_absent_clusters_answer_follows_what_could_grant_the_call() {
             &format!("UpdateConnectivity-again/{target_case}"),
             target,
         );
-        for (reader, reply) in [
-            ("DescribeCluster", emulator.describe(target).await),
-            ("DescribeClusterV2", emulator.describe_v2(target).await),
-        ] {
-            assert_reported_absent(&reply, &format!("{target_case}/{reader}"));
+        let v1 = emulator.describe(target).await;
+        let v1_case = format!("{target_case}/DescribeCluster");
+        if *serverless_form {
+            assert_not_for_serverless(&v1, &v1_case);
+        } else {
+            assert_reported_absent(&v1, &v1_case);
         }
+        assert_reported_absent(
+            &emulator.describe_v2(target).await,
+            &format!("{target_case}/DescribeClusterV2"),
+        );
     }
 
     // The same rule on the ACCOUNT dimension: the same ARN forms in an account this
@@ -311,7 +363,7 @@ async fn an_absent_clusters_answer_follows_what_could_grant_the_call() {
     // policy over another account's resource either. The whole
     // sentence is read, not just the status, so the row is an answer about the
     // ACCOUNT rather than any refusal that happens to be a 403.
-    for (target_case, target) in &targets {
+    for (target_case, target, _) in &targets {
         let foreign = target.replace(ACCOUNT, OTHER_ACCOUNT);
         let reply = update_connectivity(
             &emulator,

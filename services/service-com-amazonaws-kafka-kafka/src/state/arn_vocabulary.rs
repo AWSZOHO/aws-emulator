@@ -184,6 +184,64 @@ fn identifier_carries_a_cluster_uuid(identifier: &str) -> bool {
     true
 }
 
+/// Whether `value` is a cluster ARN of the SERVERLESS form — a cluster ARN whose
+/// identifier segment carries a cluster uuid followed by the marker Amazon MSK
+/// appends for a cluster with no customer broker nodes
+/// (`cluster/<name>/<uuid>-s<generation>`), where a provisioned cluster's
+/// identifier carries its own ordinal instead.
+///
+/// The kind of cluster an ARN names is readable FROM the ARN, which is what lets
+/// an API version offered for one kind alone answer on the reference it was handed
+/// rather than on the record that reference resolves to ([`provisioned_only_api`]).
+/// Says nothing about whether such a cluster exists: that is the registry's
+/// question, and the point of this reading is that it is not asked.
+pub fn is_serverless_cluster_arn(value: &str) -> bool {
+    cluster_arn_identifier(value).is_some_and(identifier_carries_the_serverless_marker)
+}
+
+/// What a cluster read offered for PROVISIONED clusters alone answers a
+/// `cluster_arn` of the serverless form with — a `BadRequestException` (HTTP 400)
+/// carrying the service's fixed sentence for an operation a serverless cluster is
+/// not served by ([`PROVISIONED_ONLY_MESSAGE`]) — or `None` when the ARN names no
+/// serverless cluster.
+///
+/// The decision is the API VERSION's, not the resource's: the V1 cluster reads
+/// describe the broker nodes, the ZooKeeper ensemble and the Apache Kafka version a
+/// serverless cluster has none of, and the V2 reads are the ones that serve both
+/// kinds — so these refuse such a reference on its FORM, before anything is
+/// resolved, and answer a serverless-form ARN that resolves to nothing exactly as
+/// they answer a live serverless cluster's own. ONE helper, so every V1 reader of
+/// those attributes draws that line in the same place and in the same words.
+pub fn provisioned_only_api(cluster_arn: &str) -> Option<BadRequestException> {
+    is_serverless_cluster_arn(cluster_arn)
+        .then(|| parameter_refusal(CLUSTER_ARN_MEMBER, PROVISIONED_ONLY_MESSAGE))
+}
+
+/// Whether a cluster ARN's identifier segment is a cluster uuid followed by the
+/// serverless marker: `<uuid>-s<generation>`, the one trailing segment whose letter
+/// says the cluster has no customer broker nodes, with the generation MSK numbers
+/// those clusters by ([`SERVERLESS_CLUSTER_ARN_SEGMENT`] is the one this service
+/// mints). An identifier that stops at the uuid, or carries an ordinal after it,
+/// names a provisioned cluster.
+fn identifier_carries_the_serverless_marker(identifier: &str) -> bool {
+    if !identifier_carries_a_cluster_uuid(identifier) {
+        return false;
+    }
+    // The uuid's own five groups, then the type segment and nothing beyond it.
+    let mut segments = identifier.split('-').skip(5);
+    let Some(type_segment) = segments.next() else {
+        return false;
+    };
+    if segments.next().is_some() {
+        return false;
+    }
+    type_segment
+        .strip_prefix(SERVERLESS_CLUSTER_ARN_MARKER)
+        .is_some_and(|generation| {
+            !generation.is_empty() && generation.bytes().all(|digit| digit.is_ascii_digit())
+        })
+}
+
 /// The input member the cluster-scoped operations carry their cluster's ARN in,
 /// named as the API documents it on the wire — the camelCase spelling the
 /// request itself uses, not the Smithy structure member's identifier. What those

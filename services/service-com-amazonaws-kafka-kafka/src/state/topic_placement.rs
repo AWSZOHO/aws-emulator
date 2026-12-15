@@ -116,3 +116,34 @@ pub fn replication_factor_shortfall(
         .filter(|available| replication_factor > *available)
         .map(|available| replication_factor_shortfall_message(replication_factor, available))
 }
+
+/// The member a topic create names its partition count in, as the wire spells it
+/// (`CreateTopicRequest$PartitionCount`'s `jsonName`) — what a refusal of that
+/// value reports as the parameter at fault.
+pub const PARTITION_COUNT_MEMBER: &str = "partitionCount";
+
+/// The member a topic create names its replication factor in, under the same rule.
+pub const REPLICATION_FACTOR_MEMBER: &str = "replicationFactor";
+
+/// The FEWEST partitions a topic may be created with, and the fewest replicas each
+/// of them may be placed on: the `range` minimum both members' target carries
+/// (`CreateTopicRequest$PartitionCount` and `CreateTopicRequest$ReplicationFactor`
+/// are each `__integerMin1`). A topic with no partition holds no record, and a
+/// partition placed on no broker is on no broker at all.
+pub const MIN_TOPIC_COUNT: i64 = 1;
+
+/// Why the count `count` the member `member` carries cannot create a topic — that
+/// member and the sentence stating it — or `None` when it can.
+///
+/// The topic-management surface answers a count under the floor with the service's
+/// GENERIC parameter sentence ([`super::BAD_REQUEST_MESSAGE`]) and names the member
+/// at fault, rather than reporting the body as one it could not read
+/// ([`super::INVALID_REQUEST_BODY_MESSAGE`], which the cluster creates answer and
+/// which names no member): the count is a value this surface reads itself, so the
+/// caller is told which parameter to fix. The model declares the floor as a
+/// `range`, so the modelled request walk would refuse such a value first — which is
+/// why the rule is applied ahead of it
+/// (`crate::service::BodyMemberEndpoint`) as well as being stated here.
+pub fn topic_count_violation(member: &'static str, count: i64) -> Option<(&'static str, String)> {
+    (count < MIN_TOPIC_COUNT).then(|| (member, super::BAD_REQUEST_MESSAGE.to_string()))
+}

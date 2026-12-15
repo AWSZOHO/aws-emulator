@@ -211,6 +211,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The same reading the other V1 cluster read takes: `ClusterOperationInfo`
+        // reports the broker, storage and Apache Kafka version attributes a cluster
+        // with no customer broker nodes does not have, so a reference of the
+        // SERVERLESS form is refused on its form — before anything is resolved — and
+        // `ListClusterOperationsV2`, whose summary models a detail arm per cluster
+        // kind, is the listing that serves both kinds
+        // ([`crate::state::provisioned_only_api`]).
+        if let Some(refusal) = crate::state::provisioned_only_api(&input.cluster_arn) {
+            return Err(ListClusterOperationsErrorModeled::BadRequestException(refusal).into());
+        }
+
         // A token names the history key the previous page stopped at; the next
         // page starts after it in the same order, so an operation filed between
         // pages shifts nothing already returned.

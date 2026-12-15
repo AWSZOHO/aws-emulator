@@ -290,6 +290,11 @@ pub use cluster_policy::*;
 /// to nothing — the resource that is missing — given what that reader read off the
 /// request.
 mod cluster_operation_reference;
+/// The stored MSK configuration — the `server.properties` bundle a cluster can be
+/// created with, its revisions, and the refusals a request about one earns — which
+/// is a resource of its own rather than part of any cluster's record.
+mod configuration;
+pub use configuration::*;
 pub use cluster_operation_reference::*;
 pub use kafka_versions::*;
 
@@ -309,6 +314,7 @@ use crate::ops::types::{
     ClusterOperationInfo,
     ClusterOperationV2,
     ClusterOperationV2Provisioned,
+    ClusterOperationV2Serverless,
     ClusterOperationV2Summary,
     ConflictException, Configuration,
     ConfigurationInfo, ConfigurationRevision, ConnectivityInfo, ConsumerGroupReplicationUpdate,
@@ -1596,6 +1602,13 @@ pub struct ServerlessConfig {
     pub vpc_configs: Vec<VpcConfig>,
     /// The `ServerlessClientAuthentication` the create submitted, if any.
     pub client_authentication: Option<ServerlessClientAuthentication>,
+    /// The network layer the cluster's clients reach it over
+    /// (`Serverless$ConnectivityInfo`'s `NetworkType`): every cluster is brought
+    /// up on [`DEFAULT_NETWORK_TYPE`] — `ServerlessRequest` models no connectivity
+    /// member for a create to ask otherwise — and an accepted `UpdateConnectivity`
+    /// is what moves it, so the EFFECTIVE setting is stored rather than assumed by
+    /// the reader.
+    pub network_type: String,
 }
 
 impl ServerlessConfig {
@@ -1604,12 +1617,12 @@ impl ServerlessConfig {
         Serverless {
             vpc_configs: self.vpc_configs.clone(),
             client_authentication: self.client_authentication.clone(),
-            // `ServerlessRequest` models no connectivity member, so a serverless
-            // cluster runs the documented default network type and the reader
-            // reports that effective setting rather than leaving the caller to
-            // guess which default applied.
+            // Read off the stored record, so the reader reports the network type
+            // the cluster is really on — the documented default it came up on, or
+            // the one an accepted connectivity update moved it to — rather than
+            // leaving the caller to guess which applied.
             connectivity_info: Some(ServerlessConnectivityInfo {
-                network_type: Some(DEFAULT_NETWORK_TYPE.to_string()),
+                network_type: Some(self.network_type.clone()),
             }),
         }
     }
@@ -1962,11 +1975,18 @@ impl ClusterOperation {
                     vpc_connection_info: None,
                 }
             }),
-            // The serverless arm reports a serverless cluster's connectivity
-            // before and after the operation, and every operation this registry
-            // holds was filed by an update that a serverless cluster is refused
-            // on, so no stored operation has that detail to report.
-            serverless: None,
+            // The serverless arm reports a serverless cluster's connectivity before
+            // and after the operation — the network layer its clients reach it over,
+            // which is the one part of that surface such a cluster has — and nothing
+            // else: a VPC connection is described only by the operations that manage
+            // one, and this registry files none for a serverless cluster.
+            serverless: (self.cluster_type == CLUSTER_TYPE_SERVERLESS).then(|| {
+                ClusterOperationV2Serverless {
+                    source_cluster_info: serverless_connectivity_info(&self.source_cluster_info),
+                    target_cluster_info: serverless_connectivity_info(&self.target_cluster_info),
+                    vpc_connection_info: None,
+                }
+            }),
         }
     }
 
@@ -1990,249 +2010,6 @@ impl ClusterOperation {
             operation_type: full.operation_type,
         }
     }
-}
-
-/// A stored MSK configuration (a `server.properties` bundle a cluster can be
-/// created with), holding every property its readers report so each one is
-/// computed from the record rather than echoed from a request.
-///
-/// A configuration is revisioned: `CreateConfiguration` stores revision 1 and an
-/// update appends the next one, so the record keeps the revisions rather than a
-/// single body.
-#[derive(Debug, Clone)]
-pub struct ConfigurationRecord {
-    pub arn: String,
-    pub name: String,
-    /// The region the configuration lives in: the signing region of the request
-    /// that created it, and the region segment of its ARN. A configuration name
-    /// is unique per account and region, so this is half of its registry key.
-    pub region: String,
-    /// The description this configuration has, or `None` when it has none — the
-    /// request either omitted `Description` or carried an empty one, which is
-    /// the same thing ([`stored_description`]). Every reader whose own
-    /// `Description` member is optional reports no description by OMITTING the
-    /// member.
-    pub description: Option<String>,
-    /// The Apache Kafka versions the configuration may be used with, as
-    /// submitted; empty when the request named none.
-    pub kafka_versions: Vec<String>,
-    pub creation_time: SystemTime,
-    /// A `ConfigurationState` value. A configuration AWS accepts is usable at
-    /// once, so it is created `ACTIVE`; a delete moves it to `DELETING` through
-    /// [`Self::begin_deletion`].
-    pub state: String,
-    /// Set by `DeleteConfiguration`: the instant the clock owes this
-    /// configuration's removal from the registry. `None` for a configuration
-    /// nobody has deleted. Stored, never slept on.
-    pub removal_due: Option<SystemTime>,
-    /// Every revision in revision order, so the first is revision 1 and the last
-    /// is the latest. Never empty: a configuration exists only once its first
-    /// revision has been stored.
-    pub revisions: Vec<ConfigurationRevisionRecord>,
-}
-
-/// One revision of a stored configuration: the `server.properties` body plus the
-/// description and instant that went with it.
-#[derive(Debug, Clone)]
-pub struct ConfigurationRevisionRecord {
-    /// 1-based revision number, as `ConfigurationRevision$Revision` reports it.
-    pub revision: i64,
-    pub creation_time: SystemTime,
-    /// The description the call that stored this revision gave it, or `None`
-    /// when it gave none ([`stored_description`]) —
-    /// `ConfigurationRevision$Description` is optional, so a revision with no
-    /// description is reported by omitting the member.
-    pub description: Option<String>,
-    /// The `server.properties` contents exactly as submitted, kept as bytes
-    /// because the member is a blob and may hold any byte string.
-    pub server_properties: Vec<u8>,
-}
-
-/// The state a configuration this emulator accepts is in, from the
-/// `ConfigurationState` enum (`ACTIVE | DELETING | DELETE_FAILED`): AWS returns a
-/// freshly created configuration ready to use, so it starts `ACTIVE` and the
-/// clock owes it no transition.
-pub const CONFIGURATION_STATE_ACTIVE: &str = "ACTIVE";
-
-/// The `ConfigurationState` a configuration a delete accepted is reported in,
-/// the same way a deleted cluster is reported `DELETING`. The delete is
-/// asynchronous, so this state is STORED on the record
-/// ([`ConfigurationRecord::begin_deletion`]) and reported by every reader until
-/// the clock owes the removal: a configuration on its way out is still a
-/// resource of this endpoint, not an unresolvable reference.
-pub const CONFIGURATION_STATE_DELETING: &str = "DELETING";
-
-/// How long after `DeleteConfiguration` a configuration marked `DELETING` is
-/// actually gone from the registry.
-///
-/// CHOSEN, not documented: Amazon MSK answers the delete with the non-terminal
-/// `DELETING` state and completes the removal on its own, which takes as long as
-/// it takes. A caller crosses this one transition on its own and nothing else
-/// waits behind it, so it keeps its own span rather than taking
-/// [`CLOCK_OWED_SPAN`]: never zero, so a caller that retries its update right
-/// after the delete still meets the configuration in `DELETING`, and short enough
-/// that a caller polling the deletion sees it leave the registry.
-pub const CONFIGURATION_DELETION_DELAY: Duration = Duration::from_secs(3);
-
-/// The description a configuration or one of its revisions stores for the
-/// `Description` a request submitted: the value where the request carried one,
-/// and NONE where it omitted the member or carried an empty string.
-///
-/// An empty description is no description: Amazon MSK describes a configuration
-/// created with `Description: ""` back with the member ABSENT, exactly as it
-/// describes one created without the member at all, so the two requests store
-/// the same thing and no reader has to decide between them. Applied on the two
-/// paths that store a description (a create and an append), so the record holds
-/// one normalised value whichever call wrote it.
-pub fn stored_description(submitted: Option<String>) -> Option<String> {
-    submitted.filter(|description| !description.is_empty())
-}
-
-/// The `ConfigurationState` values a call that CHANGES a configuration is
-/// accepted from: a configuration is only ever changed while it is `ACTIVE`,
-/// since the other two states (`DELETING`, `DELETE_FAILED`) are a configuration
-/// the service is taking out. Named here so the update and the delete gate on
-/// one set and report the one refusal
-/// ([`configuration_not_in_accepted_state`]) built from it.
-pub const CONFIGURATION_STATES_A_CHANGE_IS_ACCEPTED_FROM: [&str; 1] =
-    [CONFIGURATION_STATE_ACTIVE];
-
-/// How Amazon MSK refuses a call against a resource whose current state that
-/// call is not accepted from: one fixed sentence that names the set of states it
-/// IS accepted from, which is what tells such a refusal apart from a reference
-/// the service cannot resolve at all
-/// ([`CONFIGURATION_ARN_NOT_FOUND_MESSAGE`]).
-///
-/// `accepted` is that set, in the spelling the `ConfigurationState` enum
-/// declares — so the sentence is built from the gate the handler applied rather
-/// than written out beside it, and a gate that admits more than one state says
-/// so.
-pub fn configuration_not_in_accepted_state(accepted: &[&str]) -> BadRequestException {
-    BadRequestException {
-        // The configuration the `Arn` names is what the call was refused on, as
-        // the cluster refusals name the cluster's own ARN member — by the wire
-        // name the configuration family's label carries
-        // ([`configuration_arn::CONFIGURATION_ARN_MEMBER`]).
-        invalid_parameter: Some(configuration_arn::CONFIGURATION_ARN_MEMBER.to_string()),
-        message: Some(state_gate::not_in_accepted_state_message(accepted)),
-    }
-}
-
-/// What Amazon MSK answers any configuration operation whose configuration
-/// reference — its `Arn`, or that `Arn` together with the `Revision` of it being
-/// named — resolves to nothing it holds.
-///
-/// A CONSTANT of the service, not built from the request: every operation of the
-/// configuration family reports a reference it cannot resolve as a bad request
-/// with this one fixed sentence — not as the `NotFoundException` the other
-/// resource families answer — which is what the behavioural corpus records the
-/// real service answering, for a configuration that was never minted or already
-/// deleted and for a revision number of an existing configuration that was never
-/// issued alike. The parameter at fault is named by
-/// `BadRequestException$InvalidParameter`, not by the message.
-pub const CONFIGURATION_ARN_NOT_FOUND_MESSAGE: &str = "Configuration ARN does not exist.";
-
-/// The refusal every configuration operation answers a configuration reference
-/// that resolves to nothing this endpoint's region holds with: a
-/// `BadRequestException` (HTTP 400) carrying
-/// [`CONFIGURATION_ARN_NOT_FOUND_MESSAGE`] and naming `arn` as the parameter at
-/// fault. The reference is the `Arn` alone where the operation names only a
-/// configuration, and the `Arn` plus the `Revision` where it names one revision
-/// of one, since a revision number the configuration never issued resolves to a
-/// revision just as little as an absent configuration resolves to a
-/// configuration.
-///
-/// Built HERE rather than in each handler so the readers, the update, the delete
-/// and the cluster updates that apply a configuration cannot drift apart on how
-/// an unresolvable configuration reference is reported: one condition, one
-/// envelope, whichever operation met it.
-pub fn configuration_arn_not_found() -> BadRequestException {
-    BadRequestException {
-        // `InvalidParameter` reports the parameter as the API names it on the
-        // wire — the configuration operations bind their `Arn` label as `arn` —
-        // not as the Smithy structure member is spelled.
-        invalid_parameter: Some(configuration_arn::CONFIGURATION_ARN_MEMBER.to_string()),
-        message: Some(CONFIGURATION_ARN_NOT_FOUND_MESSAGE.to_string()),
-    }
-}
-
-/// What Amazon MSK answers a create whose name is already taken: ONE fixed
-/// sentence for every resource the service names by name, disclosing neither the
-/// name submitted nor the resource already holding it.
-///
-/// A CONSTANT of the service, not built from the request: the conflict is about
-/// the name being taken, and the caller already knows which name it sent, so
-/// nothing of the request or of the stored resource reaches the text. The
-/// request member at fault is named by `ConflictException$InvalidParameter`
-/// instead.
-pub const NAME_ALREADY_EXISTS_MESSAGE: &str = "A resource with this name already exists.";
-
-/// The refusal a create answers a name another resource of its kind already
-/// holds with: a `ConflictException` (HTTP 409) carrying
-/// [`NAME_ALREADY_EXISTS_MESSAGE`] and naming, in `invalidParameter`, the
-/// request member that carried the name — by its wire name, which is what the
-/// API documents and what the caller's own request holds.
-///
-/// Built HERE rather than in each create handler because the sentence is the
-/// service's, not the resource type's: two creates refusing a taken name must
-/// not answer differently.
-pub fn name_already_exists(parameter: &str) -> ConflictException {
-    ConflictException {
-        invalid_parameter: Some(parameter.to_string()),
-        message: Some(NAME_ALREADY_EXISTS_MESSAGE.to_string()),
-    }
-}
-
-/// How Amazon MSK refuses a delete of a configuration a cluster still uses: two
-/// fixed sentences, the condition and what to do about it. Entirely fixed text —
-/// no configuration name, ARN, revision or cluster id is interpolated, so the
-/// refusal describes the condition rather than this endpoint's registry; which
-/// clusters hold the configuration is a listing the caller gets from the cluster
-/// readers.
-pub const CONFIGURATION_IN_USE_MESSAGE: &str =
-    "Configuration is in use by one or more clusters. Dissociate the configuration from the \
-     clusters.";
-
-/// Configurations one account may hold in one region, from the Amazon MSK
-/// service quota "Number of configurations per account" (100, per Region). A
-/// create past it is refused with the modelled `TooManyRequestsException`, so the
-/// registry's cardinality is bounded rather than growing with the number of
-/// calls.
-pub const MAX_CONFIGURATIONS_PER_REGION: usize = 100;
-
-/// Absolute ceiling on the configuration registry across every region a caller
-/// signs for, for the same reason [`MAX_CLUSTERS_IN_REGISTRY`] exists: the
-/// signing region comes from the request, so the per-region quota alone would
-/// still let a caller grow the store by naming new regions.
-pub const MAX_CONFIGURATIONS_IN_REGISTRY: usize = MAX_CONFIGURATIONS_PER_REGION * 64;
-
-/// How many revisions this emulator keeps for one configuration.
-///
-/// CHOSEN as a process-safety backstop, not an AWS quota: every update call
-/// appends a revision holding the body the request submitted, so an unbounded
-/// history would grow the store with the number of calls. Sized well past any
-/// realistic client script's update count, and enforced by refusing the append
-/// rather than evicting a revision, because a stored revision is immutable: a
-/// reader of an earlier revision must still see the body it was stored with.
-pub const MAX_REVISIONS_PER_CONFIGURATION: usize = 100;
-
-/// How many bytes of `server.properties` one stored configuration revision may
-/// hold.
-///
-/// CHOSEN as a process-safety backstop, not an AWS quota: the modelled member is
-/// a blob with no length constraint, so without a ceiling a single call could
-/// store an arbitrarily large body. Sized far past any realistic
-/// `server.properties` file, which holds at most a few hundred short properties.
-pub const MAX_SERVER_PROPERTIES_BYTES: usize = 256 * 1024;
-
-/// Whether a submitted `server.properties` body is longer than this emulator
-/// stores for one revision. The one test both record paths that store a body
-/// apply — [`ConfigurationRecord::created`] for revision 1 and
-/// [`ConfigurationRecord::append_revision`] for every later one — so a stored body
-/// is bounded whichever call stored it, and a handler cannot bypass the ceiling by
-/// minting a record instead of appending to one.
-pub fn server_properties_too_large(body: &[u8]) -> bool {
-    body.len() > MAX_SERVER_PROPERTIES_BYTES
 }
 
 /// How many bytes of policy document one cluster's resource-based policy may
@@ -3809,180 +3586,6 @@ pub fn decode_cluster_page_token(token: &str) -> Option<String> {
     decode_page_token(CLUSTER_PAGE_TOKEN_PREFIX, token)
 }
 
-impl ConfigurationRecord {
-    /// Mint a configuration from the submitted request: derive its identity from
-    /// `suffix` (the registry's monotonic counter) and store the submitted body
-    /// as revision 1.
-    ///
-    /// `region` is the caller's signing region, `now` the creation instant. The
-    /// ARN takes the form the real service mints,
-    /// `arn:<partition>:kafka:<region>:<account>:configuration/<name>/<id>-<ordinal>`.
-    ///
-    /// Refuses a body longer than [`MAX_SERVER_PROPERTIES_BYTES`], exactly as
-    /// [`Self::append_revision`] refuses one: revision 1 is a stored body like any
-    /// other, so the ceiling lives on BOTH paths that store one and the bound
-    /// cannot be bypassed by minting a record instead of appending to it.
-    pub fn created(
-        region: &str,
-        suffix: u64,
-        now: SystemTime,
-        input: CreateConfigurationInput,
-    ) -> Result<Self, RevisionRejected> {
-        if server_properties_too_large(&input.server_properties) {
-            return Err(RevisionRejected::BodyTooLarge);
-        }
-        let name = input.name;
-        // The registry's counter, as the 1-based ordinal AWS puts at the end of
-        // a configuration ARN; the SAME value seeds the opaque id before it.
-        let ordinal = suffix + 1;
-        let digest = stable_digest(&format!(
-            "configuration:{}:{region}:{name}:{ordinal}",
-            ::engine::emulator_account_id()
-        ));
-        let arn = ::engine::emulator_arn(
-            "kafka",
-            region,
-            &format!(
-                "configuration/{name}/{}-{ordinal}",
-                uuid_v4_shaped_from_digest(&digest)
-            ),
-        );
-        // `Description` is optional on the request and on the readers that
-        // report it, and an empty description is no description, so the one
-        // normalisation decides what is stored.
-        let description = stored_description(input.description);
-        Ok(Self {
-            arn,
-            name,
-            region: region.to_string(),
-            kafka_versions: input.kafka_versions.unwrap_or_default(),
-            creation_time: now,
-            state: CONFIGURATION_STATE_ACTIVE.to_string(),
-            removal_due: None,
-            revisions: vec![ConfigurationRevisionRecord {
-                revision: 1,
-                creation_time: now,
-                description: description.clone(),
-                server_properties: input.server_properties,
-            }],
-            description,
-        })
-    }
-
-    /// Whether this configuration is still part of the registry a caller at
-    /// `now` sees: one whose removal the clock already owes is gone, whether or
-    /// not the record has been pruned yet.
-    pub fn is_live(&self, now: SystemTime) -> bool {
-        self.removal_due.is_none_or(|due| now < due)
-    }
-
-    /// Accept this configuration's deletion at `now`: move it to `DELETING` and
-    /// record the instant the clock owes its removal from the registry.
-    ///
-    /// Idempotent — a configuration already `DELETING` keeps the removal instant
-    /// it was given, so repeating the call cannot postpone the removal.
-    pub fn begin_deletion(&mut self, now: SystemTime) {
-        if self.removal_due.is_some() {
-            return;
-        }
-        self.state = CONFIGURATION_STATE_DELETING.to_string();
-        self.removal_due = Some(now + CONFIGURATION_DELETION_DELAY);
-    }
-
-    /// The newest stored revision. Infallible on a registered configuration:
-    /// [`Self::created`] stores revision 1 and an update only ever appends.
-    pub fn latest_revision(&self) -> &ConfigurationRevisionRecord {
-        self.revisions
-            .last()
-            .expect("a configuration always holds at least revision 1")
-    }
-
-    /// Store `server_properties` as this configuration's next revision and hand
-    /// the stored revision back.
-    ///
-    /// A configuration's revision history is append-only: the submitted body
-    /// becomes the revision one past the current latest and no stored revision
-    /// is ever rewritten, which is what lets a reader of an earlier revision see
-    /// the body that revision was created with. `description` is that revision's
-    /// own description, normalised through [`stored_description`] — `None` when
-    /// the request named none or named an empty one, since
-    /// `ConfigurationRevision$Description` is optional and reports a revision
-    /// with no description by omitting the member. The configuration's own
-    /// description is the one it was created with.
-    ///
-    /// This is the one append path, so it is also the one place the history's
-    /// ceilings are enforced: it refuses, storing nothing, a body past
-    /// [`MAX_SERVER_PROPERTIES_BYTES`] and an append past
-    /// [`MAX_REVISIONS_PER_CONFIGURATION`].
-    pub fn append_revision(
-        &mut self,
-        now: SystemTime,
-        description: Option<String>,
-        server_properties: Vec<u8>,
-    ) -> Result<&ConfigurationRevisionRecord, RevisionRejected> {
-        if server_properties_too_large(&server_properties) {
-            return Err(RevisionRejected::BodyTooLarge);
-        }
-        if self.revisions.len() >= MAX_REVISIONS_PER_CONFIGURATION {
-            return Err(RevisionRejected::HistoryFull);
-        }
-        let revision = self.latest_revision().revision + 1;
-        self.revisions.push(ConfigurationRevisionRecord {
-            revision,
-            creation_time: now,
-            description: stored_description(description),
-            server_properties,
-        });
-        Ok(self.latest_revision())
-    }
-
-    /// The stored revision numbered `revision`, or `None` when this
-    /// configuration holds no such revision — the distinction between a revision
-    /// number a reader reports and one it must refuse as absent.
-    pub fn revision(&self, revision: i64) -> Option<&ConfigurationRevisionRecord> {
-        self.revisions
-            .iter()
-            .find(|stored| stored.revision == revision)
-    }
-
-    /// The configuration as the `Configuration` shape `ListConfigurations` and
-    /// `DescribeConfiguration` report, so every reader of this record renders it
-    /// the same way.
-    pub fn to_configuration(&self) -> Configuration {
-        let latest = self.latest_revision();
-        Configuration {
-            arn: self.arn.clone(),
-            creation_time: ::aws_smithy_types::DateTime::from(self.creation_time),
-            // `Configuration$Description` is `@required` on this shape, so the
-            // member is always written and a configuration that has no
-            // description can only be rendered with the empty string here. The
-            // readers whose own member is OPTIONAL
-            // (`DescribeConfigurationResponse$Description`) omit it instead —
-            // which is also why the empty string a request may submit is stored
-            // as no description at all.
-            description: self.description.clone().unwrap_or_default(),
-            kafka_versions: self.kafka_versions.clone(),
-            latest_revision: latest.to_configuration_revision(),
-            name: self.name.clone(),
-            state: self.state.clone(),
-        }
-    }
-}
-
-impl ConfigurationRevisionRecord {
-    /// This revision as the modelled `ConfigurationRevision` shape, so the
-    /// writer and every reader of a stored revision render it the same way.
-    pub fn to_configuration_revision(&self) -> ConfigurationRevision {
-        ConfigurationRevision {
-            creation_time: ::aws_smithy_types::DateTime::from(self.creation_time),
-            // Optional on the shape, so a revision that has no description is
-            // reported by leaving the member out.
-            description: self.description.clone(),
-            revision: self.revision,
-        }
-    }
-}
-
 /// How many characters of a cluster's NAME the alias MSK derives for it carries.
 ///
 /// The alias is the name truncated to this many characters, a hyphen and
@@ -4297,6 +3900,13 @@ struct ClusterIdentity {
 /// emulated cluster as the kind it really is.
 pub const SERVERLESS_CLUSTER_ARN_SEGMENT: &str = "s2";
 
+/// The LETTER that segment opens with, which is what says the cluster has no
+/// customer broker nodes: the digits after it are the generation of MSK Serverless
+/// the cluster runs on, so a reader of the ARN's form tests the letter and admits
+/// any generation ([`is_serverless_cluster_arn`]), while this service mints the
+/// one segment above.
+pub const SERVERLESS_CLUSTER_ARN_MARKER: &str = "s";
+
 /// The segment a cluster ARN ends in, for a cluster of `cluster_type` registered
 /// under the 1-based `ordinal`: the serverless marker for a serverless cluster,
 /// and the cluster's own ordinal for a provisioned one.
@@ -4513,6 +4123,23 @@ fn connectivity_cluster_info(
         }),
         ..MutableClusterInfo::default()
     }
+}
+
+/// The connectivity a SERVERLESS cluster operation reports on one side of itself,
+/// as `ServerlessConnectivityInfo`: the network layer the cluster's clients reach
+/// it over, read out of the same `MutableClusterInfo` the operation stored for that
+/// side — so the two views of one operation cannot disagree about it — and `None`
+/// where that side carries no network type at all.
+fn serverless_connectivity_info(side: &MutableClusterInfo) -> Option<ServerlessConnectivityInfo> {
+    let network_type = side
+        .connectivity_info
+        .as_ref()?
+        .network_type
+        .as_ref()?
+        .clone();
+    Some(ServerlessConnectivityInfo {
+        network_type: Some(network_type),
+    })
 }
 
 /// The monitoring attributes a cluster operation reports, as

@@ -181,6 +181,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // This is the V1 read, and it reports the broker nodes, the ZooKeeper
+        // ensemble and the Apache Kafka version a serverless cluster has none of, so
+        // the API VERSION — not the resource — decides a reference of the serverless
+        // form: refused on the ARN's own form, ahead of resolving it, so a
+        // serverless-form ARN this endpoint holds nothing under is answered exactly
+        // as a live serverless cluster's own ARN is, and `DescribeClusterV2` goes on
+        // serving both kinds under either ([`crate::state::provisioned_only_api`]).
+        if let Some(refusal) = crate::state::provisioned_only_api(&input.cluster_arn) {
+            return Err(DescribeClusterErrorModeled::BadRequestException(refusal).into());
+        }
         // Everything read off the cluster record is read under ONE guard, in a scope of
         // its own: the hand-over below awaits, and a lock held across an await would make
         // this future non-`Send`.

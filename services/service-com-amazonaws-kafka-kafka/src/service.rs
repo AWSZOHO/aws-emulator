@@ -194,21 +194,21 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // The two CREATES of a cluster are served through the endpoint that reads
-        // the network type the submitted body asks for before the modelled request
-        // walk reads that body against the operation's own shape
-        // ([`ClusterCreateEndpoint`]); every other operation, and everything else
-        // about those two, resolves through the generated routing table exactly as
-        // before. A request is matched by the routing key the protocol resolves
-        // for it, so the claim comes from the model's own HTTP bindings rather
-        // than from a method and path spelled here.
+        // The operations carrying a value the modelled request walk would report as
+        // an unreadable body — a cluster's network type, a topic's counts — are
+        // served through the endpoint that reads that member first
+        // ([`BodyMemberEndpoint`]); every other operation, and everything else about
+        // those, resolves through the generated routing table exactly as before. A
+        // request is matched by the routing key the protocol resolves for it, so the
+        // claim comes from the model's own HTTP bindings rather than from a method
+        // and path spelled here.
         let key = self
             .entry
             .wire_protocol(req)
             .protocol()
             .routing_key(req)
             .ok()?;
-        CLUSTER_CREATE_ENDPOINTS
+        BODY_MEMBER_ENDPOINTS
             .iter()
             .find(|endpoint| endpoint.routing_key == key)
             .map(|endpoint| endpoint as &dyn ErasedOperation)
@@ -267,54 +267,123 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 }
 
-/// One CREATE of a cluster as the ROUTER reaches it: the modelled operation, with
-/// the network type the submitted body asks for read first.
+/// One operation carrying a value the MODEL's own reading would report as an
+/// unreadable body, as the ROUTER reaches it: the modelled operation, with that
+/// value read first.
 ///
-/// `ConnectivityInfo$NetworkType` is a modelled enum, so the model's own reading of
-/// a request refuses a value outside its value set as a body the service could not
-/// read — naming no member and stating nothing about the network type. That is not
-/// what Amazon MSK answers such a value with: it answers the member's own rule
-/// (`crate::state::network_type_violation`), naming `networkType` in
-/// `invalidParameter`. The value therefore has to be judged BEFORE the modelled
-/// request walk reads the body against the operation's shape, which is why this
-/// endpoint reads that ONE member off the submitted body and answers the rule
-/// itself. Everything else about the request, and every other rule the model
-/// declares, is the walk's exactly as before.
+/// A value outside a rule the model DECLARES — a `NetworkType` outside its enum's
+/// value set, a topic count below the `range` its target carries — is refused by the
+/// modelled request walk before any handler runs, as a body the service could not
+/// read: naming no member and stating nothing about the value. That is not what
+/// Amazon MSK answers such a value with. It answers the member's OWN rule, naming
+/// the member in `invalidParameter`, so the value has to be judged BEFORE that walk
+/// — which is what this endpoint does, reading exactly the members
+/// [`Self::members`] names off the submitted body and answering their rules itself.
+/// Everything else about the request, and every other rule the model declares, is
+/// the walk's exactly as before.
 ///
 /// Zero-sized and engine-free: the request is served by the operation the
-/// service's own routing table holds, so there is exactly one of each create and
+/// service's own routing table holds, so there is exactly one of each operation and
 /// each keeps the one shared engine.
-pub struct ClusterCreateEndpoint {
-    /// The key the generated routing table holds this create under — its own
+pub struct BodyMemberEndpoint {
+    /// The key the generated routing table holds this operation under — its own
     /// modelled name, which is also the key the protocol resolves for a request
     /// addressed to it.
     routing_key: &'static str,
-    /// The members leading from the request body to the broker-access
-    /// configuration this create carries, as the wire spells them. The two creates
-    /// carry the same configuration at different depths, which is the only way
-    /// they differ here.
-    connectivity_path: &'static [&'static str],
-    /// This create's own `BadRequestException`, built by the operation that
+    /// The members of the submitted body this endpoint reads, each with the rule
+    /// the operation admits its value by.
+    members: &'static [BodyMemberRule],
+    /// This operation's own `BadRequestException`, built by the operation that
     /// answers it, so the refusal this endpoint renders is the operation's rather
     /// than a second spelling of it.
     refusal: fn(&str, String) -> Box<dyn smithy_server_runtime::OperationError>,
 }
 
-/// Both creates, as the one place that says which operations are served this way.
-static CLUSTER_CREATE_ENDPOINTS: &[ClusterCreateEndpoint] = &[
-    ClusterCreateEndpoint {
+/// ONE member of a submitted body and the rule its value is admitted by.
+struct BodyMemberRule {
+    /// The members leading from the body to the value, as the WIRE spells them.
+    path: &'static [&'static str],
+    /// Why the value carried there cannot be acted on — the member at fault and
+    /// the sentence stating the rule — or `None` when it can. The rules are the
+    /// service's own ([`crate::state`]); what this file adds is where in the body
+    /// the value is read from.
+    rule: fn(&serde_json::Value) -> Option<(&'static str, String)>,
+}
+
+/// Every operation served this way, as the one place that says which they are and
+/// which of their members are read ahead of the modelled walk.
+static BODY_MEMBER_ENDPOINTS: &[BodyMemberEndpoint] = &[
+    BodyMemberEndpoint {
         routing_key: "CreateCluster",
-        connectivity_path: &["brokerNodeGroupInfo", "connectivityInfo"],
+        members: &[BodyMemberRule {
+            path: &["brokerNodeGroupInfo", "connectivityInfo", "networkType"],
+            rule: created_network_type,
+        }],
         refusal: crate::ops::create_cluster::erased_bad_request,
     },
-    ClusterCreateEndpoint {
+    BodyMemberEndpoint {
         routing_key: "CreateClusterV2",
-        connectivity_path: &["provisioned", "brokerNodeGroupInfo", "connectivityInfo"],
+        members: &[BodyMemberRule {
+            path: &[
+                "provisioned",
+                "brokerNodeGroupInfo",
+                "connectivityInfo",
+                "networkType",
+            ],
+            rule: created_network_type,
+        }],
         refusal: crate::ops::create_cluster_v2::erased_bad_request,
+    },
+    BodyMemberEndpoint {
+        routing_key: "UpdateConnectivity",
+        members: &[BodyMemberRule {
+            path: &["connectivityInfo", "networkType"],
+            rule: updated_network_type,
+        }],
+        refusal: crate::ops::update_connectivity::erased_bad_request,
+    },
+    BodyMemberEndpoint {
+        routing_key: "CreateTopic",
+        members: &[
+            BodyMemberRule {
+                path: &["partitionCount"],
+                rule: created_partition_count,
+            },
+            BodyMemberRule {
+                path: &["replicationFactor"],
+                rule: created_replication_factor,
+            },
+        ],
+        refusal: crate::ops::create_topic::erased_bad_request,
     },
 ];
 
-impl smithy_server_runtime::ErasedOperation for ClusterCreateEndpoint {
+/// The network type a CREATE asks for, read as the wire carries it (a string) and
+/// judged by the rule a create admits one by.
+fn created_network_type(submitted: &serde_json::Value) -> Option<(&'static str, String)> {
+    crate::state::network_type_violation(submitted.as_str()?)
+}
+
+/// The same member on the UPDATE, judged by the rule that operation admits one by.
+fn updated_network_type(submitted: &serde_json::Value) -> Option<(&'static str, String)> {
+    crate::state::update_network_type_violation(submitted.as_str()?)
+}
+
+/// The partition count a topic create asks for, read as the wire carries it (a
+/// number) and judged by the floor the model states for it.
+fn created_partition_count(submitted: &serde_json::Value) -> Option<(&'static str, String)> {
+    crate::state::topic_count_violation(crate::state::PARTITION_COUNT_MEMBER, submitted.as_i64()?)
+}
+
+/// The same for the replication factor, which carries the same floor.
+fn created_replication_factor(submitted: &serde_json::Value) -> Option<(&'static str, String)> {
+    crate::state::topic_count_violation(
+        crate::state::REPLICATION_FACTOR_MEMBER,
+        submitted.as_i64()?,
+    )
+}
+
+impl smithy_server_runtime::ErasedOperation for BodyMemberEndpoint {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
@@ -322,7 +391,7 @@ impl smithy_server_runtime::ErasedOperation for ClusterCreateEndpoint {
         ctx: &'r smithy_server_runtime::OperationContext<'r>,
     ) -> smithy_server_runtime::BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
         Box::pin(async move {
-            if let Some(refused) = self.unsupported_network_type(svc, req) {
+            if let Some(refused) = self.refused_member(svc, req) {
                 return refused;
             }
             match svc.definition().routing_table().get(self.routing_key) {
@@ -343,29 +412,30 @@ impl smithy_server_runtime::ErasedOperation for ClusterCreateEndpoint {
     }
 }
 
-impl ClusterCreateEndpoint {
-    /// The refusal the submitted body earns when the network type it asks for is
-    /// not one a cluster is brought up on — rendered in the protocol the request is
-    /// served in, so it goes out as the same `BadRequestException` the operation's
-    /// own refusals do — or `None` when the body asks for nothing this rule
-    /// refuses.
+impl BodyMemberEndpoint {
+    /// The refusal the submitted body earns for the FIRST of this endpoint's
+    /// members whose value the operation does not admit — rendered in the protocol
+    /// the request is served in, so it goes out as the same `BadRequestException`
+    /// the operation's own refusals do — or `None` when the body carries nothing
+    /// those rules refuse.
     ///
-    /// Reads exactly ONE member, at the place the model binds it
-    /// ([`Self::connectivity_path`] then `networkType`), and only when the body is
-    /// JSON carrying it as a string. Everything else about the body is left to the
-    /// modelled request walk, which reads it against the operation's own shape.
-    fn unsupported_network_type(
+    /// Reads exactly the members [`Self::members`] names, at the places the model
+    /// binds them, and only when the body is JSON carrying each in the form its
+    /// rule reads. Everything else about the body is left to the modelled request
+    /// walk, which reads it against the operation's own shape.
+    fn refused_member(
         &self,
         svc: &dyn Service,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<aws_smithy_runtime_api::http::Response> {
         let submitted: serde_json::Value = serde_json::from_slice(req.body().bytes()?).ok()?;
-        let mut carried = &submitted;
-        for member in self.connectivity_path {
-            carried = carried.get(member)?;
-        }
-        let network_type = carried.get(crate::state::NETWORK_TYPE_MEMBER)?.as_str()?;
-        let (parameter, message) = crate::state::network_type_violation(network_type)?;
+        let (parameter, message) = self.members.iter().find_map(|member| {
+            let mut carried = &submitted;
+            for step in member.path {
+                carried = carried.get(step)?;
+            }
+            (member.rule)(carried)
+        })?;
         let refusal = (self.refusal)(parameter, message);
         svc.definition()
             .wire_protocol(req)

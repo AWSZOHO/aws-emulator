@@ -310,7 +310,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ) {
                 return Err(
                     CreateTopicErrorModeled::BadRequestException(BadRequestException {
-                        invalid_parameter: Some("replicationFactor".to_string()),
+                        invalid_parameter: Some(
+                            crate::state::REPLICATION_FACTOR_MEMBER.to_string(),
+                        ),
                         message: Some(message),
                     })
                     .into(),
@@ -403,4 +405,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .await;
         Ok(output)
     }
+}
+
+/// This operation's refusal of a request value it cannot create a topic from: the
+/// modelled `BadRequestException` (HTTP 400), naming the member at fault by the
+/// camelCase name the API documents and the request itself carries.
+fn bad_request(parameter: &str, message: String) -> CreateTopicError {
+    CreateTopicErrorModeled::BadRequestException(BadRequestException {
+        invalid_parameter: Some(parameter.to_string()),
+        message: Some(message),
+    })
+    .into()
+}
+
+/// This operation's own `BadRequestException`, type-erased so the endpoint that
+/// reads the counts a body asks for AHEAD of the modelled request walk
+/// (`crate::service`) can render it in the protocol the request is served in.
+///
+/// The refusal is this operation's, built here from the one helper every other
+/// refusal of it is built from, so the endpoint adds no second spelling of it.
+pub(crate) fn erased_bad_request(
+    parameter: &str,
+    message: String,
+) -> Box<dyn smithy_server_runtime::OperationError> {
+    Box::new(bad_request(parameter, message))
 }

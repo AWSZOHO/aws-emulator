@@ -296,17 +296,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The one network type this operation moves a cluster TO is the one value
+        // it admits, and a value it does not is answered on the VALUE — before the
+        // cluster's kind, state or version is judged, since no read of the cluster
+        // and no retry fixes it, and in the member's own sentence rather than in the
+        // generic parameter one the stale-version refusal below keeps, so a client
+        // can tell the two apart ([`crate::state::update_connectivity_violation`]).
+        // A value the model's own enum does not name is judged by the same rule
+        // ahead of the request walk (`crate::service::BodyMemberEndpoint`), which
+        // would otherwise report it as a body this service could not read.
+        if let Some((parameter, message)) =
+            crate::state::update_connectivity_violation(input.connectivity_info.as_ref())
+        {
+            return Err(bad_request(parameter, message));
+        }
+
+        // This update reconfigures how CLIENTS REACH the cluster, and which parts of
+        // that surface a cluster HAS follows from its kind: the brokers' public
+        // access, their multi-VPC private connectivity and the ZooKeeper ensemble
+        // are a provisioned cluster's, and a serverless cluster has none of them —
+        // MSK Serverless runs the brokers itself — so a request naming one of them
+        // is refused on the cluster's kind. The NETWORK TYPE is the one part both
+        // kinds carry (`Serverless$ConnectivityInfo` models it as
+        // `ConnectivityInfo` does), so a serverless cluster is moved onto the other
+        // network layer by this same call.
         if cluster.is_serverless() {
-            // This update reconfigures how clients reach the brokers, and a
-            // serverless cluster has no brokers: its connectivity is the VPC
-            // configuration its create submitted.
-            return Err(
-                UpdateConnectivityErrorModeled::BadRequestException(BadRequestException {
-                    invalid_parameter: Some(crate::state::CLUSTER_ARN_MEMBER.to_string()),
-                    message: Some(crate::state::PROVISIONED_ONLY_MESSAGE.to_string()),
-                })
-                .into(),
-            );
+            if let Some(member) = provisioned_only_member(
+                input.connectivity_info.as_ref(),
+                input.zookeeper_access.as_ref(),
+            ) {
+                return Err(
+                    UpdateConnectivityErrorModeled::BadRequestException(BadRequestException {
+                        invalid_parameter: Some(member.to_string()),
+                        message: Some(crate::state::PROVISIONED_ONLY_MESSAGE.to_string()),
+                    })
+                    .into(),
+                );
+            }
         }
         // A cluster reconfigures one change at a time, and the version the caller
         // is updating FROM is what decides which of the two refusals that implies:
@@ -354,4 +380,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             cluster_operation_arn: Some(operation_arn),
         })
     }
+}
+
+/// The member a submitted connectivity change names that only a PROVISIONED
+/// cluster has, or `None` when the request asks for nothing of the sort.
+///
+/// Those are the parts of the surface that are the BROKERS': whether their
+/// endpoints are reachable from the internet (`ConnectivityInfo$PublicAccess`),
+/// which schemes they admit over a multi-VPC private connection
+/// (`ConnectivityInfo$VpcConnectivity`) and whether the cluster's ZooKeeper
+/// ensemble is reachable (`ZookeeperAccess`). A cluster whose brokers Amazon MSK
+/// runs itself has none of them, which is what makes such a request one its kind
+/// cannot serve; the network type is left out because both kinds carry it.
+///
+/// Named by its WIRE spelling, as every refusal of this service names the
+/// parameter at fault, and the FIRST one the request carries, so a body naming
+/// several is answered about one member rather than about a list.
+fn provisioned_only_member(
+    connectivity_info: Option<&ConnectivityInfo>,
+    zookeeper_access: Option<&ZookeeperAccess>,
+) -> Option<&'static str> {
+    if connectivity_info.is_some_and(|info| info.public_access.is_some()) {
+        return Some("publicAccess");
+    }
+    if connectivity_info.is_some_and(|info| info.vpc_connectivity.is_some()) {
+        return Some("vpcConnectivity");
+    }
+    zookeeper_access.map(|_| "zookeeperAccess")
+}
+
+/// This operation's refusal of a request member it cannot act on: the modelled
+/// `BadRequestException` (HTTP 400), naming the member at fault by the camelCase
+/// name the API documents and the request itself carries.
+fn bad_request(parameter: &str, message: String) -> UpdateConnectivityError {
+    UpdateConnectivityErrorModeled::BadRequestException(BadRequestException {
+        invalid_parameter: Some(parameter.to_string()),
+        message: Some(message),
+    })
+    .into()
+}
+
+/// This operation's own `BadRequestException`, type-erased so the endpoint that
+/// reads the network type a body asks for AHEAD of the modelled request walk
+/// (`crate::service`) can render it in the protocol the request is served in.
+///
+/// The refusal is this operation's, built here from the one helper every other
+/// refusal of it is built from, so the endpoint adds no second spelling of it.
+pub(crate) fn erased_bad_request(
+    parameter: &str,
+    message: String,
+) -> Box<dyn smithy_server_runtime::OperationError> {
+    Box::new(bad_request(parameter, message))
 }
