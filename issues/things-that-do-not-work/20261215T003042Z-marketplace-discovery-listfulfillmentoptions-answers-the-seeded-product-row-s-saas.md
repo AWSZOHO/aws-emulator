@@ -1,0 +1,69 @@
+Issue-Source: trace-sweep-divergence
+Issue-Trace: marketplace-discovery-search-listings-and-drill-into-listing
+Issue-Step: task#4
+Issue-Severity: MEDIUM
+Issue-Corpus: simparity-wire-aws-v1
+Issue-Corpus-Kind: wire
+Issue-Trace-Ids: marketplace-discovery-search-listings-and-drill-into-listing
+Issue-Shape-Id: com.amazonaws.marketplacediscovery#AWSMarketplaceDiscovery
+Issue-Key: marketplace-discovery|ListFulfillmentOptions|2xx->2xx|$.fulfillmentOptions[*]
+Issue-Finder-Service: com.amazonaws.marketplacediscovery#AWSMarketplaceDiscovery
+Issue-Trace-Services: com.amazonaws.marketplacediscovery#AWSMarketplaceDiscovery
+Issue-Commit: 4aef10deb2f3d28052a31976fac5b9a68275aed7
+
+# ListFulfillmentOptions answers the seeded product row's SaaS option instead of the addressed product's
+
+> _Note: this issue was identified against the code base at commit `4aef10deb2f3d28052a31976fac5b9a68275aed7`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+ListFulfillmentOptions
+
+## Description
+This issue carries ONE cause, in marketplace-discovery, 200 -> 200 (no status and no error-shape divergence; the whole of it is in the response body). The replay of this checkout reports the cluster with stub_path EMPTY and owned_by EMPTY: no filed issue carries its replay key.
+
+=== Cause 1 of 1: ListFulfillmentOptions returns the fulfillment option of the emulator's seeded catalog row rather than the one the requested productId names ===
+
+AWS: Smithy (services/service-com-amazonaws-marketplacediscovery-awsmarketplacediscovery/smithy-model/com-amazonaws-marketplacediscovery-awsmarketplacediscovery.json) ListFulfillmentOptions: POST /2026-02-05/listFulfillmentOptions, @readonly, success 200, @paginated {inputToken nextToken, outputToken nextToken, pageSize maxResults, items fulfillmentOptions}; input productId @required @length(1..255) @pattern ^[\w\-]+$, locale, maxResults @range(1..50) default 25, nextToken @length(0..8192) @pattern ^[a-zA-Z0-9+/=]+$; output requires fulfillmentOptions (FulfillmentOptionsList); errors ResourceNotFoundException 404 / AccessDeniedException 403 / ValidationException 400 / ThrottlingException 429 / InternalServerException 500. FulfillmentOption is a union, "Describes a fulfillment option for a product. Each element contains exactly one fulfillment option type." SaasFulfillmentOption requires fulfillmentOptionId ("The unique identifier of the fulfillment option"), fulfillmentOptionType (FulfillmentOptionType, value SAAS), fulfillmentOptionDisplayName, quickLaunch (SaasQuickLaunchStatus) and deploymentTemplates (default []), with optional fulfillmentUrl ("The URL of the seller's software registration landing page"), launchUrl, usageInstructions and availableFromTime ("The date and time when the SaaS product became available for fulfillment"). The model fixes no CONTENT, so content is recorded behavior only: the page restates the fulfillment options the catalog holds FOR THE PRODUCT the productId names, each option carrying its own stored identifier and its own stored availability date - the date that product became available for fulfillment, which is a property of the record and not of the run.
+
+Emulator: 200, and the option's SHAPE is right (exactly one SAAS option, fulfillmentOptionType SAAS, fulfillmentOptionDisplayName "SaaS", quickLaunch DISABLED, deploymentTemplates []), but the element as a whole is the seeded row's rather than the addressed product's: the replay reports $.fulfillmentOptions[0] with the recorded option absent and a differently-identified option in its place, whose availableFromTime is a different date from the one the addressed record stores (recorded 1719446400 vs served 1718928000 - a fixed stored availability date on both sides, not a clock reading) and whose fulfillmentOptionId is minted for the seeded row. This is the SAME substitution the two sibling steps of this very fixture show: the handler looks the productId up in the emulator's built-in seeded catalog (services/.../src/ops/list_fulfillment_options.rs line 197, state.products.get(&input.product_id)) and projects that row's options (line 212-213, product.fulfillment_options(locale, announced_page_base(ctx))), so the product record the id resolves to is the seeder's row ('Borealis Structured Data Service' / sp-borealis) rather than the record the recording addressed, and every field of its fulfillment option follows from that row.
+
+Why: ListFulfillmentOptions is the step a buyer's client takes after drilling into a product, to decide HOW the product is deployed and WHEN it became available. A client that renders or filters on availableFromTime (for example to show "available since", or to exclude options not yet available at a given date) shows a date the addressed product does not have, and a client that persists or re-submits the returned fulfillmentOptionId downstream is carrying an identifier belonging to another catalog row. Because the substitution is consistent across GetListing, GetProduct and this call, cross-checking the three cannot detect it.
+
+Fix: not the serializer and not the pagination cursor - the modelled members are all present, the page is cut correctly and the cursor round-trips. The fault is in the seeded catalog this operation reads and the record it resolves a productId to: the seeded product rows built once on Default in services/service-com-amazonaws-marketplacediscovery-awsmarketplacediscovery/src/state.rs and the per-product fulfillment-option projection the ListFulfillmentOptions handler calls, so that the options returned - and each option's stored identifier and availability date - are those of the product the requested productId names.
+
+NOT CLAIMED by this issue: the emulator's own host and port, and the fulfillmentUrl path it mints. SaasFulfillmentOption$fulfillmentUrl names a page a BUYER follows on the seller's own host, which the emulator neither owns nor answers on, and the crate documents the deliberate choice to publish it on the address this process answers requests at (src/state/saas_fulfillment.rs lines 3-18, src/state.rs lines 20-25, announced_page_base). A URL on any other address would not be dereferenceable, so the divergence of the fulfillmentUrl host/port/path is environment-dependent and is explicitly not part of this finding. Also not claimed: the literal recorded id values ('fo-cugxhhnyag2n4' vs 'fo-3a4c1523fa2b5') as byte strings, or the example.com media path in the recording. What IS claimed: that the option returned for a productId belongs to the product that id names, so that its stored availability date and its identifier are that product's.
+
+OVERLAP, NOT COVERAGE - read before closing: 20261214T221421Z-marketplace-discovery-catalog-reads-project-seeded-rows-truncated-resource-lists.md describes the same shared seeded-catalog fault for GetListing (task#2), GetProduct (task#3) and SearchListings, and explicitly disclaims "any clock- or seed-derived timestamp". It does NOT carry the replay key of this step (the replay reports marketplace-discovery-search-listings-and-drill-into-listing#task#4 as owned_by EMPTY) and its causes do not include ListFulfillmentOptions, so closing it does not close this step. Re-replay task#4 specifically.
+
+Traces: marketplace-discovery-search-listings-and-drill-into-listing#task#4 (ListFulfillmentOptions, expected 200 / got 200, diverging key $.fulfillmentOptions[0]).
+
+## Evidence
+Replay of trace set simparity-wire-aws-v1 against the emulator built from this checkout: emulator_up=true, bootstrap_signal=false, emulator_detail "/__admin/health answered 200 and the :41973 data listener accepts". 8 fixtures replayed, 28 steps - 15 passed, 10 mismatched, 3 blocked, 0 errored, score_pct 53.6, 7 divergence clusters, not_implemented=0. marketplace-discovery is bootstrapped (crate service-com-amazonaws-marketplacediscovery-awsmarketplacediscovery; the bootstrap tool reports nothing pending) and answers normally.
+
+CAUSE 1 - fixture_id marketplace-discovery-search-listings-and-drill-into-listing, step_key task#4, operation ListFulfillmentOptions, expected_status 200 / actual_status 200, verdict mismatch, affected_count 1 (no other member), stub_path EMPTY, owned_by EMPTY. divergence_key: 'service=marketplace-discovery|ListFulfillmentOptions|status=200->200|keys=$.fulfillmentOptions[0]'.
+
+Detail verbatim from the replay:
+$.fulfillmentOptions[0]: missing (expected {'saasFulfillmentOption': {'availableFromTime': 1719446400.0, 'deploymentTemplates': [], 'fulfillmentOptionDisplayName': 'SaaS', 'fulfillmentOptionId': 'fo-cugxhhnyag2n4', 'fulfillmentOptionType': 'SAAS', 'fulfillmentUrl': 'https://example.com/media/19', 'quickLaunch': 'DISABLED'}}, got {'saasFulfillmentOption': {'fulfillmentOptionId': 'fo-3a4c1523fa2b5', 'fulfillmentOptionType': 'SAAS', 'fulfillmentOptionDisplayName': 'SaaS', 'fulfillmentUrl': 'https://127.0.0.1:44615/_aws/marketplace-discovery-saas-fulfillment/fo-3a4c1523fa2b5/07f463ad2419ef38cf5d624cc110bd6043bc0402ab1d1655b295ec04f0f3abfb666f2d33613463313532336661326235/register', 'availableFromTime': 1718928000, 'quickLaunch': 'DISABLED', 'deploymentTemplates': []}})
+
+EXPECTED vs ACTUAL, field by field:
+- fulfillmentOptionType SAAS vs SAAS - MATCHES.
+- fulfillmentOptionDisplayName 'SaaS' vs 'SaaS' - MATCHES.
+- quickLaunch 'DISABLED' vs 'DISABLED' - MATCHES.
+- deploymentTemplates [] vs [] - MATCHES.
+- availableFromTime 1719446400 (2024-06-27T00:00:00Z) vs 1718928000 (2024-06-21T00:00:00Z) - DIVERGES. Both sides are fixed stored availability dates, not clock readings and not per-run values; the served one is the seeded row's.
+- fulfillmentOptionId 'fo-cugxhhnyag2n4' vs 'fo-3a4c1523fa2b5' - the served id is minted for the seeded row, not the addressed record's. The literal byte strings are not asserted; that the option belongs to the addressed product is.
+- fulfillmentUrl - the host, port and path differ. NOT ASSERTED, and deliberately so: the emulator announces this buyer-facing page on the address it answers requests at, which is the only address a client can dereference.
+
+No status, error code or error message diverges (200 expected, 200 served), so no error message text is asserted by this issue.
+
+Sibling steps of the same fixture, already filed and reported owned_by 20261214T221421Z-marketplace-discovery-catalog-reads-project-seeded-rows-truncated-resource-lists.md, show the same seeded row on the two reads this step follows: GetListing task#2 ($.listingName expected 'Data', got 'Borealis Structured Data Service'; $.publisher.sellerProfileId expected 'seller-8y9zr9cqlm8ts', got 'sp-borealis') and GetProduct task#3 ($.productName expected 'Data', got 'Borealis Structured Data Service'; $.manufacturer.sellerProfileId expected 'seller-8y9zr9cqlm8ts', got 'sp-borealis'). That issue does not carry this step's replay key.
+
+Model references: smithy_query query='operation' operation='ListFulfillmentOptions' and query='shape' shape='FulfillmentOption,FulfillmentOptionType,SaasFulfillmentOption', plus query='doc' shape='SaasFulfillmentOption' member='fulfillmentUrl', on services/service-com-amazonaws-marketplacediscovery-awsmarketplacediscovery/smithy-model/com-amazonaws-marketplacediscovery-awsmarketplacediscovery.json. Code read: services/service-com-amazonaws-marketplacediscovery-awsmarketplacediscovery/src/ops/list_fulfillment_options.rs lines 160-240 (the handle body: product lookup at line 197, fulfillment-option projection at lines 212-213, paging at 216-223), src/state.rs lines 1-60 (the seeded read-only catalog built once on Default, and the announced-address and saas_fulfillment modules), src/state/saas_fulfillment.rs lines 1-60 (why the buyer-facing URLs are published on this process's own address).
+
+## Steps to Reproduce
+1. git clone the repository and build/boot the emulator from this checkout (this replay's data listener accepted on :41973).
+2. Call replay_wire_corpus (trace set simparity-wire-aws-v1). Confirm emulator_up=true and bootstrap_signal=false, then locate the cluster with divergence_key 'service=marketplace-discovery|ListFulfillmentOptions|status=200->200|keys=$.fulfillmentOptions[0]', reported with stub_path EMPTY and owned_by EMPTY.
+3. Run fixture marketplace-discovery-search-listings-and-drill-into-listing. Step task#1 POSTs /2026-02-05/searchListings and yields a listing id and a product id; task#2 POSTs /2026-02-05/getListing; task#3 POSTs /2026-02-05/getProduct with that productId.
+4. Step task#4 POSTs /2026-02-05/listFulfillmentOptions with the same productId (and the fixture's locale/maxResults). Observe 200 with exactly one element under fulfillmentOptions, a saasFulfillmentOption whose fulfillmentOptionType, fulfillmentOptionDisplayName, quickLaunch and deploymentTemplates match the recording, but whose availableFromTime is a different stored date from the addressed record's and whose fulfillmentOptionId is minted for the emulator's seeded catalog row - the same row task#2 and task#3 return in place of the addressed listing and product.
+5. Cross-check that it is a record substitution and not a serialization fault: the union discriminator, every required member and the empty deploymentTemplates default are all present and correct, and paging with the returned nextToken round-trips.
+6. To confirm the fix, re-replay marketplace-discovery-search-listings-and-drill-into-listing#task#4 and require that the option returned for the requested productId is the one the catalog holds for THAT product, carrying that product's own fulfillment-option identifier and its own availableFromTime. Do NOT treat the fulfillmentUrl host, port or path - which this emulator deliberately announces on the address it answers requests at - as part of this issue.
