@@ -10,10 +10,13 @@
 //! service reports is only accepted here when the owner of objects really holds
 //! what it reported.
 //!
-//! The rule under test: an export writes the named snapshot's data set into the
-//! bucket the request names, as the object keyed by the snapshot's stored
-//! (lowercased) name, and answers with the persisted snapshot, which the export
-//! leaves exactly as it stands. It is refused, and writes nothing, when the
+//! The rule under test: an export writes the named snapshot's artifact set into
+//! the bucket the request names, under a key prefix named after the snapshot's
+//! stored (lowercased) name — one zero-padded, 1-based numbered RDB file per shard
+//! of the captured data set (`<name>/<name>-0001.rdb`) and beside them the
+//! companion document that describes them (`<name>/<name>-config.json`) — and
+//! answers with the persisted snapshot, which the export leaves exactly as it
+//! stands. It is refused, and writes nothing, when the
 //! account holds no snapshot under the name (the modelled not-found fault, HTTP
 //! 404), when the snapshot has not settled yet and so has no finished data set
 //! (the modelled snapshot-state fault, HTTP 400), and when the object store will
@@ -161,6 +164,48 @@ async fn create_bucket(emulator: &Emulator, case: &str, bucket: &str, region: &s
         .send()
         .await
         .unwrap_or_else(|error| panic!("case {case}: Amazon S3 creates the bucket {bucket}: {error}"));
+}
+
+/// The key prefix every artifact of the export of `snapshot_name` sits under.
+fn prefix(snapshot_name: &str) -> String {
+    format!("{snapshot_name}/")
+}
+
+/// The key of shard `ordinal`'s numbered RDB file.
+fn shard_key(snapshot_name: &str, ordinal: usize) -> String {
+    format!("{snapshot_name}/{snapshot_name}-{ordinal:04}.rdb")
+}
+
+/// The key of the companion document that describes the export.
+fn config_key(snapshot_name: &str) -> String {
+    format!("{snapshot_name}/{snapshot_name}-config.json")
+}
+
+/// The keys Amazon S3 holds in `bucket` under `key_prefix`, in the order it lists
+/// them — read through that service's OWN `ListObjectsV2`, which is how a client
+/// enumerates the artifacts of an export.
+async fn listed_keys(emulator: &Emulator, region: &str, bucket: &str, key_prefix: &str) -> Vec<String> {
+    let listing = emulator
+        .s3(region)
+        .list_objects_v2()
+        .bucket(bucket)
+        .prefix(key_prefix)
+        .send()
+        .await
+        .unwrap_or_else(|error| panic!("Amazon S3 lists {bucket} under {key_prefix:?}: {error}"));
+    let keys: Vec<String> = listing
+        .contents()
+        .iter()
+        .filter_map(|object| object.key().map(str::to_string))
+        .collect();
+    // The listing's own count of what it returned: the number of artifacts in the
+    // bucket is what a client reads off `KeyCount` before it walks `Contents`.
+    assert_eq!(
+        listing.key_count(),
+        i32::try_from(keys.len()).ok(),
+        "case {bucket}/{key_prefix:?}: KeyCount must count the keys listed, got {keys:?}"
+    );
+    keys
 }
 
 /// The bytes Amazon S3 holds under `key` in `bucket`, or `None` when it holds no
@@ -330,26 +375,86 @@ async fn every_stored_snapshot_is_exported_into_the_bucket_the_request_names() {
             exported.body
         );
 
-        // The object the export wrote is read back from the service that OWNS
-        // objects, under the key the snapshot's STORED name gives it.
-        let key = format!("{}.rdb", case.snapshot_stored_name);
-        let body = stored_object(&emulator, case.region, case.bucket, &key)
+        // The artifact set the export wrote is enumerated through the service
+        // that OWNS objects, under the prefix the snapshot's STORED name gives
+        // it: the numbered shard file(s) and the companion document, and nothing
+        // at the bucket root.
+        let stored = case.snapshot_stored_name;
+        let shard = shard_key(stored, 1);
+        let config = config_key(stored);
+        assert_eq!(
+            listed_keys(&emulator, case.region, case.bucket, "").await,
+            vec![shard.clone(), config.clone()],
+            "case {}: expected the prefixed artifact set in {}, got the listing above",
+            case.case,
+            case.bucket
+        );
+        assert_eq!(
+            listed_keys(&emulator, case.region, case.bucket, &prefix(stored)).await,
+            vec![shard.clone(), config.clone()],
+            "case {}: the artifacts must be enumerable under {:?}",
+            case.case,
+            prefix(stored)
+        );
+
+        let body = stored_object(&emulator, case.region, case.bucket, &shard)
             .await
             .unwrap_or_else(|| {
                 panic!(
-                    "case {}: Amazon S3 must hold the exported snapshot at {}/{key}",
+                    "case {}: Amazon S3 must hold the exported shard at {}/{shard}",
                     case.case, case.bucket
                 )
             });
         // What was written is a Valkey/Redis OSS RDB snapshot file, which is the
-        // form an exported snapshot takes in a bucket.
+        // form an exported shard takes in a bucket.
         assert!(
             body.starts_with(b"REDIS"),
-            "case {}: the object {}/{key} must be an RDB snapshot file, got {} byte(s) {:?}",
+            "case {}: the object {}/{shard} must be an RDB snapshot file, got {} byte(s) {:?}",
             case.case,
             case.bucket,
             body.len(),
             String::from_utf8_lossy(&body[..body.len().min(16)])
+        );
+
+        // The companion document describes what was exported, and names the
+        // numbered file(s) the data itself is in.
+        let document = stored_object(&emulator, case.region, case.bucket, &config)
+            .await
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {}: Amazon S3 must hold the companion document at {}/{config}",
+                    case.case, case.bucket
+                )
+            });
+        let document: ::serde_json::Value = ::serde_json::from_slice(&document).unwrap_or_else(|error| {
+            panic!(
+                "case {}: the companion document {}/{config} is JSON: {error}",
+                case.case, case.bucket
+            )
+        });
+        assert_eq!(
+            document["ServerlessCacheSnapshotName"].as_str(),
+            Some(stored),
+            "case {}: the document must name the exported snapshot, got {document}",
+            case.case
+        );
+        assert_eq!(
+            document["NumShards"].as_u64(),
+            Some(1),
+            "case {}: the document must state how many shards were written, got {document}",
+            case.case
+        );
+        assert_eq!(
+            document["Shards"][0]["ObjectKey"].as_str(),
+            Some(shard.as_str()),
+            "case {}: the document must name the numbered shard file, got {document}",
+            case.case
+        );
+        assert_eq!(
+            document["ServerlessCacheConfiguration"]["Engine"].as_str(),
+            Some(case.engine),
+            "case {}: the document must report the source cache's engine, got {document}",
+            case.case
         );
 
         // The export is one of the events this service records, under the
@@ -402,13 +507,20 @@ async fn every_stored_snapshot_is_exported_into_the_bucket_the_request_names() {
         "case {}: a second export must answer 200, got {} {}",
         case.case, again.status, again.body
     );
-    let key = format!("{}.rdb", case.snapshot_stored_name);
     for bucket in [case.bucket, second_bucket] {
-        assert!(
-            stored_object(&emulator, case.region, bucket, &key)
-                .await
-                .is_some(),
-            "case {}: Amazon S3 must hold the exported snapshot at {bucket}/{key}",
+        assert_eq!(
+            listed_keys(
+                &emulator,
+                case.region,
+                bucket,
+                &prefix(case.snapshot_stored_name)
+            )
+            .await,
+            vec![
+                shard_key(case.snapshot_stored_name, 1),
+                config_key(case.snapshot_stored_name),
+            ],
+            "case {}: Amazon S3 must hold the exported artifact set in {bucket}",
             case.case
         );
     }
@@ -487,7 +599,6 @@ async fn an_export_that_cannot_be_performed_is_refused_and_writes_nothing() {
     // below are about the BUCKET and not about the snapshot.
     release_pending_changes(&emulator);
     await_settled_snapshot(&emulator, case).await;
-    let key = format!("{}.rdb", case.snapshot_stored_name);
 
     // A bucket the object store holds nothing under takes no export.
     for absent in ["no-such-export-bucket", "another.absent.bucket"] {
@@ -545,9 +656,9 @@ async fn an_export_that_cannot_be_performed_is_refused_and_writes_nothing() {
     // And it wrote nothing: a refused export leaves no object behind in the
     // bucket it named.
     assert_eq!(
-        stored_object(&emulator, OTHER_REGION, other_region_bucket, &key).await,
-        None,
-        "case {}: a refused export must leave {other_region_bucket}/{key} empty",
+        listed_keys(&emulator, OTHER_REGION, other_region_bucket, "").await,
+        Vec::<String>::new(),
+        "case {}: a refused export must leave {other_region_bucket} empty",
         case.case
     );
     // Nor did any refusal record an export of the snapshot.
@@ -566,11 +677,19 @@ async fn an_export_that_cannot_be_performed_is_refused_and_writes_nothing() {
         "case {}: the export into {bucket} must answer 200, got {} {}",
         case.case, served.status, served.body
     );
-    assert!(
-        stored_object(&emulator, case.region, bucket, &key)
-            .await
-            .is_some(),
-        "case {}: Amazon S3 must hold the exported snapshot at {bucket}/{key}",
+    assert_eq!(
+        listed_keys(
+            &emulator,
+            case.region,
+            bucket,
+            &prefix(case.snapshot_stored_name)
+        )
+        .await,
+        vec![
+            shard_key(case.snapshot_stored_name, 1),
+            config_key(case.snapshot_stored_name),
+        ],
+        "case {}: Amazon S3 must hold the exported artifact set in {bucket}",
         case.case
     );
 }

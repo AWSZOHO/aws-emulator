@@ -1140,6 +1140,31 @@ impl ServerlessCacheSnapshotRecord {
         self.pending_removal = Some(now + SNAPSHOT_TRANSITION);
     }
 
+    /// This record as the artifact set an export of it writes into a destination
+    /// bucket; see [`s3_export::ExportedSnapshot`], which lays the keys out.
+    ///
+    /// The export writes one numbered RDB file per SHARD of the data set this
+    /// snapshot captured, and a serverless cache is reached through one endpoint
+    /// per role rather than per shard: the snapshot holds the cache's data set as
+    /// the ONE keyspace [`Self::data`] is, so there is one shard's data to write
+    /// out. Everything else the artifact set states — the snapshot's identity,
+    /// when its data set was obtained, how big it is and the configuration of the
+    /// cache it was taken of — is read off this record, so the companion document
+    /// describes the snapshot this service persists.
+    pub fn exported(&self) -> s3_export::ExportedSnapshot {
+        s3_export::ExportedSnapshot {
+            name: self.name.clone(),
+            arn: self.arn.clone(),
+            serverless_cache_name: self.serverless_cache_name.clone(),
+            engine: self.engine.clone(),
+            major_engine_version: self.major_engine_version.clone(),
+            created_at: self.created_at,
+            bytes_used_for_cache: u64::try_from(lock_keyspace(&self.data).used_bytes())
+                .unwrap_or(u64::MAX),
+            shard_data_sets: vec![s3_export::exported_data_set()],
+        }
+    }
+
     /// This record as the modelled `ServerlessCacheSnapshot`.
     pub fn to_modeled(&self) -> ServerlessCacheSnapshot {
         ServerlessCacheSnapshot {

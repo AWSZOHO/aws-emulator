@@ -173,7 +173,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // What may be exported is settled under the guard, which is then
         // released: the object store below is another service's and cannot be
         // asked while this service's store is held.
-        {
+        let exported = {
             let mut store = state.lock();
             // A snapshot that has become available since it was created is
             // available now, so the record read here is the one this instant
@@ -200,15 +200,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into(),
                 );
             }
-        }
+            // The artifact set is read off the PERSISTED snapshot, under the
+            // same guard that settled it, so what is written out describes the
+            // snapshot this service holds.
+            snapshot.exported()
+        };
 
-        // The export itself: the snapshot's data set is written into the bucket
-        // as the object an exported snapshot is. A destination the object store
-        // will not take it into is refused — with the bucket's own Region when
-        // that is what is wrong with it — rather than answered with an export
-        // nothing performed.
+        // The export itself: the snapshot's artifact set is written into the
+        // bucket — one numbered RDB file per shard of the captured data set and
+        // the companion document that describes them, all under the snapshot's
+        // own key prefix. A destination the object store will not take them into
+        // is refused — with the bucket's own Region when that is what is wrong
+        // with it — rather than answered with an export nothing performed.
         if let Err(refusal) =
-            crate::state::s3_export::export(ctx, &region, &input.s3_bucket_name, &stored_name).await
+            crate::state::s3_export::export(ctx, &region, &input.s3_bucket_name, &exported).await
         {
             let message = match refusal {
                 crate::state::s3_export::ExportRefusal::CrossRegion(bucket_region) => {
