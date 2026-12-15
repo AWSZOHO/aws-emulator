@@ -22,15 +22,28 @@
 //! applied once, where a stored instant is projected, every operation that reports one
 //! resource's instant reports the SAME number — a create echo, a later read, an update echo,
 //! a listing entry and a delete's answer cannot disagree about it.
+//!
+//! A third follows for the same reason and is asserted beside them: the resolution belongs to
+//! the PROJECTION of a stored instant, not to the call that stored it, so it holds however the
+//! instant came to be stored — a control-plane publish, a publish an npm client made over the
+//! repository's registry endpoint, an upload a Python client made over its pypi endpoint, or a
+//! copy that wrote another repository's version, which reports the instant the source stored.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::domain_repository_lifecycle::create_repository;
 use crate::harness::{auth_for, create_domain, emulator, REGION};
+use crate::npm_registry_endpoint::{
+    endpoint_host, endpoint_path as npm_endpoint_path, publish_document, registry, token_for,
+};
 use crate::package_group_hierarchy::create_package_group;
 use crate::package_version_publish::{
     binary_content, emulator_with_repository, publish, Publish, DOMAIN, NAMESPACE, REPOSITORY,
+};
+use crate::pypi_data_plane::{
+    basic_credential, data_plane, endpoint_path as pypi_endpoint_path, sha256_hex, upload_form,
+    upload_media_type,
 };
 
 /// Every member of this model that targets the `Timestamp` shape — the members this rule is
@@ -585,4 +598,228 @@ async fn every_operation_reports_one_resource_s_instant_as_the_same_number() {
             "case {case:?}: expected the instant the create reported, {minted}, got {found}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Rule 3: a version's publish instant is published at millisecond resolution however it
+// came to be stored.
+// ---------------------------------------------------------------------------
+
+/// The repository a copy writes into: a second repository of the same domain, so the instant
+/// a copied version reports can be read beside the instant its source reports.
+const COPY_DESTINATION: &str = "reported-copy-repo";
+
+/// The generic package the control plane publishes, and its version.
+const GENERIC_PACKAGE: &str = "stored-generic";
+const GENERIC_VERSION: &str = "1.0.0";
+
+/// The npm package an npm client publishes over the registry endpoint, and its version.
+const NPM_PACKAGE: &str = "stored-npm";
+const NPM_VERSION: &str = "2.3.4";
+
+/// The project a Python client uploads over the pypi endpoint, and its version. The name is
+/// already PEP 503 normalised, so the control plane addresses it as written.
+const PYPI_PROJECT: &str = "stored-pypi";
+const PYPI_VERSION: &str = "0.9.1";
+
+/// `DescribePackageVersion` for one coordinate of `repository`.
+fn described_version_uri(
+    repository: &str,
+    format: &str,
+    namespace: Option<&str>,
+    package: &str,
+    version: &str,
+) -> String {
+    let mut uri = format!(
+        "/v1/package/version?domain={DOMAIN}&repository={repository}&format={format}\
+         &package={package}&version={version}"
+    );
+    if let Some(namespace) = namespace {
+        uri.push_str(&format!("&namespace={namespace}"));
+    }
+    uri
+}
+
+/// `ListPackageVersions` for one package of `repository`.
+fn listed_versions_uri(
+    repository: &str,
+    format: &str,
+    namespace: Option<&str>,
+    package: &str,
+) -> String {
+    let mut uri = format!(
+        "/v1/package/versions?domain={DOMAIN}&repository={repository}&format={format}\
+         &package={package}"
+    );
+    if let Some(namespace) = namespace {
+        uri.push_str(&format!("&namespace={namespace}"));
+    }
+    uri
+}
+
+/// The one instant an answer to `method uri` reports under `publishedTime`, asserted to be an
+/// epoch-seconds number of at most millisecond resolution.
+async fn published_instant(
+    router: &MultiServiceRouter,
+    case: &str,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> String {
+    let answer = wire(router, method, uri, body).await;
+    let reported = assert_millisecond_instants(case, &answer, &["publishedTime"]);
+    only_instant(case, &reported, "publishedTime")
+}
+
+#[tokio::test]
+async fn a_version_publish_instant_is_millisecond_resolution_however_it_was_stored() {
+    let router = emulator_with_repository().await;
+    let token = token_for(&router, DOMAIN).await;
+    let host = endpoint_host(DOMAIN);
+
+    // Each of the three ways a version of this repository comes to hold a publish instant.
+    // The instant is read from the host clock in all three, so each is a row of the table
+    // below and none of them may report a reading finer than a millisecond.
+    let control_plane = Publish::new(
+        GENERIC_PACKAGE,
+        GENERIC_VERSION,
+        "payload.bin",
+        binary_content(48, 11),
+    );
+    let answer = publish(&router, &control_plane).await;
+    assert_eq!(
+        answer.status, 200,
+        "the control-plane publish must succeed, got {answer:?}"
+    );
+
+    let answer = registry(
+        &router,
+        "PUT",
+        &host,
+        &format!("{}/{NPM_PACKAGE}", npm_endpoint_path(REPOSITORY)),
+        Some(&token),
+        Some(publish_document(NPM_PACKAGE, NPM_PACKAGE, &[NPM_VERSION])),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "the npm publish must succeed, got {answer:?}"
+    );
+
+    let distribution = binary_content(64, 23);
+    let answer = data_plane(
+        &router,
+        "POST",
+        &host,
+        &format!("{}/", pypi_endpoint_path(REPOSITORY)),
+        &[
+            ("authorization", basic_credential(&token)),
+            ("content-type", upload_media_type()),
+        ],
+        upload_form(
+            PYPI_PROJECT,
+            PYPI_VERSION,
+            &format!("{PYPI_PROJECT}-{PYPI_VERSION}-py3-none-any.whl"),
+            &distribution,
+            None,
+            Some(&sha256_hex(&distribution)),
+        ),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 201,
+        "the pypi upload must succeed, got {answer:?}"
+    );
+
+    // (case, the format addressing the version, its namespace, the package, the version)
+    let rows: [(&str, &str, Option<&str>, &str, &str); 3] = [
+        (
+            "a version the control plane's own publish stored",
+            "generic",
+            Some(NAMESPACE),
+            GENERIC_PACKAGE,
+            GENERIC_VERSION,
+        ),
+        (
+            "a version an npm client published over the registry endpoint",
+            "npm",
+            None,
+            NPM_PACKAGE,
+            NPM_VERSION,
+        ),
+        (
+            "a version a Python client uploaded over the pypi endpoint",
+            "pypi",
+            None,
+            PYPI_PROJECT,
+            PYPI_VERSION,
+        ),
+    ];
+
+    for (case, format, namespace, package, version) in rows {
+        let on_read = published_instant(
+            &router,
+            case,
+            "GET",
+            &described_version_uri(REPOSITORY, format, namespace, package, version),
+            None,
+        )
+        .await;
+        let on_listing = published_instant(
+            &router,
+            case,
+            "POST",
+            &listed_versions_uri(REPOSITORY, format, namespace, package),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(
+            on_listing, on_read,
+            "case {case:?}: the listing and the description report one stored instant, got \
+             {on_listing} and {on_read}"
+        );
+    }
+
+    // A copy stores the version the SOURCE holds, so the destination reports the instant the
+    // source stored rather than a fresh reading of the clock.
+    let created = create_repository(&router, DOMAIN, COPY_DESTINATION, None, &[]).await;
+    assert_eq!(
+        created.status, 200,
+        "the copy destination must be created, got {created:?}"
+    );
+    let copied = wire(
+        &router,
+        "POST",
+        &format!(
+            "/v1/package/versions/copy?domain={DOMAIN}&source-repository={REPOSITORY}\
+             &destination-repository={COPY_DESTINATION}&format=generic&namespace={NAMESPACE}\
+             &package={GENERIC_PACKAGE}"
+        ),
+        Some(json!({ "versions": [GENERIC_VERSION] })),
+    )
+    .await;
+    assert_eq!(copied.status, 200, "the copy must succeed, got {copied:?}");
+
+    let at_source = published_instant(
+        &router,
+        "the source of a copied version",
+        "POST",
+        &listed_versions_uri(REPOSITORY, "generic", Some(NAMESPACE), GENERIC_PACKAGE),
+        Some(json!({})),
+    )
+    .await;
+    let case = "a version a copy wrote into another repository";
+    let at_destination = published_instant(
+        &router,
+        case,
+        "POST",
+        &listed_versions_uri(COPY_DESTINATION, "generic", Some(NAMESPACE), GENERIC_PACKAGE),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(
+        at_destination, at_source,
+        "case {case:?}: expected the instant the source reported, {at_source}, got \
+         {at_destination}"
+    );
 }
