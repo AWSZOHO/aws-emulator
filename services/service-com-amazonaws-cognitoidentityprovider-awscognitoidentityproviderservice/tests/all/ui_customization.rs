@@ -18,8 +18,9 @@
 //! caller that reaches none — and served byte
 //! for byte; a read of an app client with no branding of its own falls back
 //! to the pool-level default, a read of a pool with no branding at either level
-//! answers an empty object, and a level named for a pool or an app client that
-//! does not exist is a 400.
+//! answers an empty object, a pool with NO hosted domain associated with it has
+//! no branding to read or to store at all, and a level named for a pool or an app
+//! client that does not exist is a 400.
 //!
 //! Each table row names the case it asserts.
 
@@ -167,12 +168,26 @@ fn error_message(payload: &Value) -> &str {
 }
 
 /// Create a pool and return its minted `UserPoolId`.
+///
+/// A pool is created without a hosted domain, which is the state
+/// `CreateUserPool` leaves it in; a test that reads or writes branding gives it
+/// one first ([`asset_domain`]), because the classic hosted UI branding of a
+/// pool is the styling of the pages that domain serves
+/// (`ui_customization_requires_a_domain_on_the_pool` below).
 async fn pool(router: &MultiServiceRouter, name: &str) -> String {
     let created = ok(router, "CreateUserPool", &json!({ "PoolName": name })).await;
     created["UserPool"]["Id"]
         .as_str()
         .expect("a minted pool id")
         .to_string()
+}
+
+/// A prefix-domain name for `user_pool_id`: one label of the form
+/// `DomainType`'s pattern admits (lower-case letters, digits and hyphens), so a
+/// pool's domain is named after the pool itself and no two pools of a test ask
+/// for the same name.
+fn domain_prefix(user_pool_id: &str) -> String {
+    user_pool_id.replace('_', "-").to_lowercase()
 }
 
 /// Create an app client in `user_pool_id` and return its minted `ClientId`.
@@ -846,6 +861,9 @@ async fn a_pool_with_no_branding_reports_an_empty_object() {
     let router = router();
     let user_pool_id = pool(&router, "ui-empty-pool").await;
     let app_client = client(&router, &user_pool_id, "unbranded").await;
+    // Branding belongs to the pages the pool's hosted domain serves, so the pool
+    // holds one before the reads below.
+    asset_domain(&router, &user_pool_id, "ui-empty-pool").await;
 
     for (case, asked_for) in [
         ("no app client", None),
@@ -877,6 +895,9 @@ async fn a_pool_with_no_branding_reports_an_empty_object() {
 async fn only_a_stored_logo_path_is_served() {
     let router = router();
     let user_pool_id = pool(&router, "ui-route-pool").await;
+    // Branding belongs to the pages the pool's hosted domain serves, so the pool
+    // holds one before the write below.
+    asset_domain(&router, &user_pool_id, "ui-route-pool").await;
     ok(
         &router,
         "SetUICustomization",
@@ -976,6 +997,10 @@ async fn only_a_stored_logo_path_is_served() {
 async fn an_absent_pool_or_app_client_is_refused() {
     let router = router();
     let user_pool_id = pool(&router, "ui-refusal-pool").await;
+    // Branding belongs to the pages the pool's hosted domain serves, so the pool
+    // holds one: what the rows below assert is the LOOKUP's refusal, not the
+    // missing domain's.
+    asset_domain(&router, &user_pool_id, "ui-refusal-pool").await;
     // Inside `UserPoolIdType`'s pattern and length, so the refusal is the
     // lookup's, not the modelled constraint's.
     let absent_pool = format!("{REGION}_aaaaaaaaa");
@@ -1074,4 +1099,148 @@ async fn an_absent_pool_or_app_client_is_refused() {
         json!({}),
         "a refused set stores no branding, got {read}"
     );
+}
+
+/// The sentence `GetUICustomization` answers a pool with no hosted domain with.
+const READ_NEEDS_A_DOMAIN: &str = "There has to be an existing domain associated with this user pool.";
+
+/// The sentence `SetUICustomization` answers the same condition with: the two
+/// operations word one condition differently.
+const WRITE_NEEDS_A_DOMAIN: &str = "A domain must be associated with this user pool.";
+
+/// A certificate ARN of this account, which a CUSTOM domain is served under:
+/// `CustomDomainConfigType.CertificateArn` is "the Amazon Resource Name (ARN) of
+/// an Certificate Manager SSL certificate"
+/// (`smithy_query(query="shape",shape="CustomDomainConfigType")`).
+const CERTIFICATE_ARN: &str =
+    "arn:aws:acm:us-east-1:000000000000:certificate/11111111-2222-3333-4444-555555555555";
+
+/// RULE: the classic hosted UI branding of a pool is the styling of the pages its
+/// hosted domain serves, so a pool with NO domain associated with it has no
+/// customization to read or to store: both operations refuse such a request 400
+/// `InvalidParameterException`, each with its own sentence, and attaching a
+/// domain — an Amazon Cognito prefix domain or a custom one — is what makes both
+/// of them serve the pool.
+///
+/// The rows differ along which kind of domain the pool holds (none, a prefix
+/// domain, a custom domain) and which LEVEL of the pool the request names (the
+/// pool-level default, named by no `ClientId` and by `ALL`, and an app client of
+/// the pool), so neither the kind of domain nor the level is what the refusal is
+/// keyed on.
+#[tokio::test]
+async fn ui_customization_requires_a_domain_on_the_pool() {
+    /// What a pool holds when a row runs.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Domain {
+        /// No domain at all: the state every pool is created in.
+        None,
+        /// An Amazon Cognito prefix domain.
+        Prefix,
+        /// A custom domain of the caller's own.
+        Custom,
+    }
+
+    for held in [Domain::None, Domain::Prefix, Domain::Custom] {
+        let router = router();
+        // The pool is created directly rather than through `pool`, which
+        // attaches a prefix domain of its own.
+        let created = ok(
+            &router,
+            "CreateUserPool",
+            &json!({ "PoolName": format!("branding-domain-{held:?}") }),
+        )
+        .await;
+        let user_pool_id = created["UserPool"]["Id"]
+            .as_str()
+            .expect("a minted pool id")
+            .to_string();
+        let client_id = client(&router, &user_pool_id, "branding-domain-client").await;
+        match held {
+            Domain::None => {}
+            Domain::Prefix => {
+                ok(
+                    &router,
+                    "CreateUserPoolDomain",
+                    &json!({
+                        "UserPoolId": user_pool_id,
+                        "Domain": domain_prefix(&user_pool_id),
+                    }),
+                )
+                .await;
+            }
+            Domain::Custom => {
+                ok(
+                    &router,
+                    "CreateUserPoolDomain",
+                    &json!({
+                        "UserPoolId": user_pool_id,
+                        "Domain": format!("auth.{}.example.com", domain_prefix(&user_pool_id)),
+                        "CustomDomainConfig": { "CertificateArn": CERTIFICATE_ARN },
+                    }),
+                )
+                .await;
+            }
+        }
+
+        for (level, client_id) in [
+            ("the pool-level default named by no ClientId", None),
+            ("the pool-level default named by ALL", Some(ALL_CLIENTS)),
+            ("an app client of the pool", Some(client_id.as_str())),
+        ] {
+            for (operation, body, sentence) in [
+                (
+                    "GetUICustomization",
+                    get_request(&user_pool_id, client_id),
+                    READ_NEEDS_A_DOMAIN,
+                ),
+                (
+                    "SetUICustomization",
+                    set_request(&user_pool_id, client_id, Some(".label { color: #111; }"), None),
+                    WRITE_NEEDS_A_DOMAIN,
+                ),
+            ] {
+                let case = format!("{operation} for {level} of a pool holding {held:?}");
+                let (status, payload) = call(&router, operation, &body).await;
+                if held == Domain::None {
+                    assert_eq!(
+                        (status, error_code(&payload), error_message(&payload)),
+                        (400, "InvalidParameterException", sentence),
+                        "case {case:?}: a pool with no domain has no branding to serve, got \
+                         {status} with {payload}"
+                    );
+                } else {
+                    assert_eq!(
+                        status, 200,
+                        "case {case:?}: a pool holding a domain is served, got {status} with \
+                         {payload}"
+                    );
+                }
+            }
+        }
+
+        // A refused call stored nothing: once a domain is attached, the pool
+        // reads back as a pool nothing has branded.
+        if held == Domain::None {
+            ok(
+                &router,
+                "CreateUserPoolDomain",
+                &json!({
+                    "UserPoolId": user_pool_id,
+                    "Domain": domain_prefix(&user_pool_id),
+                }),
+            )
+            .await;
+            let read = ok(
+                &router,
+                "GetUICustomization",
+                &get_request(&user_pool_id, None),
+            )
+            .await;
+            assert_eq!(
+                read["UICustomization"],
+                json!({}),
+                "case \"a refused set before the domain existed\": nothing was stored, got {read}"
+            );
+        }
+    }
 }

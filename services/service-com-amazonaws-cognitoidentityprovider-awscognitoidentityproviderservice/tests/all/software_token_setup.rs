@@ -857,7 +857,9 @@ struct CredentialCase {
     /// `CodeMismatchException`
     /// (`smithy_query(query="operation",operation="VerifySoftwareToken")`) and the
     /// association does not, so a session value that resolves NOTHING is reported there as
-    /// the code/session pair failing while the association reports the session.
+    /// the code/session pair failing under that class, and by the association under the
+    /// `InvalidParameterException` it does declare — the same sentence, each operation's
+    /// own class.
     verification: Option<(&'static str, &'static str)>,
 }
 
@@ -888,8 +890,8 @@ const CREDENTIAL_CASES: &[CredentialCase] = &[
         // beside it.
         case: "both an access token and a session",
         credential: Credential::Both,
-        code: "NotAuthorizedException",
-        message: "Invalid session for the user.",
+        code: "InvalidParameterException",
+        message: "Invalid code/session provided",
         verification: Some(("CodeMismatchException", "Invalid code/session provided")),
     },
     CredentialCase {
@@ -916,8 +918,8 @@ const CREDENTIAL_CASES: &[CredentialCase] = &[
     CredentialCase {
         case: "a session this service never handed out",
         credential: Credential::UnknownSession,
-        code: "NotAuthorizedException",
-        message: "Invalid session for the user.",
+        code: "InvalidParameterException",
+        message: "Invalid code/session provided",
         verification: Some(("CodeMismatchException", "Invalid code/session provided")),
     },
     CredentialCase {

@@ -1008,6 +1008,80 @@ async fn the_listing_pages_through_every_replica_and_the_region_catalog_bounds_t
     }
 }
 
+/// A pool's replica set is answered WHOLE: `ListUserPoolReplicas` serves the
+/// replicas of the pool the request names, and a `NextToken` it cannot resume
+/// that listing from does not refuse the call — the set is answered from its
+/// start, with the primary replica of the pool among the entries. Only a token
+/// the listing itself minted moves the page
+/// (`the_listing_pages_through_every_replica_and_the_region_catalog_bounds_the_store`
+/// above).
+#[tokio::test]
+async fn a_next_token_this_listing_cannot_resume_from_serves_the_whole_set() {
+    const SECONDARY: &str = "us-west-2";
+
+    let router = router();
+    let (user_pool_id, pool_arn) = pool_in_tier(&router, "whole-set", Some("ESSENTIALS")).await;
+    ok(
+        &router,
+        "CreateUserPoolReplica",
+        &json!({ "UserPoolId": user_pool_id, "RegionName": SECONDARY }),
+    )
+    .await;
+
+    // What the listing answers with no token at all, which is the whole set: the
+    // pool's own Region holding the PRIMARY replica beside the secondary just
+    // created.
+    let served = replicas(&router, &user_pool_id).await;
+    assert_eq!(
+        served
+            .iter()
+            .map(|entry| entry["RegionName"].as_str().unwrap_or("<no Region>"))
+            .collect::<Vec<_>>(),
+        vec![PRIMARY_REGION, SECONDARY],
+        "the listing answers the pool's own replica set, got {served:?}"
+    );
+    assert!(
+        served.iter().any(|entry| entry
+            == &expected_entry(
+                &pool_arn,
+                PRIMARY_REGION,
+                REPLICA_STATUS_ACTIVE,
+                REPLICA_ROLE_PRIMARY
+            )),
+        "the pool itself is listed as the PRIMARY replica of its own Region, got {served:?}"
+    );
+
+    // The rows differ along the FORM of a token the listing never minted, inside
+    // `PaginationKeyType`'s own bounds (@length 1.., pattern ^[\S]+$,
+    // `smithy_query(query="shape",shape="PaginationKeyType")`): the shortest the
+    // member admits, a word, base64 text that decodes to bytes of no listing of
+    // this service, and a Region name of the set itself.
+    for (case, token) in [
+        ("the shortest token the member admits", "a"),
+        ("a word that is no token at all", "not-a-token"),
+        ("base64 text of another listing's shape", "Y29nbml0by1pZHA="),
+        ("a Region name of the set itself", SECONDARY),
+    ] {
+        let listed = ok(
+            &router,
+            "ListUserPoolReplicas",
+            &json!({ "UserPoolId": user_pool_id, "NextToken": token }),
+        )
+        .await;
+        assert_eq!(
+            listed["UserPoolReplicas"],
+            Value::Array(served.clone()),
+            "case {case:?}: a token this listing cannot resume from must serve the whole set, \
+             got {listed}"
+        );
+        assert!(
+            listed.get("NextToken").is_none(),
+            "case {case:?}: a listing that served every replica carries no NextToken, got \
+             {listed}"
+        );
+    }
+}
+
 /// Replication is a feature-plan feature: a pool on the plan that does not
 /// include it is refused, and the same request on each plan that does include
 /// it is served.

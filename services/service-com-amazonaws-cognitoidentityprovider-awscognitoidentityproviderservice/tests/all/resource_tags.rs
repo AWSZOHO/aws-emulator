@@ -801,6 +801,163 @@ async fn a_pool_holds_no_more_tags_than_the_documented_limit() {
     );
 }
 
+/// RULE: a user pool holds at most Amazon Cognito's per-pool tag quota — "a user
+/// pool can have as many as 50 tags" (`TagResource` in this service's model) —
+/// and the bound holds over the set a request would leave the resource with, on
+/// every surface that ASSIGNS a whole set: the pool's create, the pool's update
+/// and a replica's create each take a set up to the quota and refuse one past it
+/// 400 `InvalidParameterException`, storing nothing.
+///
+/// The rows differ along where the count sits relative to the quota — one below
+/// it, exactly on it, and one past it — and run over each of those three
+/// surfaces.
+#[tokio::test]
+async fn a_pool_write_assigns_no_more_tags_than_the_documented_limit() {
+    /// The Region a replica row creates its secondary replica in.
+    const REPLICA_REGION: &str = "us-west-2";
+
+    // A tag set of `count` keys, each a key and a value of the published
+    // character set.
+    fn tags_of(count: usize) -> TagSet {
+        (0..count)
+            .map(|index| (format!("key-{index}"), format!("value-{index}")))
+            .collect()
+    }
+
+    let refusal = format!(
+        "The resultant tag set must not have more than {MAX_TAGS_PER_USER_POOL} user tags."
+    );
+
+    for (position, count, admitted) in [
+        ("one tag below the quota", MAX_TAGS_PER_USER_POOL - 1, true),
+        ("exactly the quota", MAX_TAGS_PER_USER_POOL, true),
+        ("one tag past the quota", MAX_TAGS_PER_USER_POOL + 1, false),
+    ] {
+        let router = router();
+        let assigned = tags_of(count);
+
+        // The pool's CREATE.
+        let case = format!("CreateUserPool with {position}");
+        let (status, payload) = call(
+            &router,
+            "CreateUserPool",
+            &json!({
+                "PoolName": format!("tag-count-{count}"),
+                "UserPoolTags": tags_body(&assigned),
+            }),
+        )
+        .await;
+        if admitted {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a set up to the quota is assigned, got {status} with {payload}"
+            );
+            let created = payload["UserPool"]["Id"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: a minted pool id, got {payload}"));
+            let described = described_tags(&router, &case, created).await;
+            assert_eq!(
+                described, assigned,
+                "case {case:?}: the pool must hold the whole set, got {} entries",
+                described.len()
+            );
+        } else {
+            assert_eq!(
+                (status, error_code(&payload), error_message(&payload)),
+                (400, "InvalidParameterException", refusal.as_str()),
+                "case {case:?}: a set past the quota must be refused, got {status} with {payload}"
+            );
+        }
+
+        // The pool's UPDATE, which replaces the set the pool holds.
+        let case = format!("UpdateUserPool with {position}");
+        let (user_pool_id, pool_arn) = pool(&router, &format!("tag-count-update-{count}")).await;
+        let stored = tag_map(&[("Environment", "Production")]);
+        ok(
+            &router,
+            "TagResource",
+            &json!({ "ResourceArn": &pool_arn, "Tags": tags_body(&stored) }),
+        )
+        .await;
+        let (status, payload) = call(
+            &router,
+            "UpdateUserPool",
+            &json!({ "UserPoolId": &user_pool_id, "UserPoolTags": tags_body(&assigned) }),
+        )
+        .await;
+        let expected = if admitted {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a set up to the quota is assigned, got {status} with {payload}"
+            );
+            assigned.clone()
+        } else {
+            assert_eq!(
+                (status, error_code(&payload), error_message(&payload)),
+                (400, "InvalidParameterException", refusal.as_str()),
+                "case {case:?}: a set past the quota must be refused, got {status} with {payload}"
+            );
+            stored.clone()
+        };
+        let described = described_tags(&router, &case, &user_pool_id).await;
+        assert_eq!(
+            described, expected,
+            "case {case:?}: the pool must hold {} entries, got {}",
+            expected.len(),
+            described.len()
+        );
+
+        // The REPLICA's create, which assigns the replica's own set.
+        let case = format!("CreateUserPoolReplica with {position}");
+        let (replica_pool, replica_pool_arn) =
+            pool(&router, &format!("tag-count-replica-{count}")).await;
+        let (status, payload) = call(
+            &router,
+            "CreateUserPoolReplica",
+            &json!({
+                "UserPoolId": &replica_pool,
+                "RegionName": REPLICA_REGION,
+                "UserPoolTags": tags_body(&assigned),
+            }),
+        )
+        .await;
+        if admitted {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a set up to the quota is assigned, got {status} with {payload}"
+            );
+            let listed = listed_tags(
+                &router,
+                &case,
+                &arn_in_region(&replica_pool_arn, REPLICA_REGION),
+            )
+            .await;
+            assert_eq!(
+                listed, assigned,
+                "case {case:?}: the replica must hold the whole set, got {} entries",
+                listed.len()
+            );
+        } else {
+            assert_eq!(
+                (status, error_code(&payload), error_message(&payload)),
+                (400, "InvalidParameterException", refusal.as_str()),
+                "case {case:?}: a set past the quota must be refused, got {status} with {payload}"
+            );
+            let listed = ok(
+                &router,
+                "ListUserPoolReplicas",
+                &json!({ "UserPoolId": &replica_pool }),
+            )
+            .await;
+            assert_eq!(
+                listed["UserPoolReplicas"].as_array().map(Vec::len),
+                Some(1),
+                "case {case:?}: a refused create must store no replica, got {listed}"
+            );
+        }
+    }
+}
+
 /// The request `operation` takes against `resource_arn`: each of the three carries
 /// the ARN, and the two that write carry the keys they write.
 fn request_for(operation: &str, resource_arn: &str) -> Value {
@@ -823,24 +980,16 @@ fn request_for(operation: &str, resource_arn: &str) -> Value {
 /// neither the key nor the resource.
 const SYSTEM_TAG_MESSAGE: &str = "Caller is an end user and not allowed to mutate system tags";
 
-#[tokio::test]
-async fn a_key_in_the_reserved_namespace_is_neither_written_nor_removed() {
-    let router = router();
-    let (user_pool_id, pool_arn) = pool(&router, "reserved-namespace-pool").await;
-    // The set the pool holds before any refused call, so every assertion below
-    // compares against stored state rather than against nothing.
-    let stored = tag_map(&[("Environment", "Production")]);
-    ok(
-        &router,
-        "TagResource",
-        &json!({ "ResourceArn": pool_arn, "Tags": tags_body(&stored) }),
-    )
-    .await;
-
-    // The rows span the reserved prefix however it is written and whatever
-    // follows it, beside a key that merely CARRIES it elsewhere in the name,
-    // which is outside the namespace and is a key like any other.
-    let rows: Vec<(&str, String, bool)> = vec![
+/// The tag KEYS the reserved-namespace rows are driven over: the prefix Amazon
+/// Web Services keeps for its own tags however it is written and whatever
+/// follows it, beside keys that merely CARRY those letters elsewhere in the
+/// name, which are outside the namespace and are keys like any other. Each row
+/// is `(the case, the key, whether it is reserved)`.
+///
+/// Shared by every surface that WRITES a tag set, so one table decides what the
+/// namespace is for all of them.
+fn reserved_key_rows() -> Vec<(&'static str, String, bool)> {
+    vec![
         (
             "the reserved prefix with a name after it",
             "aws:cloudformation:stack-name".to_string(),
@@ -867,7 +1016,27 @@ async fn a_key_in_the_reserved_namespace_is_neither_written_nor_removed() {
             "awsome".to_string(),
             false,
         ),
-    ];
+    ]
+}
+
+#[tokio::test]
+async fn a_key_in_the_reserved_namespace_is_neither_written_nor_removed() {
+    let router = router();
+    let (user_pool_id, pool_arn) = pool(&router, "reserved-namespace-pool").await;
+    // The set the pool holds before any refused call, so every assertion below
+    // compares against stored state rather than against nothing.
+    let stored = tag_map(&[("Environment", "Production")]);
+    ok(
+        &router,
+        "TagResource",
+        &json!({ "ResourceArn": pool_arn, "Tags": tags_body(&stored) }),
+    )
+    .await;
+
+    // The rows span the reserved prefix however it is written and whatever
+    // follows it, beside a key that merely CARRIES it elsewhere in the name,
+    // which is outside the namespace and is a key like any other.
+    let rows = reserved_key_rows();
 
     for (case, key, reserved) in rows {
         for operation in ["TagResource", "UntagResource"] {
@@ -908,5 +1077,286 @@ async fn a_key_in_the_reserved_namespace_is_neither_written_nor_removed() {
             described, stored,
             "case {case:?}: the pool's own describe reports the same set, got {described:?}"
         );
+    }
+}
+
+/// RULE: Amazon Web Services keeps one character set for the tags of every
+/// resource — letters, numbers, spaces and the special characters
+/// `_ . : / = + - @` — and it holds over the whole PAIR: a request that would
+/// assign a tag whose key OR whose value carries a character outside it is
+/// refused 400 `InvalidParameterException` with the sentence that states the set,
+/// on every surface that assigns tags, and stores nothing.
+///
+/// The rows here are representative of each side of the set, placed once in the
+/// KEY and once in the VALUE and driven over the wire through the tagging
+/// operation and the pool's own create; the whole set, character by character,
+/// is the table in `state::user_pool`'s own tests, which judges the same reading
+/// these surfaces apply.
+#[tokio::test]
+async fn a_tag_carrying_a_character_outside_the_published_set_is_refused() {
+    /// The sentence a value outside the set is refused with: the set itself,
+    /// which is what the refusal states.
+    const CHARACTERS_MESSAGE: &str = "Tags can only contain letters, numbers, spaces, and the \
+                                      following special characters: _ . : / = + - @";
+
+    // `(the case, the text to place in a tag, whether a tag may carry it)`.
+    let texts: Vec<(&str, String, bool)> = vec![
+        (
+            "every special character of the set at once",
+            "cost_.:/=+-@centre 9".to_string(),
+            true,
+        ),
+        (
+            "letters outside the ASCII range",
+            "Kostenstelle-fünf".to_string(),
+            true,
+        ),
+        ("the number sign", "cost#centre".to_string(), false),
+        ("a currency symbol", "cost€centre".to_string(), false),
+    ];
+
+    for (index, (case, text, admitted)) in texts.into_iter().enumerate() {
+        // Both halves of a tag are held to the set, so each row is placed once
+        // in the key and once in the value.
+        for (half, tags) in [
+            (
+                "the key",
+                tag_map(&[(text.as_str(), "a value of the published set")]),
+            ),
+            ("the value", tag_map(&[("CostCentre", text.as_str())])),
+        ] {
+            // One emulator per cell, so what a refused create stored is read off
+            // a store this cell alone wrote to.
+            let router = router();
+
+            // The tagging operation, against a pool holding no tags yet.
+            let case_tagging = format!("TagResource with {case} in {half}");
+            let (user_pool_id, pool_arn) =
+                pool(&router, &format!("tag-characters-{index}")).await;
+            let (status, payload) = call(
+                &router,
+                "TagResource",
+                &json!({ "ResourceArn": &pool_arn, "Tags": tags_body(&tags) }),
+            )
+            .await;
+            let expected = if admitted {
+                assert_eq!(
+                    status, 200,
+                    "case {case_tagging:?}: a tag of the published set is assigned, got {status} \
+                     with {payload}"
+                );
+                tags.clone()
+            } else {
+                assert_eq!(
+                    (status, error_code(&payload), error_message(&payload)),
+                    (400, "InvalidParameterException", CHARACTERS_MESSAGE),
+                    "case {case_tagging:?}: a character outside the published set must be \
+                     refused, got {status} with {payload}"
+                );
+                TagSet::new()
+            };
+            let listed = listed_tags(&router, &case_tagging, &pool_arn).await;
+            assert_eq!(
+                listed, expected,
+                "case {case_tagging:?}: the pool must hold {expected:?}, got {listed:?}"
+            );
+            let described = described_tags(&router, &case_tagging, &user_pool_id).await;
+            assert_eq!(
+                described, expected,
+                "case {case_tagging:?}: the pool's own describe reports the same set, got \
+                 {described:?}"
+            );
+
+            // The pool's own create, which assigns the set the pool starts with.
+            let case_create = format!("CreateUserPool with {case} in {half}");
+            let (status, payload) = call(
+                &router,
+                "CreateUserPool",
+                &json!({
+                    "PoolName": format!("tag-characters-create-{index}"),
+                    "UserPoolTags": tags_body(&tags),
+                }),
+            )
+            .await;
+            if admitted {
+                assert_eq!(
+                    status, 200,
+                    "case {case_create:?}: a tag of the published set is assigned, got {status} \
+                     with {payload}"
+                );
+                let created = payload["UserPool"]["Id"].as_str().unwrap_or_else(|| {
+                    panic!("case {case_create:?}: a minted pool id, got {payload}")
+                });
+                let described = described_tags(&router, &case_create, created).await;
+                assert_eq!(
+                    described, tags,
+                    "case {case_create:?}: the pool must hold the set its create assigned, got \
+                     {described:?}"
+                );
+            } else {
+                assert_eq!(
+                    (status, error_code(&payload), error_message(&payload)),
+                    (400, "InvalidParameterException", CHARACTERS_MESSAGE),
+                    "case {case_create:?}: a character outside the published set must be \
+                     refused, got {status} with {payload}"
+                );
+            }
+        }
+    }
+}
+
+/// RULE: a tag key inside the namespace Amazon Web Services keeps for its own
+/// tags is not a caller's to assign on ANY surface that writes a tag set, not
+/// only the tagging operation: the write of a pool that carries one is refused
+/// 400 `InvalidParameterException` with the one sentence that names neither the
+/// key nor the resource, and it stores nothing at all — no pool, no tag set and
+/// no replica. A key outside that namespace is a key like any other on the same
+/// surfaces.
+///
+/// The rows are the key forms of [`reserved_key_rows`], each driven through
+/// every surface that writes a tag set with a pool: the pool's create, the
+/// pool's update, and a replica's create — the surfaces beside the tagging
+/// operation, which
+/// `a_key_in_the_reserved_namespace_is_neither_written_nor_removed` covers.
+#[tokio::test]
+async fn a_pool_write_cannot_assign_a_key_in_the_reserved_namespace() {
+    /// The Region the replica rows create a secondary replica in.
+    const REPLICA_REGION: &str = "us-west-2";
+
+    for (index, (case, key, reserved)) in reserved_key_rows().into_iter().enumerate() {
+        // One emulator per row, so what a refused create stored is read off a
+        // store this row alone wrote to.
+        let router = router();
+        let carried = tag_map(&[(key.as_str(), "forged")]);
+
+        // The pool's CREATE, which assigns the set the pool starts with.
+        let case_create = format!("CreateUserPool carrying {case}");
+        let (status, payload) = call(
+            &router,
+            "CreateUserPool",
+            &json!({
+                "PoolName": format!("reserved-create-{index}"),
+                "UserPoolTags": tags_body(&carried),
+            }),
+        )
+        .await;
+        if reserved {
+            assert_eq!(
+                (status, error_code(&payload), error_message(&payload)),
+                (400, "InvalidParameterException", SYSTEM_TAG_MESSAGE),
+                "case {case_create:?}: the reserved namespace must be refused, got {status} \
+                 with {payload}"
+            );
+            // And the refused create built no pool at all.
+            let listed = ok(&router, "ListUserPools", &json!({ "MaxResults": 60 })).await;
+            assert_eq!(
+                listed["UserPools"].as_array().map(Vec::len),
+                Some(0),
+                "case {case_create:?}: a refused create must store no pool, got {listed}"
+            );
+        } else {
+            assert_eq!(
+                status, 200,
+                "case {case_create:?}: a key outside the namespace is a key like any other, got \
+                 {status} with {payload}"
+            );
+            let created = payload["UserPool"]["Id"].as_str().unwrap_or_else(|| {
+                panic!("case {case_create:?}: a minted pool id, got {payload}")
+            });
+            let described = described_tags(&router, &case_create, created).await;
+            assert_eq!(
+                described, carried,
+                "case {case_create:?}: the pool must hold the set its create assigned, got \
+                 {described:?}"
+            );
+        }
+
+        // The pool's UPDATE, on a pool that already holds a set of its own.
+        let case_update = format!("UpdateUserPool carrying {case}");
+        let (user_pool_id, pool_arn) = pool(&router, &format!("reserved-update-{index}")).await;
+        let stored = tag_map(&[("Environment", "Production")]);
+        ok(
+            &router,
+            "TagResource",
+            &json!({ "ResourceArn": pool_arn, "Tags": tags_body(&stored) }),
+        )
+        .await;
+        let (status, payload) = call(
+            &router,
+            "UpdateUserPool",
+            &json!({ "UserPoolId": &user_pool_id, "UserPoolTags": tags_body(&carried) }),
+        )
+        .await;
+        let expected = if reserved {
+            assert_eq!(
+                (status, error_code(&payload), error_message(&payload)),
+                (400, "InvalidParameterException", SYSTEM_TAG_MESSAGE),
+                "case {case_update:?}: the reserved namespace must be refused, got {status} \
+                 with {payload}"
+            );
+            stored.clone()
+        } else {
+            assert_eq!(
+                status, 200,
+                "case {case_update:?}: a key outside the namespace is a key like any other, got \
+                 {status} with {payload}"
+            );
+            carried.clone()
+        };
+        let described = described_tags(&router, &case_update, &user_pool_id).await;
+        assert_eq!(
+            described, expected,
+            "case {case_update:?}: the pool must hold {expected:?}, got {described:?}"
+        );
+
+        // The REPLICA's create, which assigns the set the replica keeps
+        // independently of the pool's own.
+        let case_replica = format!("CreateUserPoolReplica carrying {case}");
+        let (replica_pool, replica_pool_arn) =
+            pool(&router, &format!("reserved-replica-{index}")).await;
+        let (status, payload) = call(
+            &router,
+            "CreateUserPoolReplica",
+            &json!({
+                "UserPoolId": &replica_pool,
+                "RegionName": REPLICA_REGION,
+                "UserPoolTags": tags_body(&carried),
+            }),
+        )
+        .await;
+        let replica_arn = arn_in_region(&replica_pool_arn, REPLICA_REGION);
+        if reserved {
+            assert_eq!(
+                (status, error_code(&payload), error_message(&payload)),
+                (400, "InvalidParameterException", SYSTEM_TAG_MESSAGE),
+                "case {case_replica:?}: the reserved namespace must be refused, got {status} \
+                 with {payload}"
+            );
+            // And the refused create stored no replica: the pool lists its
+            // primary alone.
+            let listed = ok(
+                &router,
+                "ListUserPoolReplicas",
+                &json!({ "UserPoolId": &replica_pool }),
+            )
+            .await;
+            assert_eq!(
+                listed["UserPoolReplicas"].as_array().map(Vec::len),
+                Some(1),
+                "case {case_replica:?}: a refused create must store no replica, got {listed}"
+            );
+        } else {
+            assert_eq!(
+                status, 200,
+                "case {case_replica:?}: a key outside the namespace is a key like any other, got \
+                 {status} with {payload}"
+            );
+            let listed = listed_tags(&router, &case_replica, &replica_arn).await;
+            assert_eq!(
+                listed, carried,
+                "case {case_replica:?}: the replica must hold the set its create assigned, got \
+                 {listed:?}"
+            );
+        }
     }
 }

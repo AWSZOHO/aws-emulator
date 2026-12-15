@@ -420,6 +420,16 @@ async fn a_pair_addressed_app_client_lookup_reports_the_pool_it_could_not_resolv
     let other_pool = pool(&router, case, "pair-lookup-other-pool").await;
     let live = client(&router, case, &user_pool_id, "pair-live-client").await;
     let elsewhere = client(&router, case, &other_pool, "pair-elsewhere-client").await;
+    // A pool's UI customization is the branding of the pages its hosted domain
+    // serves, so the pool holds a domain before the read below
+    // (`ui_customization.rs` is the rule itself).
+    ok(
+        &router,
+        case,
+        "CreateUserPoolDomain",
+        &json!({ "UserPoolId": &user_pool_id, "Domain": "pair-lookup-pool-domain" }),
+    )
+    .await;
 
     let mut ways: Vec<(String, Unresolved, String, String)> = Vec::new();
     for absent in ABSENT_POOLS {

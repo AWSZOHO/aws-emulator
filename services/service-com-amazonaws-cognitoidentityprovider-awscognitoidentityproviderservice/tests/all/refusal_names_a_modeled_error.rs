@@ -1016,12 +1016,28 @@ async fn a_pool_scoped_call_outside_the_callers_grant_is_access_denied() {
         .await;
 
     // The branding both pools store, written with the account's own credential, so a read
-    // of the granted pool reports that pool's own CSS.
+    // of the granted pool reports that pool's own CSS. Each pool is given a hosted
+    // domain first: the branding of a pool is the styling of the pages its domain
+    // serves, so a pool without one has none to store (`ui_customization.rs`).
     let granted_css = ".label-customizable { color: #1b4332; }";
-    for (pool, css) in [
+    for (index, (pool, css)) in [
         (&granted_pool, granted_css),
         (&closed_pool, ".label-customizable { color: #7f1d1d; }"),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (status, payload) = emulator
+            .call(
+                ACCOUNT_KEY,
+                "CreateUserPoolDomain",
+                &json!({ "UserPoolId": pool, "Domain": format!("modeled-scoped-{index}") }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "the setup CreateUserPoolDomain must succeed, got {status} with {payload}"
+        );
         let (status, payload) = emulator
             .call(
                 ACCOUNT_KEY,

@@ -1,65 +1,60 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHICH limits an account holds a provisioned rate for before it adjusts
-//! anything, driven through the router exactly as an SDK drives it (`POST /`
-//! with `X-Amz-Target: AWSCognitoIdentityProviderService.<Op>`).
+//! WHAT an account holds for a limit before it adjusts anything, and what its
+//! FIRST request for that limit answers, driven through the router exactly as an
+//! SDK drives it (`POST /` with
+//! `X-Amz-Target: AWSCognitoIdentityProviderService.<Op>`).
 //!
 //! The rule under test: `UpdateProvisionedLimit` "sets the provisioned limit for
-//! a specific API category" and refuses a request that adjusts nothing, which is
-//! one asking for the rate the ACCOUNT holds as provisioned for the identified
-//! limit. A limit whose rate this API provisions is provisioned on the account
-//! from the start, at the rate its category includes — `LimitType` reports that
-//! rate both as "the default (free) limit value … the rate included at no
-//! additional cost" and as "the rate that Amazon Cognito currently enforces for
-//! your account" (this service's model) — so the first request for it adjusts
-//! nothing and is refused `InvalidParameterException`. A limit Amazon Cognito
-//! moves through a Service Quotas increase instead — "managed login user pools
-//! don't support adjustments to the `UserAuthentication` or `UserFederation`
-//! categories. To increase these limits, submit a Service Quotas increase
-//! request" (`UpdateProvisionedLimit` in the same model) — is provisioned on the
-//! account by nothing, so it holds no provisioned rate and the first request for
-//! any rate of its range stores it.
+//! a specific API category. The value must be between the default limit and your
+//! account-level maximum limit in Service Quotas" (this service's model), and the
+//! rate a request is measured against is the rate the ACCOUNT has provisioned.
+//! An account has provisioned nothing until an adjustment of its own does — a
+//! limit nothing has adjusted is merely ENFORCED at the rate its category
+//! includes, which `LimitType` reports both as "the default (free) limit value …
+//! the rate included at no additional cost" and as "the rate that Amazon Cognito
+//! currently enforces for your account" (this service's model) — so the account's
+//! first request for the rate a read publishes asks for the floor of the range
+//! and is STORED, with the limit publishing exactly what it published before, and
+//! only the request after it repeats a rate the account holds and is refused.
+//! That holds for EVERY category: no limit of this service is one whose first
+//! request for the published rate is refused.
 //!
-//! What this suite adds to the ones beside it is the DISTINCTION itself, which
-//! no read publishes: every limit reads back at the rate its category includes,
-//! so the two states are told apart only by what the first request for that rate
-//! answers. The rows are every API category this account holds, each with the
-//! standing this suite writes out from the model sentence above rather than
-//! reading it off the service, and every row ends with the account holding the
-//! published rate — so the request after it is refused whichever state the row
-//! started in. The control, which keeps the rule from being satisfied by
-//! refusing everything, is in the second test: a rate a granted Service Quotas
-//! increase opened is stored for every limit and read back.
+//! What this suite adds to the ones beside it is that it drives the FIRST request
+//! of a fresh account for every API category this account holds, each from its
+//! own mounted emulator, with the catalogue of categories written out here rather
+//! than read off the service so the rows assert the rule instead of restating the
+//! code. The control, which keeps the rule from being satisfied by accepting
+//! everything, is the refusal of the repeat in every row, plus the sibling
+//! suites' bound refusals.
 //!
 //! The harness — the router that holds the account's quota state, the two calls,
 //! the rendering of a limit and the granted increase — is the one
-//! `provisioned_limit_reapply.rs` already builds for these operations, and the
-//! refusal sentence is the one `provisioned_limits.rs` words, both reached
+//! `provisioned_limit_reapply.rs` already builds for these operations, reached
 //! through the test crate root rather than copied.
 
 use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice as cognito_idp;
 
-use super::log_delivery_configuration::{error_code, error_message};
 use super::provisioned_limit_reapply::{
     assert_refused_as_no_op, assert_stored, granted_increase, provision, rate_in_force, read_back,
     rendered, router_and_engine, unprovisioned, GRANTED_INCREASE,
 };
-use super::provisioned_limits::SAME_AS_PROVISIONED_MESSAGE;
 
-/// Whether this account holds a PROVISIONED rate for each API category's limit
-/// before any adjustment of it, written out here rather than read off the
-/// service so that the rows assert the rule instead of restating the code: the
-/// two categories a Service Quotas increase moves (`UpdateProvisionedLimit` in
-/// this service's model) hold none, and every other category's limit — the ones
-/// this API provisions — is held at the rate it includes.
-const STANDING: &[(&str, bool)] = &[
-    ("UserAuthentication", false),
-    ("UserFederation", false),
-    ("UserCreation", true),
-    ("UserRead", true),
-    ("UserUpdate", true),
-    ("UserAccountRecovery", true),
-    ("UserResourceRead", true),
+/// The API categories this account holds a request-rate limit for, written out
+/// here rather than read off the service so that the rows assert the rule
+/// instead of restating the code. The catalogue they are checked against is
+/// `cognito_idp::state::API_CATEGORIES`, whose drift from a second copy
+/// `provisioned_limits.rs` detects; the two the model's prose names
+/// (`UserAuthentication`, `UserFederation`, `UserCreation`) are among them, and
+/// so are the categories it does not name.
+const CATEGORIES: &[&str] = &[
+    "UserAuthentication",
+    "UserFederation",
+    "UserCreation",
+    "UserRead",
+    "UserUpdate",
+    "UserAccountRecovery",
+    "UserResourceRead",
 ];
 
 /// The catalogue entry for `name`, which every reader of a limit renders it
@@ -72,19 +67,16 @@ fn category(name: &str) -> &'static cognito_idp::state::ApiCategory {
 }
 
 #[tokio::test]
-async fn the_first_request_for_the_published_rate_is_refused_where_the_account_holds_it() {
-    for (name, held) in STANDING {
+async fn the_first_request_for_the_published_rate_is_served_for_every_limit() {
+    for name in CATEGORIES {
         // One account per row, each freshly mounted, so the request really is
         // this account's first for the limit.
         let (router, _engine) = router_and_engine();
         let category = category(name);
-        let case = format!(
-            "{name} asked for the rate it publishes as its first request (held {held})"
-        );
+        let case = format!("{name} asked for the rate it publishes as its first request");
 
-        // The read is the same in either standing: the limit publishes the rate
-        // its category includes, as the rate included at no additional cost and
-        // as the rate in force.
+        // The read: the limit publishes the rate its category includes, as the
+        // rate included at no additional cost and as the rate in force.
         let published = read_back(&router, &case, name).await;
         assert_eq!(
             published,
@@ -95,40 +87,23 @@ async fn the_first_request_for_the_published_rate_is_refused_where_the_account_h
         let current = rate_in_force(&case, &published);
 
         let (status, payload) = provision(&router, name, current).await;
-        if *held {
-            assert_eq!(
-                (
-                    status,
-                    error_code(&payload),
-                    error_message(&payload).to_string()
-                ),
-                (
-                    400,
-                    "InvalidParameterException",
-                    SAME_AS_PROVISIONED_MESSAGE.to_string()
-                ),
-                "case {case:?}: the account holds that rate already, so the request adjusts \
-                 nothing, got {status} with {payload}"
-            );
-        } else {
-            assert_eq!(
-                (status, payload.get("Limit")),
-                (200, Some(&rendered(category, current))),
-                "case {case:?}: the account holds no rate for the limit, so the request \
-                 provisions it and answers the whole limit at it, got {status} with {payload}"
-            );
-        }
+        assert_eq!(
+            (status, payload.get("Limit")),
+            (200, Some(&rendered(category, current))),
+            "case {case:?}: the floor of the account's range is a rate it may provision, so the \
+             request is served with the whole limit at it, got {status} with {payload}"
+        );
 
-        // Either answer leaves the limit standing exactly where the read found
-        // it, with every member it published before.
+        // The answer leaves the limit standing exactly where the read found it,
+        // with every member it published before.
         let after = read_back(&router, &format!("{case} (afterwards)"), name).await;
         assert_eq!(
             after, published,
             "case {case:?}: the limit must stand at {current}, got {after}"
         );
 
-        // And either way the account now holds that rate, so the request after
-        // it adjusts nothing in every row.
+        // And the account now holds that rate, so the request after it adjusts
+        // nothing and is refused in every row.
         assert_refused_as_no_op(
             &router,
             &format!("{case} (asked for again)"),
@@ -142,19 +117,16 @@ async fn the_first_request_for_the_published_rate_is_refused_where_the_account_h
 
 #[tokio::test]
 async fn every_limit_takes_an_adjustment_to_a_rate_the_account_does_not_hold() {
-    // The control for the rows above: whatever an account holds for a limit, a
-    // rate of the range it does NOT hold is an adjustment and is stored, read
-    // back and then refused when it is repeated — so the refusals above are
-    // about the value repeating the rate the account holds rather than about the
-    // operation refusing writes. A granted Service Quotas increase — the only
-    // thing that moves the account's ceiling — is what opens a range holding
-    // such a rate.
-    for (name, held) in STANDING {
+    // The other half of the rule: a rate of the range the limit does NOT stand
+    // at MOVES it, and is stored, read back and then refused when it is
+    // repeated. A granted Service Quotas increase — the only thing that moves
+    // the account's ceiling — is what opens a range holding such a rate.
+    for name in CATEGORIES {
         let (router, engine) = router_and_engine();
         let category = category(name);
         let ceiling = granted_increase(&engine, category, category.free_rate + GRANTED_INCREASE);
         let requested = (category.free_rate + ceiling) / 2;
-        let case = format!("{name} adjusted to {requested} (ceiling {ceiling}, held {held})");
+        let case = format!("{name} adjusted to {requested} (ceiling {ceiling})");
 
         assert_stored(&router, &case, category, requested).await;
         assert_refused_as_no_op(

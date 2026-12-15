@@ -8,13 +8,12 @@
 //! a specific API category. The value must be between the default limit and your
 //! account-level maximum limit in Service Quotas" (this service's model), so a
 //! rate inside the account's range for the limit is an accepted write unless the
-//! account has ALREADY PROVISIONED it: once it has, the rate a read reports IS
-//! the rate the account holds, whether an adjustment of the caller's stored it
-//! or an earlier step of the row stored it — so writing that value back adjusts
-//! nothing and is refused
-//! `InvalidParameterException` in either state, and the limit stands exactly
-//! where the read found it. The rate
-//! beside it is an adjustment and is stored. The
+//! account has ALREADY PROVISIONED it: an account holds no provisioned rate until
+//! an adjustment of its own provisions one, so the first write of the rate a read
+//! reports lands and every write after it is refused
+//! `InvalidParameterException`, in either state the rate came from, with the
+//! limit left exactly where the read found it. The rate
+//! beside it MOVES the limit and is stored. The
 //! other refusals are the rates outside the range, among them a rate past
 //! the account's Service Quotas ceiling, a quota excess; a refusal stores
 //! nothing.
@@ -39,12 +38,12 @@ use super::provisioned_limit_reapply::{
 use super::provisioned_limits::above_ceiling_message;
 
 #[tokio::test]
-async fn the_rate_a_read_reports_is_refused_whichever_state_put_it_in_force() {
+async fn the_rate_a_read_reports_is_refused_once_the_account_holds_it() {
     // The apply configuration tooling, retries and reconciliation loops
     // perform: read the limit, then write back exactly the rate the read
-    // reported. Once the account holds that rate, the write
-    // adjusts nothing and is refused — whether an adjustment of this account
-    // put it there or an earlier step of the row stored it. The rows vary the
+    // reported. Once the account HOLDS that rate — which its own first write of
+    // it is what brings about — the write adjusts nothing and is refused. The
+    // rows vary the
     // limit and
     // the state the rate in force comes from, so the reported rate is the
     // category's included rate in half of them and a rate the account
@@ -92,18 +91,16 @@ async fn the_rate_a_read_reports_is_refused_whichever_state_put_it_in_force() {
             }
 
             // The write the issue is about: the rate the read reported goes back
-            // in, and is refused against the rate the ACCOUNT holds. Where no
-            // provisioning has happened yet, the limit is provisioned at the
-            // rate it includes first — the one adjustment such a request makes,
-            // leaving the limit publishing exactly what the read reported;
-            // where a provisioning already stored a rate, the account holds
-            // that one.
+            // in. Where no provisioning has happened yet, the limit is
+            // provisioned at the rate it includes first, leaving it publishing
+            // exactly what the read reported; either way the account then holds
+            // that rate, so writing it back adjusts nothing and is refused.
             if !provisioned_first {
                 provisioned_at_its_included_rate(&router, &case, category).await;
             }
             assert_refused_as_no_op(&router, &case, category, observed, &reported).await;
 
-            // The control: the rate beside it is an adjustment, and comes back
+            // The control: the rate beside it MOVES the limit, and comes back
             // in the required `Limit` structure and out of the next read.
             assert_stored(
                 &router,
@@ -118,7 +115,7 @@ async fn the_rate_a_read_reports_is_refused_whichever_state_put_it_in_force() {
 
 #[tokio::test]
 async fn a_rate_past_the_ceiling_is_the_refusal_this_operation_makes_and_stores_nothing() {
-    // The second control: a write inside the range is accepted, and the refusal
+    // The second control: a write inside the range is served, and the refusal
     // this operation makes is about the account's quota. The rows run over every
     // limit, with the ceiling the account's own default (no increase granted) so
     // the rate past it is the first rate above the one in force.

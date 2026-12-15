@@ -316,6 +316,15 @@ async fn the_same_configuration_calls_are_served_for_a_pool_this_service_holds()
         .as_str()
         .unwrap_or_else(|| panic!("a minted app client id: {client}"))
         .to_string();
+    // The branding read below is the styling of the pages the pool's hosted
+    // domain serves, so the pool holds a domain (`ui_customization.rs` is the
+    // rule itself).
+    ok(
+        &router,
+        "CreateUserPoolDomain",
+        &json!({ "UserPoolId": &user_pool_id, "Domain": "served-pool-domain" }),
+    )
+    .await;
 
     // (case, operation, body) — one call per configuration surface the table refuses on.
     let rows = vec![

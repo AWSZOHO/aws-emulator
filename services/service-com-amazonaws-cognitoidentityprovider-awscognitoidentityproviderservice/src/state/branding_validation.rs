@@ -36,6 +36,28 @@ pub fn ui_customization_image_refusal(image_file: Option<&[u8]>) -> Option<Strin
         .map(|_| UI_CUSTOMIZATION_IMAGE_TOO_LARGE_MESSAGE.to_string())
 }
 
+/// The message `GetUICustomization` answers a pool that has no hosted domain
+/// with.
+///
+/// The classic hosted UI branding of a pool is the styling of the pages its
+/// hosted domain serves — a domain "hosts managed login, an authorization server
+/// and web server for authentication in your application"
+/// (`CreateUserPoolDomain` in this service's model) — so a pool with no domain
+/// associated with it ([`crate::state::UserPool::holds_a_domain`]) has no
+/// customization to read or to store, and both operations refuse before they
+/// touch the pool's branding. Each words that one condition its own way, so the
+/// sentence a caller reads states which call it asked; both are fixed text
+/// naming neither the pool nor a domain.
+pub const UI_CUSTOMIZATION_READ_NEEDS_A_DOMAIN_MESSAGE: &str =
+    "There has to be an existing domain associated with this user pool.";
+
+/// The message `SetUICustomization` answers a pool that has no hosted domain
+/// with — the same condition as
+/// [`UI_CUSTOMIZATION_READ_NEEDS_A_DOMAIN_MESSAGE`], worded as the write words
+/// it.
+pub const UI_CUSTOMIZATION_WRITE_NEEDS_A_DOMAIN_MESSAGE: &str =
+    "A domain must be associated with this user pool.";
+
 /// The refusal an `Assets` list earns, or `None` where every image file in it is
 /// one a managed login style may hold.
 ///

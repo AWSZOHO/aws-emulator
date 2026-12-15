@@ -152,7 +152,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_error());
         };
@@ -168,18 +167,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // A key in the namespace Amazon Web Services keeps for its own tags is not a
-        // caller's to remove either ([`crate::state::is_reserved_tag_key`]): the
+        // caller's to remove either ([`crate::state::system_tag_refusal`]): the
         // request is refused and the pool's tags are left exactly as they were —
         // decided before anything is removed, so a call naming one such key removes
-        // none of the keys it names.
-        if input
-            .tag_keys
-            .iter()
-            .any(|key| crate::state::is_reserved_tag_key(key))
+        // none of the keys it names. A provisioning another emulated service makes
+        // in-process names those keys legitimately — it is the writer of them — which
+        // is the one path the refusal does not bind.
+        if let Some(refusal) =
+            crate::state::system_tag_refusal(ctx, input.tag_keys.iter().map(String::as_str))
         {
-            return Err(invalid_parameter(
-                crate::state::SYSTEM_TAG_MUTATION_MESSAGE.to_string(),
-            ));
+            return Err(invalid_parameter(refusal.to_string()));
         }
 
         let now = ::std::time::SystemTime::now();

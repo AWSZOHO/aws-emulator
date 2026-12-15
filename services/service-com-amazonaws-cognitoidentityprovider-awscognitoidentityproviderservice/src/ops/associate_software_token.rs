@@ -271,11 +271,14 @@ fn operation_not_enabled_in_region() -> AssociateSoftwareTokenError {
 /// This operation's answer to a request whose credentials identify no user to set a
 /// factor up for.
 ///
-/// Every rejection of a credential itself answers `NotAuthorizedException`, which
+/// Every rejection of a credential this service ISSUED answers
+/// `NotAuthorizedException`, which
 /// "is thrown when a user isn't authorized" (this service's model) — and a request
 /// that presents NO credential at all is such a rejection, since the operation "can
 /// [be] authorize[d] ... with either the user's access token, or a session string
-/// from a challenge response" and this one presents neither. A request presenting BOTH
+/// from a challenge response" and this one presents neither. A `Session` value this
+/// service never issued is no credential of its to reject, so it is reported as the
+/// invalid parameter it is ([`session_resolves_nothing`]). A request presenting BOTH
 /// is served, its session naming the caller
 /// ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::software_token_caller`]).
 /// One whose pool,
@@ -310,14 +313,23 @@ fn caller_rejected(refusal: crate::state::SoftwareTokenRefusal) -> AssociateSoft
         crate::state::SoftwareTokenRefusal::SessionAlreadyUsed => {
             not_authorized(crate::state::SESSION_ALREADY_USED_MESSAGE)
         }
-        // A value this service never handed out and one it handed out for another
-        // exchange are both refused as the session that is no session of this request:
-        // this operation declares no `CodeMismatchException`
-        // (`smithy_query(query="operation",operation="AssociateSoftwareToken")`), the
-        // shape the verification reports a session resolving nothing with, and it carries
-        // no code for such a sentence to be about.
-        crate::state::SoftwareTokenRefusal::SessionUnissued
-        | crate::state::SoftwareTokenRefusal::SessionNotForThisRequest => {
+        // A value this service NEVER handed out resolves no exchange at all, so
+        // the refusal is about the value the request carried rather than about a
+        // session this service can report anything on: it is reported as the
+        // code/session pair failing ([`crate::state::CHALLENGE_SESSION_MISMATCH_MESSAGE`]),
+        // which is what the sibling verification answers such a value with too —
+        // in the class each operation models for it. This one declares no
+        // `CodeMismatchException`
+        // (`smithy_query(query="operation",operation="AssociateSoftwareToken")`),
+        // so the unusable parameter is reported as the invalid parameter it is.
+        crate::state::SoftwareTokenRefusal::SessionUnissued => {
+            session_resolves_nothing()
+        }
+        // A session this service DID hand out, for another exchange, is reported
+        // on its BINDING instead: it resolves, and what fails is that it is no
+        // session of this request
+        // ([`crate::state::SESSION_NOT_FOR_THIS_REQUEST_MESSAGE`]).
+        crate::state::SoftwareTokenRefusal::SessionNotForThisRequest => {
             not_authorized(crate::state::SESSION_NOT_FOR_THIS_REQUEST_MESSAGE)
         }
         // The session IS this request's and the user it was started for is what is
@@ -335,6 +347,27 @@ fn caller_rejected(refusal: crate::state::SoftwareTokenRefusal) -> AssociateSoft
 fn not_authorized(message: &str) -> AssociateSoftwareTokenError {
     AssociateSoftwareTokenErrorModeled::NotAuthorizedException(NotAuthorizedException {
         message: Some(message.to_string()),
+    })
+    .into()
+}
+
+/// This operation's answer to a `Session` value this service never handed out,
+/// so that it resolves no exchange of any app client of any pool.
+///
+/// The setup is authorized by the PAIR the request carries, and a pair whose
+/// session half resolves nothing is refused as that pair failing
+/// ([`crate::state::CHALLENGE_SESSION_MISMATCH_MESSAGE`]) rather than as a
+/// session this service could report a state for. `InvalidParameterException`
+/// "is thrown when the Amazon Cognito service encounters an invalid parameter"
+/// (this service's model) and is the class this operation models for it: it
+/// declares no `CodeMismatchException`, the class the sibling verification
+/// reports the same condition under.
+fn session_resolves_nothing() -> AssociateSoftwareTokenError {
+    AssociateSoftwareTokenErrorModeled::InvalidParameterException(InvalidParameterException {
+        message: Some(crate::state::CHALLENGE_SESSION_MISMATCH_MESSAGE.to_string()),
+        // `ReasonCode` is an optional machine code AWS fills in for a few
+        // specific refusals only, so none is invented here.
+        reason_code: None,
     })
     .into()
 }

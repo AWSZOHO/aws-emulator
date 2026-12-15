@@ -47,7 +47,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::log_delivery_configuration::{error_code, error_message};
 use super::provisioned_limit_reapply::{
-    assert_first_request_for, assert_refused_as_no_op, granted_increase, provision, rate_in_force,
+    assert_refused_as_no_op, assert_stored, granted_increase, provision, rate_in_force,
     read_back, router_and_engine, unprovisioned, FAR_PAST_ANY_CEILING, GRANTED_INCREASE,
 };
 use super::provisioned_limits::{above_ceiling_message, below_included_message};
@@ -114,8 +114,8 @@ async fn assert_each_refused(
 
 /// The whole invariant for one freshly mounted account: the refused requests of
 /// `refused` provision nothing, so the rate the read publishes is still provisioned
-/// by the first request for it, repeating it is then refused as no adjustment, and
-/// the quota refusal behind it leaves the rate in force alone.
+/// by the first request for it, asking for it again is refused as no adjustment,
+/// and the quota refusal behind it leaves the rate in force alone.
 async fn assert_refusals_provision_nothing(
     router: &MultiServiceRouter,
     case: &str,
@@ -138,10 +138,9 @@ async fn assert_refusals_provision_nothing(
 
     // The apply a reconciler makes: ask for exactly the rate the read published.
     // The refusals above provisioned nothing, so this is still the account's
-    // FIRST adjustment of the limit — it provisions that rate where the account
-    // holds none for the limit, and adjusts nothing where the account holds it
-    // already.
-    assert_first_request_for(
+    // FIRST adjustment of the limit — it provisions that rate, leaving the limit
+    // publishing exactly what it published.
+    assert_stored(
         router,
         &format!("{case} (the apply of the published rate)"),
         category,
@@ -155,8 +154,8 @@ async fn assert_refusals_provision_nothing(
          {after}"
     );
 
-    // And the account holds that rate, so asking for it again
-    // adjusts nothing.
+    // And the account now holds that rate, so asking for it again adjusts
+    // nothing and is refused.
     assert_refused_as_no_op(
         router,
         &format!("{case} (the rate the account now holds, asked for again)"),

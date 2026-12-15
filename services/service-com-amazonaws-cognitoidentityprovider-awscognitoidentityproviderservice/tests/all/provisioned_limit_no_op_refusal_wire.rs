@@ -1,35 +1,34 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! How the NO-OP refusal of `UpdateProvisionedLimit` reaches the caller over the
-//! wire — the whole error envelope, not just the body — driven through the router
-//! exactly as an SDK drives it (`POST /` with
-//! `X-Amz-Target: AWSCognitoIdentityProviderService.UpdateProvisionedLimit`).
-//!
+//! How each ANSWER of `UpdateProvisionedLimit` reaches the caller over the wire
+//! — the whole envelope, not just the body — driven through the router exactly as
+//! an SDK drives it (`POST /` with
+//! `X-Amz-Target: AWSCognitoIdentityProviderService.UpdateProvisionedLimit`).//!
 //! The rule under test: `UpdateProvisionedLimit` "sets the provisioned limit for
-//! a specific API category" (this service's model,
+//! a specific API category. The value must be between the default limit and your
+//! account-level maximum limit in Service Quotas" (this service's model,
 //! `smithy_query(query="operation",operation="UpdateProvisionedLimit")`), so a
-//! request that asks for the rate the account has ALREADY PROVISIONED for the
-//! identified limit sets nothing and is refused as a bad parameter: HTTP 400,
-//! `InvalidParameterException` in the body's `__type` AND in the
-//! `x-amzn-errortype` response header an AWS SDK resolves the exception type from
-//! (as the shape's simple name followed by a colon), carrying the one sentence
-//! that states the relation and interpolates no category, no rate and no bound —
-//! and the limit stands where it stood. Each of the other two answers the same
-//! operation gives names its OWN class in both places: an accepted adjustment
-//! names no error shape at all, a rate past the account's Service Quotas ceiling
-//! names `ServiceQuotaExceededException`, and a rate under the rate the limit
-//! includes names `InvalidParameterException` with its own sentence — so the
-//! three answers stay distinguishable rather than collapsing into one.
+//! request for a rate INSIDE the account's range that the account does not
+//! already hold is served — HTTP 200 carrying the limit at that rate and naming
+//! no error shape anywhere — and every other request is refused with its own
+//! class named in the body's `__type` AND in the `x-amzn-errortype` response
+//! header an AWS SDK resolves the exception type from (as the shape's simple name
+//! followed by a colon): a request repeating the rate the account has PROVISIONED
+//! names `InvalidParameterException` with the one sentence that states that
+//! relation and interpolates no category, no rate and no bound, a rate past the
+//! account's Service Quotas ceiling names `ServiceQuotaExceededException`, a rate
+//! under the rate the limit includes names `InvalidParameterException` with its
+//! own sentence, and a definition that identifies no limit at all names
+//! `InvalidParameterException` on the definition it carried — so the answers stay
+//! distinguishable rather than collapsing into one.
 //!
 //! The rows span what the rule generalises over, so no row is the rule: every API
 //! category this account holds (whose included rates differ), and every position
 //! of the account's range the re-applied rate can sit at (the floor, which is the
 //! rate the limit includes, one step above it, the midpoint and the account's
 //! ceiling). Each row brings the limit to that rate over the wire first — so the
-//! standing the refusal is measured against is one this API really produced,
-//! the floor among them, because a limit no adjustment has moved has no
-//! provisioned rate at all and the first request for the rate it stands at
-//! provisions it — and only then sends it.
+//! standing the refusal is measured against is one this API really produced — and
+//! only then sends it again.
 //!
 //! The harness is the one the sibling suites already build for these operations,
 //! reached through the test crate root rather than copied: the router that holds
@@ -45,8 +44,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use super::error_wire::{call as call_reporting_errortype, error_code, Answered, ERRORTYPE, REFUSED};
 use super::log_delivery_configuration::error_message;
 use super::provisioned_limit_reapply::{
-    definition, granted_increase, held_from_the_start, read_back, rendered, router_and_engine,
-    GRANTED_INCREASE,
+    definition, granted_increase, read_back, rendered, router_and_engine, GRANTED_INCREASE,
 };
 use super::provisioned_limits::{
     above_ceiling_message, below_included_message, SAME_AS_PROVISIONED_MESSAGE,
@@ -102,8 +100,8 @@ fn assert_refusal_envelope(case: &str, answered: &Answered, class: &str, message
     );
 }
 
-/// Assert that `answered` accepted the adjustment: the limit at `requested`, and
-/// no error shape named anywhere.
+/// Assert that `answered` served the request: the limit at `requested`, and no
+/// error shape named anywhere.
 fn assert_accepted(
     case: &str,
     answered: &Answered,
@@ -112,7 +110,7 @@ fn assert_accepted(
 ) {
     assert_eq!(
         answered.status, 200,
-        "case {case:?}: an adjustment inside the account's range is stored, got {} with {}",
+        "case {case:?}: a rate inside the account's range is stored, got {} with {}",
         answered.status, answered.payload
     );
     let expected = rendered(category, requested);
@@ -142,7 +140,7 @@ fn positions(included: i32, ceiling: i32) -> Vec<(&'static str, i32)> {
 }
 
 #[tokio::test]
-async fn asking_for_the_rate_in_force_names_invalid_parameter_in_the_body_and_the_header() {
+async fn asking_for_the_rate_the_account_provisioned_names_invalid_parameter_in_both_places() {
     for category in cognito_idp::state::API_CATEGORIES {
         // A granted Service Quotas increase — the only thing that moves this
         // ceiling — opens the account's range, so positions strictly inside it
@@ -162,26 +160,20 @@ async fn asking_for_the_rate_in_force_names_invalid_parameter_in_the_body_and_th
                 category.name
             );
 
-            // The write that brings the limit to the rate the refusal below is
+            // The write that brings the limit to the rate the repeat below is
             // measured against, so that standing is one this API itself
-            // produced. The floor of the range needs one too wherever the
-            // account holds no rate of its own for the limit: the first request
-            // for the rate it includes provisions it. Where the account holds
-            // that rate from the start there is nothing to write — the limit
-            // already stands there, and the request below is the refusal itself.
-            if held_from_the_start(category) != Some(requested) {
-                let answered = update(&router, category.name, requested).await;
-                assert_accepted(
-                    &format!("{case} (the write that provisions it)"),
-                    &answered,
-                    category,
-                    requested,
-                );
-            }
+            // produced.
+            let answered = update(&router, category.name, requested).await;
+            assert_accepted(
+                &format!("{case} (the write that provisions it)"),
+                &answered,
+                category,
+                requested,
+            );
 
-            // The rule: sending the rate the account holds adjusts nothing and
-            // is refused, with the class named in the body and in the header
-            // alike.
+            // The rule: sending the rate the account provisioned a moment ago
+            // adjusts nothing and is refused, with the class named in the body
+            // and in the header alike.
             let answered = update(&router, category.name, requested).await;
             assert_refusal_envelope(
                 &format!("{case} (asked for the rate the account holds)"),
@@ -190,8 +182,8 @@ async fn asking_for_the_rate_in_force_names_invalid_parameter_in_the_body_and_th
                 SAME_AS_PROVISIONED_MESSAGE,
             );
 
-            // And the refusal stored nothing, so the limit stands where it
-            // stood.
+            // And the refusal stored nothing, so the limit stands exactly where
+            // it stood.
             let in_force = rendered(category, requested);
             let reported = read_back(&router, &case, category.name).await;
             assert_eq!(
@@ -204,10 +196,11 @@ async fn asking_for_the_rate_in_force_names_invalid_parameter_in_the_body_and_th
 
 #[tokio::test]
 async fn the_other_answers_of_the_operation_name_their_own_class_in_both_places() {
-    // The control for the rule above: the three answers this operation gives are
-    // told apart by their envelopes, so the no-op refusal is about the value
-    // repeating the rate in force rather than about the operation refusing
-    // or accepting everything. The rows run over every limit this account holds.
+    // The control for the rule above: the answers this operation gives are told
+    // apart by their envelopes, so the no-op refusal is about the value
+    // repeating the rate the account provisioned rather than about the operation
+    // refusing or accepting everything. The rows run over every limit this
+    // account holds.
     for category in cognito_idp::state::API_CATEGORIES {
         let (router, engine) = router_and_engine();
         let ceiling = granted_increase(&engine, category, category.free_rate + GRANTED_INCREASE);
@@ -217,8 +210,8 @@ async fn the_other_answers_of_the_operation_name_their_own_class_in_both_places(
         let answered = update(&router, category.name, in_force).await;
         assert_accepted(&case, &answered, category, in_force);
 
-        // An adjustment to a rate the account does not hold is accepted and
-        // names no error shape, however many times the limit has been written.
+        // An adjustment to another rate of the range is served and names no
+        // error shape, however many times the limit has been written.
         let raised = (category.free_rate + ceiling) / 2;
         let answered = update(&router, category.name, raised).await;
         assert_accepted(
@@ -247,9 +240,8 @@ async fn the_other_answers_of_the_operation_name_their_own_class_in_both_places(
             );
         }
 
-        // A rate under the rate the limit includes is a bad parameter like the
-        // no-op is, but it carries its OWN sentence: the no-op sentence is not
-        // the wording of every bad parameter this operation refuses.
+        // A rate under the rate the limit includes is a bad parameter carrying
+        // its own sentence, which names the bound it missed.
         let below = category.free_rate - 1;
         let answered = update(&router, category.name, below).await;
         assert_refusal_envelope(
@@ -260,7 +252,7 @@ async fn the_other_answers_of_the_operation_name_their_own_class_in_both_places(
         );
 
         // None of the refusals stored anything, so the limit still reports the
-        // rate the last accepted adjustment put in force — and re-sending THAT
+        // rate the last served adjustment put in force — and re-sending THAT
         // rate is the one the no-op refusal answers.
         let reported = read_back(&router, &case, category.name).await;
         assert_eq!(
@@ -278,11 +270,11 @@ async fn the_other_answers_of_the_operation_name_their_own_class_in_both_places(
 }
 
 #[tokio::test]
-async fn an_unknown_category_is_refused_on_the_definition_rather_than_as_a_no_op() {
+async fn an_unknown_category_is_refused_on_the_definition_it_carried() {
     // The limits this service publishes are the same for every account, so a
     // definition naming a category none of them is is a bad PARAMETER — and it
-    // is refused on the definition it carried, not with the no-op sentence,
-    // whatever rate it asks for.
+    // is refused on the definition it carried, naming the value the caller has
+    // to change, whatever rate it asks for.
     let (router, _engine) = router_and_engine();
     // A category value this account holds no limit of: the catalogue of the ones
     // it does hold is `cognito_idp::state::API_CATEGORIES`.

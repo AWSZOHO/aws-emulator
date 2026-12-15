@@ -230,6 +230,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
+        // The branding this operation stores is the styling of the pages the
+        // pool's hosted domain serves, so a pool with no domain associated with
+        // it has nothing for this call to customize
+        // ([`crate::state::UI_CUSTOMIZATION_WRITE_NEEDS_A_DOMAIN_MESSAGE`], the
+        // sentence this operation words that condition in). Asked once the
+        // resources the request NAMES have been resolved and before anything is
+        // stored, so a refused call leaves the pool's branding as it was.
+        if pool.is_some_and(|stored| !stored.holds_a_domain()) {
+            return Err(invalid_parameter(
+                crate::state::UI_CUSTOMIZATION_WRITE_NEEDS_A_DOMAIN_MESSAGE.to_string(),
+            ));
+        }
+
         let pool = guard
             .pool_mut(&input.user_pool_id)
             .ok_or_else(internal_error)?;

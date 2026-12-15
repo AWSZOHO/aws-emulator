@@ -176,6 +176,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let request_region = crate::state::request_region(ctx.parts());
+        // A key in the namespace Amazon Web Services keeps for its own tags is not a
+        // caller's to assign ([`crate::state::system_tag_refusal`]), wherever the
+        // assignment arrives — the tagging operation or a write of a pool: a
+        // request carrying one such key replicates nothing. Decided on the REQUEST
+        // alone, so it is answered before the store is read at all; a provisioning
+        // another emulated service makes in-process carries those keys
+        // legitimately, which is the one path the refusal does not bind.
+        if let Some(refusal) = crate::state::system_tag_refusal(
+            ctx,
+            input
+                .user_pool_tags
+                .iter()
+                .flat_map(|tags| tags.keys().map(String::as_str)),
+        ) {
+            return Err(invalid_parameter(refusal.to_string()));
+        }
+        // Amazon Web Services keeps one character set for the tags of every
+        // resource, so a key or a value carrying a character outside it is
+        // refused before the store is read at all
+        // ([`crate::state::tag_characters_defect`]).
+        if let Some(refusal) = input
+            .user_pool_tags
+            .as_ref()
+            .and_then(crate::state::tag_characters_defect)
+        {
+            return Err(invalid_parameter(refusal.to_string()));
+        }
+        // A replica holds a tag set of its own, bounded by the same per-pool tag
+        // quota, and this create assigns the whole set, so a request carrying
+        // more than the quota is refused before the store is read at all
+        // ([`crate::state::tag_count_defect`]).
+        if let Some(refusal) = input
+            .user_pool_tags
+            .as_ref()
+            .and_then(crate::state::tag_count_defect)
+        {
+            return Err(invalid_parameter(refusal));
+        }
         let mut guard = state.lock();
 
         // The pool to replicate is resolved FIRST: a request naming a pool that

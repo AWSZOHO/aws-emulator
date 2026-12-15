@@ -427,8 +427,11 @@ async fn an_app_client_without_its_own_style_sheet_is_published_the_pool_level_d
     );
 
     // A pool with no customization at either level publishes nothing, and no
-    // read of one mints a locator.
+    // read of one mints a locator. It holds a hosted domain of its own, because
+    // a pool without one has no branding to read at all
+    // (`ui_customization.rs`).
     let other_pool = pool(&router, "css-empty-pool").await;
+    asset_domain(&router, &other_pool, "css-empty").await;
     let (status, payload) = call(
         &router,
         "GetUICustomization",

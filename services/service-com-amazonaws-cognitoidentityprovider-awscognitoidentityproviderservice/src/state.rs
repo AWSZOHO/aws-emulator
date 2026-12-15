@@ -1858,9 +1858,9 @@ pub struct ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceS
     pub web_authn_registrations: HashMap<String, WebAuthnRegistration>,
     /// The provisioned request rate this account has set per API category, in
     /// requests per second, keyed by the category name. A category no
-    /// adjustment has moved holds no entry and stands at the rate the account
-    /// holds for it from the start
-    /// ([`initial_provisioned_api_rate`](crate::state::initial_provisioned_api_rate)),
+    /// adjustment has moved holds no entry and is enforced at the rate its
+    /// category includes
+    /// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::enforced_api_rate`]),
     /// so the map records the adjustments rather than the whole catalogue.
     pub provisioned_api_rates: BTreeMap<String, i32>,
     /// The account's Service Quotas ceiling per API category, in requests per
@@ -4130,21 +4130,6 @@ pub struct ApiCategory {
     /// is the rate in force until an adjustment provisions more, and the lowest
     /// rate the limit can be provisioned at.
     pub free_rate: i32,
-    /// Whether this limit's rate is one an account PROVISIONS through this API,
-    /// and therefore holds from the start.
-    ///
-    /// `UpdateProvisionedLimit` "sets the provisioned limit for a specific API
-    /// category", but "managed login user pools don't support adjustments to the
-    /// `UserAuthentication` or `UserFederation` categories. To increase these
-    /// limits, submit a Service Quotas increase request" (this service's
-    /// model): those two limits are moved by a Service Quotas increase rather
-    /// than provisioned on the account, so an account holds no provisioned rate
-    /// for them until an adjustment provisions one. Every other category's
-    /// limit is one this API provisions, so the account holds a provisioned
-    /// rate for it from the start — the rate the category includes, which is
-    /// the rate Amazon Cognito enforces before anything adjusts it
-    /// ([`initial_provisioned_api_rate`]).
-    pub provisioned_on_the_account: bool,
 }
 
 /// The API categories an account holds a request-rate limit for, with the rate
@@ -4170,45 +4155,29 @@ pub struct ApiCategory {
 /// The upper bound is the account's rather than the category's: a quota
 /// increase moves it, and nothing in this API does.
 pub const API_CATEGORIES: &[ApiCategory] = &[
-    // The two categories a Service Quotas increase moves rather than an
-    // adjustment of this API, so an account holds no provisioned rate for them
-    // until one is provisioned (`ApiCategory::provisioned_on_the_account`).
-    // Which categories those are is what Amazon Cognito ANSWERS for
-    // `UserAuthentication` — the first adjustment of it at the rate a read
-    // publishes is served rather than refused — generalised to the sibling the
-    // same model sentence names beside it; the sentence alone says only that
-    // adjustments to the two are unsupported for managed login pools, so a
-    // category a later answer places on the other side of this line is a value
-    // to re-derive here rather than a rule to re-state.
     ApiCategory {
         name: "UserAuthentication",
         free_rate: 120,
-        provisioned_on_the_account: false,
     },
     ApiCategory {
         name: "UserFederation",
         free_rate: 25,
-        provisioned_on_the_account: false,
     },
     ApiCategory {
         name: "UserCreation",
         free_rate: 50,
-        provisioned_on_the_account: true,
     },
     ApiCategory {
         name: "UserRead",
         free_rate: 120,
-        provisioned_on_the_account: true,
     },
     ApiCategory {
         name: "UserUpdate",
         free_rate: 25,
-        provisioned_on_the_account: true,
     },
     ApiCategory {
         name: "UserAccountRecovery",
         free_rate: 30,
-        provisioned_on_the_account: true,
     },
     // The category of the reads that resolve a user's own resources — the
     // devices, groups and sign-in records a user holds — which the guide
@@ -4217,35 +4186,8 @@ pub const API_CATEGORIES: &[ApiCategory] = &[
     ApiCategory {
         name: "UserResourceRead",
         free_rate: 50,
-        provisioned_on_the_account: true,
     },
 ];
-
-/// The rate an account holds as PROVISIONED for `category` before any
-/// adjustment of it, or `None` while it holds none.
-///
-/// A limit this API provisions ([`ApiCategory::provisioned_on_the_account`]) is
-/// provisioned on the account from the start, at the rate its category includes
-/// at no additional cost: that is the rate Amazon Cognito enforces for it —
-/// `LimitType.ProvisionedLimitValue` is "the rate that Amazon Cognito currently
-/// enforces for your account" and `FreeLimitValue` "the default (free) limit
-/// value … the rate included at no additional cost" (this service's model) — so
-/// an adjustment that asks for exactly that rate asks for the rate the account
-/// already holds. A limit a Service Quotas increase moves instead is provisioned
-/// on the account by nothing, so it holds no provisioned rate until an
-/// adjustment provisions one and the first adjustment of it is stored whichever
-/// rate of the range it asks for.
-///
-/// What this changes is only which requests ADJUST the limit: a read reports the
-/// same rate either way ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::enforced_api_rate`]
-/// falls back to the same included rate), so nothing on the wire tells the two
-/// apart.
-#[must_use]
-pub fn initial_provisioned_api_rate(category: &ApiCategory) -> Option<i32> {
-    category
-        .provisioned_on_the_account
-        .then_some(category.free_rate)
-}
 
 /// Why a limit definition identifies no limit of this service.
 ///
@@ -4306,7 +4248,8 @@ pub enum RateRefusal {
     /// The requested rate is above the account's Service Quotas ceiling for
     /// this limit, so provisioning it would need a quota increase first.
     AboveQuotaCeiling { requested: i32, ceiling: i32 },
-    /// The requested rate is the rate the account has provisioned for the limit
+    /// The requested rate is the rate an adjustment of this account has
+    /// provisioned for the limit
     /// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::provisioned_api_rate`]),
     /// so the request asks for no adjustment at all.
     SameAsProvisioned,
@@ -4468,27 +4411,21 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// requests per second, or `None` while the account holds none.
     ///
     /// The rate comes from the adjustment this account last made
-    /// ([`Self::set_api_category_limit`]) and, while no adjustment has moved the
-    /// limit, from the rate the account holds for it from the start
-    /// ([`initial_provisioned_api_rate`]): a limit this API provisions is
-    /// provisioned on the account at the rate its category includes, and a limit
-    /// a Service Quotas increase moves instead holds no provisioned rate at all
-    /// until an adjustment provisions one. The rate Amazon Cognito ENFORCES for
-    /// a limit holding none is still the rate the category includes
+    /// ([`Self::set_api_category_limit`]); until one has provisioned a rate the
+    /// account holds none at all — no limit of this service is provisioned on an
+    /// account before the account provisions it. The rate Amazon Cognito
+    /// ENFORCES for a limit holding none is still the rate the category includes
     /// ([`Self::enforced_api_rate`], which is what a limit reports), which is not
     /// the same as the account holding that rate as provisioned.
     ///
     /// Nothing on the wire distinguishes the two, so this is state of the
     /// account rather than of a response — and it is what an adjustment is
-    /// measured against: asking for the rate the account holds adjusts
-    /// nothing, while asking for a rate on a limit the account holds
-    /// none for PROVISIONS it, whichever rate inside the range it asks for.
+    /// measured against: asking for the rate the account provisioned adjusts
+    /// nothing, while asking for a rate on a limit the account holds none for
+    /// PROVISIONS it, whichever rate inside the range it asks for.
     #[must_use]
     pub fn provisioned_api_rate(&self, category: &ApiCategory) -> Option<i32> {
-        self.provisioned_api_rates
-            .get(category.name)
-            .copied()
-            .or_else(|| initial_provisioned_api_rate(category))
+        self.provisioned_api_rates.get(category.name).copied()
     }
 
     /// The account's Service Quotas ceiling for `category`'s request-rate
@@ -4532,31 +4469,26 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// limit as it now stands.
     ///
     /// A rate inside the account's range for the limit that MOVES the limit is
-    /// STORED: the range runs from the rate the category includes up
-    /// to the account's Service Quotas ceiling for that limit
+    /// STORED: the range runs from the rate the category includes up to the
+    /// account's Service Quotas ceiling for that limit
     /// ([`Self::api_category_quota_ceiling`]) — "the value must be between the
     /// default limit and your account-level maximum limit in Service Quotas"
-    /// (`UpdateProvisionedLimit` in this service's model) — so a caller that
-    /// asks for any rate in that range other than the one in force provisions
-    /// it, whichever rate the limit stood at before.
+    /// (`UpdateProvisionedLimit` in this service's model) — so a caller that asks
+    /// for any rate in that range provisions it, whichever rate the limit stood
+    /// at before. An account that has provisioned NOTHING holds no rate at all
+    /// ([`Self::provisioned_api_rate`]), so the first adjustment of a limit is
+    /// stored whichever rate of the range it asks for, the rate the category
+    /// includes — the rate a read of the limit publishes — among them.
     ///
-    /// The rate the account HOLDS as provisioned for the limit
-    /// ([`Self::provisioned_api_rate`]) is refused instead
-    /// ([`RateRefusal::SameAsProvisioned`]), because it asks for no adjustment:
-    /// the limit already stands exactly at the rate the account holds, whether
-    /// an adjustment stored it or the account has held it from the start
-    /// ([`initial_provisioned_api_rate`]). A limit the account holds NO rate for
-    /// is a different request: it stands at the rate its category includes
-    /// because that is the rate Amazon Cognito enforces until the account
-    /// provisions more, not because the account holds it, so the first
-    /// adjustment of such a limit provisions the rate it asks for — every rate
-    /// the range holds, the included rate among them — after which the account
-    /// holds that rate and asking for it again is refused. The comparison is
-    /// made BEFORE the range is examined, so it is the answer whatever headroom
-    /// the account's quota leaves.
+    /// Only the rate the account has itself PROVISIONED is refused
+    /// ([`RateRefusal::SameAsProvisioned`]), because such a request asks for no
+    /// adjustment: the limit already stands exactly where the account put it.
+    /// That comparison is made BEFORE the range is examined, so it is the answer
+    /// whatever headroom the account's quota leaves.
     ///
-    /// Every refused call stores nothing, so the limit a later read reports is
-    /// the one that was already in force.
+    /// A rate OUTSIDE the range is refused on the bound it missed, and every
+    /// refused call stores nothing, so the limit a later read reports is the one
+    /// that was already in force.
     pub fn set_api_category_limit(
         &mut self,
         category: &ApiCategory,

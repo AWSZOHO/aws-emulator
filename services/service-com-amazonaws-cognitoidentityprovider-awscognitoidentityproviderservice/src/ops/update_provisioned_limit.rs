@@ -7,16 +7,14 @@
 //!
 //! A rate within the account's range for the limit — at least the rate the
 //! category includes at no additional cost, at most the account's maximum — is
-//! stored and echoed back, unless the account ALREADY HOLDS exactly that rate
-//! as the limit's provisioned rate: such a request adjusts nothing and is
-//! refused instead, so a caller can tell a limit that already stands where it
-//! asked from one this call moved. A limit this API provisions is provisioned
-//! on the account from the start, at the rate its category includes, so asking
-//! for that rate adjusts nothing either; a limit a Service Quotas increase moves
-//! instead holds no provisioned rate at all until one is provisioned — it stands
-//! at the rate its category includes because that is what Amazon Cognito
-//! enforces until the account provisions more — so the first adjustment of one
-//! provisions the rate it asks for, whichever rate of the range that is. A rate
+//! stored and echoed back, unless the account has ALREADY PROVISIONED exactly
+//! that rate: such a request adjusts nothing and is refused instead, so a caller
+//! can tell a limit that already stands where it asked from one this call moved.
+//! An account holds no provisioned rate for a limit until an adjustment
+//! provisions one — a limit nothing has adjusted is merely ENFORCED at the rate
+//! its category includes, which is what Amazon Cognito enforces until the account
+//! provisions more — so the first adjustment of a limit is stored whichever rate
+//! of the range it asks for, the rate a read of it publishes among them. A rate
 //! outside the range is refused on the bound it missed, and every refused
 //! request stores nothing, so the limit a later read reports is the one that was
 //! already in force.

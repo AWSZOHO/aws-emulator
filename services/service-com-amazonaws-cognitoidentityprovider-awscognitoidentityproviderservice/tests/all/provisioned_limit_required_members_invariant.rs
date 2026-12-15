@@ -15,7 +15,8 @@
 //! the rate the limit includes at no additional cost, so the reported rate is
 //! never below the same answer's `FreeLimitValue` and a reader learns the rate in
 //! force from that member alone. An adjustment is accepted unless it repeats a
-//! rate the ACCOUNT has provisioned for the limit, so the first adjustment of a
+//! rate the ACCOUNT has provisioned for the limit — and an account holds none
+//! until an adjustment of its own provisions one — so the first adjustment of a
 //! limit no adjustment has moved stores the rate it asks for even where that is
 //! the rate the limit includes. A REFUSED adjustment stores nothing, so it moves
 //! no member of any limit, and a read moves none either.
@@ -48,7 +49,7 @@ use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderserv
 
 use super::log_delivery_configuration::{error_code, error_message};
 use super::provisioned_limit_reapply::{
-    granted_increase, held_from_the_start, provision, read_back, rendered, router_and_engine,
+    granted_increase, provision, read_back, rendered, router_and_engine,
     FAR_PAST_ANY_CEILING, GRANTED_INCREASE,
 };
 use super::provisioned_limits::{
@@ -246,16 +247,13 @@ async fn every_limit_answers_all_three_required_members_through_a_drawn_sequence
         }
 
         // The fold of the sequence so far: the rate this account HOLDS for a
-        // limit, or `None` while it holds none. It starts at what the account
-        // holds before any adjustment — the rate its category includes for a
-        // limit this API provisions, and nothing for a limit a Service Quotas
-        // increase moves instead, which then stands at the rate its category
+        // limit, or `None` while it holds none. It starts at none for every
+        // limit — an account has provisioned nothing until an adjustment of its
+        // own does, and a limit holding none stands at the rate its category
         // includes because that is what Amazon Cognito enforces until the
         // account provisions more.
-        let mut provisioned: BTreeMap<&str, Option<i32>> = categories
-            .iter()
-            .map(|c| (c.name, held_from_the_start(c)))
-            .collect();
+        let mut provisioned: BTreeMap<&str, Option<i32>> =
+            categories.iter().map(|c| (c.name, None)).collect();
 
         // The state every account starts in, before a single adjustment: each
         // limit is enforced at the rate it includes, reported as a whole limit.
@@ -279,8 +277,8 @@ async fn every_limit_answers_all_three_required_members_through_a_drawn_sequence
             // a rate the ACCOUNT already holds for the limit — a rate an earlier
             // step of this sequence provisioned — adjusts nothing, and
             // otherwise the rate is placed against the bounds of the account's
-            // range, the rate a limit the account holds none for merely
-            // includes among the rates it stores.
+            // range, the rate a limit the account holds none for merely includes
+            // among the rates it stores.
             let in_force = held.unwrap_or(category.free_rate);
             let expectation = if held == Some(requested) {
                 Expected::NoOp

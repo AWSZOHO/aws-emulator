@@ -239,6 +239,15 @@ async fn only_a_pool_id_cognito_could_have_issued_is_reported_as_the_absent_pool
     // client of another pool.
     let live_pool = pool(&router, "issued-pool-rule-live").await;
     let live_client = client(&router, &live_pool, "issued-pool-rule-client").await;
+    // A pool's UI customization is the branding of the pages its hosted domain
+    // serves, so the live pool holds a domain before the read below
+    // (`ui_customization.rs` is the rule itself).
+    ok(
+        &router,
+        "CreateUserPoolDomain",
+        &json!({ "UserPoolId": &live_pool, "Domain": "issued-pool-rule-live" }),
+    )
+    .await;
 
     for asked_pool in pool_ids() {
         for (named, asked_client) in [

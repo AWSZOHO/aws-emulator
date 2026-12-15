@@ -14,7 +14,7 @@
 //! the rate is measured against, and the rate the limit reports in force. A rate
 //! inside the range of the limit the request identifies is stored there, whatever
 //! the account has provisioned for its other limits — and a request repeating the
-//! rate THAT limit stands at is refused for that limit alone, so
+//! rate THAT limit holds is refused for that limit alone, so
 //! provisioning one limit neither blocks nor opens a write of another; and a
 //! refusal stores nothing anywhere.
 //!
@@ -116,12 +116,12 @@ async fn each_limit_answers_for_its_own_rate_on_an_account_holding_the_others() 
              got {observed}"
         );
 
-        // The write the read's own answer asks for. The limit holds no rate of
-        // the account's yet, so that rate is provisioned first — which leaves
-        // every limit of the account publishing what it published — and the
-        // write after it asks for the rate the account now holds, so it adjusts
-        // nothing and is refused for this limit alone, moving no other limit's
-        // rate, however many others already hold one.
+        // The write the read's own answer asks for. That rate is the floor of
+        // the account's range and the account holds none, so it is provisioned
+        // first — which leaves every limit of the account publishing what it
+        // published — and the write after it asks for the rate the account now
+        // holds, so it adjusts nothing and is refused for this limit alone,
+        // moving no other limit's rate, however many others already hold one.
         provisioned_at_its_included_rate(&router, &case, category).await;
         assert_account(
             &router,
@@ -208,7 +208,7 @@ async fn a_refusal_on_one_limit_leaves_every_limit_of_the_account_where_it_stood
         let ceiling = category.free_rate + GRANTED_INCREASE;
         let below = category.free_rate - 1;
 
-        // The rate THIS limit stands at adjusts nothing, so asking for
+        // The rate THIS limit holds adjusts nothing, so asking for
         // it again is refused and every limit of the account — this one
         // included — still reports the rate its own history put in force.
         assert_refused_as_no_op(

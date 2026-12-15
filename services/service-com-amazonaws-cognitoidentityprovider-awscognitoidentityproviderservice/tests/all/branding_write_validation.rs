@@ -467,6 +467,15 @@ const LOGO_ROWS: &[LogoRow] = &[
 async fn the_classic_hosted_ui_logo_is_bounded_by_the_published_size() {
     let router = router();
     let user_pool_id = pool(&router, "logo-size", json!({})).await;
+    // The classic hosted UI branding of a pool is the styling of the pages its
+    // hosted domain serves, so the pool holds a domain before either branding
+    // operation is called (the rule itself is `ui_customization.rs`).
+    ok(
+        &router,
+        "CreateUserPoolDomain",
+        &json!({ "UserPoolId": user_pool_id, "Domain": "logo-size-branding" }),
+    )
+    .await;
 
     for row in LOGO_ROWS {
         let case = row.case;

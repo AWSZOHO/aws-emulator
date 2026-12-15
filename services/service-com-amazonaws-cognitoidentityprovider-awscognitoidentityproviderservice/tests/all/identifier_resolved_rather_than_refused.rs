@@ -209,6 +209,15 @@ async fn a_pool_id_out_of_bounds_fails_the_app_client_lookup_rather_than_the_req
     let router = router();
     let user_pool_id = pool(&router, "the pool holding the live app client").await;
     let live_client = client(&router, &user_pool_id, "the-live-client").await;
+    // A pool's UI customization is the branding of the pages its hosted domain
+    // serves, so the pool holds a domain before the reads below
+    // (`ui_customization.rs` is the rule itself).
+    ok(
+        &router,
+        "CreateUserPoolDomain",
+        &json!({ "UserPoolId": &user_pool_id, "Domain": "identifier-pool-rows" }),
+    )
+    .await;
 
     // The pool named is not one holding the app client, whether the client id names a live
     // client of another pool or no client at all, so each row is reported with both ids the
@@ -279,6 +288,15 @@ async fn a_pool_id_out_of_bounds_fails_the_app_client_lookup_rather_than_the_req
 async fn a_client_id_the_published_class_admits_fails_the_app_client_lookup() {
     let router = router();
     let user_pool_id = pool(&router, "the pool the client-id rows address").await;
+    // A pool's UI customization is the branding of the pages its hosted domain
+    // serves, so the pool holds a domain before the read below
+    // (`ui_customization.rs` is the rule itself).
+    ok(
+        &router,
+        "CreateUserPoolDomain",
+        &json!({ "UserPoolId": &user_pool_id, "Domain": "identifier-client-rows" }),
+    )
+    .await;
 
     // Which sentence each lookup is worded with belongs to the asking operation: the ones
     // that resolve a client on the way to another resource of it quote the id asked for, the

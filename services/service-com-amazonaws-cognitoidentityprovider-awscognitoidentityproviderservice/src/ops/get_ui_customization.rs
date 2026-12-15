@@ -199,6 +199,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The branding this operation reports is the styling of the pages the
+        // pool's hosted domain serves, so a pool with no domain associated with
+        // it has none to report at all
+        // ([`crate::state::UI_CUSTOMIZATION_READ_NEEDS_A_DOMAIN_MESSAGE`]).
+        // Asked once the resources the request NAMES have been resolved, so a
+        // request naming an app client the pool does not hold is still answered
+        // for that app client.
+        if !pool.holds_a_domain() {
+            return Err(invalid_parameter(
+                crate::state::UI_CUSTOMIZATION_READ_NEEDS_A_DOMAIN_MESSAGE.to_string(),
+            ));
+        }
+
         // Rendered from the STORED configuration of the level in force, which
         // falls back to the pool-level default; a pool that has had no branding
         // applied at either level "returns an empty object" (this operation).
@@ -245,6 +258,19 @@ fn user_pool_not_found(user_pool_id: &str) -> GetUICustomizationError {
 fn client_not_found(message: String) -> GetUICustomizationError {
     GetUICustomizationErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some(message),
+    })
+    .into()
+}
+
+/// This operation's `InvalidParameterException`, carrying `message`: the pool
+/// has no hosted domain for a customization to belong to
+/// ([`crate::state::UI_CUSTOMIZATION_READ_NEEDS_A_DOMAIN_MESSAGE`]).
+fn invalid_parameter(message: String) -> GetUICustomizationError {
+    GetUICustomizationErrorModeled::InvalidParameterException(InvalidParameterException {
+        message: Some(message),
+        // `ReasonCode` is an optional machine code AWS fills in for a few
+        // specific refusals only, so none is invented here.
+        reason_code: None,
     })
     .into()
 }

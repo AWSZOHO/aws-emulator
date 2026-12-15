@@ -335,6 +335,15 @@ async fn the_logo_ceiling_refusal_is_the_same_sentence_at_every_level() {
     let router = router();
     let user_pool_id = pool(&router, "logo-sentence", json!({})).await;
     let client_id = client(&router, &user_pool_id).await;
+    // The classic hosted UI branding of a pool is the styling of the pages its
+    // hosted domain serves, so the pool holds a domain before either branding
+    // call (`ui_customization.rs` is the rule itself).
+    ok(
+        &router,
+        "CreateUserPoolDomain",
+        &json!({ "UserPoolId": &user_pool_id, "Domain": "logo-sentence-domain" }),
+    )
+    .await;
 
     // The two levels a classic hosted UI customization is set at: the pool-level
     // default, which "applies to all user pool app clients that don't have

@@ -267,14 +267,16 @@ struct AssetCase {
 }
 
 /// The table. The rows differ along what the rule generalises over: which hosted
-/// domains the pool holds when the asset is published — none, the Amazon Cognito
+/// domains the pool holds when the asset is published — the Amazon Cognito
 /// prefix domain, a custom domain with a CloudFront distribution of its own, and
-/// both — and the level the customization is stored at.
+/// both — and the level the customization is stored at. A pool holds one of them
+/// in every row, because a pool with no hosted domain has no branding to publish
+/// at all (`ui_customization.rs`).
 fn asset_cases() -> Vec<AssetCase> {
     vec![
         AssetCase {
-            case: "the pool-level default of a pool with no hosted domain yet",
-            prefix_domain_first: false,
+            case: "the pool-level default of a pool with an Amazon Cognito prefix domain",
+            prefix_domain_first: true,
             custom_domain_first: false,
             client_level: false,
         },

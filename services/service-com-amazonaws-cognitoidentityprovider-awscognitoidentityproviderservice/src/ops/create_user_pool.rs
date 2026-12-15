@@ -311,6 +311,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx.parts());
+        // A key in the namespace Amazon Web Services keeps for its own tags is not a
+        // caller's to assign ([`crate::state::system_tag_refusal`]), wherever the
+        // assignment arrives — the tagging operation or a write of the pool itself:
+        // the request is refused before anything is built or stored, so a create
+        // carrying one such key creates no pool at all. A provisioning another
+        // emulated service makes in-process carries those keys legitimately, which
+        // is the one path the refusal does not bind.
+        if let Some(refusal) = crate::state::system_tag_refusal(
+            ctx,
+            input
+                .user_pool_tags
+                .iter()
+                .flat_map(|tags| tags.keys().map(String::as_str)),
+        ) {
+            return Err(invalid_parameter(refusal.to_string()));
+        }
+        // Amazon Web Services keeps one character set for the tags of every
+        // resource, so a key or a value carrying a character outside it is
+        // refused before anything is built or stored
+        // ([`crate::state::tag_characters_defect`]).
+        if let Some(refusal) = input
+            .user_pool_tags
+            .as_ref()
+            .and_then(crate::state::tag_characters_defect)
+        {
+            return Err(invalid_parameter(refusal.to_string()));
+        }
+        // A pool holds at most Amazon Cognito's per-pool tag quota, and a create
+        // assigns the whole set, so a request carrying more than the quota is
+        // refused before anything is built or stored
+        // ([`crate::state::tag_count_defect`]).
+        if let Some(refusal) = input
+            .user_pool_tags
+            .as_ref()
+            .and_then(crate::state::tag_count_defect)
+        {
+            return Err(invalid_parameter(refusal));
+        }
         // A tag key is a constrained value, and the validating walk in front of this
         // operation reports nothing about a map's KEY, so the bound its shape declares is
         // applied here ([`crate::state::tag_key_defect`]), before anything is built or

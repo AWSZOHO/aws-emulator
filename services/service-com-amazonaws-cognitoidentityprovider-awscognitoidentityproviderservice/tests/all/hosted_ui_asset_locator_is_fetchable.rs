@@ -313,9 +313,9 @@ struct Row {
 fn rows() -> Vec<Row> {
     vec![
         Row {
-            case: "a PNG at the pool-level default of a pool with no hosted domain",
+            case: "a PNG at the pool-level default of a pool with a prefix domain",
             endpoint: "127.0.0.1:9297",
-            prefix_domain: false,
+            prefix_domain: true,
             custom_domain: false,
             client_level: false,
             logo: b"\x89PNG\r\n\x1a\n first logo bytes".to_vec(),

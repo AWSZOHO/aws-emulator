@@ -177,13 +177,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // A key in the namespace Amazon Web Services keeps for its own tags is not a
-        // caller's to assign ([`crate::state::is_reserved_tag_key`]): the request is
+        // caller's to assign ([`crate::state::system_tag_refusal`]): the request is
         // refused and the pool's tags are left exactly as they were — decided before
         // anything is stored, so a call carrying one such key writes none of its keys.
-        if input.tags.keys().any(|key| crate::state::is_reserved_tag_key(key)) {
-            return Err(invalid_parameter(
-                crate::state::SYSTEM_TAG_MUTATION_MESSAGE.to_string(),
-            ));
+        // A provisioning another emulated service makes in-process carries those keys
+        // legitimately, which is the one path the refusal does not bind.
+        if let Some(refusal) =
+            crate::state::system_tag_refusal(ctx, input.tags.keys().map(String::as_str))
+        {
+            return Err(invalid_parameter(refusal.to_string()));
         }
 
         // A tag key is a constrained value, and the validating walk in front of this
@@ -191,6 +193,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // applied here ([`crate::state::tag_key_defect`]).
         if let Some(refusal) = crate::state::tag_key_defect(TAGS_MEMBER_PATH, &input.tags) {
             return Err(invalid_parameter(refusal));
+        }
+
+        // Amazon Web Services keeps one character set for the tags of every
+        // resource, so a key or a value carrying a character outside it is
+        // refused before anything is stored
+        // ([`crate::state::tag_characters_defect`]).
+        if let Some(refusal) = crate::state::tag_characters_defect(&input.tags) {
+            return Err(invalid_parameter(refusal.to_string()));
         }
 
         let now = ::std::time::SystemTime::now();

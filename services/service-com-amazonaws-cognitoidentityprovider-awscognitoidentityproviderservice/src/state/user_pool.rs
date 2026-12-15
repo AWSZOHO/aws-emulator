@@ -428,6 +428,70 @@ pub fn is_reserved_tag_key(key: &str) -> bool {
 pub const SYSTEM_TAG_MUTATION_MESSAGE: &str =
     "Caller is an end user and not allowed to mutate system tags";
 
+/// Who named the tag keys one request carries, which is what decides whether a
+/// key in the namespace [`RESERVED_TAG_KEY_PREFIX`] keeps may be written at all
+/// ([`system_tag_refusal`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagKeyOrigin {
+    /// A request a CLIENT made. "Caller is an end user and not allowed to mutate
+    /// system tags" ([`SYSTEM_TAG_MUTATION_MESSAGE`]) binds exactly this
+    /// request, so a key in the reserved namespace is refused.
+    Caller,
+    /// A request another emulated service made in-process while provisioning a
+    /// resource on a caller's behalf — the path the tags Amazon Web Services
+    /// applies from inside itself arrive on, which is how the records a
+    /// provisioning service keeps about a resource it created reach that
+    /// resource's tag set.
+    Service,
+}
+
+/// Where the tag keys this request names came from.
+///
+/// The two are told apart by where the request CAME FROM and by nothing in it:
+/// the framework stamps a request a handler sent through its in-process callback
+/// with that chain's depth
+/// ([`::smithy_server_runtime::CallbackRecursionDepth`]), and a request that
+/// arrived from a client carries none. The stamp is a typed request extension of
+/// this process, so nothing a client can send — on any socket, signed with any
+/// credential — sets it.
+///
+/// The allowance is on the PATH rather than on which key is named: this service
+/// cannot tell which service is calling, so a service that takes tags from its
+/// own caller and forwards them has to drop the reserved ones itself.
+#[must_use]
+pub fn tag_key_origin(ctx: &::smithy_server_runtime::OperationContext<'_>) -> TagKeyOrigin {
+    let stamped = ctx
+        .parts()
+        .extensions
+        .get::<::smithy_server_runtime::CallbackRecursionDepth>()
+        .is_some_and(|depth| depth.0 > 0);
+    if stamped {
+        TagKeyOrigin::Service
+    } else {
+        TagKeyOrigin::Caller
+    }
+}
+
+/// The refusal the tag keys `keys` of a request that arrived on `ctx` earn, or
+/// `None` when none of them is a key the request may not write.
+///
+/// One reading for every surface that writes a pool's tags: a key inside the
+/// namespace Amazon Web Services keeps is refused for a request a CLIENT made
+/// and stored for one another emulated service made while provisioning a
+/// resource ([`TagKeyOrigin`]).
+#[must_use]
+pub fn system_tag_refusal<'a, I>(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    keys: I,
+) -> Option<&'static str>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    (tag_key_origin(ctx) == TagKeyOrigin::Caller
+        && keys.into_iter().any(is_reserved_tag_key))
+    .then_some(SYSTEM_TAG_MUTATION_MESSAGE)
+}
+
 /// The minimum of the `@length` a tag key of a user pool is held to: the key shape of the
 /// map every tagging surface of this service carries is a `TagKeysType`, `@length` 1..128
 /// (`smithy_query(query="shape",shape="UserPoolTagsType")`).
@@ -450,6 +514,76 @@ pub fn tag_key_defect(
     tags: &::std::collections::HashMap<String, String>,
 ) -> Option<String> {
     crate::state::key_length_defect(member, tags, TAG_KEY_MIN_LENGTH, TAG_KEY_MAX_LENGTH)
+}
+
+/// The characters, beside letters, numbers and the space, a tag key or a tag
+/// value may carry.
+///
+/// Amazon Web Services keeps one character set for the tags of every resource,
+/// and the refusal of a value outside it STATES that set
+/// ([`TAG_CHARACTERS_MESSAGE`]), so the set and the sentence are one reading.
+pub const TAG_SPECIAL_CHARACTERS: [char; 8] = ['_', '.', ':', '/', '=', '+', '-', '@'];
+
+/// The message a request that would write a tag key or value carrying a
+/// character outside that set is refused with: the set itself, as fixed text
+/// naming neither the key, the value nor the resource — a value outside a
+/// published set is answered with the set rather than with the value.
+pub const TAG_CHARACTERS_MESSAGE: &str =
+    "Tags can only contain letters, numbers, spaces, and the following special characters: \
+     _ . : / = + - @";
+
+/// Whether `text` is a tag key or value made only of characters a tag may carry:
+/// letters and numbers in any script, the space, and
+/// [`TAG_SPECIAL_CHARACTERS`]. The empty string carries no character outside the
+/// set, so its own bound is what judges it ([`tag_key_defect`]).
+pub fn is_tag_text(text: &str) -> bool {
+    text.chars()
+        .all(|character| {
+            character.is_alphanumeric()
+                || character == ' '
+                || TAG_SPECIAL_CHARACTERS.contains(&character)
+        })
+}
+
+/// The refusal a tag map carrying a key or a value outside that character set
+/// earns, or `None` when every key and every value is made of characters a tag
+/// may carry.
+///
+/// The set holds for the whole PAIR — a tag is its key and its value — so both
+/// halves are judged, and one reading serves every surface that assigns tags:
+/// the tagging operation and the writes of a pool and of its replicas.
+pub fn tag_characters_defect(
+    tags: &::std::collections::HashMap<String, String>,
+) -> Option<&'static str> {
+    tags.iter()
+        .any(|(key, value)| !is_tag_text(key) || !is_tag_text(value))
+        .then_some(TAG_CHARACTERS_MESSAGE)
+}
+
+/// The message a WRITE of a user pool that would leave it holding more tags than
+/// Amazon Cognito takes is refused with: the ceiling, stated over the set the
+/// request would leave behind — "a user pool can have as many as 50 tags"
+/// (`TagResource` in this service's model), which is
+/// [`crate::state::MAX_TAGS_PER_USER_POOL`].
+///
+/// The sentence names the ceiling and nothing of the request: how many tags the
+/// request carried is the caller's own count.
+#[must_use]
+pub fn tag_count_message() -> String {
+    format!(
+        "The resultant tag set must not have more than {} user tags.",
+        crate::state::MAX_TAGS_PER_USER_POOL
+    )
+}
+
+/// The refusal a tag map holding more tags than a user pool may carry earns, or
+/// `None` when the set is one a pool may hold.
+///
+/// Judged over the set the request would LEAVE the resource holding, which for
+/// the writes of a pool and of a replica is the map the request carries: each of
+/// them assigns the whole set rather than merging into one.
+pub fn tag_count_defect(tags: &::std::collections::HashMap<String, String>) -> Option<String> {
+    (tags.len() > crate::state::MAX_TAGS_PER_USER_POOL).then(tag_count_message)
 }
 
 /// The message a tagging request whose `ResourceArn` is not the ARN of a user
@@ -1977,6 +2111,19 @@ impl UserPool {
             .find(|stored| stored.domain == domain)
     }
 
+    /// Whether this pool has a hosted domain ASSOCIATED with it at all — its
+    /// Amazon Cognito prefix domain, its custom one, or both.
+    ///
+    /// `UserPoolType.Domain` is "the domain prefix, if the user pool has a domain
+    /// associated with it" and `CustomDomain` the custom one beside it (this
+    /// service's model), so a pool holds a domain exactly while one of those two
+    /// slots does. The hosted pages a domain serves are what the pool's branding
+    /// is published on, which is why the operations that read and write that
+    /// branding ask this question first.
+    pub fn holds_a_domain(&self) -> bool {
+        self.domain.is_some() || self.custom_domain.is_some()
+    }
+
     /// This pool's domain under the name `domain`, mutably — the same lookup as
     /// [`UserPool::domain_named`], for an operation that writes the stored
     /// domain back.
@@ -2763,4 +2910,104 @@ pub fn new_user_pool(
     // federated yet, and the pool keeps the certificate it was issued.
     pool.issue_saml_signing_certificate();
     pool
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The character set a tag key or value is held to, over the whole published
+    /// set and over characters outside it: one row per `(case, text, whether a
+    /// tag may carry it)`. The admitted rows are the set the refusal itself
+    /// states ([`TAG_CHARACTERS_MESSAGE`]) — letters and numbers in any script,
+    /// the space, and each of [`TAG_SPECIAL_CHARACTERS`] — and the refused rows
+    /// are characters it leaves out.
+    #[test]
+    fn a_tag_carries_only_the_characters_the_published_set_holds() {
+        let mut rows: Vec<(String, String, bool)> = vec![
+            ("letters and digits".to_string(), "Environment9".to_string(), true),
+            ("a space between words".to_string(), "cost centre".to_string(), true),
+            (
+                "letters outside the ASCII range".to_string(),
+                "Kostenstelle-fünf".to_string(),
+                true,
+            ),
+            (
+                "digits outside the ASCII range".to_string(),
+                "٣٤".to_string(),
+                true,
+            ),
+            ("no characters at all".to_string(), String::new(), true),
+            ("the number sign".to_string(), "cost#centre".to_string(), false),
+            ("the dollar sign".to_string(), "cost$centre".to_string(), false),
+            ("the percent sign".to_string(), "cost%centre".to_string(), false),
+            ("the ampersand".to_string(), "cost&centre".to_string(), false),
+            ("the asterisk".to_string(), "cost*centre".to_string(), false),
+            (
+                "the exclamation mark".to_string(),
+                "cost!centre".to_string(),
+                false,
+            ),
+            ("a quotation mark".to_string(), "cost\"centre".to_string(), false),
+            ("a currency symbol".to_string(), "cost€centre".to_string(), false),
+            (
+                "a tab, which is no space".to_string(),
+                "cost\tcentre".to_string(),
+                false,
+            ),
+            ("a newline".to_string(), "cost\ncentre".to_string(), false),
+        ];
+        // Every special character of the published set, each on its own row, so
+        // none of them is admitted by accident.
+        for special in TAG_SPECIAL_CHARACTERS {
+            rows.push((
+                format!("the special character {special:?}"),
+                format!("cost{special}centre"),
+                true,
+            ));
+        }
+
+        for (case, text, admitted) in rows {
+            assert_eq!(
+                is_tag_text(&text),
+                admitted,
+                "case {case:?}: expected a tag to {} carry {text:?}, got {}",
+                if admitted { "" } else { "not" },
+                is_tag_text(&text)
+            );
+            // The same reading over the PAIR: a map whose key carries the text,
+            // and one whose value does, are judged alike.
+            for (half, tags) in [
+                (
+                    "the key",
+                    ::std::collections::HashMap::from([(
+                        text.clone(),
+                        "a value of the published set".to_string(),
+                    )]),
+                ),
+                (
+                    "the value",
+                    ::std::collections::HashMap::from([(
+                        "CostCentre".to_string(),
+                        text.clone(),
+                    )]),
+                ),
+            ] {
+                let defect = tag_characters_defect(&tags);
+                assert_eq!(
+                    defect.is_none(),
+                    admitted,
+                    "case {case:?} in {half}: expected the map to be {}, got {defect:?}",
+                    if admitted { "admitted" } else { "refused" }
+                );
+                if let Some(message) = defect {
+                    assert_eq!(
+                        message, TAG_CHARACTERS_MESSAGE,
+                        "case {case:?} in {half}: the refusal states the published set, got \
+                         {message:?}"
+                    );
+                }
+            }
+        }
+    }
 }

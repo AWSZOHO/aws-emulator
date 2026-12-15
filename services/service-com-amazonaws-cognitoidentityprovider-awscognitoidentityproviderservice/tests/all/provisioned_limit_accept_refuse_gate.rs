@@ -13,12 +13,13 @@
 //!    identified limit sets nothing, and is refused `InvalidParameterException`
 //!    with the one sentence that states that relation and carries no category, no
 //!    rate and no bound. It is the state comparison that selects it, against the
-//!    rate the account holds and not any particular integer — and it is decided
-//!    before the account's quota is examined, so it is the answer whatever headroom
-//!    the account has. A limit the account has provisioned nothing on holds no rate
-//!    to repeat: it stands at the rate the category includes because that is what
-//!    Amazon Cognito enforces until the account provisions more, so the first
-//!    request for that rate provisions it and only the next one is refused.
+//!    rate the account provisioned and not any particular integer — and it is
+//!    decided before the account's quota is examined, so it is the answer whatever
+//!    headroom the account has. A limit the account has provisioned nothing on
+//!    holds no rate to repeat: it stands at the rate the category includes because
+//!    that is what Amazon Cognito enforces until the account provisions more, so
+//!    the first request for that rate provisions it and only the next one is
+//!    refused.
 //! 2. A rate above the account's Service Quotas ceiling for the limit needs a quota
 //!    increase, which is `ServiceQuotaExceededException` naming the rate asked for
 //!    and the ceiling it passed. With no increase recorded that ceiling is the rate
@@ -46,7 +47,7 @@ use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderserv
 
 use super::log_delivery_configuration::{call, error_code, error_message};
 use super::provisioned_limit_reapply::{
-    definition, granted_increase, held_from_the_start, provision, read_back, rendered,
+    definition, granted_increase, provision, read_back, rendered,
     router_and_engine, unprovisioned, FAR_PAST_ANY_CEILING, GRANTED_INCREASE,
 };
 use super::provisioned_limits::{
@@ -87,13 +88,12 @@ async fn assert_refused(
 }
 
 #[tokio::test]
-async fn the_rate_in_force_is_refused_and_every_other_rate_in_range_is_stored() {
-    // Each cell brings the limit to one rate, then asks for it again: a rate
-    // that moves the limit is stored, and a request for the rate the account
-    // already holds for it is refused — so the floor of the range is stored by
-    // the first write of it wherever the account holds no rate for the limit,
-    // and refused from the first write wherever it holds that rate already
-    // (the service's catalogue says which), and refused by every write after.
+async fn the_rate_the_account_provisioned_is_refused_and_every_other_rate_in_range_is_stored() {
+    // Each cell brings the limit to one rate, then asks for it again: the first
+    // write of any rate of the account's range is stored — the floor of the
+    // range among them, since an account holds no rate until an adjustment of
+    // its own provisions one — and the repeat of the rate it then holds is
+    // refused.
     // The cells differ along where the rate sits
     // in the account's range and how wide that range is — the narrow one holds
     // the included rate alone, so the refusal is asserted on an account with no
@@ -134,30 +134,9 @@ async fn the_rate_in_force_is_refused_and_every_other_rate_in_range_is_stored() 
                 );
 
                 // The write that brings the limit to that rate: every rate of
-                // the range the account does not already hold — the rate the
-                // limit includes among them, wherever the account holds no rate
-                // for the limit — is stored and answered as the limit, while a
-                // request for the rate the account holds from the start adjusts
-                // nothing and is refused with the limit standing there all the
-                // same.
-                let published = if held_from_the_start(category) == Some(requested) {
-                    let published = assert_refused(
-                        &router,
-                        &case,
-                        category,
-                        requested,
-                        "InvalidParameterException",
-                        SAME_AS_PROVISIONED_MESSAGE,
-                    )
-                    .await;
-                    assert_eq!(
-                        published,
-                        rendered(category, requested),
-                        "case {case:?}: the read must publish the limit at the rate the account \
-                         holds, got {published}"
-                    );
-                    published
-                } else {
+                // the range — the rate the limit includes among them — is stored
+                // and answered as the limit.
+                let published = {
                     let (status, answered) = provision(&router, category.name, requested).await;
                     assert_eq!(
                         (status, answered.get("Limit")),
@@ -197,9 +176,7 @@ async fn the_rate_in_force_is_refused_and_every_other_rate_in_range_is_stored() 
                 );
 
                 // The control: a NEIGHBOURING rate the limit does not stand at
-                // is still an adjustment, so the refusal above is
-                // about the value repeating the rate in force and not about
-                // the operation refusing every write. Where the range
+                // MOVES it and is stored too. Where the range
                 // holds no other rate (the narrow one), the neighbour is past
                 // the ceiling and is the quota refusal instead.
                 let neighbour = requested + 1;
