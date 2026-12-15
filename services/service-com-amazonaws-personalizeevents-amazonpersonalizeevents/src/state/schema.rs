@@ -48,12 +48,25 @@
 //! than once, so a column can have several values in one record and each of them is a value
 //! of that column.
 //!
-//! A column whose declared type this module cannot judge is not judged: the point is to
-//! refuse what certainly does not fit, never to invent a constraint the document does not
-//! state. That covers both ways a declared type can be unjudgeable — an Avro type NAME
-//! this module does not match on, and a `type` member it cannot read a name off at all
-//! ([`DeclaredType::Unreadable`]) — so such a column is neither required of a record nor
-//! checked against the value one carries for it.
+//! The two rules are read off the declared type SEPARATELY, so a declared type whose values
+//! this module cannot judge does not thereby excuse the column from carrying one.
+//!
+//! The second rule asks what the declared type holds, and only a type name this module
+//! matches on answers that: a column declared with any other Avro type NAME (a complex type
+//! such as `bytes`, `enum`, `array`, `map` or `fixed`, which [`type_admits`] falls through
+//! for), and equally a column whose `type` member no name can be read off at all
+//! ([`DeclaredType::Unreadable`]), holds whatever value a record writes for it — the point
+//! is to refuse what certainly does not fit, never to invent a type constraint the document
+//! does not state.
+//!
+//! The first rule asks something a NAME always answers, judged or not: whether `null` is
+//! among the types declared. A name other than `null` declares a type a record has to state
+//! some value of, which is what the document says whether or not this module can tell that
+//! value from another, so a non-union column declared with an unjudged name is required of
+//! every record exactly like one declared `string` — and any value it then sends fits, by
+//! the paragraph above. Only a `type` member no name can be read off answers neither
+//! question, so [`DeclaredType::Unreadable`] is the one case that is both unrequired of a
+//! record and unchecked against the value one carries.
 
 use serde_json::Value;
 
@@ -110,8 +123,15 @@ pub enum DeclaredType {
 }
 
 impl DeclaredType {
-    /// Whether this declared type admits no value: the Avro `null` does, and a type this
-    /// module could not read is left unjudged rather than made to require one.
+    /// Whether this declared type admits no value: the Avro `null` does, and so does a
+    /// `type` member this module could not read a name off, which states no rule either way
+    /// and is left unjudged rather than made to require a value.
+    ///
+    /// Any other NAME does not. A name states that a record carries a value of the type it
+    /// names, and it states that whether or not [`type_admits`] judges values of that name,
+    /// so a column declared with a name this module does not match on is required of every
+    /// record just like one declared `string`; what goes unjudged is the VALUE it then
+    /// carries, not whether it carries one.
     fn admits_null(&self) -> bool {
         match self {
             DeclaredType::Named(name) => name == "null",
@@ -139,8 +159,9 @@ pub struct SchemaColumn {
 
 impl SchemaColumn {
     /// Whether the column admits no value — an Avro union that includes `"null"`, which is
-    /// how a Personalize schema declares a column a record need not carry, or a declared
-    /// type this module cannot read, which states no requirement at all.
+    /// how a Personalize schema declares a column a record need not carry, or a `type`
+    /// member no name could be read off, which states no requirement at all. A name this
+    /// module does not judge values by is still a name, so it is not one of those two.
     pub fn admits_null(&self) -> bool {
         self.types.iter().any(DeclaredType::admits_null)
     }
@@ -170,8 +191,10 @@ impl SchemaColumn {
 /// a string spelling no number at all states nothing the column holds.
 ///
 /// Any other declared type — a nested record, an Avro type this emulator cannot judge — is
-/// left unchecked rather than refused, so no record is rejected for a rule the document
-/// does not state.
+/// left unchecked rather than refused, so no VALUE is refused for a type rule the document
+/// does not state. Whether such a column is required of a record at all is the OTHER rule,
+/// read off the declared name alone ([`DeclaredType::admits_null`]): a name that is not
+/// `null` says a record states some value of it, so the column still needs one.
 fn type_admits(declared: &str, value: &Value) -> bool {
     match declared {
         "null" => value.is_null(),
@@ -451,16 +474,26 @@ mod tests {
         ]
     }
 
-    /// The schema document of an Items dataset whose one judged column, `NUMBER_OF_RATINGS`,
-    /// is declared with `declared` verbatim. `ITEM_ID` is the column the service fills from
-    /// the record's own member, so the record is judged against that one column alone.
-    fn schema_declaring(declared: &str) -> String {
+    /// The schema document of an Items dataset declaring `ITEM_ID` — the column the service
+    /// fills from the record's own member, so no properties map is asked for it — and the
+    /// field declaration `field` verbatim, so a row states exactly the `fields` entry it
+    /// wants judged, down to a `type` member that is absent altogether.
+    fn schema_with_field(field: &str) -> String {
         format!(
             r#"{{"type":"record","name":"Items",
             "namespace":"com.amazonaws.personalize.schema","fields":[
             {{"name":"ITEM_ID","type":"string"}},
-            {{"name":"NUMBER_OF_RATINGS","type":{declared}}}],"version":"1.0"}}"#
+            {field}],"version":"1.0"}}"#
         )
+    }
+
+    /// The schema document of an Items dataset whose one judged column, `NUMBER_OF_RATINGS`,
+    /// is declared with `declared` verbatim. `ITEM_ID` is the column the service fills from
+    /// the record's own member, so the record is judged against that one column alone.
+    fn schema_declaring(declared: &str) -> String {
+        schema_with_field(&format!(
+            r#"{{"name":"NUMBER_OF_RATINGS","type":{declared}}}"#
+        ))
     }
 
     /// RULE: a record's `properties` is a string map, so a column declared with an Avro
@@ -511,5 +544,176 @@ mod tests {
                 "case {case:?}: expected the type-mismatch refusal, got {verdict:?}"
             );
         }
+    }
+
+    /// One row of the required-value table: a `fields` entry written as the schema document
+    /// writes it, whether a record stating no value for that column is refused for it, and
+    /// whether any value it DOES state is judged — the two rules the declared type states,
+    /// each written out rather than read off the declaration's text.
+    struct RequiredRow {
+        field: &'static str,
+        required: bool,
+        values_judged: bool,
+    }
+
+    fn required_row(field: &'static str, required: bool, values_judged: bool) -> RequiredRow {
+        RequiredRow {
+            field,
+            required,
+            values_judged,
+        }
+    }
+
+    /// The rows, spanning what a `type` member can say about whether a record must carry a
+    /// value: a judged primitive name, `null` itself, a union with and without a `null`
+    /// branch, each of Avro's complex type names (`bytes`, `enum`, `fixed`, `array`, `map` —
+    /// the names [`type_admits`] judges no value by, written both bare and as the nested
+    /// type object a document declares the parametrised ones with), and every form a `type`
+    /// member states no name in at all.
+    fn required_value_rows() -> Vec<RequiredRow> {
+        vec![
+            // A name this module judges values by: required unless that name IS `null`.
+            required_row(r#"{"name":"NUMBER_OF_RATINGS","type":"string"}"#, true, true),
+            required_row(r#"{"name":"NUMBER_OF_RATINGS","type":"long"}"#, true, true),
+            required_row(r#"{"name":"NUMBER_OF_RATINGS","type":"null"}"#, false, true),
+            // A union states each of its branches, so one `null` branch makes the column
+            // optional whichever side it is written on, and a union without one does not.
+            required_row(
+                r#"{"name":"NUMBER_OF_RATINGS","type":["null","long"]}"#,
+                false,
+                true,
+            ),
+            required_row(
+                r#"{"name":"NUMBER_OF_RATINGS","type":["long","null"]}"#,
+                false,
+                true,
+            ),
+            required_row(
+                r#"{"name":"NUMBER_OF_RATINGS","type":["long","string"]}"#,
+                true,
+                true,
+            ),
+            // A name this module judges no value by is still a name, so the column still
+            // needs a value — and is still optional as a union branch beside `null`.
+            required_row(r#"{"name":"NUMBER_OF_RATINGS","type":"bytes"}"#, true, false),
+            required_row(r#"{"name":"NUMBER_OF_RATINGS","type":"enum"}"#, true, false),
+            required_row(r#"{"name":"NUMBER_OF_RATINGS","type":"fixed"}"#, true, false),
+            required_row(
+                r#"{"name":"NUMBER_OF_RATINGS","type":{"type":"array","items":"string"}}"#,
+                true,
+                false,
+            ),
+            required_row(
+                r#"{"name":"NUMBER_OF_RATINGS","type":{"type":"map","values":"long"}}"#,
+                true,
+                false,
+            ),
+            required_row(
+                r#"{"name":"NUMBER_OF_RATINGS","type":["null","bytes"]}"#,
+                false,
+                false,
+            ),
+            // No name to read at all: the column states neither rule, so it requires
+            // nothing.
+            required_row(r#"{"name":"NUMBER_OF_RATINGS"}"#, false, false),
+            required_row(
+                r#"{"name":"NUMBER_OF_RATINGS","type":{"items":"string"}}"#,
+                false,
+                false,
+            ),
+            required_row(r#"{"name":"NUMBER_OF_RATINGS","type":[]}"#, false, false),
+            required_row(r#"{"name":"NUMBER_OF_RATINGS","type":7}"#, false, false),
+            required_row(r#"{"name":"NUMBER_OF_RATINGS","type":true}"#, false, false),
+            required_row(r#"{"name":"NUMBER_OF_RATINGS","type":null}"#, false, false),
+        ]
+    }
+
+    /// Every way a record can state no value for a column: no `properties` at all, an empty
+    /// map, a map naming only another column, and an explicit JSON `null` for this one.
+    fn ways_to_state_no_value() -> Vec<Option<Value>> {
+        vec![
+            None,
+            Some(json!({})),
+            Some(json!({ "genre": "drama" })),
+            Some(json!({ "numberOfRatings": null })),
+            Some(json!({ "NUMBER_OF_RATINGS": null })),
+        ]
+    }
+
+    /// RULE: the required-value rule is read off the declared type NAME alone — a column is
+    /// excused from carrying a value only when `null` is among the types declared or when
+    /// the `type` member states no name at all; a name this module judges no VALUE by still
+    /// says a record states one, so such a column is required like any other.
+    #[test]
+    fn a_column_is_excused_a_value_only_by_null_or_by_stating_no_type_name() {
+        for RequiredRow {
+            field, required, ..
+        } in required_value_rows()
+        {
+            for properties in ways_to_state_no_value() {
+                let case = format!("schema field {field} with properties {properties:?}");
+                let columns = schema_columns(&schema_with_field(field));
+                let verdict = validate_properties(&columns, "itemId", properties.as_ref());
+
+                if required {
+                    assert_eq!(
+                        verdict,
+                        Err(missing_required_attribute_message("NUMBER_OF_RATINGS")),
+                        "case {case:?}: expected the missing-attribute refusal, got {verdict:?}"
+                    );
+                } else {
+                    assert_eq!(
+                        verdict,
+                        Ok(()),
+                        "case {case:?}: expected the column to require no value, got {verdict:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The other half of the same split: the VALUE rule is the one an unjudged name does not
+    /// state, so a column declared with one holds whatever a record writes for it, of any
+    /// JSON type.
+    #[test]
+    fn a_column_of_an_unjudged_type_name_holds_any_value_it_carries() {
+        let mut rows_exercised = 0usize;
+        for RequiredRow {
+            field,
+            required,
+            values_judged,
+        } in required_value_rows()
+        {
+            // The rows whose declared types state no value rule are exactly the ones a value
+            // is never refused against; the judged primitives have their own table.
+            if values_judged {
+                continue;
+            }
+            rows_exercised += 1;
+            for value in [
+                json!("a|b"),
+                json!(7),
+                json!(true),
+                json!(["a", "b"]),
+                json!({ "a": 1 }),
+                json!(""),
+            ] {
+                let case = format!("schema field {field} carrying {value}");
+                let columns = schema_columns(&schema_with_field(field));
+                let properties = json!({ "numberOfRatings": value });
+                let verdict = validate_properties(&columns, "itemId", Some(&properties));
+                assert_eq!(
+                    verdict,
+                    Ok(()),
+                    "case {case:?}: expected the value to go unjudged (required {required}), \
+                     got {verdict:?}"
+                );
+            }
+        }
+        assert!(
+            rows_exercised > 0,
+            "the table must hold rows whose declared type states no value rule, exercised \
+             {rows_exercised}"
+        );
     }
 }
