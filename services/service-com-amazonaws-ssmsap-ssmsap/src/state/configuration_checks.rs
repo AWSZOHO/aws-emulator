@@ -10,6 +10,7 @@
 //! `ConfigurationCheckOperation` of a check reports that entry's own prose — so no two
 //! readers can disagree about what a check is.
 
+use super::retention::RetainedRecord;
 use super::*;
 
 /// ONE rule of this service's configuration check catalogue: what it validates about a
@@ -878,12 +879,6 @@ pub struct StoredConfigurationCheckOperation {
 }
 
 impl StoredConfigurationCheckOperation {
-    /// Whether the terminal status of this run has fallen due by `now` and has not been
-    /// materialised yet — which is when [`Self::settle`] has something to do.
-    pub fn terminal_due(&self, now: SystemTime) -> bool {
-        self.status == OPERATION_STATUS_INPROGRESS && now >= self.terminal_due_at
-    }
-
     /// Materialise the terminal status the clock already owes this check: it was due to
     /// end at `terminal_due_at` whether or not anybody asked.
     ///
@@ -892,8 +887,8 @@ impl StoredConfigurationCheckOperation {
     /// — the rules ran, so there is nothing to explain and the counts are the tally of
     /// their results ([`Self::rule_status_counts`]) — or the reason they could not be
     /// evaluated, which ends it in the model's failure status stating that reason. The
-    /// caller computes it only for a run [`Self::terminal_due`] holds for, because the
-    /// rules are evaluated by the run and not by the read that observes it.
+    /// caller computes it only for a run [`RetainedRecord::terminal_due`] holds for,
+    /// because the rules are evaluated by the run and not by the read that observes it.
     pub fn settle(&mut self, now: SystemTime, evaluated: Result<Vec<StoredSubCheckResult>, String>) {
         if !self.terminal_due(now) {
             return;

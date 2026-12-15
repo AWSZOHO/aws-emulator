@@ -13,20 +13,44 @@
 //! [`RetainedRecord::eviction_rank`]: a store is bounded by passing it to
 //! [`evict_oldest`], which reads the rank off the record itself, so no caller can bound
 //! one by a rule of its own.
+//!
+//! Both kinds of record are also POLLED the same way, so when the clock owes one its
+//! terminal status is the same question for both: it is stated here once as
+//! [`RetainedRecord::terminal_due`], and each kind's own `settle` asks that rather than
+//! deciding it again — so the two cannot come to materialise finished work at different
+//! instants.
 
 use super::*;
 
 /// A record a Region RETAINS and bounds: one that tracks a unit of work a caller polls by
 /// the id the call that started it handed out.
 ///
-/// The two readings a store's bound is decided from, and nothing else: the record's
-/// `OperationStatus` and the instant its work started.
+/// The readings a store's bound and the due test are decided from, and nothing else: the
+/// record's `OperationStatus`, the instant its work started and the instant its terminal
+/// status falls due.
 pub(super) trait RetainedRecord {
     /// This record's `OperationStatus` — see the `OPERATION_STATUS_*` constants.
     fn status(&self) -> &str;
 
     /// When the work this record tracks started.
     fn start_time(&self) -> SystemTime;
+
+    /// When the terminal status of the work this record tracks falls due. See
+    /// [`TRANSITION_SPAN`].
+    fn terminal_due_at(&self) -> SystemTime;
+
+    /// Whether the terminal status of this record's work has fallen due by `now` and has
+    /// not been materialised yet — which is when that record's `settle` has something to
+    /// do.
+    ///
+    /// A record is filed `INPROGRESS` and is owed its outcome at
+    /// [`Self::terminal_due_at`] whether or not anybody asks, so the work the clock has
+    /// already finished is exactly the work of a record still reported as running whose
+    /// due instant `now` has reached. Stated here for every kind of retained record, so
+    /// one kind cannot report finished work finished at an instant another would not.
+    fn terminal_due(&self, now: SystemTime) -> bool {
+        self.status() == OPERATION_STATUS_INPROGRESS && now >= self.terminal_due_at()
+    }
 
     /// How this record ranks for eviction when the store it is in is full: the record
     /// with the SMALLEST rank is the one [`evict_oldest`] drops.
@@ -47,6 +71,10 @@ impl RetainedRecord for StoredOperation {
     fn start_time(&self) -> SystemTime {
         self.start_time
     }
+
+    fn terminal_due_at(&self) -> SystemTime {
+        self.terminal_due_at
+    }
 }
 
 impl RetainedRecord for StoredConfigurationCheckOperation {
@@ -56,6 +84,10 @@ impl RetainedRecord for StoredConfigurationCheckOperation {
 
     fn start_time(&self) -> SystemTime {
         self.start_time
+    }
+
+    fn terminal_due_at(&self) -> SystemTime {
+        self.terminal_due_at
     }
 }
 

@@ -184,7 +184,7 @@ pub use page_token::*;
 /// How a Region keeps each of its record stores within [`MAX_RETAINED_OPERATIONS`]: the
 /// ONE eviction policy every kind of retained record is bounded by.
 mod retention;
-use retention::evict_oldest;
+use retention::{evict_oldest, RetainedRecord};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, SystemTime};
@@ -1832,8 +1832,13 @@ impl StoredOperation {
     /// Materialise the terminal status the clock already owes this operation: it was
     /// due to reach [`Self::terminal_status`] at [`Self::terminal_due_at`] whether or not
     /// anybody asked.
+    ///
+    /// Whether that status has fallen due is the retained record's own test
+    /// ([`RetainedRecord::terminal_due`]), the one every kind of record this Region keeps
+    /// is settled by, so this operation and a configuration check run report work the
+    /// clock has finished as finished at the same instant.
     pub fn settle(&mut self, now: SystemTime) {
-        if self.status != OPERATION_STATUS_INPROGRESS || now < self.terminal_due_at {
+        if !self.terminal_due(now) {
             return;
         }
         self.status = self.terminal_status.clone();
