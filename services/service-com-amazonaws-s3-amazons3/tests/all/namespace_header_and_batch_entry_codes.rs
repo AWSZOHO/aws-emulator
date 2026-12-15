@@ -7,14 +7,16 @@
 //!    naming the header, echoing the value as sent and then listing the namespaces a create
 //!    may ask for — and nothing is created. Every value the enum DOES publish is served, so
 //!    the refusal is about the value rather than about the header.
-//! 2. A per-identifier failure of a batch `DeleteObjects` is reported in an `<Error>` entry
-//!    whose `<Code>` is the S3 error code of the refusal the same failure earns a
-//!    single-object delete — "a string that uniquely identifies an error condition … meant to
-//!    be read and understood by programs that detect and handle errors by type"
-//!    (`smithy_query(query="doc",shape="Error",member="Code")`) — never the HTTP status line
-//!    of that refusal. The identifiers whose conditions hold are deleted in the same batch,
-//!    and each identifier whose condition does not leaves its object stored with its entity
-//!    tag unchanged.
+//! 2. A per-identifier failure of a batch `DeleteObjects` addressed to a GENERAL PURPOSE
+//!    bucket is reported in an `<Error>` entry whose `<Code>` is the S3 error code of the
+//!    refusal the same failure earns a single-object delete — "a string that uniquely
+//!    identifies an error condition … meant to be read and understood by programs that detect
+//!    and handle errors by type"
+//!    (`smithy_query(query="doc",shape="Error",member="Code")`) — and not the HTTP status line
+//!    of that refusal, which is what a DIRECTORY bucket writes there instead (pinned by the
+//!    `directory_bucket_batch_delete_entry_codes` suite). The identifiers whose conditions
+//!    hold are deleted in the same batch, and each identifier whose condition does not leaves
+//!    its object stored with its entity tag unchanged.
 //!
 //! Every assertion drives a real HTTP request through the router, so what is pinned is the
 //! wire behaviour: status, error code, error message, and what the addressed resource holds
@@ -335,8 +337,8 @@ async fn a_batch_entry_reports_an_unmet_condition_under_the_s3_error_code() {
             entry_errors(&answer),
             text(&answer)
         );
-        // Whatever an entry carries, it is an error CODE: no entry reports a status line, so
-        // a client dispatching on the code never reads one.
+        // On a general purpose bucket the entry carries an error CODE: no entry reports a
+        // status line, so a client dispatching on the code never reads one.
         for (key, code, _) in entry_errors(&answer) {
             assert!(
                 !code.chars().next().is_some_and(char::is_numeric) && !code.contains(' '),

@@ -39,7 +39,8 @@ use service_com_amazonaws_s3_amazons3::state::{
     not_an_integer_argument_message, INVALID_NAMESPACE_HEADER_CODE, MALFORMED_XML_CODE,
     MALFORMED_XML_MESSAGE, MAX_PARTS_ARGUMENT, MAX_UPLOADS_ARGUMENT,
     NON_NEGATIVE_INTEGER_ARGUMENT_BOUNDS, PART_NUMBER_MARKER_ARGUMENT,
-    PRECONDITION_FAILED_CODE, PRECONDITION_FAILED_MESSAGE, UNSUPPORTED_ENCRYPTION_METHOD_MESSAGE,
+    PRECONDITION_FAILED_MESSAGE, PRECONDITION_FAILED_STATUS_LINE,
+    UNSUPPORTED_ENCRYPTION_METHOD_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -432,7 +433,7 @@ async fn a_batch_delete_judges_a_per_entry_condition_in_the_form_the_member_decl
             entry_errors(&answer),
             vec![(
                 guarded.to_string(),
-                PRECONDITION_FAILED_CODE.to_string(),
+                PRECONDITION_FAILED_STATUS_LINE.to_string(),
                 PRECONDITION_FAILED_MESSAGE.to_string(),
             )],
             "case {case:?}: expected one precondition entry for the guarded key, got {:?}",

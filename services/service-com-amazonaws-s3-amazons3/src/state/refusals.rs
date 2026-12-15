@@ -1001,6 +1001,36 @@ pub const PRECONDITION_FAILED_MESSAGE: &str =
 /// The HTTP status [`PRECONDITION_FAILED_CODE`] is rendered with: 412, from the same
 /// list ("412 Precondition Failed").
 pub const PRECONDITION_FAILED_STATUS: u16 = 412;
+/// The STATUS LINE of that refusal — [`PRECONDITION_FAILED_STATUS`] followed by the reason
+/// phrase Amazon S3's list of error codes prints beside the code ("412 Precondition Failed"),
+/// which is what a DIRECTORY bucket writes in the `<Code>` of a batch entry rather than the
+/// code word a general purpose bucket writes there
+/// ([`batch_delete_precondition_code`]).
+pub const PRECONDITION_FAILED_STATUS_LINE: &str = "412 Precondition Failed";
+
+/// The `<Code>` a batch delete reports ONE identifier's failed conditional delete under, for
+/// the kind of bucket the batch addressed.
+///
+/// `Error$Code` is "a string that uniquely identifies an error condition … meant to be read
+/// and understood by programs that detect and handle errors by type"
+/// (`smithy_query(query="doc",shape="Error",member="Code")`) — free-form, so what identifies
+/// this condition is whatever the addressed bucket publishes for it. Recorded behaviour: a
+/// DIRECTORY bucket identifies it by the HTTP status line of the refusal
+/// ([`PRECONDITION_FAILED_STATUS_LINE`]) and a general purpose bucket by the code word a
+/// single-object conditional delete is refused with ([`PRECONDITION_FAILED_CODE`]); the
+/// sentence beside it is the same one either way ([`PRECONDITION_FAILED_MESSAGE`]).
+///
+/// The kind of bucket decides it, not WHICH conditional member failed: an identifier's
+/// `ETag`, `LastModifiedTime` and `Size` are judged by one rule
+/// ([`crate::state::unmet_delete_precondition`]) and report the one condition class.
+#[must_use]
+pub fn batch_delete_precondition_code(directory_bucket: bool) -> &'static str {
+    if directory_bucket {
+        PRECONDITION_FAILED_STATUS_LINE
+    } else {
+        PRECONDITION_FAILED_CODE
+    }
+}
 
 /// The `<Condition>` S3's `PreconditionFailed` document names the conditional header that
 /// did not hold by, for each conditional member this service judges.

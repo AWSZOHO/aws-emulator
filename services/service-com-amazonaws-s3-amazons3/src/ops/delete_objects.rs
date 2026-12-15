@@ -334,7 +334,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObjects<Eng
                 crate::state::NO_SUCH_BUCKET_MESSAGE,
             ));
         };
-        let general_purpose = !bucket_record.is_directory();
+        let directory_bucket = bucket_record.is_directory();
 
         // "The `If-Match` header is supported for both general purpose and directory
         // buckets. `IfMatchLastModifiedTime` and `IfMatchSize` is only supported for
@@ -345,7 +345,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObjects<Eng
         // conditional on a modification time or a size asks for functionality the service
         // does not implement there: the 501 S3 answers a header it cannot honour with,
         // refusing the request whole rather than dropping the condition and deleting anyway.
-        if general_purpose
+        if !directory_bucket
             && identifiers
                 .iter()
                 .any(|identifier| {
@@ -458,12 +458,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObjects<Eng
                 // An entity tag named for an address holding no live object is the tag of
                 // nothing at all, so that identifier's failure is the key not being there,
                 // the same code a single-object conditional delete answers for it. A condition
-                // that was JUDGED and did not hold is reported under that same single-object
-                // refusal's own S3 error code ([`crate::state::PRECONDITION_FAILED_CODE`]) —
+                // that was JUDGED and did not hold is reported under the code the ADDRESSED
+                // BUCKET publishes for that class ([`crate::state::batch_delete_precondition_code`]):
                 // `Error$Code` is "a string that uniquely identifies an error condition …
                 // meant to be read and understood by programs that detect and handle errors
-                // by type", so what an entry carries is an error code and never the HTTP
-                // status line of the refusal — beside the sentence that refusal publishes.
+                // by type", free-form, so a directory bucket identifies this one by the
+                // status line of the refusal where a general purpose bucket identifies it by
+                // the code word. Either way the sentence beside it is the one that refusal
+                // publishes, and nothing of this key is removed.
                 if let Some(unmet) = unmet {
                     let (code, message) = match unmet {
                         crate::state::UnmetWriteCondition::NoSuchKey => (
@@ -471,7 +473,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObjects<Eng
                             crate::state::NO_SUCH_KEY_MESSAGE,
                         ),
                         crate::state::UnmetWriteCondition::Condition(_) => (
-                            crate::state::PRECONDITION_FAILED_CODE,
+                            crate::state::batch_delete_precondition_code(directory_bucket),
                             crate::state::PRECONDITION_FAILED_MESSAGE,
                         ),
                     };
