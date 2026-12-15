@@ -1339,8 +1339,11 @@ pub const PUT_OBJECT_OPERATION: &str = "PutObject";
 const HEAD_BUCKET_OPERATION: &str = "HeadBucket";
 /// See [`HEAD_BUCKET_OPERATION`].
 const DELETE_OBJECT_OPERATION: &str = "DeleteObject";
-/// See [`HEAD_BUCKET_OPERATION`].
-const HEAD_OBJECT_OPERATION: &str = "HeadObject";
+/// The S3 operation a dataset read asks one object's own METADATA with, as that model
+/// spells it: "The response is identical to the GET response except that there is no
+/// response body", which is how the SIZE of a dataset is read without reading the dataset
+/// ([`super::item_reader`]).
+pub const HEAD_OBJECT_OPERATION: &str = "HeadObject";
 /// See [`HEAD_BUCKET_OPERATION`].
 const COPY_OBJECT_OPERATION: &str = "CopyObject";
 /// See [`HEAD_BUCKET_OPERATION`].

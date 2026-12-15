@@ -68,6 +68,14 @@
 //! allowance ([`super::asl::MAX_INTERPRET_WORK`]) bounds the whole read on top of
 //! those.
 //!
+//! One ceiling among those is the SERVICE's rather than this emulator's: "Maximum input
+//! file size for an `ItemReader`" ([`MAX_INPUT_FILE_BYTES`]). A file past that quota is
+//! not read by Step Functions at all, so the state fails with
+//! [`ITEM_READER_ERROR`] — and because the quota is about a file that is never read, the
+//! SIZE is judged on the object's own reported length before its bytes are asked for
+//! ([`Reader::within_the_size_a_read_admits`]), which is where this emulator's own
+//! byte ceiling is judged too.
+//!
 //! ## What the read is subject to
 //!
 //! The execution role is asked BEFORE the request goes anywhere, exactly as it is for a
@@ -99,6 +107,21 @@ pub const MAX_ITEMS: usize = super::asl::MAX_ARRAY_ITEMS;
 /// object-plane budget is what bounds the body before this sees it.
 pub const MAX_DATASET_BYTES: usize = 4 * 1_024 * 1_024;
 
+/// The most bytes ONE `ItemReader` input file may hold, which is the SERVICE's own guard
+/// rail and not this emulator's: "Maximum input file size for an `ItemReader`" is
+/// published as 10 GB (AWS Step Functions service quotas), and a dataset past it is one
+/// the service refuses to read at all.
+///
+/// It is judged on the object's own reported size, BEFORE its bytes are asked for
+/// ([`Reader::within_the_size_a_read_admits`]): the quota exists because such a file is
+/// not read, so a reader past it fails having read nothing — which is also what keeps a
+/// file of that size from ever being carried through this process.
+pub const MAX_INPUT_FILE_BYTES: u64 = 10 * 1_000 * 1_000 * 1_000;
+
+/// The member of an object's own metadata that reports how many bytes it holds ("The
+/// size of the body in bytes", `HeadObjectOutput$ContentLength`).
+const CONTENT_LENGTH: &str = "ContentLength";
+
 /// The most listing pages ONE read follows. S3 answers at most a thousand objects per
 /// page, so this covers more objects than [`MAX_ITEMS`] admits and is what stops a
 /// listing whose pages never run out.
@@ -114,6 +137,19 @@ pub const MAX_COLUMNS: usize = 1_024;
 /// that one file chooses. Bounding each dimension alone bounds no product, so the
 /// members are counted as the rows are built and a dataset past this fails the read.
 pub const MAX_ITEM_MEMBERS: usize = 1_000_000;
+
+/// The most BYTES all the items of one dataset may hold TOGETHER.
+///
+/// How many members the items carry is not what they COST: every row of a CSV dataset
+/// carries its own copy of each header name, so what the items hold is the product of the
+/// member count and the LENGTH of the names and the columns the file chose — and a file
+/// chooses that length independently of how many members it names, so a dataset of few
+/// members holds as much as one of many. The bytes are therefore counted as the rows are
+/// built, beside the members ([`MAX_ITEM_MEMBERS`]), and a dataset whose items would hold
+/// more than this fails the read rather than this process. It is far above what a dataset
+/// inside [`MAX_DATASET_BYTES`] yields with headers of ordinary length, so a reader meets
+/// it only where one of the two dimensions is extreme.
+pub const MAX_ITEM_BYTES: usize = 64 * 1_024 * 1_024;
 
 /// The `Resource` values an `ItemReader` names its dataset's location with.
 const LIST_OBJECTS_RESOURCE: &str = "arn:aws:states:::s3:listObjectsV2";
@@ -511,11 +547,80 @@ impl Reader {
 
     /// The bytes of the one object `key` names.
     fn object(&self, state: &str, key: &str, tasks: &dyn Tasks) -> Result<String, Failed> {
+        // How LARGE that object is decides whether it is read at all, and that is decided
+        // from its own metadata before a single byte of it is asked for
+        // ([`Reader::within_the_size_a_read_admits`]).
+        self.within_the_size_a_read_admits(state, key, tasks)?;
         let call = self.call(state, super::integration::GET_OBJECT_OPERATION)?;
         let mut request = Map::new();
         request.insert("Bucket".to_string(), Value::String(self.bucket.clone()));
         request.insert("Key".to_string(), Value::String(key.to_string()));
         self.answered(state, tasks, &call, &Value::Object(request))
+    }
+
+    /// Refuse the one object `key` names for its SIZE, before its bytes are read.
+    ///
+    /// Two ceilings are judged on the one figure, each with its own wording:
+    ///
+    /// * the SERVICE's published input-file quota ([`MAX_INPUT_FILE_BYTES`]) — a file past
+    ///   it is not read, so the state fails with [`ITEM_READER_ERROR`] having iterated
+    ///   nothing, and the Map Run such a state started counts no item at all;
+    /// * this emulator's own ceiling on the bytes of one dataset it holds
+    ///   ([`MAX_DATASET_BYTES`]), which a read of the bytes themselves judges as well
+    ///   ([`Reader::answered`]) — judging it here too means a dataset past it is not
+    ///   carried through this process on its way to being refused.
+    ///
+    /// The figure is the object's OWN ("The size of the body in bytes"), asked for over the
+    /// same seam the bytes are and read off the member that reports it. A metadata read
+    /// that was refused, or an answer that names no size, decides nothing: the read of the
+    /// bytes follows and reports whatever S3 says about the object, exactly as it did
+    /// before this check existed.
+    fn within_the_size_a_read_admits(
+        &self,
+        state: &str,
+        key: &str,
+        tasks: &dyn Tasks,
+    ) -> Result<(), Failed> {
+        let Some(bytes) = self.object_size(key, tasks) else {
+            return Ok(());
+        };
+        if bytes > MAX_INPUT_FILE_BYTES {
+            return Err(failed(
+                state,
+                format!(
+                    "the object 's3://{}/{key}' holds {bytes} bytes, more than the \
+                     {MAX_INPUT_FILE_BYTES} an 'ItemReader' input file may hold",
+                    self.bucket
+                ),
+            ));
+        }
+        if bytes > MAX_DATASET_BYTES as u64 {
+            return Err(failed(state, too_many_bytes(bytes)));
+        }
+        Ok(())
+    }
+
+    /// How many bytes the one object `key` names holds, as its own metadata reports it;
+    /// `None` where nothing answered with a size — a metadata read this emulator binds no
+    /// request for, one the role was not allowed to make, one S3 refused, and an answer
+    /// carrying no such member.
+    fn object_size(&self, key: &str, tasks: &dyn Tasks) -> Option<u64> {
+        let call = super::integration::dataset_call(super::integration::HEAD_OBJECT_OPERATION)?;
+        let mut request = Map::new();
+        request.insert("Bucket".to_string(), Value::String(self.bucket.clone()));
+        request.insert("Key".to_string(), Value::String(key.to_string()));
+        let request = Value::Object(request);
+        if tasks.authorize(&call, &request).is_some() {
+            return None;
+        }
+        let answered = tasks.perform(&call, &request, None).ok()?;
+        match answered.get(CONTENT_LENGTH)? {
+            // A header carries text, so the figure is read as the text it was reported in;
+            // an answer whose member was already typed as a number is read as that number.
+            Value::String(text) => text.trim().parse::<u64>().ok(),
+            Value::Number(number) => number.as_u64(),
+            _ => None,
+        }
     }
 
     /// The S3 call `operation` names, for the dataset this reader reads.
@@ -553,14 +658,7 @@ impl Reader {
             Some(value) => value.to_string(),
         };
         if body.len() > MAX_DATASET_BYTES {
-            return Err(failed(
-                state,
-                format!(
-                    "the dataset holds {} bytes, more than the {MAX_DATASET_BYTES} this emulator \
-                     reads",
-                    body.len()
-                ),
-            ));
+            return Err(failed(state, too_many_bytes(body.len() as u64)));
         }
         Ok(body)
     }
@@ -629,8 +727,11 @@ fn epoch_seconds(text: &str) -> Option<i64> {
 /// — how many columns its header declares, and how many rows follow it — so each is
 /// bounded here and the product is bounded as the rows are built: the header against
 /// [`MAX_COLUMNS`], the rows against `limit`, and the members they make together
-/// against [`MAX_ITEM_MEMBERS`]. A dataset past one of those fails the read rather than
-/// being read in part.
+/// against [`MAX_ITEM_MEMBERS`]. How many members those are is not what they COST,
+/// because every row carries its own copy of each header name and a file chooses the
+/// LENGTH of its names and columns on its own, so the BYTES the items hold are counted as
+/// the rows are built too, against [`MAX_ITEM_BYTES`]. A dataset past one of those fails
+/// the read rather than being read in part.
 fn rows(state: &str, body: &str, csv: &Csv, limit: usize) -> Result<Vec<Value>, Failed> {
     let mut reader = ::csv::ReaderBuilder::new()
         .delimiter(csv.delimiter)
@@ -665,6 +766,10 @@ fn rows(state: &str, body: &str, csv: &Csv, limit: usize) -> Result<Vec<Value>, 
     }
     let mut items = Vec::new();
     let mut members = 0usize;
+    // What ONE row's members cost in the item built for it: a copy of every header name,
+    // whatever length the file gave them, beside that row's own columns.
+    let header_bytes = headers.iter().map(String::len).sum::<usize>();
+    let mut bytes = 0usize;
     for record in records {
         if items.len() >= limit {
             break;
@@ -678,6 +783,20 @@ fn rows(state: &str, body: &str, csv: &Csv, limit: usize) -> Result<Vec<Value>, 
                 format!(
                     "the dataset's columns and rows make more than the {MAX_ITEM_MEMBERS} item \
                      members this emulator reads"
+                ),
+            ));
+        }
+        // Counted BEFORE this row's item is built, so a dataset whose names are long
+        // enough to matter is refused rather than held.
+        bytes = bytes
+            .saturating_add(header_bytes)
+            .saturating_add(record.iter().map(str::len).sum::<usize>());
+        if bytes > MAX_ITEM_BYTES {
+            return Err(failed(
+                state,
+                format!(
+                    "the dataset's items would hold more than the {MAX_ITEM_BYTES} bytes this \
+                     emulator reads"
                 ),
             ));
         }
@@ -809,6 +928,14 @@ fn failed(state: &str, why: String) -> Failed {
 /// error name, because the reader is still what could not be read.
 fn malformed(state: &str, why: String) -> Failed {
     failed(state, why)
+}
+
+/// Why a dataset past this emulator's own ceiling on the bytes of one object was not
+/// read, worded once: the size is judged both on the object's reported length
+/// ([`Reader::within_the_size_a_read_admits`]) and on the bytes a read answered with
+/// ([`Reader::answered`]), and the two say the same thing about the same ceiling.
+fn too_many_bytes(bytes: u64) -> String {
+    format!("the dataset holds {bytes} bytes, more than the {MAX_DATASET_BYTES} this emulator reads")
 }
 
 /// The failure a state asking for a dataset this emulator does not read reports: a gap
@@ -1105,6 +1232,23 @@ mod tests {
             "a column count times a row count past MAX_ITEM_MEMBERS fails the reader, got \
              {refused:?}"
         );
+
+        // A dataset of FEW members whose names are long: the member count stays far inside
+        // its own budget while the bytes those members hold pass theirs, which is the
+        // dimension the counts above do not bound.
+        let long: String = "h".repeat(1_024 * 1_024);
+        let rows_of_one = format!("{long}\n{}", "1\n".repeat(80));
+        let refused = rows("Fan", &rows_of_one, &csv, MAX_ITEMS)
+            .expect_err("items holding more bytes than this emulator reads are refused");
+        assert_eq!(
+            refused.error, ITEM_READER_ERROR,
+            "a dataset whose items would hold more than MAX_ITEM_BYTES fails the reader, got \
+             {refused:?}"
+        );
+        assert!(
+            refused.cause.contains(&MAX_ITEM_BYTES.to_string()),
+            "the cause names the byte budget it passed, got {refused:?}"
+        );
     }
 
     #[test]
@@ -1230,8 +1374,7 @@ mod tests {
     /// written in no form a pointer takes fails the reader before the dataset is
     /// fetched.
     #[test]
-    fn a_reader_resolves_the_items_pointer_its_config_declares() {
-        let reader = object_reader(
+    fn a_reader_resolves_the_items_pointer_its_config_declares() {        let reader = object_reader(
             json!({ "InputType": "JSON", "ItemsPointer": "/data/rows" }),
             "nested.json",
         );
@@ -1264,6 +1407,181 @@ mod tests {
                 failure.error, ITEM_READER_ERROR,
                 "case {case:?}: a malformed pointer fails the item reader, got {failure:?}"
             );
+        }
+    }
+
+    /// An S3 that answers one object's METADATA with the size `reports` names, and a read
+    /// of that object's bytes with `body`.
+    ///
+    /// It also records which calls were made, so a read refused on the size can be shown
+    /// to have asked for no bytes at all.
+    #[derive(Debug, Default)]
+    struct Stored {
+        /// What `ContentLength` the metadata answers with, as a header carries it; `None`
+        /// for an answer that names no size.
+        reports: Option<String>,
+        body: String,
+        asked: ::std::sync::Mutex<Vec<String>>,
+    }
+
+    impl Tasks for Stored {
+        fn perform(
+            &self,
+            call: &Call,
+            _request: &Value,
+            _within: Option<::std::time::Duration>,
+        ) -> super::super::integration::Answer {
+            self.asked
+                .lock()
+                .expect("the record of the calls is not poisoned")
+                .push(call.operation.clone());
+            match call.operation.as_str() {
+                operation if operation == super::super::integration::HEAD_OBJECT_OPERATION => {
+                    let mut answered = Map::new();
+                    if let Some(reports) = &self.reports {
+                        answered.insert(
+                            CONTENT_LENGTH.to_string(),
+                            Value::String(reports.clone()),
+                        );
+                    }
+                    Ok(Value::Object(answered))
+                }
+                operation if operation == super::super::integration::GET_OBJECT_OPERATION => {
+                    Ok(json!({
+                        super::super::integration::DATASET_BODY: self.body.clone(),
+                    }))
+                }
+                other => Err(Failed {
+                    error: ITEM_READER_ERROR.to_string(),
+                    cause: format!("no dataset call named '{other}' was expected"),
+                }),
+            }
+        }
+    }
+
+    /// Which refusal a read of an object of one SIZE reports.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Admits {
+        /// The dataset is read: its items are delivered.
+        Read,
+        /// The file is past the SERVICE's own input-file quota, so it is not read at all.
+        PastTheQuota,
+        /// It is inside that quota and past what this emulator holds.
+        PastWhatIsHeld,
+    }
+
+    /// RULE: "Maximum input file size for an `ItemReader`" is a quota on the SIZE of the
+    /// one object a reader reads, judged before its bytes are read: a file past it fails
+    /// the state with `States.ItemReaderFailed` and delivers no item, while a file inside
+    /// it is read (and is refused on this emulator's own byte ceiling where it passes
+    /// that instead).
+    ///
+    /// The rows span what the rule generalises over — the size the object reports, from a
+    /// dataset of a few bytes through each published ceiling and one byte either side of
+    /// it to a file many times the quota — and the boundary where nothing reports a size
+    /// at all.
+    #[test]
+    fn an_input_file_past_the_item_reader_quota_is_not_read() {
+        let body = "a,b,c\n1,2,3\n4,5,6\n";
+        // (case, the size the object's metadata reports, what the read does)
+        let rows: &[(&str, Option<u64>, Admits)] = &[
+            (
+                "a dataset of a few bytes",
+                Some(body.len() as u64),
+                Admits::Read,
+            ),
+            ("an object reporting no size at all", None, Admits::Read),
+            (
+                "a file at this emulator's own byte ceiling",
+                Some(MAX_DATASET_BYTES as u64),
+                Admits::Read,
+            ),
+            (
+                "one byte past that ceiling, far inside the quota",
+                Some(MAX_DATASET_BYTES as u64 + 1),
+                Admits::PastWhatIsHeld,
+            ),
+            (
+                "a file one byte under the quota",
+                Some(MAX_INPUT_FILE_BYTES - 1),
+                Admits::PastWhatIsHeld,
+            ),
+            (
+                "a file of exactly the quota",
+                Some(MAX_INPUT_FILE_BYTES),
+                Admits::PastWhatIsHeld,
+            ),
+            (
+                "a file one byte past the quota",
+                Some(MAX_INPUT_FILE_BYTES + 1),
+                Admits::PastTheQuota,
+            ),
+            (
+                "a file assembled far past the quota",
+                Some(11 * 1_024 * 1_024 * 1_024),
+                Admits::PastTheQuota,
+            ),
+        ];
+        for (case, reports, admits) in rows {
+            let reader = object_reader(
+                json!({ "InputType": "CSV", "CSVHeaderLocation": "GIVEN", "CSVHeaders": ["a", "b", "c"] }),
+                "dataset.csv",
+            );
+            let stored = Stored {
+                reports: reports.map(|bytes| bytes.to_string()),
+                body: body.to_string(),
+                ..Stored::default()
+            };
+            let read = reader.items("Fan", &stored);
+            let asked = stored
+                .asked
+                .lock()
+                .expect("the record of the calls is not poisoned")
+                .clone();
+            match admits {
+                Admits::Read => {
+                    let items = read
+                        .unwrap_or_else(|failure| panic!("case {case:?}: expected the dataset to be read, got {failure:?}"));
+                    assert_eq!(
+                        items.len(),
+                        3,
+                        "case {case:?}: expected one item per row of the dataset, got {items:?}"
+                    );
+                }
+                refused => {
+                    let failure = read.expect_err("a file past a ceiling is refused");
+                    assert_eq!(
+                        failure.error, ITEM_READER_ERROR,
+                        "case {case:?}: a file past a ceiling fails the item reader, got \
+                         {failure:?}"
+                    );
+                    // WHICH ceiling refused it: the service's published quota is a fact of
+                    // the API, and this emulator's own ceiling is a fact of this process,
+                    // so each refusal says which of the two it is.
+                    let (named, other) = match refused {
+                        Admits::PastTheQuota => (
+                            "an 'ItemReader' input file may hold",
+                            "this emulator reads",
+                        ),
+                        _ => (
+                            "this emulator reads",
+                            "an 'ItemReader' input file may hold",
+                        ),
+                    };
+                    assert!(
+                        failure.cause.contains(named) && !failure.cause.contains(other),
+                        "case {case:?}: expected the cause to name the ceiling {named:?} and not \
+                         {other:?}, got {failure:?}"
+                    );
+                    // And the bytes were never asked for: the size alone decided.
+                    assert_eq!(
+                        asked,
+                        vec![super::super::integration::HEAD_OBJECT_OPERATION.to_string()],
+                        "case {case:?}: expected the size to be read and no bytes fetched, got \
+                         {asked:?}"
+                    );
+                }
+            }
         }
     }
 }

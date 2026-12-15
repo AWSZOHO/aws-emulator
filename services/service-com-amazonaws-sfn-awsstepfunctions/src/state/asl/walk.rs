@@ -3356,10 +3356,12 @@ impl Interpreter<'_> {
                 cause: child.cause.clone(),
                 // The instants that execution ran between: for a child this attempt
                 // started, the offsets its own iteration began and ended at — its stop
-                // owed to the clock one `settle` later, exactly as the store records it
-                // ([`Interpreter::settle`]) — and for one it KEPT, the dates the record
-                // already carries, which is what `DescribeExecution` goes on reporting
-                // for it. So the results and the execution never disagree.
+                // owed to the clock at the instant its work was done, under the floor
+                // every owed instant is held to, exactly as the store records it
+                // ([`Interpreter::settle`], [`crate::state::plan`]) — and for one it
+                // KEPT, the dates the record already carries, which is what
+                // `DescribeExecution` goes on reporting for it. So the results and the
+                // execution never disagree.
                 start_date: iso(match child.kept {
                     Some((started, _)) => started,
                     None => super::super::after(self.start, child.started_at),
@@ -3368,7 +3370,7 @@ impl Interpreter<'_> {
                     Some((_, stopped)) => stopped,
                     None => super::super::after(
                         self.start,
-                        self.settle.saturating_add(child.finished_at),
+                        child.finished_at.max(self.settle),
                     ),
                 }),
                 // A child workflow execution is never redriven on its own — its Map

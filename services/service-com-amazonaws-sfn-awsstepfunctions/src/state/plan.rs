@@ -896,12 +896,18 @@ fn plan_from_run(
     // branches of a `Parallel` share it, so no call may move it) rather than a further
     // clamp here.
     //
-    // The Map Runs this walk started and their items are held to the same floor, for the
-    // same reason and from the same reading of the clock: their items' work was all done
-    // inside this walk, so neither may be reported finished at an instant that was already
-    // past when the walk ended. A CHILD execution's own instant is raised by the walk
-    // itself ([`asl::Interpreter::settle`]), because the results written for a Map Run
-    // report it as well and the two cannot disagree.
+    // The Map Runs this walk started, their items and the child executions that ran them
+    // are each owed their own work rather than that work plus a delay of this emulator's:
+    // the span a child reports is the span its iteration took, so a child whose processor
+    // waits the seconds its definition asked for reports exactly those seconds. What keeps
+    // such a record from being reported finished before the caller could see it running is
+    // a FLOOR under the span (`settle`) rather than an addition to it, and — for the Map
+    // Run and its items, whose counts a caller reads as the run goes on — the same floor
+    // under the instant this walk ended at, because their work was all done inside this
+    // walk. A CHILD execution's own offset is raised by the walk itself
+    // ([`asl::Interpreter::settle`]), because the results written for a Map Run report it
+    // as well and the two cannot disagree, and its instant is a function of the walk alone
+    // so that a second plan over the same work reports the same instant.
     let no_sooner_than = after(super::now(), settle);
     let due_at = after(start, settle.saturating_add(run.elapsed)).max(no_sooner_than);
     // What this attempt ENDED with, which is what the event it ends on reports: a
@@ -963,17 +969,20 @@ fn plan_from_run(
             label: map_run.label,
             status: map_run.status.to_string(),
             start_date: after(start, map_run.started_at),
-            due_at: after(start, settle.saturating_add(map_run.stopped_at)).max(no_sooner_than),
+            due_at: after(start, map_run.stopped_at.max(settle)).max(no_sooner_than),
             max_concurrency: map_run.max_concurrency,
             tolerated_failure_count: map_run.tolerated_failure_count,
             tolerated_failure_percentage: map_run.tolerated_failure_percentage,
             total_items: map_run.total_items,
             total_executions: map_run.total_executions,
             // Each ITEM is owed the same way the Map Run around it is: its iteration
-            // finished at its own offset into the walk, and is counted one `settle`
-            // after that instant, under the same floor — so the last item to finish
-            // comes due exactly when the Map Run's own status does, and no item is
-            // counted in the call that started the execution.
+            // finished at its own offset into the walk, and is counted from that instant
+            // under the same floor — so the last item to finish comes due exactly when the
+            // Map Run's own status does, and no item is counted in the call that started
+            // the execution. The floor is what holds the transient state open, so the span
+            // an item reports is the WORK its iteration did and never that work plus a
+            // delay of this emulator's: an item whose processor waits the seconds its
+            // definition asked for is counted those seconds after it started.
             items: map_run
                 .items
                 .iter()
@@ -990,8 +999,7 @@ fn plan_from_run(
                     // the clock a second time and the counts a caller has already read
                     // do not move ([`asl::MapItemOutcome::kept_at`]).
                     due_at: Some(item.kept_at.unwrap_or_else(|| {
-                        after(start, settle.saturating_add(item.finished_at))
-                            .max(no_sooner_than)
+                        after(start, item.finished_at.max(settle)).max(no_sooner_than)
                     })),
                     failed: item.failed,
                     count: i64::try_from(item.count).unwrap_or(i64::MAX),
@@ -1019,13 +1027,14 @@ fn plan_from_run(
                 )
                 .collect(),
             // And each CHILD execution: it started when its own iteration did, and the
-            // terminal status that iteration produced is owed one `settle` after the
-            // instant it finished — an offset the WALK already raised to the time its
-            // items really took, because the results written for a child report it too
-            // ([`asl::Interpreter::settle`]) — so a caller reading a child straight after
-            // the start sees it RUNNING, exactly as the Map Run and the execution around
-            // it are, and the window the child reports covers the work its own iteration
-            // really did.
+            // terminal status that iteration produced is owed at the instant it finished —
+            // an offset the WALK already raised to the time its items really took, because
+            // the results written for a child report it too
+            // ([`asl::Interpreter::settle`]) — held to the same floor, so a caller reading
+            // a child straight after the start sees it RUNNING, exactly as the Map Run and
+            // the execution around it are, and the window the child reports is the work its
+            // own iteration really did rather than that work plus a delay of this
+            // emulator's.
             children: map_run
                 .children
                 .into_iter()
@@ -1038,7 +1047,7 @@ fn plan_from_run(
                     cause: child.cause,
                     status: child.status.to_string(),
                     start_date: after(start, child.started_at),
-                    due_at: after(start, settle.saturating_add(child.finished_at)),
+                    due_at: after(start, child.finished_at.max(settle)),
                     item_count: child.item_count,
                     // The events its own states recorded, which its record holds between
                     // the `ExecutionStarted` it opens with and the terminal event it ends
