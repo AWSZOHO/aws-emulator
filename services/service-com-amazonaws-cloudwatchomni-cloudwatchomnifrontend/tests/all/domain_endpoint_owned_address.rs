@@ -10,12 +10,14 @@
 //! belong to.
 //!
 //! The RULE this suite asserts, over every operation that reports a `Domain`: both members are
-//! rooted on the address the request reached this emulator at, and the domain each belongs to
-//! is identified on that address — the domain's id and the domain's name as the LEFTMOST HOST
-//! LABEL where the reached address is a NAME, and in that identity's own reserved local path
-//! where it is an ADDRESS, which admits no label in front of it. No announced host is a name
-//! this service invented, and a fetch of either member, exactly as it was handed out, is
-//! served that domain's page.
+//! rooted on the address the request reached this emulator at — the zone that address names and
+//! the port it was dialled on — with the domain each belongs to as the LEFTMOST HOST LABEL of
+//! that address: the domain's id for `domainEndpointUrl` and the domain's name for each
+//! `customEndpointUrls` entry. An address literal admits no label in front of it, so such a
+//! request is announced the name RFC 6761 reserves for the loopback interface the core binds its
+//! listeners on instead, which resolves to the very interface it arrived on. No announced host
+//! is a name this service invented, and a fetch of either member, exactly as it was handed out,
+//! is served that domain's page.
 //!
 //! The rows span what the rule generalises over: the shape of the address the request reached
 //! (an address, a name, with and without a port, a bracketed IPv6 literal, an absolute-form
@@ -25,8 +27,8 @@
 //! its case and the actual value.
 
 use crate::domain_endpoint_addressing::{
-    assert_announced_on, authority_is_an_address, reached_addresses, scheme_and_authority,
-    signed_parts, Omni, MODELLED_TARGET, REGION,
+    announced_suffix, assert_announced_on, authority_is_an_address, reached_addresses,
+    scheme_and_authority, signed_parts, Omni, MODELLED_TARGET, REGION,
 };
 
 use service_com_amazonaws_cloudwatchomni_cloudwatchomnifrontend as omni;
@@ -104,11 +106,12 @@ async fn both_members_are_announced_on_an_address_this_emulator_answers_on() {
     }
 }
 
-/// Assert that neither member of `domain` names anything but the address `base` the request
-/// reached: the identity, the reached authority and nothing else — no Region of its own, and
+/// Assert that neither member of `domain` names anything but the suffix the address `base` the
+/// request reached names: the identity, that suffix and nothing else — no Region of its own, and
 /// no zone an answer never comes from.
 fn assert_no_invented_name(case: &str, domain: &omni::ops::types::Domain, base: &str) {
     let (_scheme, reached) = scheme_and_authority(case, base);
+    let suffix = announced_suffix(case, base);
     let custom = domain.custom_endpoint_urls.clone().unwrap_or_default();
     for url in std::iter::once(&domain.domain_endpoint_url).chain(custom.iter()) {
         for zone in ZONES_NO_ANSWER_COMES_FROM {
@@ -119,9 +122,9 @@ fn assert_no_invented_name(case: &str, domain: &omni::ops::types::Domain, base: 
             );
         }
         assert!(
-            url.contains(&reached),
-            "case {case:?}: an announced URL names the address the request reached \
-             ({reached:?}), got {url:?}"
+            url.ends_with(&suffix),
+            "case {case:?}: an announced URL sits over the suffix the address the request \
+             reached ({reached:?}) names, {suffix:?}, got {url:?}"
         );
         assert!(
             !url.contains(REGION),
@@ -135,11 +138,12 @@ fn assert_no_invented_name(case: &str, domain: &omni::ops::types::Domain, base: 
 /// reached at an address or at a name.
 #[tokio::test]
 async fn a_fetch_of_either_announced_member_is_served_the_domain() {
-    // Rows differ along the shape of the address the create was reached at, which decides
-    // which addressing the two members are announced in.
+    // Rows differ along the shape of the address the create was reached at: an address literal,
+    // which admits no label and is announced over the loopback zone, and a name, which is its
+    // own suffix.
     for (case, host) in [
-        ("an address, which carries the identity in the path", "127.0.0.1:9297"),
-        ("a name, which carries the identity as a label", "localhost:19297"),
+        ("an address, announced over the loopback zone", "127.0.0.1:9297"),
+        ("a name, which is the suffix itself", "localhost:19297"),
     ] {
         let omni = Omni::new();
         let parts = signed_parts(Some(host), MODELLED_TARGET);
@@ -208,26 +212,35 @@ async fn a_fetch_of_either_announced_member_is_served_the_domain() {
     }
 }
 
-/// RULE: which addressing a member is announced in follows the SHAPE of the reached address —
-/// an identity label in front of a name, and the identity's own path on an address — so a
-/// client is never handed `<identity>.<address literal>`, a name no resolver answers.
+/// RULE: the identity is the leftmost HOST LABEL whatever the reached address is — never a label
+/// in front of an address literal, which no resolver answers, and never a segment of the path —
+/// so a client is handed an address it can both dial and read the domain off.
 #[tokio::test]
-async fn an_address_literal_carries_the_identity_in_the_path_and_never_as_a_label() {
+async fn the_identity_is_a_host_label_and_never_a_label_on_an_address_literal() {
     for (case, host, uri, base) in reached_addresses() {
         let omni = Omni::new();
         let parts = signed_parts(host, uri);
         let created = omni.create_domain(&parts, "omni-address-shape").await;
         let (_scheme, reached) = scheme_and_authority(case, &base);
         let url = created.domain_endpoint_url.clone();
-        match authority_is_an_address(&reached) {
-            true => assert!(
+        let suffix = announced_suffix(case, &base);
+        assert_eq!(
+            url,
+            format!("https://{}.{suffix}", created.domain_id),
+            "case {case:?}: expected the identity as the leftmost label over {suffix:?}, got \
+             {url:?}"
+        );
+        assert!(
+            !url
+                .strip_prefix("https://")
+                .is_some_and(|rest| rest.contains('/')),
+            "case {case:?}: the identity belongs in the host and never in the path, got {url:?}"
+        );
+        if authority_is_an_address(&reached) {
+            assert!(
                 !url.contains(&format!("{}.{reached}", created.domain_id)),
                 "case {case:?}: an address admits no label in front of it, got {url:?}"
-            ),
-            false => assert!(
-                url.contains(&format!("{}.{reached}", created.domain_id)),
-                "case {case:?}: a name takes the identity as its leftmost label, got {url:?}"
-            ),
+            );
         }
     }
 }

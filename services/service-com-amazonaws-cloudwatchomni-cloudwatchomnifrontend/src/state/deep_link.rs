@@ -343,12 +343,12 @@ pub type DeepLinkCodes = HashMap<String, StoredDeepLinkCode>;
 mod tests {
     use super::*;
 
-    /// The `host[:port]` the test domain's endpoints are announced at, standing for the
+    /// The `host[:port]` the test domain's endpoints are announced over, standing for the
     /// address an emulator is reached on.
     const TEST_AUTHORITY: &str = "127.0.0.1:9297";
 
-    /// A domain reached at one endpoint addressed by its id and one derived from its name,
-    /// both rooted on the address this emulator serves the domain at — which is what
+    /// A domain reached at one endpoint labelled by its id and one labelled by its name, both
+    /// over the one suffix the address this emulator serves the domain at names — which is what
     /// [`super::super::announced_domain`] puts on every domain this service reports.
     fn test_domain() -> Domain {
         Domain {
@@ -357,14 +357,14 @@ mod tests {
             name: Some("omni-one".to_string()),
             identity_providers: vec![super::super::IDENTITY_PROVIDER_IDC.to_string()],
             identity_provider_configuration: None,
-            domain_endpoint_url: format!(
-                "https://{TEST_AUTHORITY}{}",
-                super::super::domain_endpoint_path("d-omni")
+            domain_endpoint_url: super::super::domain_endpoint_url(
+                &format!("https://{TEST_AUTHORITY}"),
+                "d-omni",
             ),
-            custom_endpoint_urls: Some(vec![format!(
-                "https://{TEST_AUTHORITY}{}",
-                super::super::domain_name_endpoint_path("omni-one")
-            )]),
+            custom_endpoint_urls: Some(super::super::custom_endpoint_urls(
+                &format!("https://{TEST_AUTHORITY}"),
+                Some("omni-one"),
+            )),
             identity_center_application_arn: None,
             region: "us-west-2".to_string(),
             created_at: ::aws_smithy_types::DateTime::from_secs(1_700_000_000),
@@ -395,34 +395,40 @@ mod tests {
         }
 
         // Rows differ along the condition each one fails: the text is not a URL, the scheme,
-        // the host, the port (a different origin of the same host), the path — another path
-        // of the domain's endpoint, and the callback path at the origin's root rather than at
-        // the endpoint — the query string and the fragment.
+        // the host (another host, the announced name as the prefix of another, the announced
+        // name on another port, and this emulator's own endpoint with no identity label in
+        // front of it), the path — another path of the domain's endpoint — the query string and
+        // the fragment.
         let endpoint = domain.domain_endpoint_url.clone();
-        let path = ::url::Url::parse(&endpoint)
-            .expect("a domain endpoint is a URL")
-            .path()
+        let announced_host = endpoint
+            .strip_prefix("https://")
+            .expect("a domain endpoint is an https URL")
+            .to_string();
+        let announced_name = announced_host
+            .split(':')
+            .next()
+            .unwrap_or_default()
             .to_string();
         for (case, requested, reason) in [
             ("not a URL at all", "/auth/callback".to_string(), MALFORMED_REDIRECT_URI),
             (
                 "an http URL at the domain",
-                format!("http://{TEST_AUTHORITY}{path}{DEEP_LINK_REDIRECT_PATH}"),
+                format!("http://{announced_host}{DEEP_LINK_REDIRECT_PATH}"),
                 REDIRECT_MUST_BE_HTTPS,
             ),
             (
                 "another host entirely",
-                format!("https://attacker.example{path}{DEEP_LINK_REDIRECT_PATH}"),
+                format!("https://attacker.example{DEEP_LINK_REDIRECT_PATH}"),
                 UNRECOGNIZED_DOMAIN,
             ),
             (
                 "the host as a prefix of another",
-                format!("https://127.0.0.1.attacker.example{path}{DEEP_LINK_REDIRECT_PATH}"),
+                format!("https://{announced_name}.attacker.example{DEEP_LINK_REDIRECT_PATH}"),
                 UNRECOGNIZED_DOMAIN,
             ),
             (
                 "the domain's host on another port",
-                format!("https://127.0.0.1:8443{path}{DEEP_LINK_REDIRECT_PATH}"),
+                format!("https://{announced_name}:8443{DEEP_LINK_REDIRECT_PATH}"),
                 UNRECOGNIZED_DOMAIN,
             ),
             (
@@ -431,9 +437,9 @@ mod tests {
                 REDIRECT_PATH_REQUIRED,
             ),
             (
-                "the callback path outside the domain's own endpoint",
+                "this emulator's own endpoint, with no identity label in front of it",
                 format!("https://{TEST_AUTHORITY}{DEEP_LINK_REDIRECT_PATH}"),
-                REDIRECT_PATH_REQUIRED,
+                UNRECOGNIZED_DOMAIN,
             ),
             (
                 "the path with a query string",

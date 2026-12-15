@@ -8,11 +8,14 @@
 //! The RULE this suite asserts: both members are announced on THE ADDRESS THE REQUEST REACHED
 //! THIS EMULATOR AT, carrying the identity they belong to — the domain's id for
 //! `domainEndpointUrl`, the domain's name for each `customEndpointUrls` entry — as the
-//! LEFTMOST HOST LABEL of that address where it is a NAME, and in the reserved local path of
-//! that address where it is an ADDRESS, which admits no label in front of it. It follows that
+//! LEFTMOST HOST LABEL of the endpoint's host, over the ONE suffix that reached address names:
+//! the reached NAME itself, and the zone reserved for the loopback interface the core binds its
+//! listeners on where that address is a literal, which admits no label in front of it. It
+//! follows that
 //!
 //! * the announced address FOLLOWS the request: a caller reached at one address of this
-//!   emulator is handed that address, and never a name this service invented;
+//!   emulator is handed that address's own zone and port, and never a name this service
+//!   invented;
 //! * every operation that reports a domain (the create, the read, the patch) announces one
 //!   pair of addresses per address this emulator answers on, and a read leaves the record
 //!   alone;
@@ -55,9 +58,10 @@ pub(crate) const REGION: &str = "us-west-2";
 /// reserves so that nothing resolves it, which is the truth about such a deployment.
 pub(crate) const UNSERVED_BASE: &str = "https://emulator.invalid";
 
-/// The reserved path a domain's endpoint is addressed BY ID at, on an address this emulator is
-/// reached at that admits no label in front of it: the namespace segment this tree reserves
-/// for a data plane, this service's own plane and the addressing that says an id follows.
+/// The reserved path a domain's endpoint is ALSO answered BY ID at, for a client that resolves
+/// nothing but the one endpoint URL it is configured with: the namespace segment this tree
+/// reserves for a data plane, this service's own plane and the addressing that says an id
+/// follows. It is answered beside the announced host and announced by nothing.
 ///
 /// Written out here rather than read off the code under test, so the suite states the
 /// addressing it expects.
@@ -391,6 +395,13 @@ pub(crate) fn scheme_and_authority(case: &str, base: &str) -> (String, String) {
 /// Whether `authority` names an ADDRESS rather than a name — the authority a label cannot be
 /// prefixed to, since no resolver answers `<label>.<address>`.
 pub(crate) fn authority_is_an_address(authority: &str) -> bool {
+    authority_host(authority).parse::<std::net::IpAddr>().is_ok()
+        || authority_host(authority).is_empty()
+}
+
+/// The host of `authority`, with any userinfo, port, brackets and IPv6 zone id removed — the
+/// name part a resolver is asked for.
+fn authority_host(authority: &str) -> &str {
     let without_userinfo = authority.rsplit('@').next().unwrap_or(authority);
     // A bracketed IPv6 literal carries its own colons inside the brackets, so its host is what
     // sits between them; any other authority is split on the port separator.
@@ -401,32 +412,53 @@ pub(crate) fn authority_is_an_address(authority: &str) -> bool {
             .next()
             .unwrap_or(without_userinfo),
     };
-    host.is_empty() || host.parse::<std::net::IpAddr>().is_ok()
+    // A zone id is part of no DNS name.
+    host.split('%').next().unwrap_or(host)
 }
 
-/// The address `identity` must be announced at, on an emulator reached at `base`, spelled out
-/// by this suite rather than read off the code under test: the identity as the leftmost host
-/// label of that base where it is a NAME, and the reserved local path of `addressing_path` on
-/// that base where it is an ADDRESS.
-pub(crate) fn expected_endpoint(
-    case: &str,
-    base: &str,
-    addressing_path: &str,
-    identity: &str,
-) -> String {
-    let (scheme, authority) = scheme_and_authority(case, base);
-    match authority_is_an_address(&authority) {
-        true => format!("{scheme}://{authority}{addressing_path}/{identity}"),
-        false => format!("{scheme}://{identity}.{authority}"),
+/// The port `authority` names, when it names one.
+fn authority_port(authority: &str) -> Option<&str> {
+    let without_userinfo = authority.rsplit('@').next().unwrap_or(authority);
+    let after_host = match without_userinfo.find(']') {
+        Some(end) => &without_userinfo[end + 1..],
+        None => without_userinfo,
+    };
+    after_host
+        .rsplit_once(':')
+        .map(|(_host, port)| port)
+        .filter(|port| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+/// The SUFFIX an identity label sits over on an emulator reached at `base`, spelled out by this
+/// suite rather than read off the code under test: the reached host's own name where it is a
+/// NAME, and the name RFC 6761 reserves for the loopback interface — which a resolver answers
+/// with the interface the core binds its listeners on — where it is an ADDRESS, always carrying
+/// the port the request was dialled on.
+pub(crate) fn announced_suffix(case: &str, base: &str) -> String {
+    let (_scheme, authority) = scheme_and_authority(case, base);
+    let zone = match authority_is_an_address(&authority) {
+        true => "localhost".to_string(),
+        false => authority_host(&authority).to_ascii_lowercase(),
+    };
+    match authority_port(&authority) {
+        Some(port) => format!("{zone}:{port}"),
+        None => zone,
     }
 }
 
-/// Assert that `domain` announces both endpoint members on `base` — the address the request
-/// reached this emulator at — each carrying the identity it belongs to, and that both sit on
-/// that one address.
+/// The address `identity` must be announced at, on an emulator reached at `base`, spelled out
+/// by this suite rather than read off the code under test: the identity as the LEFTMOST host
+/// label over the suffix that base names ([`announced_suffix`]), and no path at all.
+pub(crate) fn expected_endpoint(case: &str, base: &str, identity: &str) -> String {
+    let (scheme, _authority) = scheme_and_authority(case, base);
+    format!("{scheme}://{identity}.{}", announced_suffix(case, base))
+}
+
+/// Assert that `domain` announces both endpoint members over the suffix the address the request
+/// reached this emulator at names, each carrying the identity it belongs to as its leftmost host
+/// label, and that both sit on that one suffix.
 pub(crate) fn assert_announced_on(case: &str, domain: &Domain, base: &str) {
-    let expected_id_endpoint =
-        expected_endpoint(case, base, DOMAIN_BY_ID_PATH, &domain.domain_id);
+    let expected_id_endpoint = expected_endpoint(case, base, &domain.domain_id);
     assert_eq!(
         domain.domain_endpoint_url, expected_id_endpoint,
         "case {case:?}: expected domainEndpointUrl {expected_id_endpoint:?}, got {:?}",
@@ -436,18 +468,21 @@ pub(crate) fn assert_announced_on(case: &str, domain: &Domain, base: &str) {
         .name
         .clone()
         .unwrap_or_else(|| panic!("case {case:?}: the created domain reports its name"));
-    let expected_custom = vec![expected_endpoint(case, base, DOMAIN_BY_NAME_PATH, &name)];
+    let expected_custom = vec![expected_endpoint(case, base, &name)];
     let custom = domain.custom_endpoint_urls.clone().unwrap_or_default();
     assert_eq!(
         custom, expected_custom,
         "case {case:?}: expected customEndpointUrls {expected_custom:?}, got {custom:?}"
     );
-    let (_scheme, authority) = scheme_and_authority(case, base);
-    for url in std::iter::once(&domain.domain_endpoint_url).chain(custom.iter()) {
+    let suffix = announced_suffix(case, base);
+    for (member, url, identity) in [
+        ("domainEndpointUrl", &domain.domain_endpoint_url, &domain.domain_id),
+        ("customEndpointUrls[0]", &custom[0], &name),
+    ] {
         assert!(
-            url.contains(&authority),
-            "case {case:?}: an announced URL sits on the address this emulator was reached at \
-             ({base:?}), got {url:?}"
+            url.ends_with(&format!("{identity}.{suffix}")),
+            "case {case:?}: {member} sits on the one suffix the address this emulator was \
+             reached at names ({base:?} -> {suffix:?}), got {url:?}"
         );
     }
 }
@@ -581,20 +616,17 @@ async fn a_fetch_of_an_announced_endpoint_reaches_the_stored_domain() {
             created.domain_endpoint_url.clone(),
         ),
         (
-            "the id-addressed endpoint on another address of this emulator",
+            "the local id path on another address of this emulator",
             "GET",
             format!(
-                "https://localhost:19297{}",
-                omni::state::domain_endpoint_path(&created.domain_id)
+                "https://localhost:19297{DOMAIN_BY_ID_PATH}/{}",
+                created.domain_id
             ),
         ),
         (
-            "the name-derived endpoint on another address of this emulator",
+            "the local name path on another address of this emulator",
             "GET",
-            format!(
-                "https://localhost:19297{}",
-                omni::state::domain_name_endpoint_path(&name)
-            ),
+            format!("https://localhost:19297{DOMAIN_BY_NAME_PATH}/{name}"),
         ),
     ] {
         let (status, media_type, body) = omni.fetch(method, &url).await;
@@ -628,17 +660,11 @@ async fn a_fetch_of_an_announced_endpoint_reaches_the_stored_domain() {
     for (case, url) in [
         (
             "an id this emulator holds no domain under",
-            format!(
-                "https://{announced_authority}{}",
-                omni::state::domain_endpoint_path("d-doesnotexist")
-            ),
+            format!("https://{announced_authority}{DOMAIN_BY_ID_PATH}/d-doesnotexist"),
         ),
         (
             "a name this emulator holds no domain under",
-            format!(
-                "https://{announced_authority}{}",
-                omni::state::domain_name_endpoint_path("omni-nothing")
-            ),
+            format!("https://{announced_authority}{DOMAIN_BY_NAME_PATH}/omni-nothing"),
         ),
     ] {
         let (status, _media_type, body) = omni.fetch("GET", &url).await;

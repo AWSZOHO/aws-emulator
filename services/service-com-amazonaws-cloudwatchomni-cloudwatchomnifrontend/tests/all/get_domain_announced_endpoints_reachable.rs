@@ -8,12 +8,12 @@
 //! required of these members is that the caller holding them can OPEN them.
 //!
 //! The RULE this suite asserts: a URL an operation hands a caller to fetch later is rooted on
-//! the address THAT CALLER reached this emulator at, identifies the domain it belongs to on it
-//! (as the leftmost host label of a NAME, in the reserved local path of an ADDRESS), and a
-//! fetch of that URL, byte for byte as it was handed out, reaches the resource it names. The
-//! sibling suites assert the composition of the members; this one closes the loop the read
-//! opens: whatever `GetDomain` reports is dialled back, whichever address the reader itself
-//! was reached at, through the inverse reader and through an actual fetch.
+//! the address THAT CALLER reached this emulator at — the zone that address names and the port
+//! it was dialled on — carries the domain it belongs to as its leftmost host label, and a fetch
+//! of that URL, byte for byte as it was handed out, reaches the resource it names. The sibling
+//! suites assert the composition of the members; this one closes the loop the read opens:
+//! whatever `GetDomain` reports is dialled back, whichever address the reader itself was reached
+//! at, through the inverse reader and through an actual fetch.
 //!
 //! The rows span what the rule generalises over: the address shapes a client reaches this
 //! emulator at (an IPv4 literal with a port, the loopback name on another port, a bracketed
@@ -23,8 +23,8 @@
 //! the reported envelope. Every assertion names its case and the actual value.
 
 use crate::domain_endpoint_addressing::{
-    authority_is_an_address, expected_endpoint, reached_addresses, scheme_and_authority,
-    signed_parts, Omni, DOMAIN_BY_ID_PATH, DOMAIN_BY_NAME_PATH, MODELLED_TARGET, REGION,
+    announced_suffix, expected_endpoint, reached_addresses, signed_parts, Omni, MODELLED_TARGET,
+    REGION,
 };
 
 use service_com_amazonaws_cloudwatchomni_cloudwatchomnifrontend as omni;
@@ -80,47 +80,35 @@ async fn every_endpoint_the_read_hands_out_is_fetchable_as_it_was_handed_out() {
             "case {case:?}: a domain carrying a name publishes exactly one custom endpoint, got \
              {custom:?}"
         );
-        let (_scheme, reached) = scheme_and_authority(case, &base);
+        let suffix = announced_suffix(case, &base);
 
-        for (member, url, identity, addressing_path) in [
+        for (member, url, identity) in [
             (
                 "domainEndpointUrl",
                 read.domain_endpoint_url.clone(),
                 read.domain_id.clone(),
-                DOMAIN_BY_ID_PATH,
             ),
-            (
-                "customEndpointUrls[0]",
-                custom[0].clone(),
-                name.clone(),
-                DOMAIN_BY_NAME_PATH,
-            ),
+            ("customEndpointUrls[0]", custom[0].clone(), name.clone()),
         ] {
-            // The announced address is the one the reader reached, with the domain identified
-            // on it: the reader can dial what it was handed.
-            let expected = expected_endpoint(case, &base, addressing_path, &identity);
+            // The announced address is the one the reader reached, with the domain as its
+            // leftmost host label: the reader can dial what it was handed.
+            let expected = expected_endpoint(case, &base, &identity);
             assert_eq!(
                 url, expected,
                 "case {case:?}: {member} must be dialled at {expected:?}, got {url:?}"
             );
             let (authority, path) = authority_and_path(case, &url);
+            assert!(
+                matches!(path.as_str(), "" | "/"),
+                "case {case:?}: {member} addresses the root of its own host, got {path:?}"
+            );
 
-            // What is advertised is what is answered: the address reads back to the identity
-            // it names — through the HOST reader where the reached address is a name, and
-            // through the PATH reader where it is an address — and a fetch of the URL as
-            // handed out renders that domain's page.
-            let route = match authority_is_an_address(&reached) {
-                true => omni::state::domain_endpoint_route(&path),
-                false => omni::state::domain_endpoint_host_route(&authority),
-            };
-            let expected_route = match (authority_is_an_address(&reached), addressing_path) {
-                (false, _) => DomainEndpointRoute::ByIdentityLabel(identity.as_str()),
-                (true, DOMAIN_BY_ID_PATH) => DomainEndpointRoute::ById(identity.as_str()),
-                (true, _) => DomainEndpointRoute::ByName(identity.as_str()),
-            };
+            // What is advertised is what is answered: the HOST reads back to the identity its
+            // label names, and a fetch of the URL as handed out renders that domain's page.
+            let route = omni::state::domain_endpoint_host_route(&authority);
             assert_eq!(
                 route,
-                Some(expected_route),
+                Some(DomainEndpointRoute::ByIdentityLabel(identity.as_str())),
                 "case {case:?}: {member} must read back to the identity {identity:?}, got \
                  {route:?} for {url:?}"
             );
@@ -142,8 +130,8 @@ async fn every_endpoint_the_read_hands_out_is_fetchable_as_it_was_handed_out() {
             }
         }
 
-        // Both members are one domain's two addresses, so both sit on the one authority the
-        // reader reached.
+        // Both members are one domain's two addresses, so both sit on the one suffix the
+        // reader's own address names.
         let (id_authority, _) = authority_and_path(case, &read.domain_endpoint_url);
         let (custom_authority, _) = authority_and_path(case, &custom[0]);
         for (member, authority) in [
@@ -151,9 +139,9 @@ async fn every_endpoint_the_read_hands_out_is_fetchable_as_it_was_handed_out() {
             ("customEndpointUrls[0]", &custom_authority),
         ] {
             assert!(
-                authority.ends_with(&reached),
-                "case {case:?}: {member} must sit on the authority the reader reached \
-                 ({reached:?}), got {authority:?}"
+                authority.ends_with(&suffix),
+                "case {case:?}: {member} must sit on the suffix the reader's address names \
+                 ({suffix:?}), got {authority:?}"
             );
         }
     }
@@ -201,7 +189,7 @@ async fn re_reading_through_several_addresses_keeps_every_handed_out_address_rea
         let read = omni
             .get_domain(&signed_parts(Some(reader), MODELLED_TARGET), &created.domain_id)
             .await;
-        let expected = expected_endpoint(case, base, DOMAIN_BY_ID_PATH, &read.domain_id);
+        let expected = expected_endpoint(case, base, &read.domain_id);
         assert_eq!(
             read.domain_endpoint_url, expected,
             "case {case:?}: the read must announce the address it was reached at \

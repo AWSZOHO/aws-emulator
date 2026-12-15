@@ -8,24 +8,23 @@
 //! (`smithy_query(query="shape",shape="Domain")`) — i.e. each identity is one DNS label
 //! already.
 //!
-//! The RULE this suite asserts, for an emulator reached at a NAME — the address that takes an
-//! identity as a label in front of it: each of those members is an `https` URL whose LEFTMOST
-//! HOST LABEL is the identity it belongs to — the domain's id for `domainEndpointUrl`, the
-//! domain's name for each `customEndpointUrls` entry — over ONE host suffix shared by both
-//! members, the name the request reached, with no identity in the path. A domain carrying a
-//! name publishes exactly one custom endpoint. It follows that a rename moves only the
-//! name-labelled address: the id-labelled `domainEndpointUrl`, `domainArn` and `createdAt` are
-//! unchanged, and the renamed domain's custom endpoint carries the new name over the suffix the
-//! id endpoint uses. (An emulator reached at an address literal admits no label in front of it
-//! and carries each identity in its own local path instead, which
-//! `crate::domain_endpoint_owned_address` covers.)
+//! The RULE this suite asserts: each of those members is an `https` URL whose LEFTMOST HOST
+//! LABEL is the identity it belongs to — the domain's id for `domainEndpointUrl`, the domain's
+//! name for each `customEndpointUrls` entry — over ONE host suffix shared by both members: the
+//! suffix the address this emulator was reached at names, which is that address's own name where
+//! it is a NAME and the name reserved for the loopback interface the core binds its listeners on
+//! where it is an ADDRESS (a literal admits no label in front of it), carrying the port the
+//! request was dialled on, with no identity in the path. A domain carrying a name publishes
+//! exactly one custom endpoint. It follows that a rename moves only the name-labelled address:
+//! the id-labelled `domainEndpointUrl`, `domainArn` and `createdAt` are unchanged, and the
+//! renamed domain's custom endpoint carries the new name over the suffix the id endpoint uses.
 //!
-//! The rows of each table differ along what the rule generalises over: the name this emulator
-//! was reached at (the loopback name on the bound port, on another port, with no port at all,
-//! and the base an emulator served on no port reports to a caller that reached no address of
-//! its own), the name shapes a domain carries (the shortest the model admits, a multi-segment
-//! hyphenated name, one of the longest it admits) and which of the two members is read. Every
-//! assertion names its case and the actual value.
+//! The rows of each table differ along what the rule generalises over: the address this emulator
+//! was reached at (the loopback name on the bound port, on another port, with no port at all, an
+//! IPv4 literal, a bracketed IPv6 literal, and the base an emulator served on no port reports to
+//! a caller that reached no address of its own), the name shapes a domain carries (the shortest
+//! the model admits, a multi-segment hyphenated name, one of the longest it admits) and which of
+//! the two members is read. Every assertion names its case and the actual value.
 
 use crate::domain_endpoint_addressing::{
     scheme_and_authority, signed_parts, Omni, MODELLED_TARGET, REGION, UNSERVED_BASE,
@@ -35,16 +34,18 @@ use service_com_amazonaws_cloudwatchomni_cloudwatchomnifrontend as omni;
 
 use omni::ops::types::Domain;
 
-/// The address this suite's rows reach this emulator at, which here is always a NAME, with the
-/// authority an identity label then sits on.
+/// The address this suite's rows reach this emulator at, with the SUFFIX an identity label then
+/// sits over.
 ///
 /// A host that names some SERVICE is not an address of this emulator's — the front door's own
 /// host reader takes the first label of any name but a loopback one
 /// (`emulator_server::service_from_host`) — so the names a client reaches this emulator at are
-/// the loopback name, and the base an emulator served on no port reports for a caller that
-/// reached no address of its own.
+/// the loopback name, an address of the interface, and the base an emulator served on no port
+/// reports for a caller that reached no address of its own. An ADDRESS names no zone, so the
+/// label sits over the name reserved for the interface that address belongs to, keeping the
+/// port the request was dialled on.
 ///
-/// Rows: (case, the `Host` header the request carried, the request target, the authority).
+/// Rows: (case, the `Host` header the request carried, the request target, the suffix).
 fn reached_names() -> Vec<(&'static str, Option<&'static str>, &'static str, String)> {
     vec![
         (
@@ -62,6 +63,24 @@ fn reached_names() -> Vec<(&'static str, Option<&'static str>, &'static str, Str
         (
             "the loopback name with no port",
             Some("localhost"),
+            MODELLED_TARGET,
+            "localhost".to_string(),
+        ),
+        (
+            "an IPv4 literal with a port",
+            Some("127.0.0.1:9297"),
+            MODELLED_TARGET,
+            "localhost:9297".to_string(),
+        ),
+        (
+            "a bracketed IPv6 literal",
+            Some("[::1]:443"),
+            MODELLED_TARGET,
+            "localhost:443".to_string(),
+        ),
+        (
+            "an address with no port",
+            Some("127.0.0.1"),
             MODELLED_TARGET,
             "localhost".to_string(),
         ),
@@ -207,8 +226,8 @@ async fn an_announced_endpoint_carries_its_identity_as_the_leftmost_host_label()
         let case = format!("{case} as {name:?}");
         assert_identity_is_the_leftmost_host_label(&format!("{case} (CreateDomain)"), &created);
 
-        // The suffix the label sits on is the name the request reached this emulator at, so
-        // the label sits on the address this emulator answers the domain at.
+        // The suffix the label sits on is the one the address the request reached names, so
+        // the label sits on an address this emulator answers the domain at.
         let endpoint = announced_endpoint(&case, &created.domain_endpoint_url);
         let (_label, announced_suffix) = endpoint.label_and_suffix();
         assert_eq!(
