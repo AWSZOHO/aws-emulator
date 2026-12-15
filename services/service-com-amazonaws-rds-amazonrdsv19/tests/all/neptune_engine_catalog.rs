@@ -427,6 +427,73 @@ async fn the_graph_engine_is_orderable_for_every_version_it_publishes() {
     }
 }
 
+/// RULE: no published release of this engine is an AUTOMATIC upgrade destination of another —
+/// what its control plane applies by itself is a later build of the release a cluster already
+/// runs, so `UpgradeTarget$AutoUpgrade` is false on every target of every entry.
+#[tokio::test]
+async fn no_published_release_of_the_graph_engine_is_an_automatic_upgrade_destination() {
+    let router = emulator();
+
+    // Every entry of this engine's whole release line, so the rule is asserted over every
+    // published release and every target of each — a release of each family, the family
+    // defaults among them — rather than over one entry.
+    let body = expect_ok(
+        "the whole release line",
+        call(
+            &router,
+            "DescribeDBEngineVersions",
+            &[("Engine", ENGINE), ("MaxRecords", "100")],
+        )
+        .await,
+    );
+    let entries = subtrees(&body, "DBEngineVersion");
+    assert!(
+        entries.len() > FAMILIES.len(),
+        "expected this engine's whole release line, got {body}"
+    );
+
+    let mut targets_read = 0_usize;
+    for entry in &entries {
+        let version = text(&scalars_of(entry), "EngineVersion");
+        for target in subtrees(entry, "UpgradeTarget") {
+            assert_eq!(
+                text(&target, "AutoUpgrade"),
+                "false",
+                "case {version:?}: this engine applies a later BUILD of the release a cluster \
+                 runs and takes another published release only on request, so no target of it \
+                 is an automatic destination, got {target}"
+            );
+            targets_read += 1;
+        }
+    }
+    assert!(
+        targets_read > 0,
+        "expected an upgrade chain to read, got {body}"
+    );
+
+    // The contrast, so this is a fact about THIS engine rather than about the report: an
+    // engine whose minor releases are the versions an automatic minor version upgrade moves
+    // between still names one of them as the automatic destination.
+    let case = "an engine whose minor releases are applied automatically";
+    let other = expect_ok(
+        case,
+        call(
+            &router,
+            "DescribeDBEngineVersions",
+            &[("Engine", "mysql"), ("MaxRecords", "100")],
+        )
+        .await,
+    );
+    let automatic = subtrees(&other, "DBEngineVersion")
+        .iter()
+        .flat_map(|entry| subtrees(entry, "UpgradeTarget"))
+        .any(|target| text(&target, "AutoUpgrade") == "true");
+    assert!(
+        automatic,
+        "case {case:?}: expected at least one automatic upgrade destination, got {other}"
+    );
+}
+
 /// A four-part release number as the tuple it sorts by, so `1.3.10.0` sorts ABOVE the
 /// earlier `1.3.9.0` where the version STRING would not.
 fn release_number(version: &str) -> (u32, u32, u32, u32) {

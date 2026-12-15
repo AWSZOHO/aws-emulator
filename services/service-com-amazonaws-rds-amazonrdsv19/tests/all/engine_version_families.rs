@@ -38,6 +38,11 @@ use crate::db_instances::{call, emulator, expect_ok, subtrees, text};
 /// after the community stopped, each named `<version>-rds.YYYYMMDD`.
 const EXTENDED_SUPPORT_FAMILIES: [(&str, &str); 2] = [("mysql", "5.7"), ("postgres", "11")];
 
+/// The GRAPH engine, whose automatic upgrade destination is a later BUILD of the release a
+/// cluster already runs rather than another published version, so no build of any of its
+/// families carries one.
+const GRAPH_ENGINE: &str = "neptune";
+
 /// Families that are reported `deprecated` too but carry NO dated build line: an Aurora,
 /// Amazon DocumentDB or MariaDB family is versioned by the service itself, so a build of
 /// it is a plain version rather than a dated extended-support one. These are the rows
@@ -369,6 +374,12 @@ async fn a_build_that_is_not_the_latest_of_its_family_offers_a_minor_upgrade_ins
     // PAST its default — a patch is orderable before it is promoted to the automatic
     // destination — has that default earlier in the chain, and the builds from it on take no
     // automatic upgrade at all.
+    //
+    // The GRAPH engine is the exception, and it is an exception about the ENGINE rather than
+    // about one of its families: what that control plane applies by itself is a later BUILD of
+    // the release a cluster is already running, not another published version, so no build of
+    // any of its families is an automatic destination
+    // (`describe_db_engine_versions::engine_applies_a_published_version_automatically`).
     for engine in engines_reported(&router).await {
         for (family, builds) in families(&all_versions_of(&router, &engine).await) {
             let case = format!("{engine} {family}");
@@ -386,6 +397,16 @@ async fn a_build_that_is_not_the_latest_of_its_family_offers_a_minor_upgrade_ins
                         .collect()
                 })
                 .collect();
+            if engine == GRAPH_ENGINE {
+                let none: Vec<Vec<String>> = versions.iter().map(|_| Vec::new()).collect();
+                assert_eq!(
+                    automatic, none,
+                    "case {case:?}: this engine applies a later build of the running release \
+                     rather than another published version, so no build of it is an automatic \
+                     destination, got {automatic:?} for the family's builds {versions:?}"
+                );
+                continue;
+            }
             let default_build = family_default_build(&router, &case, &engine, &family).await;
             let at_default = versions
                 .iter()

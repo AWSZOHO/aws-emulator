@@ -678,14 +678,25 @@ const DOCUMENT_NVME_SIZES: &[&str] =
 const DOCUMENT_CURRENT_GRAVITON_SIZES: &[&str] =
     ::service_common::docdb_engine_catalog::published_family_sizes("r8g");
 
+/// The sizes the CURRENT Graviton memory-optimised generation is published in for the graph
+/// engine: that line runs from `large` to the `48xlarge` the earlier Graviton lines stop far
+/// short of, and publishes no burstable-sized `medium`.
+///
+/// It is the generation a client sizing a cluster member reads first, so a report that left it
+/// out offered the engine's newest classes in no option at all.
+const GRAPH_CURRENT_GRAVITON_SIZES: &[&str] = &[
+    "large", "xlarge", "2xlarge", "4xlarge", "8xlarge", "12xlarge", "16xlarge", "24xlarge",
+    "48xlarge",
+];
+
 /// The DB instance families a member of a GRAPH engine cluster can be ordered in.
 ///
 /// Source: the "DB instance classes" section of the Amazon Neptune User Guide, which
 /// publishes that control plane's OWN class list rather than the Aurora one
 /// ([`CLUSTER_FAMILIES`]): beside the two burstable `medium` classes it offers the
 /// memory-optimised `r5` and `r5d` lines up to `24xlarge`, the `r6i` line up to
-/// `32xlarge`, the `r7i` line up to `48xlarge`, the Graviton `r6g`, `r7g` and `x2g` lines,
-/// and the `x2iedn` line — so a class that engine publishes is reported as orderable
+/// `32xlarge`, the `r7i` line up to `48xlarge`, the Graviton `r6g`, `r7g`, `r8g` and `x2g`
+/// lines, and the `x2iedn` line — so a class that engine publishes is reported as orderable
 /// instead of being absent from the report a client pre-flights a create against.
 /// `db.serverless`, the serverless capacity class, is not a family-and-size class and is
 /// added by [`instance_classes`].
@@ -706,6 +717,10 @@ const GRAPH_FAMILIES: &[InstanceFamily] = &[
     // The current Intel memory-optimised generation, which that control plane publishes for
     // a cluster member beside the earlier `r6i` line ([`R7I_SIZES`]).
     family("r7i", R7I_SIZES, false, false),
+    // The current Graviton memory-optimised generation, which that control plane publishes for
+    // a cluster member beside the earlier `r6g` and `r7g` lines
+    // ([`GRAPH_CURRENT_GRAVITON_SIZES`]).
+    family("r8g", GRAPH_CURRENT_GRAVITON_SIZES, false, true),
     family("x2g", STANDARD_SIZES, false, true),
     family("x2iedn", X2IEDN_SIZES, false, false),
 ];
@@ -1625,6 +1640,24 @@ fn supports_iam_database_authentication(engine: &str) -> bool {
     )
 }
 
+/// Whether a cluster member ordered in `class` can join a GLOBAL DATABASE.
+///
+/// A global database spans Regions by replicating from a writer that carries the whole
+/// cluster's write traffic, and the classes its members are ordered in are the
+/// memory-optimised ones: a BURSTABLE class, whose vCPUs are shared and whose baseline
+/// performance is a fraction of them, is not one of them. The capability is therefore the
+/// class's as much as the version's — the member itself says so, answering it "with a specific
+/// combination of other DB engine attributes" — and the same narrowing is what the document
+/// engine's own catalog applies to an option of one of its burstable classes
+/// (`::service_common::docdb_engine_catalog::class_capabilities`), so every cluster engine this
+/// door serves answers it the same way.
+///
+/// It is read off the class's own published profile rather than off a list of names, so a
+/// class outside this service's family tables is narrowed by the generation it names.
+fn class_joins_a_global_database(class: &InstanceClass) -> bool {
+    !class.burstable
+}
+
 /// Whether a DB instance of `engine` can be ordered as a MULTI-AZ deployment
 /// (`MultiAZCapable`, "whether a DB instance is Multi-AZ capable").
 ///
@@ -1930,8 +1963,15 @@ fn to_wire(
                     .collect()
             }),
         },
+        // A global database is a capability of the VERSION and of the CLASS together — this
+        // member answers it "with a specific combination of other DB engine attributes", unlike
+        // the engine-version report's own member, which answers it for the version alone — so an
+        // option of a class a member of a global database cannot be ordered in reports it
+        // unavailable even where the version publishes it ([`class_joins_a_global_database`]).
+        // An engine of another control plane answers from its own capability set, which already
+        // narrows the same capability by the same class.
         supports_global_databases: Some(docdb.map_or(
-            profile.supports_global_databases,
+            profile.supports_global_databases && class_joins_a_global_database(class),
             |capabilities| capabilities.global_databases,
         )),
         // "Whether DB instances can be configured as a Multi-AZ DB cluster": an instance of a

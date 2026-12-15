@@ -2455,6 +2455,18 @@ pub(crate) const CATALOG: &[CatalogVersion] = &[
         DefaultLevel::Neither,
         &NEPTUNE,
     ),
+    // The patch release the 1.3 line published after `1.3.2.0`: a family's rows are its
+    // releases, so a release it published inside a line belongs here rather than being
+    // reachable only as the line it is a release of.
+    row(
+        "neptune",
+        "1.3.2.1",
+        "1.3",
+        "neptune1.3",
+        STATUS_AVAILABLE,
+        DefaultLevel::Neither,
+        &NEPTUNE,
+    ),
     row(
         "neptune",
         "1.3.3.0",
@@ -3759,8 +3771,14 @@ fn valid_upgrade_targets(
                 engine_version: Some(target.engine_version.to_string()),
                 description: Some(version_description(facts, target.engine_version)),
                 // An automatic MINOR upgrade only ever moves within one major version,
-                // and only onto that major version's default.
-                auto_upgrade: Some(within_one_major && target.default_level.is_major_default()),
+                // and only onto that major version's default — and only where the engine
+                // applies a published VERSION automatically at all
+                // ([`engine_applies_a_published_version_automatically`]).
+                auto_upgrade: Some(
+                    engine_applies_a_published_version_automatically(entry.engine)
+                        && within_one_major
+                        && target.default_level.is_major_default(),
+                ),
                 is_major_version_upgrade: Some(!within_one_major),
                 supported_engine_modes: Some(strings(target.profile.engine_modes)),
                 supports_parallel_query: Some(target.profile.supports_parallel_query),
@@ -3775,6 +3793,24 @@ fn valid_upgrade_targets(
             }
         })
         .collect()
+}
+
+/// Whether an upgrade onto a later published VERSION of `engine` is one the service applies
+/// by itself, which is what `UpgradeTarget$AutoUpgrade` reports about a target ("whether the
+/// target version is applied to any source DB instances that have `AutoMinorVersionUpgrade`
+/// set to true").
+///
+/// The GRAPH engine is the one engine of this door for which it is not. That control plane
+/// numbers a release as a version and a BUILD of it (`1.4.8.0.R1`,
+/// [`::service_common::neptune_engine_releases`]): what it applies to a running cluster by
+/// itself is a later build of the version it is already on, while moving onto another
+/// published version — a release of its own line as much as of a later line — is an upgrade a
+/// caller asks for. So no version this report publishes is an automatic destination of
+/// another, and a client reading the chain to plan an upgrade is not told the service will
+/// take the step for it. Every other engine here publishes its minor releases as the versions
+/// an automatic minor version upgrade moves between, so one of them IS that destination.
+fn engine_applies_a_published_version_automatically(engine: &str) -> bool {
+    engine != crate::state::NEPTUNE_ENGINE
 }
 
 /// Whether `entry` can be upgraded IN PLACE to `target`, both rows of one engine.

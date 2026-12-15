@@ -50,7 +50,8 @@ const SERVERLESS_CLASS: &str = "db.serverless";
 /// capacity class, the Intel and Graviton memory-optimised families, the local-NVMe (`d`)
 /// line, and the smallest and largest size of the lines whose sizes run past the ones this
 /// door's RDS-wide cluster list carries (`db.r5.24xlarge`, `db.r6i.32xlarge`,
-/// `db.x2iedn.32xlarge`). Only `db.r5.12xlarge` was cited by the issue that prompted them.
+/// `db.r8g.48xlarge`, `db.x2iedn.32xlarge`). Only `db.r5.12xlarge` and `db.r8g.12xlarge`
+/// were cited by the issues that prompted them.
 const PUBLISHED_CLASSES: &[(&str, &str)] = &[
     ("the burstable class", "db.t3.medium"),
     ("the Graviton burstable class", "db.t4g.medium"),
@@ -62,18 +63,44 @@ const PUBLISHED_CLASSES: &[(&str, &str)] = &[
     ("a Graviton memory-optimised class", "db.r6g.8xlarge"),
     ("the largest size of the r6i line", "db.r6i.32xlarge"),
     ("a later Graviton memory-optimised class", "db.r7g.2xlarge"),
+    ("the class the second issue cited", "db.r8g.12xlarge"),
+    (
+        "the largest size of the current Graviton line",
+        "db.r8g.48xlarge",
+    ),
     ("the smallest x2g class", "db.x2g.large"),
     ("the largest size of the x2iedn line", "db.x2iedn.32xlarge"),
 ];
 
 /// Classes this engine's control plane publishes NO option in: the general-purpose and
-/// compute families, which only an engine that owns its own storage is ordered in, and a
-/// burstable size below the one a cluster member takes.
+/// compute families, which only an engine that owns its own storage is ordered in, a
+/// burstable size below the one a cluster member takes, and a size past the largest its
+/// current Graviton line reaches.
 const CLASSES_IT_PUBLISHES_NO_OPTION_IN: &[(&str, &str)] = &[
     ("a general-purpose family", "db.m5.large"),
     ("a compute family", "db.c6gd.4xlarge"),
     ("a burstable size below a cluster member's", "db.t3.micro"),
+    (
+        "a size past the largest the current Graviton line reaches",
+        "db.r8g.96xlarge",
+    ),
 ];
+
+/// The CURRENT Graviton memory-optimised line this engine publishes, and every size it is
+/// published in, smallest first.
+///
+/// Source: the same "DB instance classes" section of the Amazon Neptune User Guide the rows
+/// above come from — the line runs from `large` to `48xlarge` and publishes no
+/// burstable-sized `medium`. It is tabled on its own because a whole published LINE missing
+/// from the report is what the issue that prompted it was: a client sizing a cluster member
+/// on the engine's newest generation was offered it in no option at all.
+const CURRENT_GRAVITON_LINE: (&str, &[&str]) = (
+    "r8g",
+    &[
+        "large", "xlarge", "2xlarge", "4xlarge", "8xlarge", "12xlarge", "16xlarge", "24xlarge",
+        "48xlarge",
+    ],
+);
 
 /// One published release row: (case, the engine version, the release the engine publishes
 /// for it).
@@ -199,6 +226,45 @@ async fn every_class_the_graph_engine_publishes_is_orderable_for_every_published
                  cluster publishes, got {storage_types:?}"
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn every_size_of_the_engines_current_graviton_line_is_offered_for_its_default_release() {
+    let router = emulator();
+
+    let (line, sizes) = CURRENT_GRAVITON_LINE;
+    // One request for the whole report of the engine's default release, so the sizes are read
+    // off the report rather than confirmed one class at a time: a line is published as a
+    // family crossed with its sizes, and what the issue saw was the whole cross missing.
+    let body = expect_ok(
+        "the whole option report of the default release",
+        call(
+            &router,
+            "DescribeOrderableDBInstanceOptions",
+            &[
+                ("Engine", ENGINE.to_string()),
+                ("MaxRecords", "1000".to_string()),
+            ],
+        )
+        .await,
+    );
+    let offered: BTreeSet<String> = options(&body)
+        .iter()
+        .map(|option| option.db_instance_class.clone())
+        .collect();
+    assert!(
+        !offered.is_empty(),
+        "the engine must be orderable in some class at all"
+    );
+
+    for size in sizes {
+        let class = format!("db.{line}.{size}");
+        assert!(
+            offered.contains(&class),
+            "case {size:?}: {class} is a size this engine's control plane publishes its current \
+             Graviton line in, so the report must offer it, got {offered:?}"
+        );
     }
 }
 
