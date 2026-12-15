@@ -23,7 +23,15 @@ tokio = { workspace = true }
 service-common = { path = "../common" }
 bytes = { workspace = true }
 http = { workspace = true }
-serde_json = { workspace = true }
+# `preserve_order`: the device-capability document this service publishes carries its
+# members in the order the published Braket device schemas lay them out, and that order is
+# the order the composer inserts them in — which `serde_json` keeps only with this feature
+# (its object is a sorted map without it). Declared HERE so the published order is this
+# crate's own and not whatever another crate in the build happens to ask for.
+serde_json = { workspace = true, features = ["preserve_order"] }
+# The serialization seam `serde_json` writes through: the published capability document is
+# written with the framing the catalog publishes it in (src/state/published_capability_framing.rs).
+serde = { workspace = true }
 tracing = { workspace = true }
 # Digests behind the opaque pagination cursor, the idempotency-token fingerprint and
 # the minted quantum-task id.

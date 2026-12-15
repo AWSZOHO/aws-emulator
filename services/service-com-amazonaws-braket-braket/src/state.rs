@@ -44,6 +44,12 @@ pub use task_results::*;
 pub mod device_parameters;
 pub use device_parameters::*;
 
+/// The framing a published device-capability document is served in — the bytes between its
+/// tokens, which a client that caches, fingerprints or diffs the document reads as part of
+/// it. Only [`capabilities_document`] writes a document through it, so it is this module's
+/// own and nothing re-exports it.
+mod published_capability_framing;
+
 // ---------------------------------------------------------------------------
 // Modelled enum values this service stores and emits.
 //
@@ -1627,6 +1633,13 @@ fn published_instant(published_at: &str) -> ::aws_smithy_types::DateTime {
 /// ([`DeviceSeed::documentation_section`], [`DeviceSeed::image_url`],
 /// [`DeviceSeed::published_at`]), so the document a caller reads for one device is the
 /// same document before and after a restart.
+///
+/// What is published is the document's TEXT: a client caches it, fingerprints it or diffs
+/// it against the document it already holds, so the document goes out with its members in
+/// the published order — the order this function and the helpers it calls insert them in,
+/// which this crate's `serde_json` keeps — and in the published framing
+/// ([`published_capability_framing`]), rather than in whatever order and layout a
+/// general-purpose rendering would give it.
 fn capabilities_document(seed: &DeviceSeed) -> String {
     let actions: serde_json::Map<String, serde_json::Value> = seed
         .action_types
@@ -1685,7 +1698,7 @@ fn capabilities_document(seed: &DeviceSeed) -> String {
             device_properties_section(seed).to_string(),
             device_properties(seed),
         );
-    document.to_string()
+    published_capability_framing::framed(&document)
 }
 
 /// The key a device's own computing properties are published under.

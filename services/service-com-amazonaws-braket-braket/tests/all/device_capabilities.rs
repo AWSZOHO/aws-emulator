@@ -41,6 +41,11 @@ use service_com_amazonaws_braket_braket::state::{
     DEVICE_TYPE_SIMULATOR,
 };
 
+/// The reading of a JSON document that keeps each object's members where the TEXT put them:
+/// what the published member ORDER of a served document is read through, since a
+/// general-purpose value sorts them.
+use service_common::ordered_json::Document;
+
 /// The GATE-MODEL program actions: only a program of gates names operations, result
 /// types or pragmas, so only these entries publish them.
 const GATE_MODEL_ACTIONS: &[&str] = &[ACTION_OPENQASM, ACTION_JAQCD];
@@ -1337,6 +1342,300 @@ async fn the_published_document_leads_with_the_service_section() {
             "case device {arn}: the document leads with its service section, got {document}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// The TEXT of the published document: the order of every object's members, and the
+// framing between the tokens. A client caches, fingerprints or diffs the document it
+// reads, so both are published data rather than a rendering choice of whoever serves it.
+// ---------------------------------------------------------------------------
+
+/// The names `document` declares, in the order it holds them.
+fn declared<'d>(document: &'d Document, case: &str) -> Vec<&'d str> {
+    document
+        .members()
+        .unwrap_or_else(|| panic!("case {case}: expected a JSON object, got {document}"))
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect()
+}
+
+/// The member `name` names, or a panic naming the case.
+fn declared_member<'d>(document: &'d Document, name: &str, case: &str) -> &'d Document {
+    document
+        .get(name)
+        .unwrap_or_else(|| panic!("case {case}: expected a member {name}, got {document}"))
+}
+
+/// Asserts that `names` is the order the published document carries and NOT the order a
+/// sort would produce, so a document rendered through a sorted map cannot satisfy the case.
+fn assert_published_order(names: &[&str], published: &[&str], what: &str, case: &str) {
+    assert_eq!(
+        names, published,
+        "case {case}: expected {what} in the published order {published:?}, got {names:?}"
+    );
+    let mut alphabetical = names.to_vec();
+    alphabetical.sort_unstable();
+    assert_ne!(
+        names, alphabetical,
+        "case {case}: the published order of {what} must not be the sorted one, or this \
+         case asserts nothing: {names:?}"
+    );
+}
+
+/// RULE: a published device-capability document carries the members of every object in it
+/// in the order the published Braket device schemas lay them out — the document is read as
+/// TEXT by a client that caches, fingerprints or diffs it, so the order is data of the
+/// published document and not an order a map type imposes on it.
+///
+/// The table is the whole inventory: its rows differ in device type, provider, status, the
+/// action families the device accepts (one gate-model action, two, an analog one, an
+/// annealing problem, a photonic program) and the section its own computing properties are
+/// published under — and every assertion also states that the published order is NOT the
+/// sorted one, so a document rendered through a sorted map fails on every row.
+#[tokio::test]
+async fn a_published_document_carries_its_members_in_the_published_order() {
+    // The sections of a capability document, in the published order; the device's own
+    // computing properties follow them, under the key its family publishes them as.
+    const PUBLISHED_SECTIONS: &[&str] = &[
+        "service",
+        "action",
+        "deviceParameters",
+        "braketSchemaHeader",
+    ];
+    const PROPERTY_SECTIONS: &[&str] = &["paradigm", "provider"];
+    // The `service` section and its documentation block, as the published
+    // device-service-properties document carries them.
+    const SERVICE_MEMBERS: &[&str] = &[
+        "braketSchemaHeader",
+        "executionWindows",
+        "shotsRange",
+        "deviceCost",
+        "deviceDocumentation",
+        "updatedAt",
+    ];
+    const DOCUMENTATION_MEMBERS: &[&str] = &["imageUrl", "summary", "externalDocumentationUrl"];
+    // What a device-action entry leads with, and what the OpenQASM action schema publishes
+    // after it.
+    const ACTION_LEAD: &[&str] = &["version", "actionType"];
+    const OPENQASM_MEMBERS: &[&str] = &[
+        "supportedOperations",
+        "supportedPragmas",
+        "forbiddenPragmas",
+        "maximumQubitArrays",
+        "maximumClassicalArrays",
+        "forbiddenArrayOperations",
+    ];
+
+    let braket = Braket::new();
+    let mut property_sections: Vec<String> = Vec::new();
+    let mut with_two_actions = 0_usize;
+    let mut openqasm_entries = 0_usize;
+
+    for summary in braket.inventory().await {
+        let arn = member(&summary, "deviceArn");
+        let case = format!("device {arn}");
+        let text = member(&braket.get_device(arn).await.body, "deviceCapabilities").to_string();
+        let document = Document::read(&text).unwrap_or_else(|error| {
+            panic!("case {case}: deviceCapabilities must be JSON ({error}): {text}")
+        });
+
+        // The document's own sections: the published four, then the device-properties
+        // section of the device's family.
+        let sections = declared(&document, &case);
+        let (published, properties) = sections.split_at(sections.len().min(PUBLISHED_SECTIONS.len()));
+        assert_published_order(published, PUBLISHED_SECTIONS, "the document's sections", &case);
+        assert_eq!(
+            properties.len(),
+            1,
+            "case {case}: expected one device-properties section after the published ones, \
+             got {properties:?}"
+        );
+        assert!(
+            PROPERTY_SECTIONS.contains(&properties[0]),
+            "case {case}: expected the device properties under one of {PROPERTY_SECTIONS:?}, \
+             got {:?}",
+            properties[0]
+        );
+        property_sections.push(properties[0].to_string());
+
+        // The service section, and the documentation block inside it.
+        let service = declared_member(&document, "service", &case);
+        assert_published_order(
+            &declared(service, &case),
+            SERVICE_MEMBERS,
+            "the service section",
+            &case,
+        );
+        let documentation = declared_member(service, "deviceDocumentation", &case);
+        assert_published_order(
+            &declared(documentation, &case),
+            DOCUMENTATION_MEMBERS,
+            "the documentation block",
+            &case,
+        );
+
+        // The action map: one entry per action type the device accepts, each led by the
+        // members every device-action entry carries. A device that accepts both gate-model
+        // actions publishes the OpenQASM entry before the legacy one.
+        let actions = declared_member(&document, "action", &case);
+        let entries = declared(actions, &case);
+        assert!(
+            !entries.is_empty(),
+            "case {case}: a published device accepts at least one action, got {actions}"
+        );
+        if entries.contains(&ACTION_OPENQASM) && entries.contains(&ACTION_JAQCD) {
+            with_two_actions += 1;
+            let openqasm = entries.iter().position(|entry| *entry == ACTION_OPENQASM);
+            let jaqcd = entries.iter().position(|entry| *entry == ACTION_JAQCD);
+            assert!(
+                openqasm < jaqcd,
+                "case {case}: the OpenQASM entry is published before the legacy one, got \
+                 {entries:?}"
+            );
+        }
+        for action_type in &entries {
+            let entry = declared_member(actions, action_type, &case);
+            let members = declared(entry, &case);
+            let case = format!("{case}, action {action_type}");
+            assert_eq!(
+                &members[..ACTION_LEAD.len().min(members.len())],
+                ACTION_LEAD,
+                "case {case}: an action entry leads with {ACTION_LEAD:?}, got {members:?}"
+            );
+            if *action_type != ACTION_OPENQASM {
+                continue;
+            }
+            openqasm_entries += 1;
+            let published: Vec<&str> = members
+                .iter()
+                .copied()
+                .filter(|name| OPENQASM_MEMBERS.contains(name))
+                .collect();
+            assert_published_order(
+                &published,
+                OPENQASM_MEMBERS,
+                "the OpenQASM action properties",
+                &case,
+            );
+        }
+    }
+
+    // The table really spans the class: both device-properties sections, devices that
+    // accept two gate-model actions and more than one OpenQASM entry.
+    property_sections.sort_unstable();
+    property_sections.dedup();
+    assert_eq!(
+        property_sections.len(),
+        PROPERTY_SECTIONS.len(),
+        "case the published catalog: the inventory publishes its device properties under \
+         both sections, got {property_sections:?}"
+    );
+    assert!(
+        with_two_actions >= 1 && openqasm_entries >= 2,
+        "case the published catalog: expected devices accepting both gate-model actions \
+         and several OpenQASM entries, got {with_two_actions} and {openqasm_entries}"
+    );
+}
+
+/// Where `document`'s text frames its tokens otherwise than the published document does:
+/// one space after every member-name colon and every separating comma, and nothing else
+/// between the tokens. A space inside a string literal is that value's own and is never
+/// framing, so the scan skips string literals.
+fn framing_faults(document: &str) -> Vec<String> {
+    let text: Vec<char> = document.chars().collect();
+    let mut faults: Vec<String> = Vec::new();
+    let mut in_string = false;
+    let mut escaped = false;
+    for (at, ch) in text.iter().copied().enumerate() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            ':' | ',' => {
+                if text.get(at + 1) != Some(&' ') {
+                    faults.push(format!("no space after the {ch:?} at {at}"));
+                } else if text.get(at + 2) == Some(&' ') {
+                    faults.push(format!("more than one space after the {ch:?} at {at}"));
+                }
+            }
+            ' ' => {
+                let after_separator = at
+                    .checked_sub(1)
+                    .and_then(|before| text.get(before))
+                    .is_some_and(|before| *before == ':' || *before == ',');
+                if !after_separator {
+                    faults.push(format!("a space at {at} that follows no separator"));
+                }
+            }
+            other if other.is_whitespace() => {
+                faults.push(format!("the whitespace {other:?} between tokens at {at}"));
+            }
+            _ => {}
+        }
+    }
+    faults
+}
+
+/// RULE: a published device-capability document is served in the framing the catalog
+/// publishes it in — one space after every member-name colon and every separating comma,
+/// and nothing else between its tokens — because a client reads the document as text and
+/// compares, caches or fingerprints those bytes, while every byte INSIDE a value is the
+/// value's own and is untouched.
+///
+/// The table is the whole inventory again: the rows differ in device type, provider, action
+/// families and in the values they carry (numbers, booleans, empty and populated lists,
+/// strings carrying spaces), so framing imposed by a general-purpose writer fails on every
+/// row.
+#[tokio::test]
+async fn a_published_document_is_served_in_the_published_framing() {
+    let braket = Braket::new();
+    let mut checked = 0_usize;
+
+    for summary in braket.inventory().await {
+        let arn = member(&summary, "deviceArn");
+        let case = format!("device {arn}");
+        let text = member(&braket.get_device(arn).await.body, "deviceCapabilities").to_string();
+
+        let faults = framing_faults(&text);
+        assert!(
+            faults.is_empty(),
+            "case {case}: expected the published framing, got {faults:?} in {text}"
+        );
+        // Not vacuous: the document really does separate members and name their values.
+        assert!(
+            text.contains("\": ") && text.contains(", \""),
+            "case {case}: expected a framed document with separated members, got {text}"
+        );
+        // The framing is the bytes BETWEEN the tokens: every value is unchanged, including
+        // a string that carries spaces of its own.
+        let parsed: Value = serde_json::from_str(&text).unwrap_or_else(|error| {
+            panic!("case {case}: deviceCapabilities must be JSON ({error}): {text}")
+        });
+        let summary_text = parsed
+            .pointer("/service/deviceDocumentation/summary")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("case {case}: expected a published summary, got {parsed}"));
+        assert!(
+            summary_text.contains(' ') && text.contains(&format!("\"{summary_text}\"")),
+            "case {case}: a value's own spaces survive the framing, got {summary_text:?}"
+        );
+        checked += 1;
+    }
+
+    assert!(
+        checked >= 2,
+        "case the published catalog: the rule is checked on the whole inventory, got \
+         {checked} document(s)"
+    );
 }
 
 // ---------------------------------------------------------------------------
