@@ -164,9 +164,11 @@ use crate::state::vpc_network::{
     subnets_span_two_vpcs, ResolvedSecurityGroups, SubnetPlacement,
 };
 use crate::state::{
-    stored_advanced_security_options, stored_aiml_options,
+    dry_run_results, stored_advanced_security_options, stored_aiml_options,
     stored_automated_snapshot_pause_options, stored_identity_center_options,
-    Domain, OPT_ACCESS_POLICIES, OPT_ADVANCED_OPTIONS, OPT_ADVANCED_SECURITY_OPTIONS,
+    Domain, DEPLOYMENT_BLUE_GREEN, DEPLOYMENT_DYNAMIC_UPDATE, DEPLOYMENT_NONE,
+    DEPLOYMENT_UNDETERMINED, OPT_ACCESS_POLICIES, OPT_ADVANCED_OPTIONS,
+    OPT_ADVANCED_SECURITY_OPTIONS,
     OPT_AIML_OPTIONS, OPT_AUTOMATED_SNAPSHOT_PAUSE_OPTIONS, OPT_AUTO_TUNE_OPTIONS,
     OPT_CATALOG_OPTIONS,
     OPT_CLUSTER_CONFIG, OPT_COGNITO_OPTIONS, OPT_DEPLOYMENT_STRATEGY_OPTIONS,
@@ -181,20 +183,6 @@ use crate::state::{
 /// deployment".
 const DRY_RUN_MODE_VERBOSE: &str = "Verbose";
 
-/// `DryRunResults$DeploymentType` for "the update requires a blue/green deployment".
-const DEPLOYMENT_BLUE_GREEN: &str = "Blue/Green";
-
-/// `DryRunResults$DeploymentType` for "no blue/green deployment required".
-const DEPLOYMENT_DYNAMIC_UPDATE: &str = "DynamicUpdate";
-
-/// `DryRunResults$DeploymentType` for "the domain is in the middle of an update and
-/// can't predict the deployment type".
-const DEPLOYMENT_UNDETERMINED: &str = "Undetermined";
-
-/// `DryRunResults$DeploymentType` for "the request doesn't include any configuration
-/// changes".
-const DEPLOYMENT_NONE: &str = "None";
-
 /// The options whose change re-provisions the cluster, and so needs a blue/green
 /// deployment rather than an in-place one.
 ///
@@ -203,9 +191,12 @@ const DEPLOYMENT_NONE: &str = "None";
 /// the one its update path implements: changing the shape of the provisioned cluster
 /// (its nodes, storage, encryption, network or endpoint) replaces it, while the rest
 /// are settings applied to the running cluster.
+///
+/// `OPT_CLUSTER_CONFIG` and `OPT_EBS_OPTIONS` are NOT among them: each of those
+/// containers carries properties of both kinds at once, so a change to one is
+/// classified by the properties it moves ([`cluster_replacement_requested`],
+/// [`storage_replacement_requested`]).
 const CLUSTER_SHAPING_OPTIONS: &[&str] = &[
-    OPT_CLUSTER_CONFIG,
-    OPT_EBS_OPTIONS,
     OPT_ENCRYPTION_AT_REST_OPTIONS,
     OPT_NODE_TO_NODE_ENCRYPTION_OPTIONS,
     OPT_DOMAIN_ENDPOINT_OPTIONS,
@@ -219,6 +210,20 @@ const CLUSTER_SHAPING_OPTIONS: &[&str] = &[
     OPT_USE_CASE,
     OPT_ENGINE_MODE,
 ];
+
+/// The option containers a change's deployment kind is decided from, each as the
+/// domain HOLDS it and as the request NAMES it.
+///
+/// The cluster configuration and the storage configuration each carry properties of
+/// BOTH kinds at once — what the cluster is made of, and how much of it there is — so
+/// a change to either is classified by the properties it actually moves rather than by
+/// the container being named at all.
+struct ChangedOptions {
+    stored_cluster: ClusterConfig,
+    requested_cluster: Option<ClusterConfig>,
+    stored_storage: Option<EBSOptions>,
+    requested_storage: Option<EBSOptions>,
+}
 
 /// Merge the option containers `input` carries into `domain`, bumping the revision of
 /// each option it set, and answer with the options that changed.
@@ -361,9 +366,33 @@ fn merge(
     touched
 }
 
+/// Whether a change to `option` gives the domain new NODES, so the network interfaces
+/// its nodes are reached on are replaced rather than reconciled
+/// ([`crate::state::ec2_domain_interfaces`]).
+///
+/// A wider set than the options a blue/green deployment is needed for: the cluster's own
+/// configuration and the storage its data is held on ARE its nodes, so a change to either
+/// gives the domain nodes it did not have — a tier scaled out gets new ones without the
+/// cluster having to be replaced to make them — and so does every option that does
+/// replace the cluster.
+fn replaces_the_nodes(option: &str) -> bool {
+    matches!(option, OPT_CLUSTER_CONFIG | OPT_EBS_OPTIONS)
+        || CLUSTER_SHAPING_OPTIONS.contains(&option)
+}
+
 /// `DryRunResults$DeploymentType` for a change: which of the four documented
 /// deployment kinds applying `touched` to `domain` would be.
-fn deployment_type(domain: &Domain, touched: &[&'static str]) -> &'static str {
+///
+/// A change is a blue/green deployment only where the service cannot put it in place
+/// on the cluster the domain already runs, so the kind is decided by the PROPERTIES
+/// the change moves rather than by the option container it names: `options` carries
+/// the two containers holding properties of both kinds, as the domain holds them and
+/// as the request named them.
+fn deployment_type(
+    domain: &Domain,
+    touched: &[&'static str],
+    options: &ChangedOptions,
+) -> &'static str {
     if touched.is_empty() {
         // "None - The request doesn't include any configuration changes."
         DEPLOYMENT_NONE
@@ -371,14 +400,130 @@ fn deployment_type(domain: &Domain, touched: &[&'static str]) -> &'static str {
         // "Undetermined - The domain is in the middle of an update and can't predict
         // the deployment type."
         DEPLOYMENT_UNDETERMINED
-    } else if touched
-        .iter()
-        .any(|option| CLUSTER_SHAPING_OPTIONS.contains(option))
-    {
+    } else if touched.iter().any(|option| match *option {
+        OPT_CLUSTER_CONFIG => options.requested_cluster.as_ref().is_some_and(|requested| {
+            cluster_replacement_requested(&options.stored_cluster, requested)
+        }),
+        OPT_EBS_OPTIONS => options.requested_storage.as_ref().is_some_and(|requested| {
+            storage_replacement_requested(options.stored_storage.as_ref(), requested)
+        }),
+        other => CLUSTER_SHAPING_OPTIONS.contains(&other),
+    }) {
         DEPLOYMENT_BLUE_GREEN
     } else {
         DEPLOYMENT_DYNAMIC_UPDATE
     }
+}
+
+/// Whether `requested` asks for a cluster the service can only put in place by
+/// PROVISIONING a new one, given the cluster the domain runs (`stored`).
+///
+/// What cannot be done to the nodes already running is changing the KIND of node a
+/// tier runs on, switching a tier on or off, and spreading the cluster differently
+/// across Availability Zones: each of those replaces the cluster. The COUNT of nodes
+/// in a tier the cluster already runs is applied to the running cluster — nodes are
+/// added to it or taken out of it — so a change that moves only a count is applied
+/// dynamically.
+///
+/// Only the members the request NAMES are judged, each against the value the domain
+/// holds for it: a member the container leaves out asks for no change, and one that
+/// names the value the cluster already runs on asks for nothing either.
+fn cluster_replacement_requested(stored: &ClusterConfig, requested: &ClusterConfig) -> bool {
+    named_differs(
+        requested.instance_type.as_ref(),
+        stored.instance_type.as_ref(),
+    ) || named_differs(
+        requested.dedicated_master_type.as_ref(),
+        stored.dedicated_master_type.as_ref(),
+    ) || named_differs(requested.warm_type.as_ref(), stored.warm_type.as_ref())
+        || named_differs(zone_count(requested).as_ref(), zone_count(stored).as_ref())
+        || named_differs(node_kinds(requested).as_ref(), node_kinds(stored).as_ref())
+        || [
+            (
+                requested.dedicated_master_enabled,
+                stored.dedicated_master_enabled,
+            ),
+            (requested.zone_awareness_enabled, stored.zone_awareness_enabled),
+            (requested.warm_enabled, stored.warm_enabled),
+            (
+                requested.multi_az_with_standby_enabled,
+                stored.multi_az_with_standby_enabled,
+            ),
+            (cold_tier(requested), cold_tier(stored)),
+        ]
+        .into_iter()
+        .any(|(wanted, held)| named_toggle_differs(wanted, held))
+}
+
+/// Whether `requested` asks for storage the service can only provide by PROVISIONING
+/// new volumes, given the storage the domain runs on (`stored`).
+///
+/// Whether the cluster's data is held on EBS volumes at all, and the volume TYPE it is
+/// held on, are what those volumes ARE: neither can be changed on the volumes attached
+/// to the running nodes. The SIZE a volume is provisioned at and the performance
+/// figures provisioned with it are changed on the volumes the cluster already runs on,
+/// so a change that moves only those is applied dynamically.
+///
+/// Judged member by member, as [`cluster_replacement_requested`] is.
+fn storage_replacement_requested(stored: Option<&EBSOptions>, requested: &EBSOptions) -> bool {
+    named_differs(
+        requested.volume_type.as_ref(),
+        stored.and_then(|stored| stored.volume_type.as_ref()),
+    ) || named_toggle_differs(
+        requested.ebs_enabled,
+        stored.and_then(|stored| stored.ebs_enabled),
+    )
+}
+
+/// Whether a request that NAMES a value asks for a different one than is held.
+fn named_differs<T: PartialEq>(requested: Option<&T>, stored: Option<&T>) -> bool {
+    requested.is_some_and(|value| stored != Some(value))
+}
+
+/// Whether a request that NAMES a toggle asks for a different setting than is held.
+///
+/// A toggle the domain holds no value for is OFF — that is the setting every read of
+/// such a domain reports — so naming it off asks for nothing.
+fn named_toggle_differs(requested: Option<bool>, stored: Option<bool>) -> bool {
+    requested.is_some_and(|wanted| wanted != stored.unwrap_or(false))
+}
+
+/// `ZoneAwarenessConfig$AvailabilityZoneCount`: how many Availability Zones the
+/// cluster is spread across.
+fn zone_count(config: &ClusterConfig) -> Option<i32> {
+    config
+        .zone_awareness_config
+        .as_ref()
+        .and_then(|zones| zones.availability_zone_count)
+}
+
+/// `ColdStorageOptions$Enabled`: whether the cluster runs a cold tier.
+fn cold_tier(config: &ClusterConfig) -> Option<bool> {
+    config.cold_storage_options.as_ref().map(|cold| cold.enabled)
+}
+
+/// The KIND of one node option: the tier it configures, whether that tier runs and the
+/// instance type it runs on. The node COUNT is left out — it is the one property of a
+/// node option applied to the running cluster.
+type NodeKind = (Option<String>, Option<bool>, Option<String>);
+
+/// The KIND of each node option the cluster carries ([`NodeKind`]).
+fn node_kinds(config: &ClusterConfig) -> Option<Vec<NodeKind>> {
+    config.node_options.as_ref().map(|options| {
+        options
+            .iter()
+            .map(|option| {
+                (
+                    option.node_type.clone(),
+                    option.node_config.as_ref().and_then(|node| node.enabled),
+                    option
+                        .node_config
+                        .as_ref()
+                        .and_then(|node| node.r#type.clone()),
+                )
+            })
+            .collect()
+    })
 }
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -657,6 +802,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .and_then(|options| options.enabled)
             == Some(true);
         let input_dry_run_mode = input.dry_run_mode.clone();
+        // The cluster and the storage the domain RUNS, and the ones the request asks
+        // for, all read before the merge below moves the copy and consumes the request:
+        // which properties a change moves is what decides the kind of deployment
+        // applying it would be ([`deployment_type`]).
+        let changed_options = ChangedOptions {
+            stored_cluster: merged.cluster_config.clone(),
+            requested_cluster: input.cluster_config.clone(),
+            stored_storage: merged.ebs_options.clone(),
+            requested_storage: input.ebs_options.clone(),
+        };
 
         // A domain reached inside a VPC lives in exactly ONE VPC, so a change whose subnets
         // the account's network puts in different VPCs describes a network placement the
@@ -812,7 +967,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // provisions it at, so the merged configuration is a whole one whichever call
         // put it together.
         crate::service::domain_configuration::apply_server_defaults(&mut merged);
-        let deployment = deployment_type(&merged, &touched);
+        let deployment = deployment_type(&merged, &touched, &changed_options);
 
         // Every node of the cluster runs on the domain's engine release, which this
         // request does not move, so an instance type that release does not offer
@@ -1029,10 +1184,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             return Ok(UpdateDomainConfigOutput {
                 domain_config: crate::service::domain_configuration::reported_config(&merged),
-                dry_run_results: Some(DryRunResults {
-                    deployment_type: Some(deployment.to_string()),
-                    message: None,
-                }),
+                // The analysis this call performed, through the one projection
+                // `DescribeDryRunProgress` reports a recorded run with.
+                dry_run_results: Some(dry_run_results(deployment)),
                 dry_run_progress_status,
             });
         }
@@ -1103,16 +1257,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A VPC-access domain's data nodes are reached on one service-managed network
         // interface each, so a change to the domain's placement, its node count or its
         // security groups is a change to those interfaces
-        // ([`crate::state::ec2_domain_interfaces`]). A change to a CLUSTER-SHAPING option
-        // ([`CLUSTER_SHAPING_OPTIONS`], the ones a blue/green deployment re-provisions the
-        // cluster for) gives the domain new nodes, so its interfaces are REPLACED and the
-        // addresses they held do not come back; every other change leaves the nodes standing
-        // and only reconciles what governs them. Reached with THIS store released, as the
-        // grant above is.
-        if touched
-            .iter()
-            .any(|option| CLUSTER_SHAPING_OPTIONS.contains(option))
-        {
+        // ([`crate::state::ec2_domain_interfaces`]). A change that gives the domain new
+        // NODES ([`replaces_the_nodes`]) replaces its interfaces, and the addresses they
+        // held do not come back; every other change leaves the nodes standing and only
+        // reconciles what governs them. Reached with THIS store released, as the grant
+        // above is.
+        if touched.iter().any(|option| replaces_the_nodes(option)) {
             crate::state::ec2_domain_interfaces::replace_domain_node_interfaces(
                 &*self.engine,
                 &name,

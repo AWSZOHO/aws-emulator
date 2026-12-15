@@ -771,9 +771,9 @@ fn baseline_options() -> Vec<(&'static str, Value)> {
 }
 
 /// One change to make: the option it names, the container to send, and the
-/// `DryRunResults$DeploymentType` applying it is — `Blue/Green` where it changes the
-/// shape of the provisioned cluster, `DynamicUpdate` where it is a setting on the
-/// running one.
+/// `DryRunResults$DeploymentType` applying it is — `Blue/Green` where it replaces the
+/// provisioned cluster, `DynamicUpdate` where the service puts it in place on the
+/// cluster the domain already runs (a volume RESIZED on the running nodes among them).
 ///
 /// The log-publishing row enables publishing to [`CHANGE_LOG_GROUP`], so a suite that
 /// drives these rows mounts the CloudWatch Logs service ([`Emulator::with_log_groups`])
@@ -788,7 +788,7 @@ pub(crate) fn change_rows() -> Vec<(&'static str, Value, &'static str)> {
         (
             "EBSOptions",
             json!({ "EBSEnabled": true, "VolumeType": "gp3", "VolumeSize": 40 }),
-            "Blue/Green",
+            "DynamicUpdate",
         ),
         (
             "AccessPolicies",

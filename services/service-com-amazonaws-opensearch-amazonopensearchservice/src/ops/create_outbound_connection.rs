@@ -284,6 +284,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let connection_id = store.mint_connection_id();
         let sequence = store.next_connection_sequence();
+        // `DIRECT` is the mode used for cross-cluster search, which is what this
+        // operation connects two domains for, so it is the mode of a connection whose
+        // create named none.
+        let connection_mode = input
+            .connection_mode
+            .unwrap_or_else(|| CONNECTION_MODE_DIRECT.to_string());
         // A connection request is VALIDATED before it can be accepted, and what it is
         // validated against is the domain registry: a reference that resolves to no
         // domain this service holds names a cluster nothing can be connected to, so
@@ -326,12 +332,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 connection_alias: input.connection_alias,
                 local_domain: local,
                 remote_domain: remote,
-                // `DIRECT` is the mode used for cross-cluster search, which is what
-                // this operation connects two domains for.
-                connection_mode: input
-                    .connection_mode
-                    .unwrap_or_else(|| CONNECTION_MODE_DIRECT.to_string()),
-                connection_properties: input.connection_properties,
+                // The properties the connection HOLDS: the ones the create named,
+                // completed with the settings a connection in this mode carries
+                // whether or not it named them.
+                connection_properties: crate::state::resolved_connection_properties(
+                    &connection_mode,
+                    input.connection_properties,
+                ),
+                connection_mode,
                 // A connection is not ready to be accepted the instant the create
                 // returns: the request is VALIDATING, and the clock owes it the
                 // outcome above once the validation span has passed.

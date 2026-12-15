@@ -2695,6 +2695,28 @@ pub const CONNECTION_MODE_DIRECT: &str = "DIRECT";
 /// boundary, before a handler sees it.
 pub const CONNECTION_MODE_VPC_ENDPOINT: &str = "VPC_ENDPOINT";
 
+/// `SkipUnavailableStatus`'s `ENABLED`: the setting that lets a cross-cluster query
+/// "return partial results despite failures on one or more remote clusters".
+///
+/// It is also the value a [`CONNECTION_MODE_DIRECT`] connection created without one
+/// carries: the setting is a property of such a connection, so the service reports it
+/// whether or not the create named it (recorded behaviour — the model declares no
+/// default for the member).
+pub const SKIP_UNAVAILABLE_ENABLED: &str = "ENABLED";
+
+/// `SkipUnavailableStatus`'s `DISABLED`: the other member of that two-value enum, with
+/// which a cross-cluster query fails rather than answering partially.
+pub const SKIP_UNAVAILABLE_DISABLED: &str = "DISABLED";
+
+/// What `InboundConnectionStatus$Message` says about a connection whose status code
+/// says it all.
+///
+/// The destination owner's view of a connection always carries a message, so a client
+/// reading it unconditionally finds one; where the status has no detail to add to its
+/// code, this is the text the service reports (recorded behaviour — the model states
+/// only that the member carries "information about the connection").
+pub const CONNECTION_STATUS_NO_DETAIL: &str = "None";
+
 /// `OutboundConnectionStatusCode`'s `VALIDATING`: "The outbound connection request is
 /// being validated." The status a connection holds from the instant
 /// `CreateOutboundConnection` returns until [`PROVISIONING`] has passed.

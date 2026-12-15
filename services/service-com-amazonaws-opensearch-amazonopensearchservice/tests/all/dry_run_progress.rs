@@ -183,11 +183,10 @@ async fn a_verbose_dry_run_is_reported_from_the_record_the_update_minted() {
                 "case {case} ({named:?}): expected the same terminal {SUCCEEDED} the update \
                  reported, got {body:?}"
             );
-            assert_eq!(
-                status["ValidationFailures"].as_array().map(Vec::len),
-                Some(0),
+            assert!(
+                status["ValidationFailures"].is_null(),
                 "case {case} ({named:?}): a configuration this service refuses never reaches a \
-                 dry run, so the run reports no failure, got {body:?}"
+                 dry run, so the run reports no failures at all, got {body:?}"
             );
             assert_eq!(
                 body["DryRunResults"]["DeploymentType"].as_str(),
@@ -312,9 +311,10 @@ async fn a_verbose_dry_run_reports_its_terminal_status_with_no_wait() {
                         status["DryRunStatus"].as_str(),
                         status["ValidationFailures"].as_array().map(Vec::len),
                     ),
-                    (Some(SUCCEEDED), Some(0)),
+                    (Some(SUCCEEDED), None),
                     "case {case} (look {look}, {named:?}): a check that recorded no validation \
-                     failure leaves the run terminal at {SUCCEEDED}, got {body:?}"
+                     failure leaves the run terminal at {SUCCEEDED} and reports no failures, got \
+                     {body:?}"
                 );
                 assert_eq!(
                     status["DryRunStatus"].as_str().map(str::to_owned),

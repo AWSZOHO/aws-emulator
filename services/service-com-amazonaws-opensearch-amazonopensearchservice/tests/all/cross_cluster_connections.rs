@@ -47,10 +47,10 @@ use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
     CONNECTION_MODE_DIRECT, CONNECTION_MODE_VPC_ENDPOINT, CONNECTION_QUOTA,
     CONNECTION_STATUS_PENDING_ACCEPTANCE, CONNECTION_STATUS_VALIDATING,
-    CONNECTION_STATUS_VALIDATION_FAILED, CONNECTION_STORE_QUOTA,
+    CONNECTION_STATUS_VALIDATION_FAILED, CONNECTION_STORE_QUOTA, SKIP_UNAVAILABLE_ENABLED,
 };
 
-use super::domain_lifecycle::{error_code, Answer, Emulator, PREFIX, SETTLE_WAIT};
+use super::domain_lifecycle::{error_code, poll_until, Answer, Emulator, PREFIX, SETTLE_WAIT};
 
 /// The account every emulated resource belongs to, which is what a domain reference
 /// that names no `OwnerId` resolves to.
@@ -157,13 +157,14 @@ pub(crate) fn domain_info(domain: &str, owner: Option<&str>, region: Option<&str
 }
 
 /// One create to make: the alias, the `ConnectionMode` to send (absent where `None`)
-/// and the mode expected back, the `ConnectionProperties` to send, and the remote
-/// reference to send with the one expected back.
+/// and the mode expected back, the `ConnectionProperties` to send with the ones
+/// expected back, and the remote reference to send with the one expected back.
 struct Row {
     alias: String,
     mode: Option<&'static str>,
     expected_mode: &'static str,
     properties: Option<Value>,
+    expected_properties: Value,
     remote: Value,
     expected_remote: Value,
 }
@@ -200,12 +201,16 @@ fn create_rows() -> Vec<Row> {
     vec![
         // The shortest alias the constraint allows, no mode (so the connection is
         // created in the mode cross-cluster search uses), no properties, and a remote
-        // reference naming only the domain.
+        // reference naming only the domain. A connection in that mode carries the
+        // cross-cluster-search setting whether or not the create named one.
         Row {
             alias: "cc".to_string(),
             mode: None,
             expected_mode: CONNECTION_MODE_DIRECT,
             properties: None,
+            expected_properties: json!({
+                "CrossClusterSearch": { "SkipUnavailable": SKIP_UNAVAILABLE_ENABLED },
+            }),
             remote: domain_info("remote-plain", None, None),
             expected_remote: domain_info("remote-plain", Some(ACCOUNT), Some(REGION)),
         },
@@ -216,26 +221,32 @@ fn create_rows() -> Vec<Row> {
             mode: Some(CONNECTION_MODE_DIRECT),
             expected_mode: CONNECTION_MODE_DIRECT,
             properties: Some(json!({ "CrossClusterSearch": { "SkipUnavailable": "ENABLED" } })),
+            expected_properties: json!({ "CrossClusterSearch": { "SkipUnavailable": "ENABLED" } }),
             remote: domain_info("remote-other", Some("210987654321"), Some("eu-west-1")),
             expected_remote: domain_info("remote-other", Some("210987654321"), Some("eu-west-1")),
         },
         // The longest alias the constraint allows, the other connection mode, and the
-        // endpoint property that mode is the one for.
+        // endpoint property that mode is the one for — the mode whose connections hold
+        // the properties they were created with and no more.
         Row {
             alias: longest,
             mode: Some(CONNECTION_MODE_VPC_ENDPOINT),
             expected_mode: CONNECTION_MODE_VPC_ENDPOINT,
             properties: Some(json!({ "Endpoint": "vpc-remote.eu-west-1.es.amazonaws.com" })),
+            expected_properties: json!({ "Endpoint": "vpc-remote.eu-west-1.es.amazonaws.com" }),
             remote: domain_info("remote-vpc", None, Some("ap-south-1")),
             expected_remote: domain_info("remote-vpc", Some(ACCOUNT), Some("ap-south-1")),
         },
-        // The other `SkipUnavailable` value, and a remote reference naming the owner
-        // but not the Region.
+        // The other `SkipUnavailable` value, which a create that names it keeps, and a
+        // remote reference naming the owner but not the Region.
         Row {
             alias: "skip-disabled".to_string(),
             mode: Some(CONNECTION_MODE_DIRECT),
             expected_mode: CONNECTION_MODE_DIRECT,
             properties: Some(json!({ "CrossClusterSearch": { "SkipUnavailable": "DISABLED" } })),
+            expected_properties: json!({
+                "CrossClusterSearch": { "SkipUnavailable": "DISABLED" },
+            }),
             remote: domain_info("remote-same", Some("210987654321"), None),
             expected_remote: domain_info("remote-same", Some("210987654321"), Some(REGION)),
         },
@@ -249,6 +260,10 @@ fn create_rows() -> Vec<Row> {
                 "Endpoint": "vpc-remote.eu-west-1.es.amazonaws.com",
                 "CrossClusterSearch": { "SkipUnavailable": "ENABLED" },
             })),
+            expected_properties: json!({
+                "Endpoint": "vpc-remote.eu-west-1.es.amazonaws.com",
+                "CrossClusterSearch": { "SkipUnavailable": "ENABLED" },
+            }),
             remote: domain_info("remote-plain", None, None),
             expected_remote: domain_info("remote-plain", Some(ACCOUNT), Some(REGION)),
         },
@@ -316,10 +331,9 @@ async fn a_created_connection_is_the_connection_the_report_describes() {
             answer.body["ConnectionMode"]
         );
         assert_eq!(
-            answer.body["ConnectionProperties"],
-            row.properties.clone().unwrap_or(Value::Null),
-            "case {case}: expected the properties the create carried, got {:?}",
-            answer.body["ConnectionProperties"]
+            answer.body["ConnectionProperties"], row.expected_properties,
+            "case {case}: expected the properties the connection holds {:?}, got {:?}",
+            row.expected_properties, answer.body["ConnectionProperties"]
         );
         assert_eq!(
             answer.body["LocalDomainInfo"],
@@ -342,9 +356,22 @@ async fn a_created_connection_is_the_connection_the_report_describes() {
         created.push((id, answer.body.clone()));
     }
 
-    // The clock owes each request the next status once the validation span has
-    // passed; nothing but time is asked to move it.
-    tokio::time::sleep(SETTLE_WAIT).await;
+    // The clock owes each request the next status once the validation span has passed;
+    // nothing but time is asked to move it, so the case looks again until every one of
+    // them has reached it rather than waiting a fixed stretch.
+    poll_until(
+        "DescribeOutboundConnections(no filters, every request validated)",
+        || async {
+            let report = describe_connections(&emulator, json!({})).await;
+            created.iter().all(|(id, _)| {
+                reported(&report, "waiting for validation", id).is_some_and(|connection| {
+                    connection["ConnectionStatus"]["StatusCode"]
+                        == json!(CONNECTION_STATUS_PENDING_ACCEPTANCE)
+                })
+            })
+        },
+    )
+    .await;
 
     let report = describe_connections(&emulator, json!({})).await;
     assert_eq!(

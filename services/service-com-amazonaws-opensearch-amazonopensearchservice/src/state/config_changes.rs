@@ -310,8 +310,11 @@ impl DryRun {
             creation_date: datetime_text(self.started_at),
             update_date: datetime_text(self.last_updated_at),
             // The failures the pre-update check recorded, which is the same list the
-            // status above is derived from.
-            validation_failures: Some(self.validation_failures.clone()),
+            // status above is derived from. "The validation failures that occurred as
+            // a result of the dry run": a run that hit none reports no list at all,
+            // rather than asserting an empty one.
+            validation_failures: (!self.validation_failures.is_empty())
+                .then(|| self.validation_failures.clone()),
             accepted_warnings: Some(self.accepted_warnings.clone()),
         }
     }
@@ -319,12 +322,55 @@ impl DryRun {
     /// This run as `DryRunResults` — the same answer the call that started it gave,
     /// from the same stored analysis.
     pub fn to_results(&self) -> DryRunResults {
-        DryRunResults {
-            deployment_type: Some(self.deployment_type.clone()),
-            // "A message corresponding to the deployment type": this service's own
-            // wording for one is not published, and the deployment kind is already
-            // reported in `DeploymentType`, so none is invented.
-            message: None,
+        dry_run_results(&self.deployment_type)
+    }
+}
+
+/// `DryRunResults$DeploymentType` for "the update requires a blue/green deployment".
+pub const DEPLOYMENT_BLUE_GREEN: &str = "Blue/Green";
+
+/// `DryRunResults$DeploymentType` for "no blue/green deployment required".
+pub const DEPLOYMENT_DYNAMIC_UPDATE: &str = "DynamicUpdate";
+
+/// `DryRunResults$DeploymentType` for "the domain is in the middle of an update and
+/// can't predict the deployment type".
+pub const DEPLOYMENT_UNDETERMINED: &str = "Undetermined";
+
+/// `DryRunResults$DeploymentType` for "the request doesn't include any configuration
+/// changes".
+pub const DEPLOYMENT_NONE: &str = "None";
+
+/// What a dry run REPORTS for a change whose deployment kind is `deployment_type` —
+/// the one projection the update that performs the analysis and the read that reports
+/// it afterwards both answer with, so the two cannot disagree.
+///
+/// `DryRunResults$Message` is "a message corresponding to the deployment type", so it
+/// is carried for every one of them, and it says of the change what that kind of
+/// deployment MEANS for it.
+pub fn dry_run_results(deployment_type: &str) -> DryRunResults {
+    DryRunResults {
+        deployment_type: Some(deployment_type.to_string()),
+        message: Some(deployment_message(deployment_type).to_string()),
+    }
+}
+
+/// The message that corresponds to `deployment_type`.
+///
+/// The two kinds a change of a settled domain is analysed as are worded as the service
+/// words them (recorded behaviour, fixed text with no variable part); the two a change
+/// is analysed as when the domain cannot be changed or the request changes nothing
+/// state what `DryRunResults$DeploymentType` documents each of those values to mean.
+fn deployment_message(deployment_type: &str) -> &'static str {
+    match deployment_type {
+        DEPLOYMENT_DYNAMIC_UPDATE => {
+            "This change will be applied dynamically and will not require a blue/green deployment."
         }
+        DEPLOYMENT_UNDETERMINED => {
+            "The domain is in the middle of an update and can't predict the deployment type. Try \
+             again after the update is complete."
+        }
+        DEPLOYMENT_NONE => "The request doesn't include any configuration changes.",
+        // [`DEPLOYMENT_BLUE_GREEN`], which every other change is.
+        _ => "This change will require a blue/green deployment.",
     }
 }

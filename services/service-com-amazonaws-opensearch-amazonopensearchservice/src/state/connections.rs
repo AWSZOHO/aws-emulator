@@ -209,9 +209,14 @@ impl Connection {
             connection_id: Some(self.connection_id.clone()),
             connection_status: Some(InboundConnectionStatus {
                 status_code: Some(self.inbound_status().to_string()),
-                // "Information about the connection": carried only where the status
-                // has something to say the code itself does not.
-                message: self.status_message.clone(),
+                // "Information about the connection": what the status has to say
+                // beyond its code where there is anything, and the text that says
+                // there is not where there is none — from the point the service has
+                // taken the connection in hand ([`inbound_status_message`]).
+                message: inbound_status_message(
+                    self.inbound_status(),
+                    self.status_message.as_deref(),
+                ),
             }),
             connection_mode: Some(self.connection_mode.clone()),
         }
@@ -234,6 +239,61 @@ pub fn connection_successor(status: &str) -> Option<&'static str> {
         CONNECTION_STATUS_DELETING => Some(CONNECTION_STATUS_DELETED),
         _ => None,
     }
+}
+
+/// The statuses in which a cross-cluster connection WAITS on its destination domain's
+/// owner: the request is there to be decided, or the decision to take it has been made
+/// and the service has not begun putting the connection in place.
+///
+/// Nothing has been said about such a connection beyond where it is, so its status
+/// carries no message; from the point the service takes it in hand — provisioning it,
+/// carrying a refusal out, taking it down — every report of it carries one
+/// ([`inbound_status_message`]).
+const INBOUND_STATUSES_AWAITING_THE_OWNER: [&str; 2] = [
+    CONNECTION_STATUS_PENDING_ACCEPTANCE,
+    CONNECTION_STATUS_APPROVED,
+];
+
+/// `InboundConnectionStatus$Message` for a connection at `status`, with `detail` what
+/// its status has to say beyond its code, if anything.
+///
+/// A connection the service has taken in hand always reports a message, so a client
+/// reading one unconditionally finds it: the detail where there is any, and
+/// [`CONNECTION_STATUS_NO_DETAIL`] where the status code says it all. One that waits
+/// on its destination owner reports none at all
+/// ([`INBOUND_STATUSES_AWAITING_THE_OWNER`]).
+pub fn inbound_status_message(status: &str, detail: Option<&str>) -> Option<String> {
+    match detail {
+        Some(detail) => Some(detail.to_string()),
+        None if INBOUND_STATUSES_AWAITING_THE_OWNER.contains(&status) => None,
+        None => Some(CONNECTION_STATUS_NO_DETAIL.to_string()),
+    }
+}
+
+/// The connection properties a connection created in `connection_mode` HOLDS, given
+/// the ones its create named.
+///
+/// A [`CONNECTION_MODE_DIRECT`] connection is the one cross-cluster search runs over,
+/// and whether such a search tolerates the remote cluster being down is a property OF
+/// that connection: it carries a `SkipUnavailable` setting whether or not the create
+/// named one, at [`SKIP_UNAVAILABLE_ENABLED`] where it named none. Everything the
+/// create did name is kept exactly as it was given, and a connection in the other mode
+/// holds the properties it was created with and no more — `Endpoint` is the property
+/// of that mode ("applicable for VPC_ENDPOINT connection mode").
+pub fn resolved_connection_properties(
+    connection_mode: &str,
+    requested: Option<ConnectionProperties>,
+) -> Option<ConnectionProperties> {
+    if connection_mode != CONNECTION_MODE_DIRECT {
+        return requested;
+    }
+    let mut properties = requested.unwrap_or_default();
+    let mut cross_cluster_search = properties.cross_cluster_search.unwrap_or_default();
+    if cross_cluster_search.skip_unavailable.is_none() {
+        cross_cluster_search.skip_unavailable = Some(SKIP_UNAVAILABLE_ENABLED.to_string());
+    }
+    properties.cross_cluster_search = Some(cross_cluster_search);
+    Some(properties)
 }
 
 /// A stored domain reference in the container the wire reports it in.
