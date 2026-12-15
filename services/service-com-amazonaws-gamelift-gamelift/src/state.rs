@@ -2646,6 +2646,30 @@ pub fn placement_not_found_message(placement_id: &str) -> String {
     )
 }
 
+/// What the service answers when the `PlacementId` a placement request asks for is
+/// already held by a stored placement — the message of the modelled
+/// `InvalidRequestException`.
+///
+/// A placement is the service's reservation for the game session a queue is asked to
+/// start, so the refusal names the reservation id the request carried and says it is
+/// taken; that id is the message's one variable part.
+pub fn placement_id_taken_message(placement_id: &str) -> String {
+    format!("Reservation id {placement_id} already exists")
+}
+
+/// What the service answers when a cancellation names a placement whose status is not
+/// `PENDING` — the message of the modelled `InvalidRequestException`.
+///
+/// "Cancels a game session placement that's in `PENDING` status", so the refusal states
+/// the rule and then the two values that break it for this request: the reservation id
+/// the request carried and the status the stored placement currently holds.
+pub fn placement_not_pending_message(placement_id: &str, status: &str) -> String {
+    format!(
+        "Only reservations in PENDING state may be cancelled. Reservation {placement_id} in \
+         {status} state"
+    )
+}
+
 /// A game session placement request, as `StartGameSessionPlacement` persisted it.
 #[derive(Debug, Clone)]
 pub struct GameSessionPlacementRecord {

@@ -214,9 +214,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 StopGameSessionPlacementErrorModeled::InvalidRequestException(
                     InvalidRequestException {
-                        message: Some(format!(
-                            "Game session placement {} is in {} status and cannot be cancelled.",
-                            placement.placement_id, placement.status
+                        message: Some(crate::state::placement_not_pending_message(
+                            &placement.placement_id,
+                            &placement.status,
                         )),
                     },
                 )

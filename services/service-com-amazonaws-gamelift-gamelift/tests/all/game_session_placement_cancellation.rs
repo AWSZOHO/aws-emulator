@@ -24,8 +24,7 @@
 //! drives the production dispatch path with, and `describe_placement` / `queue_with` are
 //! the placement helpers `game_session_placements` defines.
 
-use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 
@@ -37,8 +36,8 @@ use crate::hosting_loop::{
 
 /// The documented minimum a queue's `TimeoutInSeconds` may be
 /// (`smithy_query doc shape=CreateGameSessionQueueInput member=TimeoutInSeconds`: "The
-/// minimum value is 10 and the maximum value is 600."), and so the shortest wait a
-/// placement can time out in.
+/// minimum value is 10 and the maximum value is 600."), and so the shortest span in which a
+/// placement can time out.
 const MIN_QUEUE_TIMEOUT_SECONDS: u64 = 10;
 
 /// Start the placement `request` describes and answer the placement the response reports.
@@ -394,7 +393,13 @@ async fn stopping_a_placement_the_queue_has_finished_with_is_refused() {
         }),
     )
     .await;
-    sleep(Duration::from_secs(MIN_QUEUE_TIMEOUT_SECONDS) + Duration::from_millis(500));
+    // The timeout is owed at an instant, whether or not anybody waits for it: the store's
+    // own `tick` is what materialises a change the clock has made due, so the test hands it
+    // the instant the timeout comes due instead of sleeping until then.
+    gamelift
+        .state()
+        .lock()
+        .tick(SystemTime::now() + Duration::from_secs(MIN_QUEUE_TIMEOUT_SECONDS + 1));
 
     for (label, placement_id, expected_status) in [
         ("a placement already canceled", "already-cancelled", "CANCELLED"),
@@ -422,8 +427,8 @@ async fn stopping_a_placement_the_queue_has_finished_with_is_refused() {
         );
         let message = error_message(&body);
         let expected = format!(
-            "Game session placement {placement_id} is in {expected_status} status and cannot be \
-             cancelled."
+            "Only reservations in PENDING state may be cancelled. Reservation {placement_id} in \
+             {expected_status} state"
         );
         assert_eq!(
             message, expected,

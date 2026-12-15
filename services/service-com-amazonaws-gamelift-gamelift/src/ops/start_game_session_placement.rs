@@ -355,10 +355,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .game_session_placements
             .contains_key(&input.placement_id)
         {
-            return Err(invalid(format!(
-                "A game session placement with id {} already exists; a placement id identifies \
-                 one placement request.",
-                input.placement_id
+            return Err(invalid(crate::state::placement_id_taken_message(
+                &input.placement_id,
             )));
         }
         if state.game_session_placements.len() >= MAX_GAME_SESSION_PLACEMENTS_PER_ACCOUNT {
