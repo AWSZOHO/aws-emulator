@@ -3968,6 +3968,62 @@ pub fn unoffered_foundation_model(identifier: &str) -> UnofferedFoundationModel 
 /// `modelIdentifier` from the bare model id the same member admits ([`names_arn_of`]).
 pub const FOUNDATION_MODEL_RESOURCE_TYPE: &str = "foundation-model";
 
+/// The form the `<modelId>` segment of a `foundation-model` ARN is written in, as
+/// `FoundationModelArn`'s own pattern spells it after `…::foundation-model/`
+/// (`smithy_query(query="shape",shape="FoundationModelArn")`): a provider token, a `.`, the
+/// model's name in up to three further `.`-separated tokens and up to two `:`-separated
+/// qualifiers. Anchored, so it describes the WHOLE segment rather than something found in
+/// it, and a MODEL CONSTANT like every expression this service holds a value to.
+pub const FOUNDATION_MODEL_ID_PATTERN: &str =
+    "^[a-z0-9-]{1,63}[.]{1}([a-z0-9-]{1,63}[.]){0,2}[a-z0-9-]{1,63}([:][a-z0-9-]{1,63}){0,2}$";
+
+/// Whether `model_id` is written in the form a Bedrock model id is written in at all
+/// ([`FOUNDATION_MODEL_ID_PATTERN`]).
+///
+/// A question about the VALUE rather than about the catalogue, and asked ahead of it: an id
+/// outside that form names no model for a lookup to miss, so what a request carrying one
+/// got wrong is the identifier itself rather than which models this account holds. Which
+/// model such a form names, if any, is the catalogue's own answer
+/// ([`FoundationModelCatalog::resolve_base_model`]).
+#[must_use]
+pub fn is_foundation_model_id_form(model_id: &str) -> bool {
+    ::service_common::unapplied_patterns::modelled_pattern_admits(
+        FOUNDATION_MODEL_ID_PATTERN,
+        model_id,
+    )
+}
+
+/// Whether `value` is an ARN of this service naming a `foundation-model` whose `<modelId>`
+/// segment carries no Bedrock model id at all ([`is_foundation_model_id_form`]).
+///
+/// The question a member whose own `@pattern` admits any resource id has to answer about an
+/// ARN before it resolves one: a `foundation-model` ARN states WHICH model id it addresses,
+/// and that part of it is written in one form, so a segment outside that form is an ARN
+/// this service cannot read rather than a model it does not hold. An ARN naming any other
+/// resource type, and a value that is no ARN of this service, are values this check has
+/// nothing to say about — their own form is stated where that resource type is read.
+#[must_use]
+pub fn foundation_model_arn_carries_no_model_id(value: &str) -> bool {
+    ::service_common::arn::parse_of(value, ARN_NAMESPACE).is_some_and(|arn| {
+        arn.resource_type() == FOUNDATION_MODEL_RESOURCE_TYPE
+            && arn
+                .resource
+                .split_once('/')
+                .is_none_or(|(_, model_id)| !is_foundation_model_id_form(model_id))
+    })
+}
+
+/// What this control plane answers for a `foundation-model` ARN whose `<modelId>` segment
+/// carries no Bedrock model id ([`foundation_model_arn_carries_no_model_id`]).
+///
+/// RECORDED behaviour: Amazon Bedrock refuses such a value as INVALID INPUT — the modelled
+/// `ValidationException`, 400 — rather than as a resource it does not hold, and the sentence
+/// is wholly fixed text, naming neither the ARN, nor the model id in it, nor the member that
+/// carried it. It is the same sentence this service answers for every other value it cannot
+/// read as the ARN its member names ([`JOB_ARN_INVALID`]), so it is read from there rather
+/// than spelled a second time: one wording for one class.
+pub const FOUNDATION_MODEL_ARN_INVALID: &str = JOB_ARN_INVALID;
+
 /// What this control plane answers for a model id whose model has reached end of life.
 ///
 /// Taken from the Bedrock Runtime emulator, which states the same refusal for the same

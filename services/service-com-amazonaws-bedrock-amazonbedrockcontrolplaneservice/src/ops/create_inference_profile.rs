@@ -19,7 +19,13 @@
 //! ([`refused_model_source`]): `copyFrom` is a member of a UNION, whose member schema
 //! carries its name and type without the `@length` and `@pattern` its target shape
 //! declares, so the boundary walk cannot hold a value submitted there to them and this
-//! handler does. A source whose FORM the model admits but that names no model this service
+//! handler does. That member's own expression admits any `[a-zA-Z0-9-:.]+` resource id, so
+//! the id a `foundation-model` source names is held to the form a Bedrock model id is
+//! written in as well ([`crate::state::foundation_model_arn_carries_no_model_id`]), ahead of
+//! any catalogue read: a segment outside that form states no model id, which is an ARN this
+//! service cannot read (`ValidationException`, 400,
+//! [`crate::state::FOUNDATION_MODEL_ARN_INVALID`]) rather than a model it does not hold. A
+//! source whose FORM the model admits but that names no model this service
 //! holds is a missing resource instead — the modelled `ResourceNotFoundException` (404,
 //! [`MODEL_SOURCE_NOT_FOUND`]) — because a profile tracks the metrics and costs of a model
 //! and there would be none to track.
@@ -207,6 +213,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The model id the source ARN STATES, held to the form a Bedrock model id is written
+        // in before any catalogue is read: the member's own expression admits any resource id,
+        // while a `foundation-model` ARN names its model in one form, so a segment outside
+        // that form is an ARN this service cannot read rather than a model it does not hold —
+        // which is the refusal the 404 below is reserved for.
+        let InferenceProfileModelSource::copyFrom(source_arn) = &input.model_source;
+        if crate::state::foundation_model_arn_carries_no_model_id(source_arn) {
+            return Err(CreateInferenceProfileErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::FOUNDATION_MODEL_ARN_INVALID.to_string()),
+                },
+            )
+            .into());
+        }
+
         let tag_count = input.tags.as_ref().map_or(0, Vec::len);
         if tag_count > crate::state::MAX_TAGS_PER_RESOURCE {
             return Err(CreateInferenceProfileErrorModeled::TooManyTagsException(
@@ -273,7 +294,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let id = store.mint_inference_profile_id(now);
         let arn = crate::state::application_inference_profile_arn(&region, &id);
-        let InferenceProfileModelSource::copyFrom(source_arn) = &input.model_source;
         let record = crate::state::InferenceProfileRecord {
             arn: arn.clone(),
             id,

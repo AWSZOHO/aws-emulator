@@ -18,8 +18,10 @@
 //!    source naming no profile this service publishes tracks the model its own id carries.
 //! 3. **A source that names no model mints nothing**: a value outside
 //!    `InferenceProfileModelSourceArn`'s `@length` or `@pattern` is refused with the modelled
-//!    `ValidationException` (400) naming `modelSource.copyFrom`, and one whose form the model
-//!    admits that names no model this service holds with the modelled
+//!    `ValidationException` (400) naming `modelSource.copyFrom`, a `foundation-model` ARN
+//!    whose model-id segment is outside the form `FoundationModelArn` writes one in with the
+//!    same error and the fixed invalid-ARN sentence, and one whose form the model admits
+//!    that names no model this service holds with the modelled
 //!    `ResourceNotFoundException` (404).
 //! 4. **A replayed `clientRequestToken` mints nothing new**, and two distinct tokens mint
 //!    two profiles.
@@ -573,16 +575,22 @@ async fn a_model_source_that_names_no_model_mints_nothing() {
     const PATTERN_CLAUSE: &str = "Member must satisfy regular expression pattern: ";
     const NOT_FOUND_MESSAGE: &str = "Model not found.";
     let foundation_prefix = format!("arn:aws:bedrock:{REGION}::foundation-model/");
-    // One character past the published maximum, and a value of exactly that maximum: the
-    // bound itself is INSIDE the form, so the longest admitted value is refused for the model
-    // it names rather than for its size.
+    // One character past the published maximum: the bound is the member's own, so a value
+    // past it is refused for its SIZE whatever it names.
     let one_past_the_maximum = format!(
         "{foundation_prefix}{}",
         "a".repeat(2049 - foundation_prefix.len())
     );
+    // The bound is tested on the resource type whose id the model leaves free-form: an
+    // `inference-profile` id is `[a-zA-Z0-9-:.]+` (`InferenceProfileId`), so a value of
+    // exactly the maximum length is admitted by its form and refused for the profile it
+    // names. A `foundation-model` id cannot be that long and stay a model id at all
+    // (`FoundationModelArn` bounds every token of one at 63 characters), which is the rule
+    // `a_foundation_model_source_outside_the_model_id_form_is_an_invalid_arn` covers.
+    let profile_prefix = format!("arn:aws:bedrock:{REGION}:{ACCOUNT}:inference-profile/");
     let at_the_maximum = format!(
-        "{foundation_prefix}{}",
-        "a".repeat(2048 - foundation_prefix.len())
+        "{profile_prefix}{}",
+        "a".repeat(2048 - profile_prefix.len())
     );
 
     // (case, copyFrom, the requirement the clause must state). The rows differ along the
@@ -616,7 +624,7 @@ async fn a_model_source_that_names_no_model_mints_nothing() {
 
     // (case, copyFrom) — the form is admitted and the source names nothing. The rows differ
     // along the resource type the ARN names and WHY nothing answers to it: a model id no
-    // published row carries, the same inside a value of the longest admitted length, a
+    // published row carries, a profile id of exactly the longest admitted length, a
     // system-defined profile id this service publishes no profile over, one published in
     // another geography than the region the ARN names, and one carrying no geography prefix
     // at all.
@@ -626,7 +634,7 @@ async fn a_model_source_that_names_no_model_mints_nothing() {
             foundation_model_source(REGION, MODEL_NOTHING_ANSWERS_TO),
             ),
         (
-            "a value of exactly the maximum length",
+            "a profile source of exactly the maximum length",
             at_the_maximum,
         ),
         (
@@ -733,6 +741,173 @@ async fn a_model_source_that_names_no_model_mints_nothing() {
         admitted.len(),
         "the refused creates must mint nothing, so only the accepted controls are held, got \
          {held}: {:?}",
+        listed.body
+    );
+}
+
+#[tokio::test]
+async fn a_foundation_model_source_outside_the_model_id_form_is_an_invalid_arn() {
+    // `copyFrom`'s own expression admits any `[a-zA-Z0-9-:.]+` resource id
+    // (`smithy_query(query="shape",shape="InferenceProfileModelSourceArn")`), while a
+    // `foundation-model` ARN writes the model id it addresses in ONE form: the segment after
+    // `…::foundation-model/` as `FoundationModelArn`'s pattern spells it
+    // (`^arn:aws(-[^:]+)?:bedrock:[a-z0-9-]{1,20}::foundation-model/[a-z0-9-]{1,63}[.]{1}([a-z0-9-]{1,63}[.]){0,2}[a-z0-9-]{1,63}([:][a-z0-9-]{1,63}){0,2}$`,
+    // `smithy_query(query="shape",shape="FoundationModelArn")`). A segment outside that form
+    // states no model id at all, so the ARN is one this service cannot read — 400
+    // `ValidationException`, the fixed sentence below — rather than a model it does not hold,
+    // which is the 404 the next table keeps.
+    const ARN_INVALID_MESSAGE: &str = "The provided ARN is invalid.";
+    const NOT_FOUND_MESSAGE: &str = "Model not found.";
+
+    // The longest token that form admits, and one character past that published bound.
+    let longest_token = "a".repeat(63);
+    let one_token_too_long = "a".repeat(64);
+
+    // (case, the model id written into the source ARN). The rows differ along HOW the id
+    // leaves the model-id form: no provider token at all (the id carries no `.`), a provider
+    // with nothing after it, an uppercase spelling `copyFrom` admits and the model id form
+    // does not, more `.`-separated tokens than the form admits, more `:`-separated qualifiers
+    // than it admits, and a token one character past the 63 the form bounds each at.
+    let outside_the_model_id_form: &[(&str, String)] = &[
+        ("no provider token at all", "not-a-model-id".to_string()),
+        ("a provider token and nothing after it", "acme.".to_string()),
+        (
+            "an uppercase spelling of a published model id",
+            CATALOG_MODEL.to_uppercase(),
+        ),
+        (
+            "more dot-separated tokens than the form admits",
+            "acme.labs.west.nano.not-a-model-v1".to_string(),
+        ),
+        (
+            "more qualifiers than the form admits",
+            "acme.not-a-model-v1:0:200k:extra".to_string(),
+        ),
+        (
+            "a token one character past the published bound",
+            format!("{one_token_too_long}.not-a-model-v1"),
+        ),
+    ];
+
+    // (case, the model id written into the source ARN) — ids INSIDE that form that name no
+    // model this service holds, which stay the missing resource they were. The rows differ
+    // along the part of the form they exercise: the plain `<provider>.<model>` spelling, the
+    // longest token the form admits, the dot-separated and the qualified spellings it admits.
+    let inside_the_model_id_form: &[(&str, String)] = &[
+        (
+            "a model id nothing answers to",
+            MODEL_NOTHING_ANSWERS_TO.to_string(),
+        ),
+        (
+            "a token of exactly the published bound",
+            format!("{longest_token}.not-a-model-v1"),
+        ),
+        (
+            "the dot-separated spelling the form admits",
+            "acme.labs.not-a-model-v1".to_string(),
+        ),
+        (
+            "the qualified spelling the form admits",
+            "acme.not-a-model-v1:0:200k".to_string(),
+        ),
+    ];
+
+    let emu = emulator();
+    for (case, model_id) in outside_the_model_id_form {
+        let source = foundation_model_source(REGION, model_id);
+        let reply = create(&emu, create_body("invalid source arn", &source)).await;
+        assert_eq!(
+            reply.status, 400,
+            "case {case:?}: an ARN stating no model id must be refused 400, got {} {:?}",
+            reply.status, reply.body
+        );
+        assert_eq!(
+            reply.error.as_deref(),
+            Some("ValidationException"),
+            "case {case:?}: the refusal must be the modelled ValidationException, got {:?}",
+            reply.error
+        );
+        assert_eq!(
+            reply.text("message"),
+            ARN_INVALID_MESSAGE,
+            "case {case:?}: the refusal states that the ARN is invalid, got {:?}",
+            reply.body
+        );
+    }
+
+    for (case, model_id) in inside_the_model_id_form {
+        let source = foundation_model_source(REGION, model_id);
+        let reply = create(&emu, create_body("unheld source model", &source)).await;
+        assert_eq!(
+            reply.status, 404,
+            "case {case:?}: an id the form admits that names no model must be refused 404, \
+             got {} {:?}",
+            reply.status, reply.body
+        );
+        assert_eq!(
+            reply.error.as_deref(),
+            Some("ResourceNotFoundException"),
+            "case {case:?}: the refusal must be the modelled ResourceNotFoundException, got \
+             {:?}",
+            reply.error
+        );
+        assert_eq!(
+            reply.text("message"),
+            NOT_FOUND_MESSAGE,
+            "case {case:?}: the refusal states that the model was not found, got {:?}",
+            reply.body
+        );
+    }
+
+    // The OTHER resource type `copyFrom` admits is untouched: the model states no narrower
+    // form for an `inference-profile` id (`InferenceProfileId` is `^[a-zA-Z0-9-:.]+$`), so a
+    // free-form id there is resolved and reported missing rather than refused as an ARN.
+    let profile_source = system_profile_source(REGION, "not-a-profile-id");
+    let reply = create(&emu, create_body("unheld source profile", &profile_source)).await;
+    assert_eq!(
+        reply.status, 404,
+        "a system-defined profile id naming no profile must stay a 404, got {} {:?}",
+        reply.status, reply.body
+    );
+    assert_eq!(
+        reply.text("message"),
+        NOT_FOUND_MESSAGE,
+        "a system-defined profile id naming no profile states that the model was not found, \
+         got {:?}",
+        reply.body
+    );
+
+    // The control: an id INSIDE the form that names a model this service holds is created,
+    // and the created profile tracks that model when it is read back.
+    let held = foundation_model_source(REGION, CATALOG_MODEL);
+    let arn = given_profile(&emu, "model id form control", &held).await;
+    let read = get(&emu, &arn).await;
+    assert_eq!(
+        read.status, 200,
+        "the created profile must be read back, got {} {:?}",
+        read.status, read.body
+    );
+    assert_eq!(
+        reported_models("model id form control", &read),
+        vec![model_arn(REGION, CATALOG_MODEL)],
+        "the created profile tracks the model its source named, got {:?}",
+        read.body
+    );
+
+    // And every refused create minted NOTHING: the control is the only profile held.
+    let listed = emu
+        .call("GET", "/inference-profiles?type=APPLICATION", None)
+        .await;
+    let summaries = listed
+        .get("inferenceProfileSummaries")
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .len();
+    assert_eq!(
+        summaries, 1,
+        "the refused creates must mint nothing, so only the control is held, got \
+         {summaries}: {:?}",
         listed.body
     );
 }
