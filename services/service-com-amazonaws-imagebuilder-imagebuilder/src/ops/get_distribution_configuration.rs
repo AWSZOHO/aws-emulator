@@ -187,17 +187,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 GetDistributionConfigurationErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
                         // An ARN this Region holds no distribution configuration under is
-                        // reported the way a call whose WHOLE SUBJECT is one configuration
-                        // it addresses by that configuration's own ARN reports one — this
-                        // read beside `GetInfrastructureConfiguration` and that family's
-                        // delete: the ARN the request carried, quoted, naming no kind
-                        // (`crate::state::resource_arn_not_found_message`). The
-                        // kind-naming sentence
-                        // (`crate::state::required_resource_not_found_message`) belongs to
-                        // the lookups that resolve a resource as something ELSE their
-                        // request needed — a reference a create or an update resolves, a
-                        // tagging write — and to the versioned families' own reads.
-                        message: Some(crate::state::resource_arn_not_found_message(
+                        // reported as the required resource the request could not resolve,
+                        // naming the kind that ARN identifies
+                        // (`crate::state::required_resource_not_found_message`) — the
+                        // sentence every route of this service carries, this family's own
+                        // update and delete included, so the family answers one wording on
+                        // every route that resolves one of its configurations. Only the
+                        // INFRASTRUCTURE configuration family's own read and delete quote
+                        // the ARN alone (`crate::state::resource_arn_not_found_message`).
+                        message: Some(crate::state::required_resource_not_found_message(
                             &input.distribution_configuration_arn,
                         )),
                     },

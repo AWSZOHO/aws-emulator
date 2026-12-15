@@ -13,10 +13,12 @@
 //! — reports an ARN the calling Region resolves nothing for with the error this service models
 //! for a resource it does not hold (`ResourceNotFoundException`, HTTP 404,
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")`), in the sentence recorded
-//! for THAT route: the ARN the request carried, quoted, naming no kind — "The resource ARN
-//! '<arn>' was not found." The calls that MUTATE a configuration, and the reference a create
-//! resolves, name the kind the ARN identifies instead, "The following required resource
-//! '<Kind>' cannot be found: '<arn>'."
+//! for the FAMILY that ARN names: the INFRASTRUCTURE configuration's read quotes the ARN the
+//! request carried and names no kind — "The resource ARN '<arn>' was not found." — while the
+//! DISTRIBUTION configuration is reported as the required resource it is, naming the kind its
+//! ARN identifies, "The following required resource '<Kind>' cannot be found: '<arn>'.", on
+//! every route of its own family (read, update and delete alike) and wherever else a request
+//! only referenced one.
 //!
 //! The rows span what the rule generalises over: which configuration family the ARN names, why
 //! the ARN resolves to nothing (nothing ever created it, it was created and deleted, its name
@@ -201,14 +203,20 @@ fn infrastructure_body(region: &str, name: &str) -> Value {
     })
 }
 
-/// A configuration's own read quotes the ARN alone, whichever family it names.
-fn configuration_read_sentence(arn: &str) -> String {
+/// The INFRASTRUCTURE configuration's own read quotes the ARN alone, naming no kind.
+fn infrastructure_read_sentence(arn: &str) -> String {
     arn_sentence(arn)
+}
+
+/// The DISTRIBUTION configuration's own read names the kind its ARN identifies, as every
+/// other route of that family does.
+fn distribution_read_sentence(arn: &str) -> String {
+    kind_sentence("DistributionConfiguration", arn)
 }
 
 const DISTRIBUTION: Family = Family {
     label: "the distribution configuration",
-    read_sentence: configuration_read_sentence,
+    read_sentence: distribution_read_sentence,
     resource: "distribution-configuration",
     create: "/CreateDistributionConfiguration",
     body: distribution_body,
@@ -219,7 +227,7 @@ const DISTRIBUTION: Family = Family {
 
 const INFRASTRUCTURE: Family = Family {
     label: "the infrastructure configuration",
-    read_sentence: configuration_read_sentence,
+    read_sentence: infrastructure_read_sentence,
     resource: "infrastructure-configuration",
     create: "/CreateInfrastructureConfiguration",
     body: infrastructure_body,
@@ -249,9 +257,9 @@ async fn create(router: &MultiServiceRouter, family: Family, region: &str, name:
 }
 
 /// RULE: each configuration family's own read reports an ARN it could not resolve in the
-/// sentence recorded for that route.
+/// sentence recorded for that family.
 #[tokio::test]
-async fn a_configuration_read_quotes_the_arn_it_could_not_resolve() {
+async fn a_configuration_read_reports_an_unresolvable_arn_in_its_familys_sentence() {
     for family in [DISTRIBUTION, INFRASTRUCTURE] {
         let router = emulator();
 
@@ -351,8 +359,8 @@ async fn a_configuration_read_quotes_the_arn_it_could_not_resolve() {
 }
 
 /// RULE's boundary: the SAME absent ARN sent through a call that MUTATES a distribution
-/// configuration names the kind that ARN identifies instead, so the sentence follows the route
-/// rather than the ARN.
+/// configuration names the kind that ARN identifies too, so the family answers one sentence on
+/// every route that resolves one of its configurations.
 #[tokio::test]
 async fn a_call_that_mutates_a_configuration_names_the_kind_its_arn_identifies() {
     let router = emulator();

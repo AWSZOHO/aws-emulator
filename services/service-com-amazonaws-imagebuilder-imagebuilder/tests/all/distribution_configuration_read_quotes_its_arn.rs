@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end HTTP tests for the not-found sentence each CONFIGURATION's own READ carries: the
-//! ARN it was asked for, quoted by itself, on both families' reads — beside the routes that
-//! MUTATE a configuration or resolve a reference to one, which name the kind the ARN identifies.
+//! kind its ARN identifies on the DISTRIBUTION family's read, as on every other route of that
+//! family and on the routes that resolve a reference to one — beside the INFRASTRUCTURE
+//! family's read, which quotes the ARN it was asked for by itself.
 //!
 //! Every case drives the real wire path — the production `MultiServiceRouter`, restJson1
 //! serialization, the modelled-constraint walk and the handlers — so what is asserted is what
@@ -11,14 +12,15 @@
 //! The rule under test: a lookup this service resolves to nothing is refused with the error it
 //! models for a resource it does not hold (`ResourceNotFoundException`, HTTP 404;
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")` gives the shape and no
-//! message text), and WHICH sentence that refusal carries follows the ROUTE that looked the
-//! resource up, not the shape of the request: a configuration's own read
+//! message text), and WHICH sentence that refusal carries follows the FAMILY of the resource it
+//! looked up, not the shape of the request: the DISTRIBUTION configuration is reported as the
+//! required resource it is, naming the kind its ARN identifies — "The following required
+//! resource '<Kind>' cannot be found: '<arn>'." — on its own read
 //! (`smithy_query(query="operation",operation="GetDistributionConfiguration,GetInfrastructureConfiguration")`,
-//! each taking one required `@httpQuery` ARN as its whole subject) quotes that ARN by itself,
-//! "The resource ARN '<arn>' was not found.", while a route that MUTATES a configuration, a
-//! tagging write on one, and a reference another resource's request carried report it as the
-//! required resource it is, naming the kind its ARN identifies: "The following required resource
-//! '<Kind>' cannot be found: '<arn>'."
+//! each taking one required `@httpQuery` ARN as its whole subject), on its update and delete, on
+//! a tagging write and wherever another resource's request carried a reference to one, while the
+//! INFRASTRUCTURE configuration's own read quotes that ARN by itself, "The resource ARN '<arn>'
+//! was not found."
 //!
 //! The rows span what the rule generalises over: why the ARN resolves to nothing (nothing ever
 //! created it, it was created and deleted, it was created and then updated and deleted, its name
@@ -49,15 +51,15 @@ fn kind_sentence(kind: &str, arn: &str) -> String {
     format!("The following required resource '{kind}' cannot be found: '{arn}'.")
 }
 
-/// The sentence a CONFIGURATION's own read carries: the ARN alone.
+/// The sentence the INFRASTRUCTURE configuration's own read carries: the ARN alone.
 fn arn_sentence(arn: &str) -> String {
     format!("The resource ARN '{arn}' was not found.")
 }
 
-/// The sentence the DISTRIBUTION configuration's own read carries: the ARN alone, as the
-/// sibling family's read does.
+/// The sentence the DISTRIBUTION configuration's own read carries: the kind its ARN
+/// identifies, as every other route of that family reports one.
 fn distribution_sentence(arn: &str) -> String {
-    arn_sentence(arn)
+    kind_sentence("DistributionConfiguration", arn)
 }
 
 /// One emulator with an empty store, mounted exactly as the router mounts it.
@@ -220,11 +222,12 @@ async fn assert_reports_missing(
     actual
 }
 
-/// RULE: the distribution configuration's own read reports an ARN it could not resolve by
-/// quoting that ARN, naming no kind, whatever the reason the ARN resolves to nothing and
-/// whatever form the ARN takes — and the ARN is that sentence's only variable part.
+/// RULE: the distribution configuration's own read reports an ARN it could not resolve as the
+/// required resource it is, naming the kind that ARN identifies, whatever the reason the ARN
+/// resolves to nothing and whatever form the ARN takes — and the ARN is that sentence's only
+/// variable part beside the kind.
 #[tokio::test]
-async fn a_distribution_configuration_read_quotes_the_arn_it_could_not_resolve() {
+async fn a_distribution_configuration_read_names_the_kind_it_could_not_resolve() {
     let router = emulator();
 
     // One stored configuration per name form the modelled pattern admits, each read back, so
@@ -367,8 +370,8 @@ async fn a_distribution_configuration_read_quotes_the_arn_it_could_not_resolve()
 }
 
 /// RULE's boundary: the sibling INFRASTRUCTURE configuration's own read quotes the ARN alone for
-/// the very same classes of miss, so the sentence belongs to the ROUTE that looked the resource
-/// up rather than to every call addressed by a configuration's own ARN.
+/// the very same classes of miss, so the sentence belongs to the FAMILY of the resource that was
+/// looked up rather than to every call addressed by a configuration's own ARN.
 #[tokio::test]
 async fn the_infrastructure_configuration_read_quotes_the_arn_alone() {
     let router = emulator();

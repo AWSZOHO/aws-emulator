@@ -7,14 +7,13 @@
 //! serialization, the modelled-constraint walk and the handlers — so what is asserted is what
 //! a signed AWS SDK request observes.
 //!
-//! The rule under test: which not-found sentence a refusal carries follows the ROUTE that
-//! looked the resource up. A lookup that resolves a distribution configuration as a resource
-//! its request REQUIRED — its delete, its update and a tagging write on it — reports one this
-//! service does not hold as that required resource, naming the kind its ARN identifies: "The
-//! following required resource 'DistributionConfiguration' cannot be found: '<arn>'.", while
-//! the family's OWN read quotes the ARN alone, "The resource ARN '<arn>' was not found." The
-//! second test pins the sibling INFRASTRUCTURE configuration, whose read and DELETE both quote
-//! the ARN alone too.
+//! The rule under test: which not-found sentence a refusal carries follows the FAMILY of the
+//! resource the call looked up. Every lookup of a distribution configuration — its read, its
+//! delete, its update and a tagging write on it — reports one this service does not hold as the
+//! required resource it is, naming the kind its ARN identifies: "The following required resource
+//! 'DistributionConfiguration' cannot be found: '<arn>'." The second test pins the sibling
+//! INFRASTRUCTURE configuration, whose read and DELETE instead quote the ARN alone, "The
+//! resource ARN '<arn>' was not found."
 //!
 //! The rows span what the rule generalises over: which operation performs the lookup, why the
 //! ARN resolves to nothing (never created, deleted after an accepted update, a name that only
@@ -42,8 +41,8 @@ fn kind_sentence(kind: &str, arn: &str) -> String {
     format!("The following required resource '{kind}' cannot be found: '{arn}'.")
 }
 
-/// The sentence a call addressed by a CONFIGURATION's own ARN on its read route, and the
-/// infrastructure family's delete route, is reported in: the ARN alone.
+/// The sentence the INFRASTRUCTURE configuration's own read route, and that family's delete
+/// route, report one this service does not hold in: the ARN alone.
 fn arn_sentence(arn: &str) -> String {
     format!("The resource ARN '{arn}' was not found.")
 }
@@ -187,9 +186,8 @@ async fn create_distribution(router: &MultiServiceRouter, region: &str, name: &s
 }
 
 /// Every lookup of the distribution configuration `arn`, as (operation, method, uri, body,
-/// the sentence a configuration it cannot resolve is reported in) — the routes that resolve one
-/// as a resource their request required name the kind its ARN identifies, and the family's own
-/// read quotes the ARN alone.
+/// the sentence a configuration it cannot resolve is reported in) — every route of the family
+/// names the kind its ARN identifies.
 fn distribution_lookups(
     region: &str,
     arn: &str,
@@ -202,7 +200,7 @@ fn distribution_lookups(
             "GET",
             format!("/GetDistributionConfiguration?distributionConfigurationArn={arn}"),
             None,
-            arn_sentence(arn),
+            kind.clone(),
         ),
         (
             "DeleteDistributionConfiguration".to_string(),
@@ -268,8 +266,8 @@ async fn assert_every_lookup_reports_it_missing(
 }
 
 /// RULE: a distribution configuration the calling Region holds nothing under is reported
-/// missing by every lookup of it, whatever the reason it resolves to nothing, each in the
-/// sentence its own route carries.
+/// missing by every lookup of it, whatever the reason it resolves to nothing, each naming the
+/// kind its ARN identifies.
 #[tokio::test]
 async fn every_lookup_of_a_missing_distribution_configuration_reports_it_missing() {
     let router = emulator();

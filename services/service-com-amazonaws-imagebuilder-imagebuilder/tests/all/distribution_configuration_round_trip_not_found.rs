@@ -2,7 +2,8 @@
 
 //! End-to-end HTTP tests for what the DISTRIBUTION configuration round trip answers once the
 //! configuration it created is gone: a create, a read back, an optional update and a delete,
-//! followed by the read and the update of the dead ARN.
+//! followed by the read and the update of the dead ARN — and, in the last test, the same round
+//! trip over one resource of each family whose own read is implemented.
 //!
 //! Every case drives the real wire path — the production `MultiServiceRouter`, restJson1
 //! serialization, the modelled-constraint walk and the handlers — so what is asserted is what a
@@ -12,16 +13,15 @@
 //! reported, on every route of that family that resolves one, with the not-found error this
 //! service models for a resource it does not hold (`ResourceNotFoundException`, HTTP 404; the
 //! shape carries one `message` member and no text,
-//! `smithy_query(query="shape",shape="ResourceNotFoundException")`), in the sentence THAT route
-//! carries: its own read (`GetDistributionConfiguration`) quotes the ARN alone, "The resource
-//! ARN '<arn>' was not found." — fixed text "The resource ARN '" and "' was not found.", the
-//! ARN its only variable part — while its update (`UpdateDistributionConfiguration`), which
-//! resolves the configuration as the resource its change REQUIRED, names the kind that ARN
-//! identifies, "The following required resource 'DistributionConfiguration' cannot be found:
-//! '<arn>'." Nothing else of the request — the Region it was signed for, the client token, the
-//! tags the configuration carried, how many target Regions it distributed to — reaches either
-//! sentence. The sibling INFRASTRUCTURE configuration's own read, which the boundary test pins,
-//! quotes the ARN alone too.
+//! `smithy_query(query="shape",shape="ResourceNotFoundException")`), as the required resource it
+//! is — naming the kind that ARN identifies and quoting the ARN: "The following required resource
+//! 'DistributionConfiguration' cannot be found: '<arn>'.", fixed text "The following required
+//! resource '", "' cannot be found: '" and "'." — whether the route asking is its own read
+//! (`GetDistributionConfiguration`) or its update (`UpdateDistributionConfiguration`). Nothing
+//! else of the request — the Region it was signed for, the client token, the tags the
+//! configuration carried, how many target Regions it distributed to — reaches the sentence. The
+//! sibling INFRASTRUCTURE configuration's own read, which the boundary test pins, quotes the ARN
+//! alone instead.
 //!
 //! The rows span what the rule generalises over: the form of the configuration name the modelled
 //! pattern admits (`DistributionConfigurationArn` is
@@ -52,7 +52,7 @@ fn kind_sentence(kind: &str, arn: &str) -> String {
     format!("The following required resource '{kind}' cannot be found: '{arn}'.")
 }
 
-/// The sentence a CONFIGURATION's own read carries: the ARN alone.
+/// The sentence the sibling INFRASTRUCTURE configuration's own read carries: the ARN alone.
 fn arn_sentence(arn: &str) -> String {
     format!("The resource ARN '{arn}' was not found.")
 }
@@ -218,7 +218,7 @@ struct RoundTrip {
 /// identifies and quoting that ARN, whatever the configuration carried while it lived and
 /// whichever of the two routes asks for it.
 #[tokio::test]
-async fn a_deleted_distribution_configuration_is_reported_by_its_route_s_own_sentence() {
+async fn a_deleted_distribution_configuration_is_reported_as_the_required_resource_it_is() {
     // The rows differ in the form of the name, the number of target Regions, the optional
     // members the create carried, and whether an update ran before the delete.
     let rows: &[RoundTrip] = &[
@@ -358,9 +358,9 @@ async fn a_deleted_distribution_configuration_is_reported_by_its_route_s_own_sen
             row.case
         );
 
-        // The two routes of the family whose whole subject is this ARN each report it in their
-        // own sentence: the read quotes the ARN, the update names the kind it had to resolve.
-        let expected = arn_sentence(&arn);
+        // The two routes of the family whose whole subject is this ARN each report it as the
+        // required resource it is, naming the kind that ARN identifies.
+        let expected = kind_sentence("DistributionConfiguration", &arn);
         let read_message = assert_reports_missing(
             &router,
             &format!("{}: the read after the delete", row.case),
@@ -381,7 +381,7 @@ async fn a_deleted_distribution_configuration_is_reported_by_its_route_s_own_sen
             "PUT",
             "/UpdateDistributionConfiguration",
             Some(&update),
-            &kind_sentence("DistributionConfiguration", &arn),
+            &expected,
         )
         .await;
 
@@ -404,7 +404,7 @@ async fn a_deleted_distribution_configuration_is_reported_by_its_route_s_own_sen
         // The sentence's fixed text is the same for every row: strip the ARN out of it and what
         // is left is the template.
         let skeleton = read_message.replace(arn.as_str(), "<arn>");
-        let template = arn_sentence("<arn>");
+        let template = kind_sentence("DistributionConfiguration", "<arn>");
         assert_eq!(
             skeleton, template,
             "case {:?}: expected the fixed text {template:?}, got {skeleton:?}",
@@ -473,6 +473,141 @@ async fn a_deleted_infrastructure_configuration_is_reported_by_its_arn_alone() {
             message, kind_naming,
             "case {name:?}: expected the read's own sentence, got the kind-naming one \
              {kind_naming:?}"
+        );
+    }
+}
+
+/// A build component document: one `build` phase, all the component the per-family table needs.
+const BUILD_DOCUMENT: &str = "name: HelloWorld\nschemaVersion: 1.0\nphases:\n  - name: build\n    steps:\n      - name: Greet\n        action: ExecuteBash\n        inputs:\n          commands:\n            - echo hello\n";
+
+/// One resource whose own READ is asked for after its delete: how it is created, read and
+/// deleted, and the sentence that resource's FAMILY reports it missing in.
+struct Family {
+    /// What this row is, named in every assertion it makes.
+    case: &'static str,
+    /// The create that stores one, and the body it carries.
+    create: &'static str,
+    body: Value,
+    /// The output member the create answers the minted ARN in.
+    minted: &'static str,
+    /// The read, up to the ARN it takes in its query string.
+    read: &'static str,
+    /// The delete, up to the ARN it takes in its query string.
+    delete: &'static str,
+    /// The kind this family's own read names, or `None` where it quotes the ARN alone.
+    read_kind: Option<&'static str>,
+}
+
+/// RULE's discriminator, in one store: the sentence a post-delete OWN READ carries is a fact of
+/// the resource's FAMILY, not of the route — the distribution configuration and the component
+/// are each reported as the required resource they are, naming the kind their ARN identifies,
+/// while the infrastructure configuration quotes the ARN alone.
+#[tokio::test]
+async fn each_familys_own_read_reports_a_deleted_resource_in_that_familys_sentence() {
+    let router = emulator();
+
+    // The rows span the families whose own read is implemented, and so the shapes of resource
+    // field an Image Builder ARN carries: a plain name (both configuration families) and a name
+    // with a version and a build number (the component), as the modelled `ImageBuilderArn`
+    // pattern lays them out
+    // (`smithy_query(query="shape",shape="ImageBuilderArn")`).
+    let rows: Vec<Family> = vec![
+        Family {
+            case: "the distribution configuration",
+            create: "/CreateDistributionConfiguration",
+            body: json!({
+                "name": "family-table-dist",
+                "clientToken": "family-table-dist-token",
+                "distributions": [entry(REGION, "family-table-dist")],
+            }),
+            minted: "distributionConfigurationArn",
+            read: "/GetDistributionConfiguration?distributionConfigurationArn=",
+            delete: "/DeleteDistributionConfiguration?distributionConfigurationArn=",
+            read_kind: Some("DistributionConfiguration"),
+        },
+        Family {
+            case: "the infrastructure configuration",
+            create: "/CreateInfrastructureConfiguration",
+            body: json!({
+                "name": "family-table-infra",
+                "clientToken": "family-table-infra-token",
+                "instanceProfileName": "EC2InstanceProfileForImageBuilder",
+            }),
+            minted: "infrastructureConfigurationArn",
+            read: "/GetInfrastructureConfiguration?infrastructureConfigurationArn=",
+            delete: "/DeleteInfrastructureConfiguration?infrastructureConfigurationArn=",
+            read_kind: None,
+        },
+        Family {
+            case: "the component build version",
+            create: "/CreateComponent",
+            body: json!({
+                "name": "family-table-component",
+                "semanticVersion": "1.0.0",
+                "platform": "Linux",
+                "clientToken": "family-table-component-token",
+                "data": BUILD_DOCUMENT,
+            }),
+            minted: "componentBuildVersionArn",
+            read: "/GetComponent?componentBuildVersionArn=",
+            delete: "/DeleteComponent?componentBuildVersionArn=",
+            read_kind: Some("Component"),
+        },
+    ];
+
+    for row in &rows {
+        let (status, created) =
+            call_in(&router, REGION, "PUT", row.create, Some(&row.body)).await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: expected HTTP 200 from the create, got {status} with {created}",
+            row.case
+        );
+        let arn = text(row.case, &created, row.minted);
+
+        // It reads back while it is stored, so the refusal below reports an ARN that resolved a
+        // moment earlier.
+        let (status, stored) =
+            call_in(&router, REGION, "GET", &format!("{}{arn}", row.read), None).await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: expected HTTP 200 reading it back, got {status} with {stored}",
+            row.case
+        );
+
+        let (status, deleted) =
+            call_in(&router, REGION, "DELETE", &format!("{}{arn}", row.delete), None).await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: expected HTTP 200 from the delete, got {status} with {deleted}",
+            row.case
+        );
+
+        let expected = match row.read_kind {
+            Some(kind) => kind_sentence(kind, &arn),
+            None => arn_sentence(&arn),
+        };
+        let message = assert_reports_missing(
+            &router,
+            &format!("{}: the read after the delete", row.case),
+            "GET",
+            &format!("{}{arn}", row.read),
+            None,
+            &expected,
+        )
+        .await;
+
+        // The sentence's fixed text is the same for every row of its family: strip the ARN out
+        // and what is left is that family's template.
+        let skeleton = message.replace(arn.as_str(), "<arn>");
+        let template = match row.read_kind {
+            Some(kind) => kind_sentence(kind, "<arn>"),
+            None => arn_sentence("<arn>"),
+        };
+        assert_eq!(
+            skeleton, template,
+            "case {:?}: expected the fixed text {template:?}, got {skeleton:?}",
+            row.case
         );
     }
 }

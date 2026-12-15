@@ -15,11 +15,12 @@
 //! calling Region resolves to nothing with the not-found error this service models
 //! (`ResourceNotFoundException`, HTTP 404,
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")`), and the sentence it carries
-//! is the one that ROUTE's own recorded answer gives it: a configuration's own read quotes the
-//! ARN and names no kind, "The resource ARN '<arn>' was not found.", where the routes that
-//! resolve a resource their request REQUIRED — a reference a create resolves, a tagging write,
-//! a mutation of a configuration — name the kind its ARN identifies, "The following required
-//! resource '<Kind>' cannot be found: '<arn>'.", which the boundary test pins.
+//! is the one recorded for the FAMILY it addresses: the INFRASTRUCTURE configuration's read
+//! quotes the ARN and names no kind, "The resource ARN '<arn>' was not found.", where the
+//! DISTRIBUTION configuration's read — like every other route that resolves a resource its
+//! request REQUIRED, a reference a create resolves, a tagging write, a mutation of a
+//! configuration — names the kind its ARN identifies, "The following required resource '<Kind>'
+//! cannot be found: '<arn>'.", which the boundary test pins.
 //!
 //! The rows span what the rule generalises over: which configuration family the ARN names, the
 //! form of the configuration name it carries (one character, hyphens, underscores and digits, a
@@ -227,16 +228,15 @@ struct Family {
     read: &'static str,
     /// The delete that clears one, up to the ARN it takes in its query string.
     delete: &'static str,
-    /// The kind this family's own READ names in its not-found sentence, where that route is
+    /// The kind this family's own READ names in its not-found sentence, where that family is
     /// recorded naming one, and `None` where it is recorded quoting the ARN alone.
     read_kind: Option<&'static str>,
 }
 
 impl Family {
     /// The whole sentence this family's own READ has to carry for `arn`: the one recorded for
-    /// THAT route — the ARN quoted by itself for both configuration families, with the
-    /// kind-naming alternative kept here because which sentence a route carries is a fact of
-    /// that route.
+    /// THAT family — the kind its ARN identifies for the distribution configuration, the ARN
+    /// quoted by itself for the infrastructure configuration.
     fn read_sentence(self, arn: &str) -> String {
         match self.read_kind {
             Some(kind) => kind_sentence(kind, arn),
@@ -254,7 +254,7 @@ const DISTRIBUTION: Family = Family {
     minted: "distributionConfigurationArn",
     read: "/GetDistributionConfiguration?distributionConfigurationArn=",
     delete: "/DeleteDistributionConfiguration?distributionConfigurationArn=",
-    read_kind: None,
+    read_kind: Some("DistributionConfiguration"),
 };
 
 /// The infrastructure configuration, as the model addresses it.
@@ -290,10 +290,10 @@ async fn create(router: &MultiServiceRouter, family: Family, region: &str, name:
 }
 
 /// RULE: the read of either configuration family reports an ARN the calling Region resolves to
-/// nothing under the sentence its own route carries, whatever form the ARN takes and whatever the
+/// nothing under the sentence its own family carries, whatever form the ARN takes and whatever the
 /// reason it resolves to nothing — and the ARN is that sentence's ONLY variable part.
 #[tokio::test]
-async fn a_configuration_read_reports_an_unresolvable_arn_in_its_routes_sentence() {
+async fn a_configuration_read_reports_an_unresolvable_arn_in_its_familys_sentence() {
     for family in [DISTRIBUTION, INFRASTRUCTURE] {
         let router = emulator();
 
