@@ -2401,6 +2401,11 @@ pub const MAX_DOCUMENTATION_VERSIONS_PER_API: usize = 300;
 /// API Gateway's default quota "Stages per API: 10".
 pub const MAX_STAGES_PER_API: usize = 10;
 
+/// API Gateway's default quota "Stage variables per stage: 100", which the service states
+/// in its own refusal of a map past it ([`too_many_stage_variables`]). A map AT the quota is
+/// one the service stores; one PAST it is refused — see [`bound_stage_variables`].
+pub const MAX_STAGE_VARIABLES_PER_STAGE: usize = 100;
+
 /// API Gateway's default quota "Authorizers per API: 10".
 pub const MAX_AUTHORIZERS_PER_API: usize = 10;
 
@@ -3752,119 +3757,6 @@ pub fn invalid_percent_traffic() -> String {
     )
 }
 
-/// The characters a STAGE VARIABLE's value is spelled from: the punctuation the member's
-/// own documentation publishes — "Variable names can have alphanumeric and underscore
-/// characters, and the values must match `[A-Za-z0-9-._~:/?#&=,]+`"
-/// (`smithy_query(query="doc", shape="Stage", member="variables")`) — plus the SPACE,
-/// which the service's own refusal of a rejected value names first among the symbols a
-/// value may carry ([`invalid_stage_variable_value`]) and which it stores verbatim. The
-/// set the service ENFORCES is the one its refusal enumerates, so a value a space appears
-/// in is a value this service stores rather than one it rejects.
-const STAGE_VARIABLE_VALUE_PUNCTUATION: &str = " -._~:/?#&=,";
-
-/// Refuse one stage variable this service will not store.
-///
-/// A NAME is spelled from "alphanumeric and underscore characters" — the WORD characters
-/// the service's own refusal of a rejected name asks for
-/// ([`invalid_stage_variable_name`]) — and is bounded in length by
-/// [`MAX_STAGE_VARIABLE_NAME_CHARS`]; a VALUE is spelled from the set the service stores a
-/// value from ([`STAGE_VARIABLE_VALUE_PUNCTUATION`]). Each published pattern is a `+`, so
-/// neither an empty name nor an empty value is one — a variable the stage could resolve to
-/// nothing is refused rather than stored.
-///
-/// WHICH HALF broke its rule decides the sentence: a name outside its character set earns
-/// the word-character sentence ([`invalid_stage_variable_name`]), one past the length bound
-/// earns the too-long sentence ([`stage_variable_name_too_long`]), and a value outside its
-/// set earns the value refusal ([`invalid_stage_variable_value`]) — each naming the map key
-/// it was set under. The name is checked before the value, so a variable whose name is not
-/// a name is reported as such rather than by its value.
-///
-/// One check for every place a stage variable rides on a request — `CreateStage`, the
-/// stage `CreateDeployment` creates, a patch of `/variables/{name}` and a canary's
-/// `stageVariableOverrides` — so one value is refused the same way wherever it was set.
-pub fn bound_stage_variable(name: &str, value: &str) -> Result<(), String> {
-    let named = !name.is_empty()
-        && name
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || character == '_');
-    if !named {
-        return Err(invalid_stage_variable_name(name));
-    }
-    if name.chars().count() > MAX_STAGE_VARIABLE_NAME_CHARS {
-        return Err(stage_variable_name_too_long(name));
-    }
-    let valued = !value.is_empty()
-        && value.chars().all(|character| {
-            character.is_ascii_alphanumeric()
-                || STAGE_VARIABLE_VALUE_PUNCTUATION.contains(character)
-        });
-    if !valued {
-        return Err(invalid_stage_variable_value(name));
-    }
-    Ok(())
-}
-
-/// The `BadRequestException` message for a stage variable whose NAME is outside the
-/// character set a name is spelled from.
-///
-/// API Gateway NAMES THE REJECTED NAME and then states the rule as the characters a name
-/// may be spelled from — `Invalid stage variable name: <name>.  Please use names with only
-/// word characters.` — so the message is BUILT FROM THE REQUEST: the name is the only
-/// variable part, everything else is fixed text (the double space after the period is AWS's
-/// own and is reproduced as served). "Word characters" is the same set the member
-/// documents, "alphanumeric and underscore characters". The VALUE half of the member has a
-/// refusal of its own ([`invalid_stage_variable_value`]), and a name past the length bound
-/// has another ([`stage_variable_name_too_long`]).
-///
-/// Shared, so every call that sets a stage variable reports one rejected name the same way.
-pub fn invalid_stage_variable_name(name: &str) -> String {
-    format!("Invalid stage variable name: {name}.  Please use names with only word characters.")
-}
-
-/// The longest a stage variable's NAME may be, as the service states the bound in its own
-/// refusal of a longer one: "The maximum length is 64"
-/// ([`stage_variable_name_too_long`]). A name AT the bound is one the service stores; one
-/// PAST it is refused.
-pub const MAX_STAGE_VARIABLE_NAME_CHARS: usize = 64;
-
-/// The `BadRequestException` message for a stage variable name past that bound.
-///
-/// API Gateway reports the NAME as the map's KEY here, quoted, and then states the bound —
-/// `The stage variable key '<key>' is too long.  The maximum length is <max>.` — so the
-/// message is BUILT FROM THE REQUEST: the key is its only variable part, the sentence and
-/// the bound are fixed text (the two spaces before "The maximum" are AWS's own). Shared by
-/// every call that sets a stage variable, so one over-long key is refused the same way
-/// wherever it rides.
-pub fn stage_variable_name_too_long(key: &str) -> String {
-    format!(
-        "The stage variable key '{key}' is too long.  The maximum length is \
-         {MAX_STAGE_VARIABLE_NAME_CHARS}."
-    )
-}
-
-/// The `BadRequestException` message for a stage variable whose VALUE is outside the set
-/// the service stores a value from — the empty string included.
-///
-/// API Gateway reports the value separately from the name and names the MAP KEY the
-/// rejected value was set under, then lists the characters a value may be spelled from:
-/// `Invalid stage variable value of key <key>.  Please use values with alphanumeric
-/// characters and the symbols ' ', -', '.', '_', ':', '/', '?', '&', '=', and ','.` so the
-/// message is BUILT FROM THE REQUEST — the key is the only variable part and is taken from
-/// the map the call carried, everything else is fixed text (the double space after the
-/// period and the unbalanced `-'` are AWS's own and are reproduced as served). An operator
-/// reading it can tell WHICH of a stage's variables was rejected, which is what a sentence
-/// stating only the rule cannot say.
-///
-/// Shared, so every call that sets a stage variable — a create, the stage a deployment
-/// creates, a `/variables/{name}` patch, a canary's overrides — names the offending key the
-/// same way.
-pub fn invalid_stage_variable_value(key: &str) -> String {
-    format!(
-        "Invalid stage variable value of key {key}.  Please use values with alphanumeric \
-         characters and the symbols ' ', -', '.', '_', ':', '/', '?', '&', '=', and ','."
-    )
-}
-
 /// The `NotFoundException` message for a `restApiId` that names no stored API.
 ///
 /// API Gateway does not state a fixed sentence here: it names the identifier it could
@@ -4929,4 +4821,6 @@ pub mod custom_domain_routing_rules;
 /// one — the identities those records are reported under, which name the account that owns
 /// them; re-exported whole, so a handler still reaches each name as `crate::state::…`.
 mod custom_domain_arn;
+mod stage_variables;
+pub use stage_variables::*;
 pub use custom_domain_arn::*;

@@ -751,12 +751,24 @@ fn apply_stage_patch(
             // whose variables were never set carries NO map at all, and setting (or
             // dropping) an entry is what gives it one — which is what keeps a stage
             // configured with an empty map distinct from one configured with none.
+            //
+            // How MANY variables the stage ends up with is bounded by API Gateway's own
+            // published per-stage quota, the same one `CreateStage` enforces, so a patch
+            // cannot take a stage past what a create may configure — and a patch that sets
+            // a name the stage already carries grows nothing.
+            let variables = entry.variables.get_or_insert_with(BTreeMap::new);
+            if matches!(patch.op, PatchOpKind::Add | PatchOpKind::Replace)
+                && !variables.contains_key(&name)
+            {
+                crate::state::bound_stage_variables(variables.len() + 1)
+                    .map_err(PatchFailure::BadRequest)?;
+            }
             patch_string_map(
-                entry.variables.get_or_insert_with(BTreeMap::new),
+                variables,
                 patch,
                 name,
-                MAX_COLLECTION_ENTRIES,
-                MAX_STRING_CHARS,
+                crate::state::MAX_STAGE_VARIABLES_PER_STAGE,
+                crate::state::MAX_STAGE_VARIABLE_VALUE_CHARS,
             )
         }
         "canarySettings" => apply_canary_patch(entry, patch, context.deployments),
@@ -817,8 +829,7 @@ fn apply_canary_promotion(
             .and_then(|canary| canary.stage_variable_overrides)
             .unwrap_or_default(),
     );
-    crate::state::bound_entries("variables", variables.len(), MAX_COLLECTION_ENTRIES)
-        .map_err(PatchFailure::BadRequest)?;
+    crate::state::bound_stage_variables(variables.len()).map_err(PatchFailure::BadRequest)?;
     // A promotion that merges nothing onto a stage whose variables were never set leaves
     // it with none: the member is reported for a stage that HAS a map, and this copy
     // gives it one only where the canary or the stage itself carried entries.
@@ -962,12 +973,20 @@ fn apply_canary_patch(
                 .unwrap_or_default()
                 .into_iter()
                 .collect();
+            // A canary's overrides are counted against the same per-stage quota the
+            // stage's own map is.
+            if matches!(nested.op, PatchOpKind::Add | PatchOpKind::Replace)
+                && !overrides.contains_key(&name)
+            {
+                crate::state::bound_stage_variables(overrides.len() + 1)
+                    .map_err(PatchFailure::BadRequest)?;
+            }
             patch_string_map(
                 &mut overrides,
                 &nested,
                 name,
-                MAX_COLLECTION_ENTRIES,
-                MAX_STRING_CHARS,
+                crate::state::MAX_STAGE_VARIABLES_PER_STAGE,
+                crate::state::MAX_STAGE_VARIABLE_VALUE_CHARS,
             )?;
             canary.stage_variable_overrides =
                 (!overrides.is_empty()).then(|| overrides.into_iter().collect());

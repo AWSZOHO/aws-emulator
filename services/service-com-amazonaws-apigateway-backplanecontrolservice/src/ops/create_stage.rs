@@ -253,9 +253,7 @@ pub fn stage_body_as_of(
 /// Called BEFORE the store lock is taken, so an over-sized request never reaches the
 /// records at all.
 fn bound_input(input: &CreateStageInput) -> Result<(), String> {
-    use crate::state::{
-        bound_chars, bound_entries, bound_tag, MAX_COLLECTION_ENTRIES, MAX_STRING_CHARS,
-    };
+    use crate::state::{bound_chars, bound_tag, MAX_STRING_CHARS};
 
     for (member, value) in [
         ("description", &input.description),
@@ -267,12 +265,14 @@ fn bound_input(input: &CreateStageInput) -> Result<(), String> {
         }
     }
     if let Some(variables) = &input.variables {
-        bound_entries("variables", variables.len(), MAX_COLLECTION_ENTRIES)?;
+        // How MANY variables a stage may carry is API Gateway's own published quota, not the
+        // emulator's generic collection guard, so a stage configured AT that quota is one
+        // this service creates.
+        crate::state::bound_stage_variables(variables.len())?;
         for (key, value) in variables {
-            bound_chars("a variables key", key, MAX_STRING_CHARS)?;
-            bound_chars("a variables value", value, MAX_STRING_CHARS)?;
-            // The name and the value go through the SAME check every other operation
-            // that sets a stage variable applies.
+            // Each HALF of one variable — its character set and its own published length —
+            // goes through the SAME check every other operation that sets a stage variable
+            // applies, so the refusal names the half that broke its rule.
             crate::state::bound_stage_variable(key, value)?;
         }
     }
@@ -282,14 +282,10 @@ fn bound_input(input: &CreateStageInput) -> Result<(), String> {
         // the same way whichever operation set it.
         crate::state::accepted_percent_traffic(canary.percent_traffic)?;
         if let Some(overrides) = &canary.stage_variable_overrides {
-            bound_entries(
-                "canarySettings.stageVariableOverrides",
-                overrides.len(),
-                MAX_COLLECTION_ENTRIES,
-            )?;
+            // A canary's overrides ARE stage variables, so they are counted against the
+            // same per-stage quota the stage's own map is.
+            crate::state::bound_stage_variables(overrides.len())?;
             for (key, value) in overrides {
-                bound_chars("a stageVariableOverrides key", key, MAX_STRING_CHARS)?;
-                bound_chars("a stageVariableOverrides value", value, MAX_STRING_CHARS)?;
                 // A canary's override IS a stage variable — the value the canary's share
                 // of the traffic resolves that name to — so it is held to the same rule.
                 crate::state::bound_stage_variable(key, value)?;
