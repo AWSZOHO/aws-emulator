@@ -16,6 +16,9 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-inspectorscan-inspector
 pub struct ScanSbomInput {
     pub sbom: ::aws_smithy_types::Document,
     pub output_format: Option<String>,
+    pub truncated: Option<bool>,
+    pub scan_duplicates: Option<bool>,
+    pub use_vendor_advisories: Option<bool>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.inspectorscan#ScanSbomResponse")]
@@ -45,19 +48,12 @@ pub struct ThrottlingException {
     pub retry_after_seconds: Option<i32>,
 }
 
-/// The refusal this service answers client input with.
-///
-/// `message` is the ONLY member it carries on the wire: the service renders this
-/// operation's refusals through its message-only error channel, so the model's
-/// `reason` and `fields` members are never serialized and are left out of this
-/// shape rather than filled with a classification no response carries.
-#[smithy_macros::smithy(
-    shape = "com.amazonaws.inspectorscan#ValidationException",
-    unsupported = ["reason", "fields"]
-)]
+#[smithy_macros::smithy(shape = "com.amazonaws.inspectorscan#ValidationException")]
 #[derive(Debug, Clone, Default)]
 pub struct ValidationException {
     pub message: String,
+    pub reason: String,
+    pub fields: Option<Vec<ValidationExceptionField>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.inspectorscan#ValidationExceptionField")]

@@ -53,6 +53,14 @@ pub mod authorization;
 /// boundary refusal it words.
 mod enum_value_sets;
 
+/// This service's hand-written modelled types: the refusal body a request it cannot scan is
+/// answered with, declared from the model with the members the service does not send kept out
+/// of the schema. Declared from HERE because `ops/types/mod.rs` carries `@generated` and a
+/// model update rewrites it without any hand-written module's `mod` line. See
+/// `src/ops/types_local/mod.rs`.
+#[path = "ops/types_local/mod.rs"]
+pub mod types_local;
+
 /// The `com-amazonaws-inspectorscan-inspectorscan` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///

@@ -85,8 +85,16 @@
 //! * `outputFormat` (OutputFormat, one of: CYCLONE_DX_1_5 | INSPECTOR | INSPECTOR_ALT) — The
 //!   output format for the vulnerability report.
 //! * `sbom` (Sbom) **required** — The JSON file for the SBOM you want to scan. The SBOM must
-//!   be in CycloneDX 1.5 format. This format limits you to passing 2000 components before
+//!   be in CycloneDX 1.5 format. This format limits you to passing 5000 components before
 //!   throwing a ValidException error.
+//! * `truncated` (Truncated) — Specifies whether to return only the ID and affected
+//!   components for each vulnerability. The default is false.
+//! * `scanDuplicates` (ScanDuplicates) — Specifies whether to scan components that the SBOM
+//!   identifies as duplicates. If true, the scan includes them. If false or not set, the scan
+//!   skips them.
+//! * `useVendorAdvisories` (UseVendorAdvisories) — Specifies whether to return vendor advisory
+//!   IDs as vulnerabilities when available. Currently supported for Amazon Linux 2023 only.
+//!   The default is false.
 //!
 //! ## Output
 //!
@@ -104,6 +112,15 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+// The refusal body this operation answers an unscannable document with. The glob above
+// also carries a `ValidationException`, rendered from the model with every member the
+// model declares; this explicit import shadows it with the one declared as the service
+// puts the shape on the wire — `message` and nothing else — in a module no model update
+// rewrites. See [`crate::service::types_local::validation_exception_wire`].
+use crate::service::types_local::validation_exception_wire::{
+    ValidationException, SCHEMA_VALIDATION_EXCEPTION,
+};
 
 use crate::state::{OutputFormat, ScanRecord, VulnRecord};
 use aws_smithy_types::{Document, Number};
@@ -156,11 +173,11 @@ impl From<ScanSbomErrorModeled> for ScanSbomError {
 /// just the top level.
 ///
 /// 5000 is what the service ENFORCES: a document of exactly this many components
-/// is scanned and one more is refused. The `sbom` member's own modeled
-/// documentation still says "This format limits you to passing 2000 components
-/// before throwing a ValidException error", which is stale relative to the
-/// service — a 2001-component document is accepted — so the limit stated in the
-/// refusal and the limit checked here are this one.
+/// is scanned and one more is refused. It is also what the `sbom` member's own
+/// modeled documentation now states ("This format limits you to passing 5000
+/// components before throwing a ValidException error",
+/// `smithy_query(query="shape",shape="ScanSbomRequest")`), so the limit stated in
+/// the refusal, the limit checked here and the model all name one number.
 const MAX_COMPONENTS: usize = 5000;
 
 /// The deepest `components[]` nesting one scan resolves. A CycloneDX assembly
@@ -456,10 +473,11 @@ fn invalid(defect: SbomDefect<'_>) -> ScanSbomError {
 /// The refusal carries `message` and NOTHING else: this operation answers a
 /// refused request through the service's message-only error channel, so the
 /// sentence the caller fixes the request from is the whole body. The classifying
-/// and member-locating members the shape also declares are left unserialized
-/// ([`ValidationException`]) rather than filled with a classification the
-/// response does not carry — a client branching on their presence must take the
-/// same branch here as it does against the service.
+/// and member-locating members the shape also declares are kept out of its schema
+/// ([`crate::service::types_local::validation_exception_wire`]) rather than
+/// filled with a classification the response does not carry — a client branching
+/// on their presence must take the same branch here as it does against the
+/// service.
 fn refused(message: impl Into<String>) -> ScanSbomError {
     ScanSbomErrorModeled::ValidationException(ValidationException {
         message: message.into(),

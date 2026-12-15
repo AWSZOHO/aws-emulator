@@ -26,6 +26,6 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `POST /scan/sbom -> 200`
 - **Traits:** @idempotent
-- **Input:** `sbom` (document, required), `outputFormat` (OutputFormat, one of: CYCLONE_DX_1_5 | INSPECTOR | INSPECTOR_ALT)
+- **Input:** `sbom` (document, required), `outputFormat` (OutputFormat, one of: CYCLONE_DX_1_5 | INSPECTOR | INSPECTOR_ALT), `truncated` (boolean), `scanDuplicates` (boolean), `useVendorAdvisories` (boolean)
 - **Output:** `sbom` (document)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `InternalServerException (HTTP 500)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
