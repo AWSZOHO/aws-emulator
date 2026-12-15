@@ -13,7 +13,8 @@
 //! an execution timeout above that ceiling, and a durable configuration naming no timeout at
 //! all ([`MAX_DURABLE_EXECUTION_TIMEOUT_SECONDS`]), both come to. RECORDED from AWS's own
 //! answers to a `CreateFunction` carrying a `DurableConfig` and no `Timeout`: an execution
-//! timeout of 600 seconds answers `Timeout` 600, and one of 900 answers 900.
+//! timeout of 600 seconds answers `Timeout` 600, one of 900 answers 900, and one of 3,600 —
+//! past the per-invocation cap — answers that cap rather than the execution's own span.
 //!
 //! The records such a function writes are STRUCTURED: a durable function whose create states
 //! no `LoggingConfig` starts on the JSON log format, so every read of its configuration
@@ -185,6 +186,20 @@ mod tests {
                 Some(durable(Some(MAX_TIMEOUT_SECONDS + 1))),
                 managed,
                 MAX_TIMEOUT_SECONDS + 1,
+            ),
+            (
+                "an execution timeout of an hour, well past the per-invocation cap",
+                None,
+                Some(durable(Some(3_600))),
+                MAX_TIMEOUT_SECONDS,
+                MAX_TIMEOUT_SECONDS,
+            ),
+            (
+                "an execution timeout of an hour on managed instances",
+                None,
+                Some(durable(Some(3_600))),
+                managed,
+                3_600,
             ),
             (
                 "an execution timeout at the member's ceiling",

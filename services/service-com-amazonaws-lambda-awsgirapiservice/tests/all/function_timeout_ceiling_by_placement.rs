@@ -3,15 +3,11 @@
 //! End-to-end tests for the `Timeout` ceiling a function's PLACEMENT carries.
 //!
 //! The RULE pinned here: **the longest `Timeout` a function may be configured with depends on
-//! the compute it runs on — the member's own documentation states "The amount of time (in
-//! seconds) that Lambda allows a function to run before stopping it. The default is 3
-//! seconds, and the maximum allowed value is 1,800 seconds. For functions using Lambda
-//! Managed Instances, asynchronous invocations and event source mapping invocations (except
-//! Amazon MQ and Amazon DocumentDB) support a maximum allowed value of 5,400 seconds (90
-//! minutes)" (`smithy_query(query="doc", shape="CreateFunctionRequest", member="Timeout")`)
-//! — so a function carrying a `CapacityProviderConfig` reaches 5,400 seconds, the maximum its
-//! `@range(min: 1, max: 5400)` admits, every other function is held to 1,800, and a value past
-//! the ceiling that APPLIES is refused with the 400 naming the member and that ceiling, before
+//! the compute it runs on — a function carrying a `CapacityProviderConfig` reaches the 5,400
+//! seconds the member documents for Lambda Managed Instances, which is also the maximum its
+//! `@range(min: 1, max: 5400)` admits, while every other function is held to the published
+//! per-invocation quota "Function timeout: 900 seconds (15 minutes)", and a value past the
+//! ceiling that APPLIES is refused with the 400 naming the member and that ceiling, before
 //! anything is stored. The delete of a function whose execution environments live on a capacity
 //! provider's instances is only ACCEPTED, because releasing them outlives the answer.**
 //!
@@ -52,11 +48,15 @@ const FUNCTIONS_URI: &str = "/2015-03-31/functions";
 /// (`smithy_query(query="operation", operation="CreateCapacityProvider")`).
 const CAPACITY_PROVIDERS_URI: &str = "/2025-11-30/capacity-providers";
 
-/// The documented ceiling on the `Timeout` of a function Lambda places itself, in seconds.
-const STANDARD_CEILING: i64 = 1800;
+/// The published quota on the `Timeout` of a function Lambda places itself, in seconds
+/// ("Function timeout: 900 seconds (15 minutes)").
+const STANDARD_CEILING: i64 = 900;
 
 /// The documented ceiling on the `Timeout` of a function using Lambda Managed Instances, in
-/// seconds, which is also the maximum the member's `@range(min: 1, max: 5400)` admits.
+/// seconds, which is also the maximum the member's `@range(min: 1, max: 5400)` admits
+/// (`smithy_query(query="doc", shape="CreateFunctionRequest", member="Timeout")`: "For
+/// functions using Lambda Managed Instances […] a maximum allowed value of 5,400 seconds (90
+/// minutes)").
 const MANAGED_CEILING: i64 = 5400;
 
 /// The error a value outside the bound its member admits is refused with, the same one the
@@ -226,18 +226,18 @@ fn rows() -> Vec<Row> {
             case: "a mid-range timeout on Lambda's own compute",
             function: "standard-mid-range",
             provider: None,
-            timeout: 900,
+            timeout: 300,
             refused_against: None,
         },
         Row {
-            case: "the documented ceiling on Lambda's own compute",
+            case: "the published quota on Lambda's own compute",
             function: "standard-ceiling",
             provider: None,
             timeout: STANDARD_CEILING,
             refused_against: None,
         },
         Row {
-            case: "one second past the ceiling on Lambda's own compute",
+            case: "one second past the quota on Lambda's own compute",
             function: "standard-past-ceiling",
             provider: None,
             timeout: STANDARD_CEILING + 1,
@@ -258,14 +258,14 @@ fn rows() -> Vec<Row> {
             refused_against: None,
         },
         Row {
-            case: "the standard ceiling on managed instances",
+            case: "the standard quota on managed instances",
             function: "managed-standard-ceiling",
             provider: Some(PROVIDER),
             timeout: STANDARD_CEILING,
             refused_against: None,
         },
         Row {
-            case: "one second past the standard ceiling on managed instances",
+            case: "one second past the standard quota on managed instances",
             function: "managed-past-standard-ceiling",
             provider: Some(PROVIDER),
             timeout: STANDARD_CEILING + 1,

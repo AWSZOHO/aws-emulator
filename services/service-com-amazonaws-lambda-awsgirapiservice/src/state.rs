@@ -846,19 +846,25 @@ pub const DEFAULT_MEMORY_SIZE_MB: i32 = 128;
 pub const DEFAULT_TIMEOUT_SECONDS: i32 = 3;
 
 /// The longest `Timeout` a function that runs on Lambda's OWN compute may carry, in
-/// seconds, which the member's own documentation states: "The amount of time (in seconds)
-/// that Lambda allows a function to run before stopping it. The default is 3 seconds, and
-/// the maximum allowed value is 1,800 seconds. For functions using Lambda Managed Instances,
-/// asynchronous invocations and event source mapping invocations (except Amazon MQ and
-/// Amazon DocumentDB) support a maximum allowed value of 5,400 seconds (90 minutes)"
-/// (`smithy_query(query="doc", shape="CreateFunctionRequest", member="Timeout")`).
+/// seconds: AWS's published Lambda quota "Function timeout: 900 seconds (15 minutes)", the
+/// per-invocation cap.
 ///
-/// So the model's `Timeout` range (`@range(min: 1, max: 5400)`) is the ceiling of the
-/// configuration that reaches furthest ([`MAX_MANAGED_INSTANCES_TIMEOUT_SECONDS`]) rather
-/// than of every configuration: a function Lambda places itself is held to this shorter
-/// span, and the service refuses a larger value naming the member and the ceiling that
-/// applies to the configuration asked for ([`configuration_quota_refusal`]).
-pub const MAX_TIMEOUT_SECONDS: i32 = 1800;
+/// It is the SERVICE LIMIT, enforced on top of the structural bound the member describes
+/// ("The default is 3 seconds, and the maximum allowed value is 1,800 seconds. For functions
+/// using Lambda Managed Instances, asynchronous invocations and event source mapping
+/// invocations (except Amazon MQ and Amazon DocumentDB) support a maximum allowed value of
+/// 5,400 seconds (90 minutes)",
+/// `smithy_query(query="doc", shape="CreateFunctionRequest", member="Timeout")`, under a
+/// `@range(min: 1, max: 5400)`) — RECORDED from AWS's own answers: a create or an update
+/// carrying a `Timeout` of 901 is refused against 900, so the quota is the narrower of the
+/// two and the one a request is judged against, exactly as [`MAX_MEMORY_SIZE_MB`] is for
+/// `MemorySize`.
+///
+/// A function placed on a capacity provider's managed instances reaches further
+/// ([`MAX_MANAGED_INSTANCES_TIMEOUT_SECONDS`]), so the service refuses an over-quota value
+/// naming the member and the ceiling that applies to the configuration asked for
+/// ([`configuration_quota_refusal`]).
+pub const MAX_TIMEOUT_SECONDS: i32 = 900;
 
 /// The longest `Timeout` a function placed on a capacity provider's MANAGED INSTANCES may
 /// carry, in seconds: the "maximum allowed value of 5,400 seconds (90 minutes)" the same

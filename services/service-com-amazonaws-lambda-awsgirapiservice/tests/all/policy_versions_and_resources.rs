@@ -121,10 +121,9 @@ struct TimeoutCase {
     accepted: bool,
 }
 
-/// `CreateFunction` admits a `Timeout` up to the ceiling the member documents for a function
-/// Lambda places itself — "The default is 3 seconds, and the maximum allowed value is 1,800
-/// seconds" (`smithy_query(query="doc", shape="CreateFunctionRequest", member="Timeout")`) —
-/// and refuses one past it with the modelled 400, naming the member and the bound it failed.
+/// `CreateFunction` admits a `Timeout` up to the quota that applies to a function Lambda
+/// places itself — AWS's published "Function timeout: 900 seconds (15 minutes)" — and refuses
+/// one past it with the modelled 400, naming the member and the bound it failed.
 ///
 /// The model's own `Timeout` range is wider (1..5400, the ceiling of a function placed on a
 /// capacity provider's managed instances), so the boundary validator does not enforce the
@@ -149,12 +148,12 @@ async fn create_function_refuses_a_timeout_past_the_published_quota() {
         },
         TimeoutCase {
             name: "the published maximum",
-            timeout: 1800,
+            timeout: 900,
             accepted: true,
         },
         TimeoutCase {
             name: "one second past the published maximum",
-            timeout: 1801,
+            timeout: 901,
             accepted: false,
         },
         TimeoutCase {
@@ -221,7 +220,7 @@ async fn create_function_refuses_a_timeout_past_the_published_quota() {
                 .or_else(|| answer.string("message"))
                 .unwrap_or_default();
             assert!(
-                message.contains("timeout") && message.contains("1800"),
+                message.contains("timeout") && message.contains("900"),
                 "case {}: the refusal must name the member and the bound it failed, got \
                  {message:?}",
                 case.name

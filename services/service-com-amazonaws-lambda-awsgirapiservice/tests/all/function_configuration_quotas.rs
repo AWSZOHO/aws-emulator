@@ -3,7 +3,7 @@
 //! End-to-end tests for the ACCOUNT QUOTAS on a function's `Timeout` and `MemorySize`.
 //!
 //! The rule under test: every operation that accepts a function's `Timeout` or
-//! `MemorySize` judges the requested value against the ceiling that applies to it — 1,800
+//! `MemorySize` judges the requested value against the ceiling that applies to it — 900
 //! seconds for a function Lambda places itself and 10,240 MB — which is NARROWER than the
 //! range this model declares, and
 //! refuses a value past it with `InvalidParameterValueException` (400) carrying the
@@ -17,16 +17,21 @@
 //! which is far past it), and the OPERATION that judges it (`CreateFunction` on a function
 //! that does not exist yet, `UpdateFunctionConfiguration` on one that does).
 //!
-//! The bounds are the documented ceilings (`Timeout`: "The default is 3 seconds, and the
-//! maximum allowed value is 1,800 seconds", `smithy_query(query="doc",
-//! shape="CreateFunctionRequest", member="Timeout")`; "Function memory allocation: 128 MB to
-//! 10,240 MB"); the wider modelled ranges the rows
+//! A `Timeout` is judged against two bounds in two FORMS, which the last suite walks the
+//! member's whole span for: the floor of its modelled range is one of the violations the
+//! request walk collects for a request, so it is answered inside that walk's
+//! `N validation error(s) detected: ` envelope, while the published quota is narrower than
+//! the range the walk checks and is answered as the member clause alone.
+//!
+//! The bounds are AWS's published Lambda quotas ("Function timeout: 900 seconds (15
+//! minutes)" and "Function memory allocation: 128 MB to 10,240 MB"); the wider modelled ranges
+//! the rows
 //! also walk come from the model (`smithy_query(query="shape", shape="Timeout")` gives
 //! `@range(min: 1, max: 5400)` and `shape="MemorySize"` gives `@range(min: 128, max:
 //! 32768)`), so each member is exercised at its published bound, one past it, and at the
 //! modelled maximum the boundary validator still admits. The `Timeout` ceiling of a function
-//! placed on a capacity provider's managed instances, which that same sentence states, is
-//! pinned by `function_timeout_ceiling_by_placement.rs`.
+//! placed on a capacity provider's managed instances, which the member's own documentation
+//! states, is pinned by `function_timeout_ceiling_by_placement.rs`.
 //!
 //! Every row drives real HTTP requests through the router and reads what it persisted back
 //! through the real `GetFunctionConfiguration`, so a hardcoded answer fails. Nothing here
@@ -48,9 +53,9 @@ use crate::function_lifecycle::{
 /// Where `CreateFunction` is bound.
 const FUNCTIONS_URI: &str = "/2015-03-31/functions";
 
-/// The documented ceiling on the `Timeout` of a function Lambda places itself: "the maximum
-/// allowed value is 1,800 seconds", in seconds.
-const QUOTA_TIMEOUT_SECONDS: i64 = 1800;
+/// AWS's published Lambda quota on the `Timeout` of a function Lambda places itself,
+/// "Function timeout: 900 seconds (15 minutes)", in seconds.
+const QUOTA_TIMEOUT_SECONDS: i64 = 900;
 
 /// AWS's published Lambda quota "Function memory allocation: 128 MB to 10,240 MB", in MB.
 const QUOTA_MEMORY_SIZE_MB: i64 = 10_240;
@@ -106,6 +111,20 @@ fn timeout_refusal(value: i64) -> String {
     format!(
         "Value '{value}' at 'timeout' failed to satisfy constraint: Member must have value \
          less than or equal to {QUOTA_TIMEOUT_SECONDS}"
+    )
+}
+
+/// The floor of the `Timeout` member's own modelled range (`smithy_query(query="shape",
+/// shape="Timeout")`: `@range(min: 1, max: 5400)`).
+const MODELLED_TIMEOUT_FLOOR: i64 = 1;
+
+/// The sentence the service answers a `Timeout` BELOW the member's modelled floor with: the
+/// envelope the boundary walk builds around the violations it collected for one request, then
+/// the rejected value, the member path and the bound it failed.
+fn timeout_floor_refusal(value: i64) -> String {
+    format!(
+        "1 validation error detected: Value '{value}' at 'timeout' failed to satisfy \
+         constraint: Member must have value greater than or equal to {MODELLED_TIMEOUT_FLOOR}"
     )
 }
 
@@ -503,4 +522,171 @@ async fn an_over_quota_update_leaves_a_function_addressable_by_every_name_form()
         "expected the created MemorySize {BASELINE_MEMORY_SIZE} to stand, got {:?}",
         read.json()["MemorySize"]
     );
+}
+
+/// One row of the `Timeout` BOUND table: the value a request states, and the sentence the
+/// service must answer it with.
+struct TimeoutBound {
+    /// Names the row, and names its functions, so rows never share state.
+    case: &'static str,
+    /// The `Timeout` the request carries.
+    timeout: i64,
+    /// `None` when the service must accept the value; otherwise the exact sentence its
+    /// refusal must carry.
+    refusal: Option<String>,
+}
+
+/// The table: a `Timeout` is judged against TWO bounds — the floor of the member's own
+/// modelled range, collected by the request walk, and the published quota, which is narrower
+/// than that range's maximum and so can only be judged by the handler — so the rows walk the
+/// value from below the floor, through the span both admit, to past the quota and on to the
+/// modelled maximum.
+fn timeout_bounds() -> Vec<TimeoutBound> {
+    vec![
+        TimeoutBound {
+            case: "far-below-the-modelled-floor",
+            timeout: -1,
+            refusal: Some(timeout_floor_refusal(-1)),
+        },
+        TimeoutBound {
+            case: "below-the-modelled-floor",
+            timeout: 0,
+            refusal: Some(timeout_floor_refusal(0)),
+        },
+        TimeoutBound {
+            case: "at-the-modelled-floor",
+            timeout: MODELLED_TIMEOUT_FLOOR,
+            refusal: None,
+        },
+        TimeoutBound {
+            case: "inside-the-quota",
+            timeout: 300,
+            refusal: None,
+        },
+        TimeoutBound {
+            case: "at-the-quota",
+            timeout: QUOTA_TIMEOUT_SECONDS,
+            refusal: None,
+        },
+        TimeoutBound {
+            case: "one-second-past-the-quota",
+            timeout: QUOTA_TIMEOUT_SECONDS + 1,
+            refusal: Some(timeout_refusal(QUOTA_TIMEOUT_SECONDS + 1)),
+        },
+        TimeoutBound {
+            case: "well-past-the-quota",
+            timeout: 1200,
+            refusal: Some(timeout_refusal(1200)),
+        },
+        TimeoutBound {
+            case: "at-the-modelled-maximum",
+            timeout: 5400,
+            refusal: Some(timeout_refusal(5400)),
+        },
+    ]
+}
+
+/// RULE: each of the two bounds on `Timeout` is answered in the form that bound carries — the
+/// modelled floor inside the envelope the request walk builds from the violations of one
+/// request, the published quota as the member clause alone — and both operations that accept
+/// the member answer the same way, storing nothing a bound refused.
+#[tokio::test]
+async fn each_timeout_bound_is_answered_in_the_form_it_carries() {
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&engine);
+    let code = package_bytes(48);
+
+    for bound in timeout_bounds() {
+        let created_name = format!("bound-create-{}", bound.case);
+        let create = json!({
+            "FunctionName": created_name,
+            "Role": ROLE,
+            "Runtime": "python3.12",
+            "Handler": "index.handler",
+            "Timeout": bound.timeout,
+            "Code": { "ZipFile": zip_file(&code) },
+        });
+        let answer = create_function(&router, &create).await;
+
+        // The function the UPDATE leg is judged on, created inside both bounds so the row's
+        // value is the only thing the update changes.
+        let updated_name = format!("bound-update-{}", bound.case);
+        let mut baseline = create.clone();
+        baseline["FunctionName"] = json!(updated_name);
+        baseline["Timeout"] = json!(BASELINE_TIMEOUT);
+        let seeded = create_function(&router, &baseline).await;
+        assert_eq!(
+            seeded.status,
+            201,
+            "case {:?}: the baseline function must be created, got {} {}",
+            bound.case,
+            seeded.status,
+            String::from_utf8_lossy(&seeded.body)
+        );
+        make_activation_due(&engine);
+        let updated =
+            update_configuration(&router, &updated_name, &json!({ "Timeout": bound.timeout })).await;
+
+        match bound.refusal.as_ref() {
+            None => {
+                assert_eq!(
+                    answer.status,
+                    201,
+                    "case {:?}: Timeout {} is inside both bounds, got {} {}",
+                    bound.case,
+                    bound.timeout,
+                    answer.status,
+                    String::from_utf8_lossy(&answer.body)
+                );
+                let read = get_configuration(&router, &created_name).await;
+                assert_eq!(
+                    read.json()["Timeout"],
+                    json!(bound.timeout),
+                    "case {:?}: expected Timeout {} to be stored, got {:?}",
+                    bound.case,
+                    bound.timeout,
+                    read.json()["Timeout"]
+                );
+                assert_eq!(
+                    updated.status,
+                    200,
+                    "case {:?}: the update of the same value must be applied, got {} {}",
+                    bound.case,
+                    updated.status,
+                    String::from_utf8_lossy(&updated.body)
+                );
+                make_update_due(&engine);
+                let read = get_configuration(&router, &updated_name).await;
+                assert_eq!(
+                    read.json()["Timeout"],
+                    json!(bound.timeout),
+                    "case {:?}: expected the updated Timeout {} to be stored, got {:?}",
+                    bound.case,
+                    bound.timeout,
+                    read.json()["Timeout"]
+                );
+            }
+            Some(sentence) => {
+                assert_refused(bound.case, &answer, sentence);
+                let read = get_configuration(&router, &created_name).await;
+                assert_eq!(
+                    read.status,
+                    404,
+                    "case {:?}: a refused CreateFunction must store nothing, got {} {}",
+                    bound.case,
+                    read.status,
+                    String::from_utf8_lossy(&read.body)
+                );
+                assert_refused(bound.case, &updated, sentence);
+                let read = get_configuration(&router, &updated_name).await;
+                assert_eq!(
+                    read.json()["Timeout"],
+                    json!(BASELINE_TIMEOUT),
+                    "case {:?}: a refused update must leave the created Timeout, got {:?}",
+                    bound.case,
+                    read.json()["Timeout"]
+                );
+            }
+        }
+    }
 }
