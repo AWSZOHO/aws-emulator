@@ -21,6 +21,12 @@
 //! percentage the charge works out to, and allocates the caller's own share of
 //! it by the contract's allocation method.
 //!
+//! The profile's data is its designated primary payer's: the answer is served
+//! only to a caller the shared gate
+//! [`crate::state::is_enterprise_support_primary_payer`] resolves as one, and
+//! every other caller is refused `AccessDeniedException` before any of it is
+//! assembled.
+//!
 //! NOTE: a bill exists once something has been CHARGED to the account: a
 //! service of this emulator that charges a fee hands it to
 //! `crate::state::record_usage_charge`, which puts it on the bill of the
@@ -235,28 +241,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // `ctx` carries request metadata only; this read needs none of it —
+        // every caller of this emulator authenticates as the one emulated
+        // account (`crate::state::caller_account_id`), so the gate below is
+        // decided from the stores that hold the account's standing, not from
+        // the request.
+        let _ = ctx;
         // The modeled `billingMonth` pattern is refused by the boundary
         // validator before this runs; what is checked here is which months the
-        // operation documents an answer for, and whether the caller is the
-        // payer account whose Support profile that answer is about.
+        // operation documents an answer for, and whether the caller is a
+        // designated primary payer of the Support profile that answer is about.
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| unavailable("the Support charge store"))?;
 
         // `payerAccountId` is "the payer account ID that is authorized to view
         // Enterprise Support data for all accounts in its Support profile": the
-        // profile's data belongs to the account that pays for the family, so a
-        // caller that pays for nobody is refused rather than answered with
-        // another profile's charges. The boundary is decided — and the refusal
+        // profile's data belongs to the designated primary payer of the
+        // profile, so every other caller is refused rather than answered with
+        // the profile's charges. The boundary is decided — and the refusal
         // composed — BEFORE the store is locked for the report below, because
-        // resolving the caller's identity for that refusal reaches another
-        // service's store, which this way never happens while this service's
-        // own lock is held.
-        if let Some(denied) = crate::state::enterprise_support_read_refusal(
-            &state,
-            Self::NAME,
-            &*self.engine,
-            ctx,
-        ) {
+        // deciding it reaches another service's store, which this way never
+        // happens while this service's own lock is held.
+        if let Some(denied) =
+            crate::state::enterprise_support_read_refusal(&state, &*self.engine)
+        {
             return Err(
                 GetEnterpriseSupportChargeSummaryErrorModeled::AccessDeniedException(denied).into(),
             );
@@ -266,9 +274,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reading the same month see the same answer.
         let state = state.lock();
         let payer_account_id = state.billing_family_management_account_id.clone();
-        // The caller, which the refusal above has established IS that payer
-        // account: the identity whose own share of the profile's charge this
-        // answer reports.
+        // The caller, which the refusal above has established IS a designated
+        // primary payer of the profile: the identity whose own share of the
+        // profile's charge this answer reports.
         let caller_account_id = crate::state::caller_account_id();
 
         // The instant this read answers at: the gate below places the

@@ -19,6 +19,12 @@
 //! charge calculation, and the month's own proration instant and additional
 //! charges.
 //!
+//! The profile's data is its designated primary payer's: the contract is
+//! reported only to a caller the shared gate
+//! [`crate::state::is_enterprise_support_primary_payer`] resolves as one, and
+//! every other caller is refused `AccessDeniedException` before any of it —
+//! the covered and charged account ids included — is assembled.
+//!
 //! NOTE: the month's proration instant is not stored beside the contract. It is
 //! when the Support billing of an account the contract covers began or ended
 //! inside the month — read off the periods that account was linked to the payer
@@ -249,27 +255,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // `ctx` carries request metadata only; this read needs none of it — the
+        // gate below is decided from the stores that hold the account's
+        // standing, not from the request.
+        let _ = ctx;
         // The modeled `billingMonth` pattern is refused by the boundary
         // validator before this runs; what is checked here is which months the
-        // operation documents an answer for, and whether the caller is the
-        // payer account whose Support profile this contract is about.
+        // operation documents an answer for, and whether the caller is a
+        // designated primary payer of the Support profile this contract is
+        // about.
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| unavailable("the Enterprise Support contract store"))?;
 
         // The contract covers the consolidated billing family, and its data is
-        // the account that pays for that family's to read, so a caller that
-        // pays for nobody is refused rather than answered with another
-        // profile's contract. The boundary is decided — and the refusal
-        // composed — BEFORE the store is locked for the report below, because
-        // resolving the caller's identity for that refusal reaches another
+        // the profile's designated primary payer's to read, so every other
+        // caller is refused rather than answered with the profile's contract.
+        // The boundary is decided — and the refusal composed — BEFORE the store
+        // is locked for the report below, because deciding it reaches another
         // service's store, which this way never happens while this service's
         // own lock is held.
-        if let Some(denied) = crate::state::enterprise_support_read_refusal(
-            &state,
-            Self::NAME,
-            &*self.engine,
-            ctx,
-        ) {
+        if let Some(denied) =
+            crate::state::enterprise_support_read_refusal(&state, &*self.engine)
+        {
             return Err(
                 GetEnterpriseSupportContractDetailsErrorModeled::AccessDeniedException(denied)
                     .into(),

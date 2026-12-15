@@ -33,10 +33,13 @@ use serde_json::{json, Value};
 use service_com_amazonaws_billing_awsbilling::state::{
     billing_period, caller_account_id, EnterpriseSupportLinkedAccount, SupportEligibleSpend,
     SupportServiceSpend, SupportTimePeriod, ACCOUNT_TYPE_LINKED, ACCOUNT_TYPE_PAYER,
-    SPEND_ITEM_TYPE_USAGE, SUPPORT_PLAN_BUSINESS, SUPPORT_PLAN_ENTERPRISE,
+    NOT_A_DESIGNATED_PRIMARY_PAYER, SPEND_ITEM_TYPE_USAGE, SUPPORT_PLAN_BUSINESS,
+    SUPPORT_PLAN_ENTERPRISE,
 };
 use service_com_amazonaws_billing_awsbilling::{ComAmazonawsBillingAwsbillingState, EmulatedService};
 use smithy_server_runtime::MultiServiceRouter;
+
+use crate::billing_views::subscribe_to_enterprise_support;
 
 /// Further 12-digit accounts, added to the consolidated billing family so the
 /// payer account's Support profile covers their bills. They sort above the
@@ -69,11 +72,18 @@ const CENTS: i64 = 100;
 
 /// One router over ONE shared engine — what `core/router` builds in production,
 /// so every call in a test observes the same state.
+///
+/// The emulated account is subscribed to Enterprise Support, because the
+/// Enterprise Support reads are served only to a designated primary payer of an
+/// Enterprise Support profile and an account holding no such subscription is a
+/// payer of none (`tests/all/enterprise_support_primary_payer.rs` asserts that
+/// refusal over the whole class).
 fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    subscribe_to_enterprise_support(&engine);
     (router, engine)
 }
 
@@ -821,13 +831,13 @@ async fn refuses_a_month_that_is_not_in_the_past() {
     }
 }
 
-/// Only the payer account of the Enterprise Support profile may read its data:
-/// `LinkedAccountCharge$payerAccountId` is "the payer account ID that is
-/// authorized to view Enterprise Support data for all accounts in its Support
+/// Only a designated primary payer of the Enterprise Support profile may read
+/// its data: `LinkedAccountCharge$payerAccountId` is "the payer account ID that
+/// is authorized to view Enterprise Support data for all accounts in its Support
 /// profile", so a caller that pays for nobody is refused rather than answered
 /// with another profile's accounts.
 #[tokio::test]
-async fn refuses_a_caller_that_is_not_the_profiles_payer_account() {
+async fn refuses_a_caller_that_is_not_a_designated_primary_payer() {
     let (router, engine) = emulator();
     persist(
         &engine,
@@ -846,12 +856,10 @@ async fn refuses_a_caller_that_is_not_the_profiles_payer_account() {
         "AccessDeniedException",
         "expected an AccessDeniedException, got {body}"
     );
-    assert!(
-        body["message"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("ListEnterpriseSupportLinkedAccountCharges"),
-        "expected the refused action named, got {body}"
+    assert_eq!(
+        body["message"].as_str(),
+        Some(NOT_A_DESIGNATED_PRIMARY_PAYER),
+        "expected the refusal sentence, got {body}"
     );
 }
 

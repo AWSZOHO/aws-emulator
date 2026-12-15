@@ -37,12 +37,14 @@ use service_com_amazonaws_billing_awsbilling::state::{
     billing_period, caller_account_id, EnterpriseSupportAdditionalCharge, EnterpriseSupportContract,
     EnterpriseSupportPricingPlan, EnterpriseSupportPricingTier, ENTERPRISE_STANDARD_PLAN_ID,
     ENTERPRISE_STANDARD_PLAN_NAME, MAX_ADDITIONAL_SUPPORT_CHARGES,
-    SUPPORT_ALLOCATION_FIXED_PERCENTAGE, SUPPORT_ALLOCATION_PROPORTIONAL,
-    SUPPORT_TREATMENT_AMORTIZED, SUPPORT_TREATMENT_AMORTIZED_ALL,
+    NOT_A_DESIGNATED_PRIMARY_PAYER, SUPPORT_ALLOCATION_FIXED_PERCENTAGE,
+    SUPPORT_ALLOCATION_PROPORTIONAL, SUPPORT_TREATMENT_AMORTIZED, SUPPORT_TREATMENT_AMORTIZED_ALL,
     SUPPORT_TREATMENT_AMORTIZED_CUSTOM, SUPPORT_TREATMENT_NONE, SUPPORT_TREATMENT_UPFRONT,
 };
 use service_com_amazonaws_billing_awsbilling::{ComAmazonawsBillingAwsbillingState, EmulatedService};
 use smithy_server_runtime::MultiServiceRouter;
+
+use crate::billing_views::subscribe_to_enterprise_support;
 
 /// A second and third 12-digit account, added to the consolidated billing
 /// family so the contract covers them.
@@ -70,11 +72,18 @@ const CENTS: i64 = 100;
 
 /// One router over ONE shared engine — what `core/router` builds in production,
 /// so every call in a test observes the same state.
+///
+/// The emulated account is subscribed to Enterprise Support, because the
+/// Enterprise Support reads are served only to a designated primary payer of an
+/// Enterprise Support profile and an account holding no such subscription is a
+/// payer of none (`tests/all/enterprise_support_primary_payer.rs` asserts that
+/// refusal over the whole class).
 pub(crate) fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    subscribe_to_enterprise_support(&engine);
     (router, engine)
 }
 
@@ -747,7 +756,7 @@ async fn refuses_a_month_that_is_not_in_the_past() {
 }
 
 #[tokio::test]
-async fn refuses_a_caller_that_is_not_the_payer_account_of_the_profile() {
+async fn refuses_a_caller_that_is_not_a_designated_primary_payer() {
     let (router, engine) = emulator();
     {
         // The family is paid for by another account, so the caller pays for
@@ -767,11 +776,10 @@ async fn refuses_a_caller_that_is_not_the_payer_account_of_the_profile() {
         "AccessDeniedException",
         "case \"not the payer account\": expected an AccessDeniedException, got {body}"
     );
-    assert!(
-        body["message"]
-            .as_str()
-            .is_some_and(|message| message.contains("GetEnterpriseSupportContractDetails")),
-        "case \"not the payer account\": expected the refusal to name the action, got {body}"
+    assert_eq!(
+        body["message"].as_str(),
+        Some(NOT_A_DESIGNATED_PRIMARY_PAYER),
+        "case \"not the payer account\": expected the refusal sentence, got {body}"
     );
 }
 

@@ -39,6 +39,8 @@ use service_com_amazonaws_billing_awsbilling::state::{
 use service_com_amazonaws_billing_awsbilling::{ComAmazonawsBillingAwsbillingState, EmulatedService};
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::billing_views::subscribe_to_enterprise_support;
+
 /// A second 12-digit account, added to the consolidated billing family so the
 /// payer account's Support profile covers its bill too — the profile's fee
 /// totals are sums over more than one bill.
@@ -68,12 +70,15 @@ const MEMBER_SAVINGS_PLAN: i64 = 10_000;
 const FLAT_RATE_BASIS_POINTS: i64 = 1_000;
 
 /// One router over ONE shared engine — what `core/router` builds in production,
-/// so every call in a test observes the same state.
+/// so every call in a test observes the same state. The emulated account is
+/// subscribed to Enterprise Support, the subscription a designated primary
+/// payer of the profile holds.
 fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    subscribe_to_enterprise_support(&engine);
     (router, engine)
 }
 

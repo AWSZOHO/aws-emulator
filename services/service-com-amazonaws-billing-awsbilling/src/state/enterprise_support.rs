@@ -22,9 +22,8 @@ use crate::ops::types::{
 };
 
 use super::{
-    amount, apply_rate, caller_account_id, caller_identity_arn, epoch_secs, prorate, rate_decimal,
-    timestamp, ComAmazonawsBillingAwsbillingState, SupportEligibleSpend, BILLING_SERVICE_CODE,
-    MINOR_UNITS_PER_UNIT,
+    amount, apply_rate, caller_account_id, epoch_secs, prorate, rate_decimal, timestamp,
+    ComAmazonawsBillingAwsbillingState, SupportEligibleSpend, MINOR_UNITS_PER_UNIT,
 };
 
 /// `Proportional`, a `supportAllocationMethod` value.
@@ -695,55 +694,70 @@ pub fn additional_charge_list(
     )
 }
 
-/// The `AccessDeniedException` payload for a caller that is not the payer
-/// account of the Enterprise Support profile.
+/// What a read of the Enterprise Support profile answers a caller that is not a
+/// designated primary payer of it.
 ///
-/// The profile's data belongs to the account that pays for the consolidated
-/// billing family — `payerAccountId` is "the payer account ID that is
-/// authorized to view Enterprise Support data for all accounts in its Support
-/// profile" — so every read of that data refuses any other caller, in this one
-/// wording, naming the action it asked for.
-pub fn enterprise_support_access_denied<Eng: Send + Sync + 'static>(
-    operation: &str,
-    engine: &Eng,
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
-) -> AccessDeniedException {
+/// Fixed text in full: the sentence names no account, ARN, operation or other
+/// per-request value, so nothing in it is interpolated.
+pub const NOT_A_DESIGNATED_PRIMARY_PAYER: &str = "Caller is not a designated primary payer";
+
+/// The `AccessDeniedException` payload for a caller that is not a designated
+/// primary payer of the Enterprise Support profile
+/// ([`NOT_A_DESIGNATED_PRIMARY_PAYER`]).
+pub fn enterprise_support_access_denied() -> AccessDeniedException {
     AccessDeniedException {
-        message: format!(
-            "User: {} is not authorized to perform: {BILLING_SERVICE_CODE}:{operation} because \
-             only the payer account of the Enterprise Support profile may view its Enterprise \
-             Support data",
-            caller_identity_arn(engine, ctx)
-        ),
+        message: NOT_A_DESIGNATED_PRIMARY_PAYER.to_string(),
     }
 }
 
-/// The refusal every read of the Enterprise Support profile answers a caller
-/// that is not the payer account of the consolidated billing family with, or
-/// `None` when the caller IS that account.
+/// Whether the caller is a designated primary payer of the Enterprise Support
+/// profile — the identity every read of that profile is served to.
 ///
-/// The decision needs one fact out of this service's store — which account pays
-/// for the family — so it is taken under a guard that is released again before
-/// anything else happens, and the refusal is composed with NO lock of this
-/// service held: building it resolves the caller's identity
-/// ([`caller_identity_arn`]), which reaches another service's store, and that
-/// must never happen inside this service's critical section. Every read of the
-/// profile decides its boundary through this one helper, so all three decide it
-/// the way the ARN-addressed handlers decide theirs before they lock.
+/// Two facts make one: the caller pays for the consolidated billing family the
+/// profile covers ([`ComAmazonawsBillingAwsbillingState::is_billing_family_management_account`]
+/// — `payerAccountId` is "the payer account ID that is authorized to view
+/// Enterprise Support data for all accounts in its Support profile"), and that
+/// family holds an Enterprise Support subscription at all, which is what makes
+/// an Enterprise Support profile exist to be the designated payer OF. The
+/// subscription is not this service's own fact: it is the Premium Support plan
+/// the Support service holds for the account, bought outside both APIs, and it
+/// is read through the same reader a bill records its plan by
+/// ([`super::subscribed_support_plan_name`]) — so an account the profile's own
+/// reports treat as inside the profile and an account this gate admits cannot
+/// disagree. An account with no subscription recorded is on Basic Support,
+/// which is what a new Amazon Web Services account holds, and is a designated
+/// primary payer of nothing.
+///
+/// Each store is read under its own guard, the other service's first and this
+/// service's after it is released, so no two of them are ever held at once —
+/// the lock discipline every cross-store read of this service follows.
+pub fn is_enterprise_support_primary_payer<Eng: Send + Sync + 'static>(
+    state: &::engine::ServiceState<ComAmazonawsBillingAwsbillingState>,
+    engine: &Eng,
+) -> bool {
+    if super::subscribed_support_plan_name(engine) != SUPPORT_PLAN_ENTERPRISE {
+        return false;
+    }
+    let store = state.lock();
+    store.is_billing_family_management_account(caller_account_id())
+}
+
+/// The refusal every read of the Enterprise Support profile answers a caller
+/// that is not a designated primary payer of it with
+/// ([`is_enterprise_support_primary_payer`]), or `None` when the caller IS one.
+///
+/// Every read of the profile decides its boundary through this one helper, so
+/// all three decide it the way the ARN-addressed handlers decide theirs before
+/// they lock: the decision is taken, and the refusal composed, with NO lock of
+/// this service held.
 pub fn enterprise_support_read_refusal<Eng: Send + Sync + 'static>(
     state: &::engine::ServiceState<ComAmazonawsBillingAwsbillingState>,
-    operation: &str,
     engine: &Eng,
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
 ) -> Option<AccessDeniedException> {
-    let caller_is_payer = {
-        let store = state.lock();
-        store.is_billing_family_management_account(caller_account_id())
-    };
-    if caller_is_payer {
+    if is_enterprise_support_primary_payer(state, engine) {
         return None;
     }
-    Some(enterprise_support_access_denied(operation, engine, ctx))
+    Some(enterprise_support_access_denied())
 }
 
 impl ComAmazonawsBillingAwsbillingState {

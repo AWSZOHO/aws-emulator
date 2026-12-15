@@ -62,12 +62,15 @@ const PLAN_OUTSIDE_THE_LIST: &str = "AWSSupportEnterpriseOnRamp";
 const PLAN_DIFFERING_IN_CASE: &str = "awssupportbusiness";
 
 /// One router over ONE shared engine — what `core/router` builds in production,
-/// so every call in a test observes the same state.
+/// so every call in a test observes the same state. The account is subscribed
+/// to Enterprise Support, so the Enterprise Support read this suite contrasts
+/// the Business Support report with answers it.
 fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    crate::billing_views::subscribe_to_enterprise_support(&engine);
     (router, engine)
 }
 

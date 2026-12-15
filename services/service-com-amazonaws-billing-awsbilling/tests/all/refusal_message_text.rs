@@ -65,7 +65,7 @@ use crate::billing_feature_access::{
 };
 use crate::billing_views::{
     call, emulator_with_engine, error_code, set_organization_management_account,
-    standalone_emulator_with_engine, ACCOUNT_ID, PRIMARY_ARN,
+    standalone_emulator_with_engine, subscribe_to_enterprise_support, ACCOUNT_ID, PRIMARY_ARN,
 };
 use crate::rejection_fidelity::message;
 
@@ -656,7 +656,11 @@ async fn for_month(router: &MultiServiceRouter, operation: &str, month: &str) ->
 
 #[tokio::test]
 async fn every_enterprise_support_read_refuses_the_same_months_in_the_same_words() {
-    let (router, _engine) = standalone_emulator_with_engine();
+    let (router, engine) = standalone_emulator_with_engine();
+    // The reads of the Enterprise Support profile are served only to a
+    // designated primary payer of one, so the account holds the subscription
+    // that makes it one: what is under test here is which MONTHS they answer.
+    subscribe_to_enterprise_support(&engine);
     let field_sentence = format!("Member {NOT_PAST_CONSTRAINT}");
 
     // The months the modeled "a month in the past" excludes: the one the clock
@@ -714,7 +718,10 @@ async fn every_enterprise_support_read_refuses_the_same_months_in_the_same_words
 
 #[tokio::test]
 async fn the_business_support_read_gates_the_same_placement_by_its_own_doc() {
-    let (router, _engine) = standalone_emulator_with_engine();
+    let (router, engine) = standalone_emulator_with_engine();
+    // As above: the Enterprise Support reads this test contrasts the Business
+    // Support read with answer a designated primary payer of the profile.
+    subscribe_to_enterprise_support(&engine);
 
     // The placement is shared; what each operation's doc admits of it is not.
     // This read admits the current month, and whether the month's charges are

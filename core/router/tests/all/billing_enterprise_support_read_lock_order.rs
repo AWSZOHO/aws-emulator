@@ -1,24 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Billing's three Enterprise Support reads refuse a caller that is not the
-//! Support profile's payer account WITHOUT holding Billing's own store while
-//! they resolve, out of the Security Token Service's store, the principal that
-//! refusal names.
+//! Billing's three Enterprise Support reads refuse a caller that is not a
+//! designated primary payer of the Enterprise Support profile WITHOUT holding
+//! Billing's own store while they resolve, out of the Amazon Web Services
+//! Support store, the subscription that decision turns on.
 //!
-//! The refusal message names the caller's identity, and that identity is read
-//! from STS's store, so composing it takes STS's lock. The decision itself
-//! needs one fact out of Billing's store — which account pays for the
-//! consolidated billing family — so that store is read under a guard released
-//! again before the refusal is composed: neither service's store is ever
-//! locked inside the other's critical section, so two callers taking them from
-//! opposite ends cannot wedge each other. Only a cross-service suite can pin
-//! that, because the two stores belong to two crates.
+//! Whether the caller is a designated primary payer is two facts in two
+//! services: the account that pays for the consolidated billing family, which
+//! Billing holds, and whether that account is subscribed to Enterprise Support,
+//! which the Support service holds — a Premium Support subscription is bought
+//! outside both APIs. The decision reads them one store at a time, the Support
+//! store first and Billing's only after it is released, so neither service's
+//! store is ever locked inside the other's critical section and two callers
+//! taking them from opposite ends cannot wedge each other. Only a cross-service
+//! suite can pin that, because the two stores belong to two crates.
 //!
 //! The rows span the class the rule generalises over: every read of the profile
-//! (the two gets and the paginated list), and the requests each one takes — a
-//! closed billing month, a much earlier one, the current month and a future one
-//! (months the read would refuse as not past, were the caller allowed to ask at
-//! all), plus the list's account filter and page size.
+//! (the two gets and the paginated list), the requests each one takes — a closed
+//! billing month, a much earlier one, the current month and a future one (months
+//! the read would refuse as not past, were the caller allowed to ask at all),
+//! plus the list's account filter and page size — and, for the boundary itself,
+//! which of the two facts is missing.
 
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
@@ -26,21 +28,27 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_billing_awsbilling::state::NOT_A_DESIGNATED_PRIMARY_PAYER;
 use service_com_amazonaws_billing_awsbilling::ComAmazonawsBillingAwsbillingState;
-use service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_state;
+use service_com_amazonaws_support_awssupport_20130415::state as support_state;
 use smithy_server_runtime::MultiServiceRouter;
 
-// The Billing wire call and the identity STS reports for the credential it
-// signs with already have helpers in this test crate, so this suite imports
-// them rather than keeping a second copy.
-use crate::billing_access_denied_principal_agrees_with_sts::{billing, caller_identity_arn};
+// The Billing wire call already has a helper in this test crate, so this suite
+// imports it rather than keeping a second copy.
+use crate::billing_access_denied_principal_agrees_with_sts::billing;
 
 /// An account that is not the caller: the payer of the consolidated billing
-/// family in the worlds where the caller may not read the Support profile.
+/// family in the worlds where the caller pays for nobody.
 const OTHER_PAYER_ACCOUNT_ID: &str = "111122223333";
 
 /// A second 12-digit account, for the list read's `accountId` filter.
 const MEMBER_ACCOUNT_ID: &str = "123456789012";
+
+/// A Premium Support plan that puts the account inside the Enterprise Support
+/// profile, in a spelling the Support service's own `normalize_support_plan`
+/// recognises, and one that does not.
+const ENTERPRISE_SUPPORT_PLAN: &str = "enterprise";
+const BUSINESS_SUPPORT_PLAN: &str = "business";
 
 /// The ARN of the `PRIMARY` billing view every account owns by default — what
 /// the probe below reads Billing's store with.
@@ -51,7 +59,8 @@ const PRIMARY_ARN: &str = "arn:aws:billing::000000000000:billingview/primary";
 /// cannot take Billing's lock.
 const PROBE_OPERATION: &str = "GetBillingView";
 
-/// How many probes must be served while a refused read waits for STS's store.
+/// How many probes must be served while a refused read waits for the Support
+/// store.
 ///
 /// One alone could be served before that read has even reached Billing's
 /// store, so a run of them is what pins the rule; each probe is an in-process
@@ -65,9 +74,15 @@ const PROBES: usize = 64;
 /// lock cycle into a named failure instead of a hung test.
 const DEADLINE: Duration = Duration::from_secs(120);
 
-/// Billing and STS on ONE engine, as `core/router/src/lib.rs` mounts them, with
-/// the consolidated billing family paid for by `payer_account_id`.
-fn emulator(payer_account_id: &str) -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+/// Billing and the Support service on ONE engine, as `core/router/src/lib.rs`
+/// mounts them, with the consolidated billing family paid for by
+/// `payer_account_id` and the account holding the Premium Support subscription
+/// `support_plan` (`None` for an account that holds none, which is what a new
+/// Amazon Web Services account has).
+fn emulator(
+    payer_account_id: &str,
+    support_plan: Option<&str>,
+) -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -75,14 +90,17 @@ fn emulator(payer_account_id: &str) -> (MultiServiceRouter, Arc<engine::InMemory
         Arc::clone(&engine),
     ));
     router.register_service(
-        service_com_amazonaws_sts_awssecuritytokenservicev20110615::EmulatedService::new(
-            Arc::clone(&engine),
-        ),
+        service_com_amazonaws_support_awssupport_20130415::EmulatedService::new(Arc::clone(&engine)),
     );
     {
         let state = engine.state::<ComAmazonawsBillingAwsbillingState>();
         let mut state = state.lock();
         state.billing_family_management_account_id = payer_account_id.to_string();
+    }
+    {
+        let support = support_state::service_state(&*engine)
+            .expect("the Support store is reachable from the shared engine");
+        support.lock().support_plan = support_plan.map(str::to_string);
     }
     (router, engine)
 }
@@ -172,66 +190,91 @@ fn enterprise_support_reads() -> Vec<(&'static str, Vec<(String, Value)>)> {
     .collect()
 }
 
-#[tokio::test]
-async fn every_enterprise_support_read_refuses_a_caller_that_is_not_the_payer_account() {
-    let (router, _engine) = emulator(OTHER_PAYER_ACCOUNT_ID);
-    // The identity STS reports for the credential these calls are signed with:
-    // the principal the refusal must name, which is why composing it reaches
-    // STS's store at all.
-    let caller = caller_identity_arn(&router).await;
+/// The account classes the gate refuses: each missing one of the two facts that
+/// make a designated primary payer, and one missing both.
+fn refused_accounts() -> Vec<(&'static str, &'static str, Option<&'static str>)> {
+    vec![
+        (
+            "the family's payer account, holding no Premium Support subscription",
+            ::engine::emulator_account_id(),
+            None,
+        ),
+        (
+            "the family's payer account, subscribed to another Support profile",
+            ::engine::emulator_account_id(),
+            Some(BUSINESS_SUPPORT_PLAN),
+        ),
+        (
+            "an Enterprise Support subscriber that pays for nobody",
+            OTHER_PAYER_ACCOUNT_ID,
+            Some(ENTERPRISE_SUPPORT_PLAN),
+        ),
+        (
+            "an account that pays for nobody and holds no subscription",
+            OTHER_PAYER_ACCOUNT_ID,
+            None,
+        ),
+    ]
+}
 
-    for (operation, requests) in enterprise_support_reads() {
-        for (case, body) in requests {
-            let (status, got) = billing(&router, operation, &body).await;
-            assert_eq!(
-                (status, error_code(&got).as_str()),
-                (403, "AccessDeniedException"),
-                "case {case:?}: expected 403 AccessDeniedException, got {status} {got:?}"
-            );
-            let stated = message(&got);
-            assert!(
-                stated.contains(&format!("User: {caller} is not authorized to perform:")),
-                "case {case:?}: expected the refusal to name the identity STS reports \
-                 ({caller:?}), got {stated:?}"
-            );
-            assert!(
-                stated.contains(&format!("billing:{operation}")),
-                "case {case:?}: expected the refusal to name the denied action, got {stated:?}"
-            );
+#[tokio::test]
+async fn every_enterprise_support_read_refuses_a_caller_that_is_not_a_designated_primary_payer() {
+    for (world, payer_account_id, support_plan) in refused_accounts() {
+        let (router, _engine) = emulator(payer_account_id, support_plan);
+        for (operation, requests) in enterprise_support_reads() {
+            for (request_case, body) in requests {
+                let case = format!("{world}: {request_case}");
+                let (status, got) = billing(&router, operation, &body).await;
+                assert_eq!(
+                    (status, error_code(&got).as_str()),
+                    (403, "AccessDeniedException"),
+                    "case {case:?}: expected 403 AccessDeniedException, got {status} {got:?}"
+                );
+                assert_eq!(
+                    message(&got),
+                    NOT_A_DESIGNATED_PRIMARY_PAYER,
+                    "case {case:?}: expected the refusal sentence, got {:?}",
+                    message(&got)
+                );
+            }
         }
     }
 }
 
 #[tokio::test]
-async fn the_payer_account_itself_is_never_refused_on_this_boundary() {
-    // The control for the rule above: the boundary is about the payer account,
-    // so the account that DOES pay for the family is answered — or refused for
-    // the month it asked about, never for who it is.
-    let (router, _engine) = emulator(::engine::emulator_account_id());
+async fn a_designated_primary_payer_is_never_refused_on_this_boundary() {
+    // The control for the rule above: the boundary is about the designated
+    // primary payer, so the account that pays for the family AND holds the
+    // profile's subscription is answered — or refused for the month it asked
+    // about, never for who it is.
+    let (router, _engine) = emulator(
+        ::engine::emulator_account_id(),
+        Some(ENTERPRISE_SUPPORT_PLAN),
+    );
     for (operation, requests) in enterprise_support_reads() {
         for (case, body) in requests {
             let (status, got) = billing(&router, operation, &body).await;
             assert_ne!(
                 (status, error_code(&got).as_str()),
                 (403, "AccessDeniedException"),
-                "case {case:?}: the payer account is not refused the profile's own data, \
-                 got {status} {got:?}"
+                "case {case:?}: a designated primary payer is not refused the profile's own \
+                 data, got {status} {got:?}"
             );
         }
     }
 }
 
-/// Drive one refused read while this test holds the store its refusal must
-/// read the caller's identity from, and assert Billing's own store stays
+/// Drive one refused read while this test holds the store its refusal must read
+/// the account's subscription from, and assert Billing's own store stays
 /// reachable for every other caller meanwhile.
 fn assert_refusal_leaves_the_billing_store_reachable(case: &str, operation: &str, body: &Value) {
-    let (router, engine) = emulator(OTHER_PAYER_ACCOUNT_ID);
-    let sts = sts_state::service_state(&*engine)
-        .expect("the STS store is reachable from the shared engine");
+    let (router, engine) = emulator(OTHER_PAYER_ACCOUNT_ID, None);
+    let support = support_state::service_state(&*engine)
+        .expect("the Support store is reachable from the shared engine");
 
     // The other service's store, held for as long as this guard lives: the
-    // refused read below cannot compose its message until it is released.
-    let sts_guard = sts.lock();
+    // refused read below cannot decide the boundary until it is released.
+    let support_guard = support.lock();
 
     let (read_started, read_starting) = mpsc::channel();
     let (read_answered, read_answering) = mpsc::channel();
@@ -248,9 +291,9 @@ fn assert_refusal_leaves_the_billing_store_reachable(case: &str, operation: &str
         .recv_timeout(DEADLINE)
         .unwrap_or_else(|_| panic!("case {case:?}: the refused read never started"));
 
-    // THE RULE: the read decides the boundary under a guard of Billing's store
-    // that it releases before it reaches for the identity in STS's store, so
-    // while it waits there every other caller of Billing is still served.
+    // THE RULE: the read reaches for the subscription in the other service's
+    // store BEFORE it takes a guard of Billing's own, so while it waits there
+    // every other caller of Billing is still served.
     let (probes_done, probing) = mpsc::channel();
     let probe_router = router.clone();
     let prober = thread::spawn(move || {
@@ -273,7 +316,7 @@ fn assert_refusal_leaves_the_billing_store_reachable(case: &str, operation: &str
         Ok(()) => {}
         Err(RecvTimeoutError::Timeout) => panic!(
             "case {case:?}: expected Billing's store to stay reachable while the refused read \
-             resolved the caller's identity from the other service's store, but \
+             resolved the account's subscription from the other service's store, but \
              {PROBE_OPERATION} was still waiting for it after {DEADLINE:?}"
         ),
         Err(RecvTimeoutError::Disconnected) => {
@@ -281,9 +324,9 @@ fn assert_refusal_leaves_the_billing_store_reachable(case: &str, operation: &str
         }
     }
 
-    // Releasing the other store lets the refusal be composed: the read answers
+    // Releasing the other store lets the boundary be decided: the read answers
     // the 403 it was always going to.
-    drop(sts_guard);
+    drop(support_guard);
     let (status, got) = read_answering
         .recv_timeout(DEADLINE)
         .unwrap_or_else(|_| panic!("case {case:?}: the refused read never answered"));
@@ -292,15 +335,11 @@ fn assert_refusal_leaves_the_billing_store_reachable(case: &str, operation: &str
         (403, "AccessDeniedException"),
         "case {case:?}: expected 403 AccessDeniedException, got {status} {got:?}"
     );
-    let stated = message(&got);
-    assert!(
-        stated.contains(&format!("billing:{operation}")),
-        "case {case:?}: expected the refusal to name the denied action, got {stated:?}"
-    );
-    assert!(
-        stated.contains(&sts_state::ambient_identity().arn),
-        "case {case:?}: expected the refusal to name the principal held in the other \
-         service's store, got {stated:?}"
+    assert_eq!(
+        message(&got),
+        NOT_A_DESIGNATED_PRIMARY_PAYER,
+        "case {case:?}: expected the refusal sentence, got {:?}",
+        message(&got)
     );
 
     reader.join().expect("the reader thread finished");
@@ -308,7 +347,7 @@ fn assert_refusal_leaves_the_billing_store_reachable(case: &str, operation: &str
 }
 
 #[test]
-fn no_enterprise_support_read_holds_the_billing_store_while_it_reads_the_sts_store() {
+fn no_enterprise_support_read_holds_the_billing_store_while_it_reads_the_support_store() {
     for (operation, requests) in enterprise_support_reads() {
         // One request per read is enough for the lock order — which pair of
         // stores a read takes does not depend on the month it was asked about,

@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_billing_awsbilling::EmulatedService;
 use service_com_amazonaws_organizations_awsorganizationsv20161128::state::DEFAULT_FEATURE_SET;
 use service_com_amazonaws_organizations_awsorganizationsv20161128::ComAmazonawsOrganizationsAwsorganizationsv20161128State;
+use service_com_amazonaws_support_awssupport_20130415::state::ComAmazonawsSupportAwssupport20130415State;
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The account id every generated emulator presents (`engine::EMULATOR_ACCOUNT_ID`).
@@ -63,6 +64,36 @@ pub(crate) fn emulator_with_engine() -> (MultiServiceRouter, Arc<engine::InMemor
     let (router, engine) = standalone_emulator_with_engine();
     set_organization_management_account(&engine, Some(ACCOUNT_ID));
     (router, engine)
+}
+
+/// A Premium Support plan name that puts the account inside the Enterprise
+/// Support profile, in a spelling the Support service's own
+/// `normalize_support_plan` recognises.
+pub(crate) const ENTERPRISE_SUPPORT_PLAN: &str = "enterprise";
+
+/// Record, in the Amazon Web Services Support store this engine holds, the
+/// Premium Support subscription the emulated account holds — the fact the
+/// Enterprise Support reads resolve their designated primary payer from
+/// (`state::is_enterprise_support_primary_payer`), and the one a bill records
+/// its Support plan by. `None` leaves the account with no subscription, which
+/// is what a new Amazon Web Services account has and how a fresh emulator
+/// stands up.
+///
+/// Written into the store that OWNS the fact — the Support API models no
+/// operation that changes a subscription, so its own store reads `SUPPORT_PLAN`
+/// at start-up — rather than through that environment variable, so one suite's
+/// account class cannot leak into another's.
+pub(crate) fn set_support_plan(engine: &Arc<engine::InMemoryEngine>, plan: Option<&str>) {
+    let support = engine.state::<ComAmazonawsSupportAwssupport20130415State>();
+    support.lock().support_plan = plan.map(str::to_string);
+}
+
+/// Subscribe the emulated account to Enterprise Support: what every suite whose
+/// Enterprise Support read is expected to be SERVED needs, because an account
+/// that is a designated primary payer of no Enterprise Support profile is
+/// refused one.
+pub(crate) fn subscribe_to_enterprise_support(engine: &Arc<engine::InMemoryEngine>) {
+    set_support_plan(engine, Some(ENTERPRISE_SUPPORT_PLAN));
 }
 
 /// Record, in the AWS Organizations store this engine holds, an organization

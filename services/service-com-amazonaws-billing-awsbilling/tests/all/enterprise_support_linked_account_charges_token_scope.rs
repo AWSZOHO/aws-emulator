@@ -42,7 +42,9 @@ use smithy_server_runtime::MultiServiceRouter;
 // this module reuses it instead of building a second one. The default state
 // makes the caller the payer account of the billing family, which is the account
 // this read answers for.
-use crate::billing_views::{call, error_code, standalone_emulator_with_engine, ACCOUNT_ID};
+use crate::billing_views::{
+    call, error_code, standalone_emulator_with_engine, subscribe_to_enterprise_support, ACCOUNT_ID,
+};
 
 /// Further 12-digit accounts of the caller's consolidated billing family, so
 /// each month's walk holds more than one bill. They sort above the caller's own
@@ -132,11 +134,14 @@ fn enterprise_months() -> Vec<&'static str> {
 /// The world every test here reads over: the caller's consolidated billing
 /// family, billed under the Enterprise Support plan in each of
 /// [`enterprise_months`] and under the Business plan in
-/// [`MONTH_WITHOUT_ENTERPRISE_BILLS`].
+/// [`MONTH_WITHOUT_ENTERPRISE_BILLS`], with the caller subscribed to Enterprise
+/// Support — the subscription that makes it a designated primary payer of the
+/// profile these pages are read from.
 ///
 /// The emulator runs no billing pipeline, so the spend store is empty on a fresh
 /// emulator and the Support suites seed it this way.
 fn seed(engine: &Arc<engine::InMemoryEngine>) {
+    subscribe_to_enterprise_support(engine);
     let state = engine.state::<ComAmazonawsBillingAwsbillingState>();
     let mut state = state.lock();
     for account_id in billed_accounts() {

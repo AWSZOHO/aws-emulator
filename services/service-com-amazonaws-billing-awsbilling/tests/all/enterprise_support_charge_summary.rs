@@ -32,11 +32,13 @@ use serde_json::{json, Value};
 use service_com_amazonaws_billing_awsbilling::state::{
     billing_period, caller_account_id, EnterpriseSupportPricingPlan,
     EnterpriseSupportPricingTier, SupportEligibleSpend, SupportServiceSpend,
-    ENTERPRISE_STANDARD_PLAN_ID, SPEND_ITEM_TYPE_USAGE, SUPPORT_ALLOCATION_FIXED_PERCENTAGE,
-    SUPPORT_PLAN_BUSINESS, SUPPORT_PLAN_ENTERPRISE,
+    ENTERPRISE_STANDARD_PLAN_ID, NOT_A_DESIGNATED_PRIMARY_PAYER, SPEND_ITEM_TYPE_USAGE,
+    SUPPORT_ALLOCATION_FIXED_PERCENTAGE, SUPPORT_PLAN_BUSINESS, SUPPORT_PLAN_ENTERPRISE,
 };
 use service_com_amazonaws_billing_awsbilling::{ComAmazonawsBillingAwsbillingState, EmulatedService};
 use smithy_server_runtime::MultiServiceRouter;
+
+use crate::billing_views::subscribe_to_enterprise_support;
 
 /// A second and third 12-digit account, added to the consolidated billing
 /// family so the payer account's Support profile covers their bills.
@@ -68,11 +70,19 @@ type TierCase = (&'static str, i64, &'static str, &'static str);
 
 /// One router over ONE shared engine — what `core/router` builds in production,
 /// so every call in a test observes the same state.
+///
+/// The emulated account is subscribed to Enterprise Support, because the
+/// Enterprise Support reads are served only to a designated primary payer of an
+/// Enterprise Support profile and an account holding no such subscription is a
+/// payer of none. The refusal that account gets is asserted in
+/// `refuses_a_caller_that_is_not_a_designated_primary_payer` below and over the
+/// whole class in `tests/all/enterprise_support_primary_payer.rs`.
 fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    subscribe_to_enterprise_support(&engine);
     (router, engine)
 }
 
@@ -934,7 +944,7 @@ async fn refuses_a_month_no_pricing_plan_covers() {
 }
 
 #[tokio::test]
-async fn refuses_a_caller_that_is_not_the_payer_account_of_the_profile() {
+async fn refuses_a_caller_that_is_not_a_designated_primary_payer() {
     let (router, engine) = emulator();
     persist(
         &engine,
@@ -958,11 +968,10 @@ async fn refuses_a_caller_that_is_not_the_payer_account_of_the_profile() {
         "AccessDeniedException",
         "case \"not the payer account\": expected an AccessDeniedException, got {body}"
     );
-    assert!(
-        body["message"]
-            .as_str()
-            .is_some_and(|message| message.contains("GetEnterpriseSupportChargeSummary")),
-        "case \"not the payer account\": expected the refusal to name the action, got {body}"
+    assert_eq!(
+        body["message"].as_str(),
+        Some(NOT_A_DESIGNATED_PRIMARY_PAYER),
+        "case \"not the payer account\": expected the refusal sentence, got {body}"
     );
 }
 

@@ -22,6 +22,12 @@
 //! one account when the request names one, ascending by account and paged by
 //! `maxResults`/`nextToken`.
 //!
+//! The profile's data is its designated primary payer's: a page is served only
+//! to a caller the shared gate
+//! [`crate::state::is_enterprise_support_primary_payer`] resolves as one, and
+//! every other caller is refused `AccessDeniedException` before any page —
+//! first or resumed — is assembled.
+//!
 //! NOTE: a bill exists once something has been CHARGED to the account: a
 //! service of this emulator that charges a fee hands it to
 //! `crate::state::record_usage_charge`, which puts it on the bill of the
@@ -384,30 +390,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // `ctx` carries request metadata only; this read needs none of it — the
+        // gate below is decided from the stores that hold the account's
+        // standing, not from the request.
+        let _ = ctx;
         // Every modeled constraint (the `billingMonth` and `accountId`
         // patterns, `maxResults` 1..100, the `nextToken` pattern and length) is
         // refused by the boundary validator before this runs; what is checked
         // here is which months the operation documents an answer for, and
-        // whether the caller is the payer account whose Support profile that
-        // answer is about.
+        // whether the caller is a designated primary payer of the Support
+        // profile that answer is about.
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| unavailable("the Support charge store"))?;
 
         // `payerAccountId` is "the payer account ID that is authorized to view
         // Enterprise Support data for all accounts in its Support profile": the
-        // profile's data belongs to the account that pays for the family, so a
-        // caller that pays for nobody is refused rather than answered with
-        // another profile's charges. The boundary is decided — and the refusal
-        // composed — BEFORE the store is locked for the report below, because
-        // resolving the caller's identity for that refusal reaches another
+        // profile's data belongs to the designated primary payer of the
+        // profile, so every other caller is refused rather than answered with
+        // the profile's charges — before a page is assembled, so a request
+        // carrying a `nextToken` meets the refusal as the first page did. The
+        // boundary is decided — and the refusal composed — BEFORE the store is
+        // locked for the report below, because deciding it reaches another
         // service's store, which this way never happens while this service's
         // own lock is held.
-        if let Some(denied) = crate::state::enterprise_support_read_refusal(
-            &state,
-            Self::NAME,
-            &*self.engine,
-            ctx,
-        ) {
+        if let Some(denied) =
+            crate::state::enterprise_support_read_refusal(&state, &*self.engine)
+        {
             return Err(
                 ListEnterpriseSupportLinkedAccountChargesErrorModeled::AccessDeniedException(
                     denied,

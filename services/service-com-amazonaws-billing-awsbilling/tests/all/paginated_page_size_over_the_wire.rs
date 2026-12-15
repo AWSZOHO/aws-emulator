@@ -37,8 +37,8 @@ use service_com_amazonaws_billing_awsbilling::ComAmazonawsBillingAwsbillingState
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::billing_views::{
-    call, emulator_with_engine, plant_source_views, standalone_emulator_with_engine, ACCOUNT_ID,
-    PRIMARY_ARN,
+    call, emulator_with_engine, plant_source_views, standalone_emulator_with_engine,
+    subscribe_to_enterprise_support, ACCOUNT_ID, PRIMARY_ARN,
 };
 // The two family accounts and the past billing month the Support suites already
 // name, so one set of account ids serves every suite that pages over them.
@@ -186,9 +186,12 @@ fn support_accounts() -> [&'static str; 3] {
 }
 
 /// One emulator whose store holds one month of Support-eligible spend under
-/// `plan` for each of [`support_accounts`].
+/// `plan` for each of [`support_accounts`], and whose account is subscribed to
+/// Enterprise Support — the subscription that makes it a designated primary
+/// payer of the profile the Enterprise Support read pages over.
 fn emulator_holding_support_spend(plan: &str) -> MultiServiceRouter {
     let (router, engine) = standalone_emulator_with_engine();
+    subscribe_to_enterprise_support(&engine);
     for account in support_accounts() {
         record_spend(&engine, account, PAST_MONTH, plan, 1_000_000);
     }

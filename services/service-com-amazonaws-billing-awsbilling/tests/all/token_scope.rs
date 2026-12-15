@@ -46,7 +46,8 @@ use smithy_server_runtime::MultiServiceRouter;
 // `error_code` — already exists for the billing-view lifecycle suite, so this
 // module reuses it instead of building a second one.
 use crate::billing_views::{
-    call, emulator_with_engine, error_code, plant_source_views, plant_view, ACCOUNT_ID, PRIMARY_ARN,
+    call, emulator_with_engine, error_code, plant_source_views, plant_view,
+    subscribe_to_enterprise_support, ACCOUNT_ID, PRIMARY_ARN,
 };
 // The epoch-seconds helper the credit-allocation suite already carries, so the
 // date ranges below need no second copy of it.
@@ -181,11 +182,14 @@ fn allocation(billing_month: &str) -> CreditAllocation {
 /// consolidated billing family, one month of Support-eligible spend per account
 /// (two under the Enterprise plan, two under the Business plan, so the
 /// Enterprise report and the subscription history each have entries of their
-/// own), and three months of credit allocations.
+/// own), three months of credit allocations, and the account's Enterprise
+/// Support subscription — which is what makes the caller a designated primary
+/// payer of the profile the Enterprise Support read answers for.
 ///
 /// The emulator runs no billing pipeline, so these stores are empty on a fresh
 /// emulator and the suites they belong to seed them the same way.
 fn seed(engine: &Arc<engine::InMemoryEngine>) {
+    subscribe_to_enterprise_support(engine);
     let state = engine.state::<ComAmazonawsBillingAwsbillingState>();
     let mut state = state.lock();
     for account_id in [
