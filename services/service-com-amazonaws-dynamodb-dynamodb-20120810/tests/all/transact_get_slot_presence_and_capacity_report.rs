@@ -48,19 +48,26 @@ fn stored_item(partition: &str) -> Value {
     })
 }
 
+/// The partition of either table that holds NO item, so a get of it retrieves nothing.
+const EMPTY: &str = "nothing";
+
+/// The `(table, partition)` pairs the emulator below stores an item under; a get of any other key
+/// retrieves no item, and therefore comes to no pair.
+const STORED: [(&str, &str); 4] = [
+    (FIRST, "pairs"),
+    (FIRST, "missed"),
+    (SECOND, "nested"),
+    (SECOND, "aliased"),
+];
+
 /// The emulator holding both tables, with an item under every key the reads below address but
-/// `"nothing"`.
+/// [`EMPTY`].
 async fn seeded() -> MultiServiceRouter {
     let router = emulator();
     for table in [FIRST, SECOND] {
         create_active_table(&router, table, &[("pk", "HASH", "S")]).await;
     }
-    for (table, partition) in [
-        (FIRST, "pairs"),
-        (FIRST, "missed"),
-        (SECOND, "nested"),
-        (SECOND, "aliased"),
-    ] {
+    for (table, partition) in STORED {
         ok(
             &router,
             "PutItem",
@@ -71,24 +78,36 @@ async fn seeded() -> MultiServiceRouter {
     router
 }
 
-/// One get of the transaction: the table and partition it addresses, the projection it states and
-/// the aliases that projection is stated through.
+/// One get of the transaction: the table and partition it addresses, the projection it states, the
+/// aliases that projection is stated through, and the pairs it therefore comes to.
 struct Read {
     table: &'static str,
     partition: &'static str,
     projection: &'static str,
     names: Option<Value>,
+    /// The name-value pairs this get comes to — the map its projection names OF the item its key
+    /// retrieved — or `None` where it comes to none, because the key holds no item or because the
+    /// projection names no location of the item it found. Stated per row from [`stored_item`] and
+    /// the projection, so the expectation is the rule's and not the emulator's answer.
+    pairs: Option<Value>,
 }
 
 impl Read {
-    /// A get written without aliases.
+    /// A get written without aliases that comes to no pair.
     fn of(table: &'static str, partition: &'static str, projection: &'static str) -> Self {
         Read {
             table,
             partition,
             projection,
             names: None,
+            pairs: None,
         }
+    }
+
+    /// The same get, stating the pairs its projection comes to of the item its key retrieves.
+    fn coming_to(mut self, pairs: Value) -> Self {
+        self.pairs = Some(pairs);
+        self
     }
 
     /// The `TransactGetItem` element this read submits.
@@ -103,15 +122,25 @@ impl Read {
         }
         json!({"Get": get})
     }
+
+    /// The `ItemResponse` this get's own outcome calls for: the member holding the pairs it came
+    /// to, and the object with no member in it where it came to none.
+    fn expected_slot(&self) -> Value {
+        match self.pairs.clone() {
+            Some(pairs) => json!({"Item": pairs}),
+            None => json!({}),
+        }
+    }
 }
 
 /// The gets of the one transaction every arm below reads, interleaved across both tables: a get
 /// that comes to a pair, one whose list index is past the end of the stored list, one whose nested
 /// path names nothing of the document it found, one whose aliased attribute the item does not
-/// hold, and two against a key that holds no item at all.
+/// hold, and two against a key that holds no item at all — one per table, so a get that comes to
+/// no pair is read for either table the transaction spans, for either reason it comes to none.
 fn reads() -> Vec<Read> {
     vec![
-        Read::of(FIRST, "pairs", "note"),
+        Read::of(FIRST, "pairs", "note").coming_to(json!({"note": {"S": "hello"}})),
         Read::of(FIRST, "missed", "parts[9]"),
         Read::of(SECOND, "nested", "doc.gap"),
         Read {
@@ -119,24 +148,18 @@ fn reads() -> Vec<Read> {
             partition: "aliased",
             projection: "#a",
             names: Some(json!({"#a": "absent"})),
+            pairs: None,
         },
-        Read::of(FIRST, "nothing", "note"),
-        Read::of(SECOND, "nothing", "doc.leaf"),
+        Read::of(FIRST, EMPTY, "note"),
+        Read::of(SECOND, EMPTY, "doc.leaf"),
     ]
 }
 
-/// The `Responses` body those gets must answer with, whatever else the call reports: the member
-/// where the get came to a pair, holding the map it projected, and the object with nothing in it
-/// everywhere else.
+/// The `Responses` body those gets must answer with, whatever else the call reports: each get's own
+/// slot, which is the member holding the pairs it came to where it came to any, and the object with
+/// no member in it where it came to none.
 fn expected_responses() -> Value {
-    json!([
-        {"Item": {"note": {"S": "hello"}}},
-        {},
-        {},
-        {},
-        {},
-        {},
-    ])
+    Value::Array(reads().iter().map(Read::expected_slot).collect())
 }
 
 /// The per-table `CapacityUnits` of `consumed`, keyed by table name, with every entry asserted to
@@ -167,7 +190,8 @@ fn charged_tables(case: &str, consumed: &Value) -> BTreeSet<String> {
 async fn every_capacity_arm_answers_the_same_slots() {
     let router = seeded().await;
 
-    let elements: Vec<Value> = reads().iter().map(Read::element).collect();
+    let gets = reads();
+    let elements: Vec<Value> = gets.iter().map(Read::element).collect();
     // The arms the operation documents: the request that asks for nothing, the one that asks for
     // NONE and the one that asks for TOTAL. The slots are the gets' own answer under all three.
     for (case, arm) in [
@@ -191,13 +215,23 @@ async fn every_capacity_arm_answers_the_same_slots() {
             responses, expected,
             "case {case:?}: expected the body {expected}, got {answered}"
         );
-        for (at, slot) in responses.as_array().into_iter().flatten().enumerate() {
+        for (at, read) in gets.iter().enumerate() {
+            let slot = &responses[at];
             let members = slot.as_object().unwrap_or_else(|| {
                 panic!("case {case:?}: slot {at} must be an ItemResponse object, got {slot}")
             });
             assert!(
                 members.keys().all(|member| member == "Item"),
                 "case {case:?}: slot {at} may carry only the Item member, got {slot}"
+            );
+            // The member is there exactly where THIS get came to a pair, whatever its key held
+            // and whatever the rest of the transaction answered.
+            assert_eq!(
+                members.contains_key("Item"),
+                read.pairs.is_some(),
+                "case {case:?}: slot {at} carries its Item member where its get came to a pair \
+                 ({}), got {slot}",
+                read.pairs.is_some()
             );
         }
 
@@ -236,12 +270,7 @@ async fn a_slot_with_no_member_leaves_its_key_as_it_was() {
     .await;
     // Reporting a slot with no member neither narrows the item its projection was applied to nor
     // mints one at the key that held none.
-    for (table, partition) in [
-        (FIRST, "pairs"),
-        (FIRST, "missed"),
-        (SECOND, "nested"),
-        (SECOND, "aliased"),
-    ] {
+    for (table, partition) in STORED {
         let read = ok(
             &router,
             "GetItem",
@@ -259,7 +288,7 @@ async fn a_slot_with_no_member_leaves_its_key_as_it_was() {
         let read = ok(
             &router,
             "GetItem",
-            json!({"TableName": table, "Key": {"pk": {"S": "nothing"}}, "ConsistentRead": true}),
+            json!({"TableName": table, "Key": {"pk": {"S": EMPTY}}, "ConsistentRead": true}),
         )
         .await;
         assert_eq!(
