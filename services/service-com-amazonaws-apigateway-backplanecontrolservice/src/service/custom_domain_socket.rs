@@ -70,7 +70,10 @@
 //!   with: the trust decision is about the certificate, not about the transport, which is
 //!   why AWS answers it in HTTP at all;
 //! * a client whose certificate chains to a CA in the truststore is served the stage its
-//!   base path mapping names.
+//!   base path mapping names, and the LEAF it presented is stated to that stage, which reports
+//!   it to the call as `$context.identity.clientCert`
+//!   ([`super::invoke::client_certificate`]) — the certificate is a fact of this handshake,
+//!   and this socket is the only thing in the process that sees it.
 //!
 //! The truststore is the S3 object `truststoreUri` addresses, at the `truststoreVersion` the
 //! record names, read per connection through the emulator's own Amazon S3
@@ -135,6 +138,11 @@ use crate::state::ComAmazonawsApigatewayBackplanecontrolserviceState as ApiGatew
 /// which hosts address the record at all — the one reading this socket and the data plane
 /// that serves the relayed request share.
 use super::invoke::custom_domain_arrival;
+
+/// The statement this socket makes to the data plane about the CLIENT CERTIFICATE the
+/// handshake it ran presented — the one reading of that hop, so the end that STATES it and
+/// the end that reports it as `$context.identity.clientCert` cannot drift.
+use super::invoke::client_certificate;
 
 /// WHERE the mutual-TLS truststore of a record is, and how many of its bytes are read: the
 /// one reading of `mutualTlsAuthentication`'s own address that the control plane processing
@@ -274,6 +282,24 @@ struct ConnectionPlan {
     truststore: Option<TruststoreLocation>,
 }
 
+/// What ACCEPTING one connection on this address settled: the stream the requests are read
+/// from, what the record's mutual TLS made of the client, and what the handshake observed
+/// about the certificate the client presented.
+struct Accepted {
+    /// The stream this connection's requests are read from — the TLS stream for a connection
+    /// that was terminated here, and the client's own bytes for one sent in the clear.
+    conn: ListenerConn,
+    /// What the record's mutual TLS made of the client ([`ClientVerdict`]).
+    verdict: ClientVerdict,
+    /// The CLIENT CERTIFICATE this handshake presented, HELD for as long as the connection
+    /// lasts and stated on every request it makes by the token it is held under
+    /// ([`client_certificate::presenting`]): the leaf a mutual-TLS record asked for and its
+    /// truststore trusted, and `None` for every connection that presented none. Observed ONCE,
+    /// where the handshake ran; dropping it withdraws the certificate, so the connection's
+    /// token resolves to nothing once the connection is gone.
+    presented: Option<Arc<client_certificate::Presenting>>,
+}
+
 impl CustomDomainSocket {
     /// Serve one accepted connection: negotiate what the client opened with, then speak
     /// HTTP/1.1 on it until the client closes it.
@@ -281,7 +307,12 @@ impl CustomDomainSocket {
         let Some(plan) = self.plan() else {
             return;
         };
-        let Some((conn, verdict)) = self.accepted(conn, &plan).await else {
+        let Some(Accepted {
+            conn,
+            verdict,
+            presented,
+        }) = self.accepted(conn, &plan).await
+        else {
             return;
         };
         let io = ::hyper_util::rt::TokioIo::new(conn);
@@ -292,6 +323,7 @@ impl CustomDomainSocket {
             let callback = callback.clone();
             let state = state.clone();
             let domain_key = domain_key.clone();
+            let presented = presented.clone();
             async move {
                 // A panic anywhere behind this address — in the dispatch machinery or in the
                 // plane the forwarded leg reaches — is CONTAINED here and answered as the
@@ -302,7 +334,7 @@ impl CustomDomainSocket {
                 Ok::<_, ::std::convert::Infallible>(
                     ::emulator_server::contain_panics(
                         facts,
-                        answer(callback, state, domain_key, verdict, request),
+                        answer(callback, state, domain_key, verdict, presented, request),
                     )
                     .await,
                 )
@@ -360,7 +392,7 @@ impl CustomDomainSocket {
         &self,
         mut conn: ListenerConn,
         plan: &ConnectionPlan,
-    ) -> Option<(ListenerConn, ClientVerdict)> {
+    ) -> Option<Accepted> {
         // WHAT the client opened with, under the same deadline the handshake itself is given:
         // a client that completes TCP and then sends nothing at all would otherwise hold the
         // connection permit the core issued for it for as long as it keeps the socket open,
@@ -381,7 +413,13 @@ impl CustomDomainSocket {
                 true => ClientVerdict::Untrusted,
                 false => ClientVerdict::NotEnforced,
             };
-            return Some((prefixed, verdict));
+            return Some(Accepted {
+                conn: prefixed,
+                verdict,
+                // A request in the clear presented no certificate, so the call it carries
+                // reports none.
+                presented: None,
+            });
         }
         // The trust anchors of the record's truststore, read before the handshake: a client
         // certificate is asked for exactly when the record enforces mutual TLS, and what it
@@ -399,7 +437,13 @@ impl CustomDomainSocket {
             // [`Self::material_of`]), which is what lets a client certificate be asked for.
             let upgrader = self.upgrader.clone()?;
             return match upgrader.accept(prefixed, None).await {
-                Ok((upgraded, _negotiated)) => Some((upgraded, ClientVerdict::NotEnforced)),
+                Ok((upgraded, _negotiated)) => Some(Accepted {
+                    conn: upgraded,
+                    verdict: ClientVerdict::NotEnforced,
+                    // The core's TLS server asks for no client certificate, so such a
+                    // connection presented none.
+                    presented: None,
+                }),
                 Err(error) => {
                     ::tracing::debug!(
                         %error,
@@ -427,8 +471,8 @@ impl CustomDomainSocket {
             }
             Err(_) => return None,
         };
-        let verdict = match anchors {
-            None => ClientVerdict::NotEnforced,
+        let (verdict, presented) = match anchors {
+            None => (ClientVerdict::NotEnforced, None),
             Some(anchors) => {
                 let presented: Vec<::rustls::pki_types::CertificateDer<'static>> = stream
                     .get_ref()
@@ -436,10 +480,23 @@ impl CustomDomainSocket {
                     .peer_certificates()
                     .map(|chain| chain.iter().map(|der| der.clone().into_owned()).collect())
                     .unwrap_or_default();
-                trust_verdict(&anchors, &presented)
+                let verdict = trust_verdict(&anchors, &presented);
+                // The LEAF of the chain the client presented, stated to the data plane for the
+                // call's own `$context.identity.clientCert` ([`client_certificate`]) — only
+                // where the truststore TRUSTED it, because a client it did not trust reaches
+                // no api of the account at all.
+                let stated = (verdict == ClientVerdict::Trusted)
+                    .then(|| presented.first())
+                    .flatten()
+                    .map(|leaf| Arc::new(client_certificate::presenting(leaf.as_ref())));
+                (verdict, stated)
             }
         };
-        Some((Box::new(stream) as ListenerConn, verdict))
+        Some(Accepted {
+            conn: Box::new(stream) as ListenerConn,
+            verdict,
+            presented,
+        })
     }
 
     /// The CA certificates of the record's truststore: the PEM certificate blocks of the
@@ -679,11 +736,16 @@ impl client_certificates::ClientCertVerifier for RequiresAClientCertificate {
 }
 
 /// Answer one request on a custom domain name's own address.
+///
+/// `presented` is the CLIENT CERTIFICATE this connection's handshake presented, stated to the
+/// data plane so the call reports it as `$context.identity.clientCert`
+/// ([`client_certificate`]).
 async fn answer(
     callback: EmbeddedEmulator,
     state: ::engine::ServiceState<ApiGatewayState>,
     domain_key: String,
     verdict: ClientVerdict,
+    presented: Option<Arc<client_certificate::Presenting>>,
     request: ::http::Request<::hyper::body::Incoming>,
 ) -> ::http::Response<Full<Bytes>> {
     // A client whose certificate the truststore does not trust reaches no api of the
@@ -712,7 +774,12 @@ async fn answer(
         let Ok(collected) = limited.collect().await else {
             return generated(PAYLOAD_TOO_LARGE, BODY_TOO_LARGE);
         };
-        let Some(forwarded) = forwarded(parts, collected.to_bytes(), &host) else {
+        let Some(forwarded) = forwarded(
+            parts,
+            collected.to_bytes(),
+            &host,
+            presented.as_deref().map(client_certificate::Presenting::token),
+        ) else {
             return generated(BAD_GATEWAY, NO_STAGE);
         };
         match callback.http_connector().call(forwarded).await {
@@ -807,7 +874,12 @@ fn stated_host(parts: &::http::request::Parts) -> Option<&str> {
 /// dispatches the request through this same process's router.
 ///
 /// `None` when the client's own request does not render as one, which addresses nothing.
-fn forwarded(parts: ::http::request::Parts, body: Bytes, host: &str) -> Option<RtRequest> {
+fn forwarded(
+    parts: ::http::request::Parts,
+    body: Bytes,
+    host: &str,
+    presented: Option<&str>,
+) -> Option<RtRequest> {
     let target = parts
         .uri
         .path_and_query()
@@ -820,7 +892,23 @@ fn forwarded(parts: ::http::request::Parts, body: Bytes, host: &str) -> Option<R
         if HEADERS_NOT_FORWARDED.contains(&name.as_str()) {
             continue;
         }
+        // Whatever the client wrote under the name this hop STATES the presented certificate
+        // in is dropped: the only statement about this connection's client certificate is the
+        // one made below, from the handshake this socket ran ([`client_certificate`]).
+        if client_certificate::states_the_presented_certificate(name.as_str()) {
+            continue;
+        }
         builder = builder.header(name, value);
+    }
+    // The TOKEN the certificate this HANDSHAKE presented is held under, for a connection that
+    // presented one the record's truststore trusts: the call reports that certificate as
+    // `$context.identity.clientCert`, and the plane takes the header off the request before
+    // anything of the api is served.
+    if let Some(presented) = presented {
+        builder = builder.header(
+            client_certificate::PRESENTED_CLIENT_CERTIFICATE_HEADER,
+            presented,
+        );
     }
     // A client that stated no host is relayed under the one name this socket serves: the
     // plane resolves the custom domain name from the host, and a request carrying none would

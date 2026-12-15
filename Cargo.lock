@@ -11384,6 +11384,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "mime",
+ "num-bigint 0.4.8",
  "pem",
  "percent-encoding",
  "pkcs1",

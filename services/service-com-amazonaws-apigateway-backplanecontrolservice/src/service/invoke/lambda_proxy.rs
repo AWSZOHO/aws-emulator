@@ -1579,10 +1579,39 @@ fn identity(call: &MethodRequest) -> Value {
     }
     for (member, value) in &call.inputs.context {
         if let Some(name) = member.strip_prefix(IDENTITY_MEMBER_PREFIX) {
-            reported.insert(name.to_string(), json!(value));
+            reported_member(&mut reported, name, value);
         }
     }
     Value::Object(reported)
+}
+
+/// Report `value` under the member path `name` of `reported`, building the objects the path
+/// names on the way.
+///
+/// A member of the identity may be a path rather than a name: the certificate a mutual-TLS
+/// connection presented is read as `$context.identity.clientCert.subjectDN` and its validity as
+/// `$context.identity.clientCert.validity.notBefore`
+/// ([`super::client_certificate`]), so the event reports that `clientCert` as the OBJECT a
+/// function reads those members off — the same shape the call's own context resolves the path
+/// to, rather than a flat key spelling a path.
+fn reported_member(reported: &mut Map<String, Value>, name: &str, value: &str) {
+    let mut held = reported;
+    let mut segments = name.split('.').peekable();
+    while let Some(segment) = segments.next() {
+        if segments.peek().is_none() {
+            held.insert(segment.to_string(), json!(value));
+            return;
+        }
+        let under = held
+            .entry(segment.to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+        match under {
+            Value::Object(under) => held = under,
+            // A member this path already names exactly stands: the deeper entry is not
+            // written over it.
+            _ => return,
+        }
+    }
 }
 
 /// The value the call carries for the request header `name`, looked up case-insensitively

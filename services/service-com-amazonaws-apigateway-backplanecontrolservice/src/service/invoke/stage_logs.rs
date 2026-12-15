@@ -115,6 +115,12 @@ pub(super) struct Recorded {
     /// call API Gateway authenticated no principal for, which is every method whose
     /// `authorizationType` is not `AWS_IAM`.
     pub(super) authenticated: BTreeMap<String, String>,
+    /// What the CONNECTION this call arrived over PRESENTED: the client certificate a
+    /// mutual-TLS custom domain name asked for and admitted, each under the
+    /// `$context.identity.clientCert` member path a reference reads it by
+    /// ([`super::client_certificate`]); empty for a call that presented none, which is every
+    /// call on an endpoint enforcing no mutual TLS.
+    pub(super) presented_client_certificate: BTreeMap<String, String>,
     /// The configuration error the method's integration ran into, for a request the stage
     /// could not serve through it and for one whose backend answered something API Gateway
     /// could not use; `None` for every request whose integration answered usably, was
@@ -496,6 +502,16 @@ fn planned<Eng: Send + Sync + 'static>(
     context.extend(
         recorded
             .authenticated
+            .iter()
+            .map(|(member, value)| (member.clone(), value.clone())),
+    );
+    // And the CLIENT CERTIFICATE the call's own connection presented, under the
+    // `$context.identity.clientCert` member paths beside them: the record reports what the
+    // front door observed about that handshake, the reading the serving resolved
+    // ([`super::client_certificate`]) rather than a second one taken after the fact.
+    context.extend(
+        recorded
+            .presented_client_certificate
             .iter()
             .map(|(member, value)| (member.clone(), value.clone())),
     );

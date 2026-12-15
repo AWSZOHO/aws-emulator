@@ -587,6 +587,11 @@ const HEADERS_NOT_PASSED_THROUGH: &[&str] = &[
     "x-amz-security-token",
     "x-amz-date",
     "x-amz-content-sha256",
+    // Not a header the caller sent at all: it is the statement a mutual-TLS front door of this
+    // emulator makes to this plane about the CONNECTION the call arrived over
+    // ([`client_certificate`]), reported to the call as `$context.identity.clientCert` and
+    // carried onward to nothing.
+    client_certificate::PRESENTED_CLIENT_CERTIFICATE_HEADER,
 ];
 
 /// The media type a gateway response and an untemplated integration response are rendered
@@ -1716,6 +1721,22 @@ async fn serving<Eng: Send + Sync + 'static>(
             // was authenticated travels to the funnel that delivers it ([`stage_logs`]) rather
             // than being resolved a second way there.
             recorded.authenticated = authenticated;
+
+            // What the CONNECTION this call arrived over PRESENTED: the client certificate a
+            // mutual-TLS custom domain name asked for and admitted, under the
+            // `$context.identity.clientCert` member paths a reference reads it by
+            // ([`client_certificate`]). Only the front door that RAN that handshake can state
+            // it — it holds the leaf and states the token it is held under — so a call that
+            // presented no certificate, which is every call on an endpoint enforcing no mutual
+            // TLS, carries none of these members however its request was written. The STAGE's
+            // record reports the same reading, like the caller above.
+            let presented = client_certificate::presented_by(req);
+            context.extend(
+                presented
+                    .iter()
+                    .map(|(member, value)| (member.clone(), value.clone())),
+            );
+            recorded.presented_client_certificate = presented;
 
             let mut call = MethodRequest::of_request(
                 req,
@@ -4327,6 +4348,12 @@ pub fn sent_query_parameters(query: &str) -> BTreeMap<String, String> {
 fn sent_headers(req: &RtRequest) -> BTreeMap<String, String> {
     let mut sent = BTreeMap::new();
     for (name, value) in req.headers().iter() {
+        // The statement the record's own front door made about this call's CONNECTION is not
+        // a header line the client sent, so it is no part of the request a template, an event
+        // or a backend is shown ([`client_certificate`]).
+        if client_certificate::states_the_presented_certificate(name) {
+            continue;
+        }
         sent.entry(canonical_header_name(name))
             .or_insert_with(|| value.to_string());
     }
@@ -4372,6 +4399,10 @@ fn canonical_header_name(name: &str) -> String {
 fn every_header(req: &RtRequest) -> BTreeMap<String, Vec<String>> {
     let mut sent: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (name, value) in req.headers().iter() {
+        // Left out for the reason [`sent_headers`] leaves it out of the single-valued view.
+        if client_certificate::states_the_presented_certificate(name) {
+            continue;
+        }
         sent.entry(canonical_header_name(name))
             .or_default()
             .push(value.to_string());
@@ -4626,3 +4657,8 @@ pub(crate) use call_values::*;
 /// its own, re-exported for the same reason.
 mod wire_response;
 pub(crate) use wire_response::*;
+
+/// The CLIENT CERTIFICATE a call arrived under, and the `$context.identity.clientCert` members
+/// it is reported by, in a file of its own: the one concern that is about the CONNECTION a
+/// call was made over rather than about which request is served.
+pub mod client_certificate;

@@ -226,6 +226,11 @@ tokio-rustls = "0.26"
 # certificates with; the suite that reads a `GenerateClientCertificate` body parses it
 # through this declaration too.
 x509-cert = "0.2"
+# The DECIMAL rendering of a presented client certificate's serial number
+# (`service::invoke::client_certificate`): a serial is a DER integer of up to twenty octets, far
+# past what a machine integer holds, so the conversion is the maintained big-integer library's
+# rather than an accumulator written here.
+num-bigint = "0.4"
 # Writes the values of the XML document an `AWS` integration to a QUERY api answers a call
 # its execution role may not make with (`service::invoke::aws_integration::sns`): the
 # maintained coder for that format, so a role ARN or a resource ARN a caller configured
