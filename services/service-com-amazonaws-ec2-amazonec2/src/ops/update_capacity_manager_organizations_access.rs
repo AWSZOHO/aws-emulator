@@ -15,12 +15,15 @@
 //!
 //! * asking for cross-account aggregation — the setting "controls whether Capacity Manager can
 //!   aggregate data from all accounts in your Amazon Web Services Organization" — is a
-//!   statement about an ORGANIZATION, which is not EC2's resource, so it is asked of the
-//!   service that owns one ([`crate::state::account_is_in_an_organization`], over the
-//!   emulator's in-process callback): an account that cannot reach Capacity Manager through
-//!   Organizations is refused `CapacityManager.OrganizationTrustedAccessDisabled`
+//!   statement about an ORGANIZATION, and about every account in it, which is not EC2's
+//!   resource, so the caller's standing in one is asked of the service that owns it
+//!   ([`crate::state::account_administers_an_organization`], over the emulator's in-process
+//!   callback): an organization-wide facility is the organization's MANAGEMENT account's to
+//!   turn on, so an account that administers no organization — one that belongs to none, and a
+//!   MEMBER of an organization another account manages, which has no standing over the accounts
+//!   it would aggregate — is refused `CapacityManager.OrganizationTrustedAccessDisabled`
 //!   ([`crate::state::capacity_manager_organization_trusted_access_disabled`]) rather than
-//!   answered with a scope nothing could aggregate across;
+//!   answered with a scope it could not aggregate across;
 //! * asking to aggregate "only from the current account" while the account is not aggregating
 //!   across the organization leaves nothing to turn off, so it is refused
 //!   `InvalidParameterValue`
@@ -219,12 +222,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // whether Capacity Manager can aggregate data from all accounts in your Amazon Web
         // Services Organization or only from the current account"
         // (`UpdateCapacityManagerOrganizationsAccess`): asking for the organization's scope is
-        // a statement about an ORGANIZATION, which is not EC2's resource. So it is asked of
-        // the service that owns it ([`state::account_is_in_an_organization`]) — before the
-        // store is touched, since that hop awaits — and an account that cannot reach Capacity
-        // Manager through Organizations is refused rather than recorded with a scope nothing
-        // could aggregate across.
-        if organizations_access && !state::account_is_in_an_organization(ctx).await {
+        // a statement about an ORGANIZATION, and about every account in it, which is not EC2's
+        // resource. So the caller's STANDING in one is asked of the service that owns it
+        // ([`state::account_administers_an_organization`]) — before the store is touched, since
+        // that hop awaits — and an account that administers no organization, a member of one
+        // another account manages included, is refused rather than recorded with a scope it
+        // could not aggregate across.
+        if organizations_access && !state::account_administers_an_organization(ctx).await {
             return Err(state::capacity_manager_organization_trusted_access_disabled());
         }
 

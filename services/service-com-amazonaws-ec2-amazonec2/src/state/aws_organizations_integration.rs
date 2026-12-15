@@ -240,20 +240,14 @@ impl ComAmazonawsEc2Amazonec2State {
 /// the path can be completed for here, since it is the account at the root, so its path ends
 /// there with no OU of its own to walk down.
 pub async fn owning_account_organization_path(ctx: &OperationContext<'_>) -> Option<String> {
+    // Which organization the account MANAGES is the one standing this crate reads, and it is
+    // read in one place ([`super::organization_managed_by_the_account`]), so the gate on the
+    // aggregation scope and this stamp cannot disagree about what managing one means.
+    let organization_id = organization_managed_by_the_account(ctx).await?;
     let organizations = ::service_common::organizations_client::organizations_client(
         ctx.callback(),
         ORGANIZATIONS_HOME_REGION,
     );
-    let organization = organizations
-        .describe_organization()
-        .send()
-        .await
-        .ok()?
-        .organization?;
-    let organization_id = organization.id?;
-    if organization.master_account_id.as_deref() != Some(::engine::emulator_account_id()) {
-        return None;
-    }
     let root_id = organizations
         .list_roots()
         .send()

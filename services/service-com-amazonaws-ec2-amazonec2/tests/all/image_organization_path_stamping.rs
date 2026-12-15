@@ -80,7 +80,12 @@ async fn served(
 
 /// One awsJson1_1 call to AWS Organizations, as that service's own wire, answering the parsed
 /// body of a call that must be served.
-async fn organizations_call(
+///
+/// `pub(crate)` because the standing in an organization that EC2's Capacity Manager scope is
+/// judged by is driven over this same wire
+/// ([`super::capacity_manager_organization_standing`]), so both suites reach that service
+/// through ONE reading of its envelope rather than each writing its own.
+pub(crate) async fn organizations_call(
     router: &MultiServiceRouter,
     case: &str,
     operation: &str,

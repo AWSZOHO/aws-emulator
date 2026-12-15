@@ -1747,11 +1747,13 @@
 //!
 //! The cross-account aggregation flag turns on a fact of the ORGANIZATION, which is not this
 //! service's resource: `UpdateCapacityManagerOrganizationsAccess` asks the service that owns
-//! one whether this account is in an organization at all
-//! ([`capacity_manager_organization::account_is_in_an_organization`], over the emulator's
-//! in-process callback) and refuses an account that is not
-//! ([`capacity_manager_organization_trusted_access_disabled`]) rather than recording an
-//! aggregation nothing could perform; a narrowing that has nothing to turn off is refused too
+//! one where this account STANDS in an organization — an organization-wide facility is the
+//! organization's MANAGEMENT account's to turn on
+//! ([`capacity_manager_organization::account_administers_an_organization`], over the emulator's
+//! in-process callback) — and refuses an account that administers none, a member of an
+//! organization another account manages included
+//! ([`capacity_manager_organization_trusted_access_disabled`]), rather than recording an
+//! aggregation it has no standing over; a narrowing that has nothing to turn off is refused too
 //! ([`capacity_manager_organizations_access_not_enabled`]). The flag itself is written on its
 //! own through
 //! [`ComAmazonawsEc2Amazonec2State::set_capacity_manager_organizations_access`], which leaves

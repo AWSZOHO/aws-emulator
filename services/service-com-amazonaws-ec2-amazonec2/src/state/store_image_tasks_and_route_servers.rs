@@ -804,8 +804,8 @@ impl ComAmazonawsEc2Amazonec2State {
     /// neither turns Capacity Manager on nor restarts its ingestion.
     ///
     /// Whether the account MAY aggregate across its organization is not a fact of this store
-    /// ([`account_is_in_an_organization`] asks the component that owns it); this writes what
-    /// it is given, so one flag is written in one place.
+    /// ([`account_administers_an_organization`] asks the component that owns it); this writes
+    /// what it is given, so one flag is written in one place.
     pub fn set_capacity_manager_organizations_access(
         &mut self,
         organizations_access: bool,
@@ -889,20 +889,22 @@ pub fn capacity_manager_data_not_available<E>() -> Scaffolded<E> {
     )
 }
 
-/// `CapacityManager.OrganizationTrustedAccessDisabled` (HTTP 400): the account's organization
-/// has no trusted access for Capacity Manager, so there is no organization for it to aggregate
-/// data over.
+/// `CapacityManager.OrganizationTrustedAccessDisabled` (HTTP 400): the account has no standing
+/// to reach Capacity Manager through AWS Organizations, so there is no organization it may
+/// aggregate data over.
 ///
 /// EC2's own code for that condition, in the same `<Feature>.<Condition>` form as
 /// [`CAPACITY_MANAGER_DISABLED_ERROR`]: the recorded contract for
 /// `UpdateCapacityManagerOrganizationsAccess` answers it for a request asking for cross-account
-/// aggregation from an account that cannot reach Capacity Manager through Organizations
-/// ([`account_is_in_an_organization`] is where this crate reads that from).
+/// aggregation from an account that administers no organization — one that belongs to none, and
+/// a MEMBER of an organization another account manages, since an organization-wide facility is
+/// the management account's to turn on ([`account_administers_an_organization`] is where this
+/// crate reads that standing from).
 pub const CAPACITY_MANAGER_ORGANIZATION_TRUSTED_ACCESS_DISABLED_ERROR: &str =
     "CapacityManager.OrganizationTrustedAccessDisabled";
 
-/// Refuse a request asking Capacity Manager to aggregate across the organization while the
-/// organization has no trusted access for it: HTTP 400
+/// Refuse a request asking Capacity Manager to aggregate across the organization from an
+/// account that has no standing to: HTTP 400
 /// [`CAPACITY_MANAGER_ORGANIZATION_TRUSTED_ACCESS_DISABLED_ERROR`].
 ///
 /// One place the sentence is worded, so every operation that has to report that condition
