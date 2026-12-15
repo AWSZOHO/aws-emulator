@@ -370,9 +370,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // The subnets "where the VPC endpoint for the serverless cache will be
-        // deployed" have to be subnet ids; `SubnetIdentifier` carries no
-        // modelled pattern, so the form is checked here.
+        // "A list of the identifiers of the subnets where the VPC endpoint for
+        // the serverless cache will be deployed" have to be subnet ids;
+        // `SubnetIdentifier` carries no modelled pattern, so the form is checked
+        // here.
         let requested_subnets = input.subnet_ids.unwrap_or_default();
         for subnet in &requested_subnets {
             if !crate::state::is_subnet_id(subnet) {

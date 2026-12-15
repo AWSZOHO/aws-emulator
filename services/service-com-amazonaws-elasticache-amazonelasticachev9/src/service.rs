@@ -142,6 +142,16 @@ pub mod refusal_messages;
 pub mod replication_group_not_found;
 pub mod xsd_boolean;
 
+// The unit tests of the two seams above that are decided from a VIOLATION rather than from a
+// request: which member one is at ([`member_path`], tested by `violation_member`) and what this
+// service words for a filter list past its modelled maximum ([`length_value`], tested by
+// `list_length`). They are compiled only for a test build, and the behaviour they pin is driven
+// over the wire as well by this crate's refusal-wording suites.
+#[cfg(test)]
+mod list_length;
+#[cfg(test)]
+mod violation_member;
+
 use query_error_envelope::{ElastiCacheDefinition, RequestIdEnvelopeOperation};
 use service_common::query_boolean_values::QueryBooleanValues;
 use smithy_server_runtime::{

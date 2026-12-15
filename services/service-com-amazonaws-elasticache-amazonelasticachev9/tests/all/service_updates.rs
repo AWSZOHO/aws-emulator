@@ -412,6 +412,13 @@ async fn one_update_is_read_back_by_its_name() {
                 refused.status,
                 refused.body
             );
+            assert_eq!(
+                refused.error_message(),
+                "Service update name and service update status cannot both be provided.",
+                "case {case}: the name beside {what} must be refused with the service's own \
+                 sentence, got {:?}",
+                refused.error_message()
+            );
         }
     }
 }

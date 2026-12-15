@@ -276,25 +276,71 @@ pub fn offering_catalog() -> BTreeMap<String, ReservedCacheNodesOffering> {
     catalog
 }
 
+/// Every spelling of one reservation term a `Duration` filter value may take,
+/// in the order the service lists them when it refuses a value that is none of
+/// them: the term in seconds, the year count with the year suffix, that same
+/// year form in its period spelling, and the bare year count.
+///
+/// `Duration` is "specified in years or seconds"
+/// (`DescribeReservedCacheNodesOfferings$Duration`), and the year form is
+/// accepted in the three spellings the service names beside the second count, so
+/// a caller repairing a request from that list writes a value the service takes.
+fn offering_duration_forms(years: i32, seconds: i32) -> [String; 4] {
+    [
+        seconds.to_string(),
+        format!("{years}y"),
+        format!("p{years}y"),
+        years.to_string(),
+    ]
+}
+
+/// Every value `Duration` accepts, in the order the refusal lists them: each
+/// term's spellings ([`offering_duration_forms`]), term by term.
+fn accepted_offering_durations() -> Vec<String> {
+    OFFERING_TERMS
+        .iter()
+        .flat_map(|(years, seconds)| offering_duration_forms(*years, *seconds))
+        .collect()
+}
+
 /// The term in SECONDS a `Duration` filter value names, or the reason it names
 /// none.
 ///
-/// `Duration` is a plain string with no modelled constraint, so the documented
-/// "Valid Values: 1 | 3 | 31536000 | 94608000" is enforced here; a year count
-/// and the matching second count select the same offerings.
+/// `Duration` is a plain string with no modelled constraint, so the set of
+/// values the service accepts is enforced here: each term in seconds, as a year
+/// count, and in the two year spellings the service names
+/// ([`offering_duration_forms`]) — every one of them selecting the same
+/// offerings. The spellings are compared ignoring ASCII case, like the sibling
+/// `OfferingType` filter ([`canonical_offering_type`]), so the answer does not
+/// turn on how the caller capitalised one of them.
+///
+/// The refusal states the parameter, the value it was given and the whole
+/// accepted set, so the only part of it taken from the request is the offending
+/// value.
 pub fn parse_offering_duration(value: &str) -> Result<i32, String> {
     OFFERING_TERMS
         .iter()
-        .find(|(years, seconds)| value == years.to_string() || value == seconds.to_string())
-        .map(|(_, seconds)| *seconds)
-        .ok_or_else(|| {
-            let valid = OFFERING_TERMS
+        .find(|(years, seconds)| {
+            offering_duration_forms(*years, *seconds)
                 .iter()
-                .flat_map(|(years, seconds)| [years.to_string(), seconds.to_string()])
-                .collect::<Vec<_>>()
-                .join(" | ");
-            format!("Invalid value {value} for Duration: must be one of {valid}.")
+                .any(|form| form.eq_ignore_ascii_case(value))
         })
+        .map(|(_, seconds)| *seconds)
+        .ok_or_else(|| invalid_offering_duration_message(value))
+}
+
+/// How this service words a `Duration` outside the set it accepts: the parameter
+/// and the value it was given, then the values it would take, in the service's
+/// own order.
+///
+/// The two sentences are fixed text — including the second space after the first
+/// full stop — and only the rejected value comes from the request.
+pub fn invalid_offering_duration_message(value: &str) -> String {
+    format!(
+        "The parameter Duration has an invalid value: {value}.  Please use one of the following \
+         values: {}",
+        accepted_offering_durations().join(", ")
+    )
 }
 
 /// The documented `OfferingType` `value` names, or the reason it names none.

@@ -657,18 +657,22 @@ async fn a_create_this_emulator_cannot_honour_is_refused_not_dropped() {
                 ("ServerlessCacheName", "refused"),
                 ("Engine", "redis"),
                 ("SubnetIds.SubnetId.1", "vpc-11111111"),
+                ("SubnetIds.SubnetId.2", "subnet-0123456789abcdef0"),
             ],
             400,
             "InvalidParameterValue",
         ),
         (
             // Subnet-SHAPED, but naming no subnet of the account: the cache's
-            // VPC endpoint could never be deployed into it.
+            // VPC endpoint could never be deployed into it. Two of them, which
+            // is a placement of the size the service takes, so the refusal is
+            // about the ids rather than about how many there are.
             "subnet that does not exist",
             &[
                 ("ServerlessCacheName", "refused"),
                 ("Engine", "redis"),
                 ("SubnetIds.SubnetId.1", "subnet-0123456789abcdef0"),
+                ("SubnetIds.SubnetId.2", "subnet-00000000deadbeef"),
             ],
             400,
             "InvalidParameterValue",

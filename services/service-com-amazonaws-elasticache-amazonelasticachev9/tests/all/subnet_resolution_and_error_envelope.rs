@@ -469,8 +469,11 @@ async fn a_serverless_cache_cannot_be_placed_in_a_subnet_the_account_does_not_ha
             true,
         ),
         (
-            "one id that names nothing",
-            vec!["subnet-0123456789abcdef0".to_string()],
+            "two ids that name nothing",
+            vec![
+                "subnet-0123456789abcdef0".to_string(),
+                "subnet-00000000deadbeef".to_string(),
+            ],
             false,
         ),
         (
