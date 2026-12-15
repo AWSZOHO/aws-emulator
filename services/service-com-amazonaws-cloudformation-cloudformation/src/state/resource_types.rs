@@ -195,7 +195,13 @@ use super::template::{
     NETWORK_SECURITY_MANAGER_SCOPE, NETWORK_SECURITY_MANAGER_TEMPLATE,
     OMICS_RUN_GROUP,
     POLLY_LEXICON,
-    RBIN_RULE, SES_EMAIL_IDENTITY, SSM_QUICKSETUP_CONFIGURATION_MANAGER,
+    RBIN_RULE,
+    ROUTE53RESOLVER_CONFIG, ROUTE53RESOLVER_DNSSEC_CONFIG, ROUTE53RESOLVER_ENDPOINT,
+    ROUTE53RESOLVER_FIREWALL_DOMAIN_LIST, ROUTE53RESOLVER_FIREWALL_RULE_GROUP,
+    ROUTE53RESOLVER_FIREWALL_RULE_GROUP_ASSOCIATION, ROUTE53RESOLVER_OUTPOST_RESOLVER,
+    ROUTE53RESOLVER_QUERY_LOGGING_CONFIG, ROUTE53RESOLVER_QUERY_LOGGING_CONFIG_ASSOCIATION,
+    ROUTE53RESOLVER_RULE, ROUTE53RESOLVER_RULE_ASSOCIATION,
+    SES_EMAIL_IDENTITY, SSM_QUICKSETUP_CONFIGURATION_MANAGER,
     SES_MAILMANAGER_ADDRESS_LIST, SES_MAILMANAGER_ARCHIVE, SES_MAILMANAGER_RELAY,
     SES_MAILMANAGER_RULE_SET, SES_MAILMANAGER_TRAFFIC_POLICY,
     SMSVOICE_CONFIGURATION_SET, SMSVOICE_OPT_OUT_LIST, SMSVOICE_PROTECT_CONFIGURATION,
@@ -1328,12 +1334,25 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::Route53::RecordSet",
     "AWS::Route53::RecordSetGroup",
     "AWS::Route53::TrafficPolicy",
-    "AWS::Route53Resolver::FirewallDomainList",
-    "AWS::Route53Resolver::FirewallRuleGroup",
-    "AWS::Route53Resolver::FirewallRuleGroupAssociation",
-    "AWS::Route53Resolver::ResolverEndpoint",
-    "AWS::Route53Resolver::ResolverRule",
-    "AWS::Route53Resolver::ResolverRuleAssociation",
+    // Amazon Route 53 Resolver: every type of the namespace is named by the constant the
+    // return values carry for it, so the catalogue and the provisioner cannot spell one
+    // differently.
+    ROUTE53RESOLVER_FIREWALL_DOMAIN_LIST,
+    ROUTE53RESOLVER_FIREWALL_RULE_GROUP,
+    ROUTE53RESOLVER_FIREWALL_RULE_GROUP_ASSOCIATION,
+    // The Resolver that runs on an Outpost, the two per-VPC behaviour configurations and the
+    // query-logging pair are published types of this namespace too, each created in the
+    // owning service (`super::provisioner`): `CreateOutpostResolver`, `UpdateResolverConfig`,
+    // `UpdateResolverDnssecConfig`, `CreateResolverQueryLogConfig` and
+    // `AssociateResolverQueryLogConfig`.
+    ROUTE53RESOLVER_OUTPOST_RESOLVER,
+    ROUTE53RESOLVER_CONFIG,
+    ROUTE53RESOLVER_DNSSEC_CONFIG,
+    ROUTE53RESOLVER_ENDPOINT,
+    ROUTE53RESOLVER_QUERY_LOGGING_CONFIG,
+    ROUTE53RESOLVER_QUERY_LOGGING_CONFIG_ASSOCIATION,
+    ROUTE53RESOLVER_RULE,
+    ROUTE53RESOLVER_RULE_ASSOCIATION,
     // Amazon S3
     "AWS::S3::AccessPoint",
     "AWS::S3::Bucket",

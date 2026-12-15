@@ -718,6 +718,24 @@ impl Provisioner {
             Self::Route53ResolverFirewallRuleGroupAssociation => {
                 disassociate_firewall_rule_group(ctx, region, physical_resource_id).await
             }
+            Self::Route53ResolverQueryLoggingConfig => {
+                delete_resolver_query_logging_config(ctx, region, physical_resource_id).await
+            }
+            // The disassociate addresses the association by the configuration-and-VPC PAIR
+            // that identifies it, which only the resource's own record carries.
+            Self::Route53ResolverQueryLoggingConfigAssociation => {
+                disassociate_resolver_query_logging_config(ctx, region, resource).await
+            }
+            // A VPC keeps its behaviour configuration whatever the stack does, so what the
+            // deletion undoes is the MOVE the resource made: the setting goes back to the
+            // default, read off the VPC the resource's own record names.
+            Self::Route53ResolverConfig => revert_resolver_config(ctx, region, resource).await,
+            Self::Route53ResolverDnssecConfig => {
+                revert_resolver_dnssec_config(ctx, region, resource).await
+            }
+            Self::Route53ResolverOutpostResolver => {
+                delete_outpost_resolver(ctx, region, physical_resource_id).await
+            }
             Self::Route53HostedZone => {
                 delete_hosted_zone(ctx, region, physical_resource_id).await
             }

@@ -11,8 +11,13 @@ use super::*;
 // re-exported, so this module is the one path to them.
 mod dns_firewall_handler;
 mod firewall_association_handler;
+// The arms of the Route 53 Resolver types that are CONFIGURATIONS — the query-logging pair,
+// the two per-VPC behaviour settings and the Resolver on an Outpost — kept in their own file
+// so this one stays readable; re-exported, so this module is the one path to them.
+mod resolver_configurations;
 pub(crate) use dns_firewall_handler::*;
 pub(crate) use firewall_association_handler::*;
+pub(crate) use resolver_configurations::*;
 
 /// Import the certificate a declaration carries INTO the private CA it names, and leave
 /// that CA in the status the declaration asks for — which is what makes a CA a stack

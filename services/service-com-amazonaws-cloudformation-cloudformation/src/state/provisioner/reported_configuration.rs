@@ -661,6 +661,26 @@ impl Provisioner {
             Self::Route53ResolverFirewallRuleGroupAssociation => {
                 describe_firewall_rule_group_association(ctx, region, physical_resource_id).await
             }
+            Self::Route53ResolverQueryLoggingConfig => {
+                describe_resolver_query_logging_config(ctx, region, physical_resource_id).await
+            }
+            Self::Route53ResolverQueryLoggingConfigAssociation => {
+                describe_resolver_query_logging_config_association(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                )
+                .await
+            }
+            // The read is addressed by the VPC the declaration names rather than by the
+            // configuration's own id, which is what that service's read takes.
+            Self::Route53ResolverConfig => describe_resolver_config(ctx, region, resource).await,
+            Self::Route53ResolverDnssecConfig => {
+                describe_resolver_dnssec_config(ctx, region, resource).await
+            }
+            Self::Route53ResolverOutpostResolver => {
+                describe_outpost_resolver(ctx, region, physical_resource_id).await
+            }
             Self::Route53HostedZone => {
                 describe_hosted_zone(ctx, region, physical_resource_id).await
             }

@@ -1705,6 +1705,23 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         || resource_type == ROUTE53RESOLVER_FIREWALL_DOMAIN_LIST
         || resource_type == ROUTE53RESOLVER_FIREWALL_RULE_GROUP
         || resource_type == ROUTE53RESOLVER_FIREWALL_RULE_GROUP_ASSOCIATION
+        // The QUERY LOGGING configuration and its association are two more, for the reason
+        // [`ROUTE53RESOLVER_QUERY_LOGGING_CONFIG`] records: a template declares the
+        // configuration's name and the destination it delivers to, and the VPC an association
+        // puts under it, never an id — each create answers the `Id` that service minted, which
+        // is what the type's `Ref` returns and what every later call on the resource takes.
+        || resource_type == ROUTE53RESOLVER_QUERY_LOGGING_CONFIG
+        || resource_type == ROUTE53RESOLVER_QUERY_LOGGING_CONFIG_ASSOCIATION
+        // The two per-VPC BEHAVIOUR configurations are two more: a declaration of one states
+        // the VPC it configures ([`ROUTE53RESOLVER_CONFIG`]), and the `Id` the type's `Ref`
+        // returns is the one Route 53 Resolver holds that VPC's configuration under — no
+        // naming rule computes it from the VPC id.
+        || resource_type == ROUTE53RESOLVER_CONFIG
+        || resource_type == ROUTE53RESOLVER_DNSSEC_CONFIG
+        // ...and so is the Resolver on an Outpost, whose id that service mints while the
+        // declaration states the Outpost and the instances
+        // ([`ROUTE53RESOLVER_OUTPOST_RESOLVER`]).
+        || resource_type == ROUTE53RESOLVER_OUTPOST_RESOLVER
         || resource_type == ROUTE53_HOSTED_ZONE
         // An Amazon Route 53 health check is one more: `CreateHealthCheck` takes no
         // identifier and answers the id Route 53 assigned, "Ref returns the health check
@@ -3409,6 +3426,40 @@ pub const ROUTE53RESOLVER_FIREWALL_DOMAIN_LIST: &str =
 pub const ROUTE53RESOLVER_FIREWALL_RULE_GROUP: &str = "AWS::Route53Resolver::FirewallRuleGroup";
 pub const ROUTE53RESOLVER_FIREWALL_RULE_GROUP_ASSOCIATION: &str =
     "AWS::Route53Resolver::FirewallRuleGroupAssociation";
+
+/// The QUERY LOGGING resource types of the same service: the configuration that says where
+/// Resolver delivers a VPC's query logs, and the association that puts one VPC under it (the
+/// same `cloudFormationName: Route53Resolver`).
+///
+/// Each one's identifier is Route 53 Resolver's OWN to mint, as every type above:
+/// `CreateResolverQueryLogConfig` takes no identifier for the configuration — the declaration
+/// states its `Name` and its `DestinationArn` — and answers the `Id` it minted, which
+/// `GetResolverQueryLogConfig`, `AssociateResolverQueryLogConfig` and
+/// `DeleteResolverQueryLogConfig` each take; `AssociateResolverQueryLogConfig` answers the
+/// `Id` of the association, which `GetResolverQueryLogConfigAssociation` takes.
+pub const ROUTE53RESOLVER_QUERY_LOGGING_CONFIG: &str =
+    "AWS::Route53Resolver::ResolverQueryLoggingConfig";
+pub const ROUTE53RESOLVER_QUERY_LOGGING_CONFIG_ASSOCIATION: &str =
+    "AWS::Route53Resolver::ResolverQueryLoggingConfigAssociation";
+
+/// The two per-VPC BEHAVIOUR configurations of the same service: whether Resolver answers a
+/// VPC's reverse DNS lookups from autodefined rules, and whether it validates DNSSEC for it.
+///
+/// Neither is a resource a create mints: a VPC has exactly one of each, which
+/// `UpdateResolverConfig` and `UpdateResolverDnssecConfig` move and `GetResolverConfig` and
+/// `GetResolverDnssecConfig` report, each addressed by the VPC's own `ResourceId`. Route 53
+/// Resolver still mints the configuration's own `Id`, which is what each type's `Ref`
+/// returns and what that service reports the configuration under.
+pub const ROUTE53RESOLVER_CONFIG: &str = "AWS::Route53Resolver::ResolverConfig";
+pub const ROUTE53RESOLVER_DNSSEC_CONFIG: &str = "AWS::Route53Resolver::ResolverDNSSECConfig";
+
+/// The Resolver that runs on an Outpost rather than in a Region (the same
+/// `cloudFormationName: Route53Resolver`).
+///
+/// `CreateOutpostResolver` takes no identifier for it — the declaration states the Outpost,
+/// the instance type and how many instances — and answers the `Id` that service minted, which
+/// `GetOutpostResolver`, `UpdateOutpostResolver` and `DeleteOutpostResolver` each take.
+pub const ROUTE53RESOLVER_OUTPOST_RESOLVER: &str = "AWS::Route53Resolver::OutpostResolver";
 
 /// The two Amazon Route 53 resource types a stack creates in that service (the Route 53
 /// model: `cloudFormationName: Route53`).

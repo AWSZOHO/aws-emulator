@@ -233,6 +233,15 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         ROUTE53RESOLVER_FIREWALL_RULE_GROUP_ASSOCIATION => {
             Some(Provisioner::Route53ResolverFirewallRuleGroupAssociation)
         }
+        ROUTE53RESOLVER_QUERY_LOGGING_CONFIG => {
+            Some(Provisioner::Route53ResolverQueryLoggingConfig)
+        }
+        ROUTE53RESOLVER_QUERY_LOGGING_CONFIG_ASSOCIATION => {
+            Some(Provisioner::Route53ResolverQueryLoggingConfigAssociation)
+        }
+        ROUTE53RESOLVER_CONFIG => Some(Provisioner::Route53ResolverConfig),
+        ROUTE53RESOLVER_DNSSEC_CONFIG => Some(Provisioner::Route53ResolverDnssecConfig),
+        ROUTE53RESOLVER_OUTPOST_RESOLVER => Some(Provisioner::Route53ResolverOutpostResolver),
         ROUTE53_HOSTED_ZONE => Some(Provisioner::Route53HostedZone),
         ROUTE53_RECORD_SET => Some(Provisioner::Route53RecordSet),
         ROUTE53_RECORD_SET_GROUP => Some(Provisioner::Route53RecordSetGroup),

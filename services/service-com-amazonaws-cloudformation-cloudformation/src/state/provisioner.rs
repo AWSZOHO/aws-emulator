@@ -287,6 +287,20 @@
 //!   `rslvr-frgassoc-…`), and an association is removed by the id that service minted for
 //!   it, which is what `DisassociateFirewallRuleGroup` takes.
 //!
+//! * the five further `AWS::Route53Resolver::*` types are the same case again
+//!   ([`create_resolver_query_logging_config`] and its siblings): a query-logging
+//!   configuration's properties are
+//!   `CreateResolverQueryLogConfig`'s own members and its ASSOCIATION's are
+//!   `AssociateResolverQueryLogConfig`'s, an Outpost Resolver's are
+//!   `CreateOutpostResolver`'s, and each identity is the id that service minted — an
+//!   association being removed by the configuration-and-VPC PAIR its declaration carries. The
+//!   two per-VPC BEHAVIOUR configurations are the one difference: a VPC has exactly one
+//!   autodefined-reverse setting and one DNSSEC validation setting, which
+//!   `UpdateResolverConfig` and `UpdateResolverDnssecConfig` MOVE rather than create, so a
+//!   declaration is that move, the read is addressed by the VPC the declaration names, and the
+//!   stack's deletion puts the setting back where the service documents it standing without
+//!   the resource.
+//!
 //! * the three `AWS::CodeDeploy::*` types' properties are their creates' own members with the
 //!   initial letter lower-cased — EXCEPT the ones whose nested structures CodeDeploy ITSELF
 //!   spells in upper camel, its `Tag`, `EC2TagFilter` and `TagFilter` shapes each spelling
@@ -565,6 +579,9 @@ use super::template::{
     REDSHIFT_CLUSTER_SUBNET_GROUP, RESOURCE_GROUPS_GROUP, ROUTE53RESOLVER_ENDPOINT,
     ROUTE53RESOLVER_FIREWALL_DOMAIN_LIST, ROUTE53RESOLVER_FIREWALL_RULE_GROUP,
     ROUTE53RESOLVER_FIREWALL_RULE_GROUP_ASSOCIATION,
+    ROUTE53RESOLVER_CONFIG, ROUTE53RESOLVER_DNSSEC_CONFIG,
+    ROUTE53RESOLVER_OUTPOST_RESOLVER, ROUTE53RESOLVER_QUERY_LOGGING_CONFIG,
+    ROUTE53RESOLVER_QUERY_LOGGING_CONFIG_ASSOCIATION,
     ROUTE53RESOLVER_RULE,
     ROUTE53RESOLVER_RULE_ASSOCIATION, ROUTE53_HEALTH_CHECK, ROUTE53_HOSTED_ZONE,
     ROUTE53_CIDR_COLLECTION, ROUTE53_DELEGATION_SET, ROUTE53_TRAFFIC_POLICY,
@@ -1430,6 +1447,25 @@ pub(super) enum Provisioner {
     Route53ResolverFirewallDomainList,
     Route53ResolverFirewallRuleGroup,
     Route53ResolverFirewallRuleGroupAssociation,
+    /// `AWS::Route53Resolver::ResolverQueryLoggingConfig`: the query-logging configuration
+    /// `CreateResolverQueryLogConfig` makes and `DeleteResolverQueryLogConfig` removes.
+    Route53ResolverQueryLoggingConfig,
+    /// `AWS::Route53Resolver::ResolverQueryLoggingConfigAssociation`: the binding of one VPC
+    /// to one such configuration — `AssociateResolverQueryLogConfig` makes it and
+    /// `DisassociateResolverQueryLogConfig`, addressed by the configuration-and-VPC PAIR,
+    /// takes it away.
+    Route53ResolverQueryLoggingConfigAssociation,
+    /// `AWS::Route53Resolver::ResolverConfig`: a VPC's autodefined-reverse setting, which
+    /// `UpdateResolverConfig` moves and `GetResolverConfig` reports — the VPC has exactly one,
+    /// so the resource's removal puts that setting back to the default the member documents.
+    Route53ResolverConfig,
+    /// `AWS::Route53Resolver::ResolverDNSSECConfig`: a VPC's DNSSEC validation setting, which
+    /// `UpdateResolverDnssecConfig` moves and `GetResolverDnssecConfig` reports — the same
+    /// per-VPC singleton, whose removal disables the validation the resource turned on.
+    Route53ResolverDnssecConfig,
+    /// `AWS::Route53Resolver::OutpostResolver`: the Resolver `CreateOutpostResolver` makes on
+    /// an Outpost and `DeleteOutpostResolver` removes.
+    Route53ResolverOutpostResolver,
     Route53HostedZone,
     Route53RecordSet,
     Route53RecordSetGroup,

@@ -899,6 +899,23 @@ impl Provisioner {
             Self::Route53ResolverFirewallRuleGroupAssociation => {
                 associate_firewall_rule_group(ctx, region, resource, propagated).await
             }
+            // Neither query-logging type publishes a `Tags` property, so no tags are
+            // propagated to a configuration or to one of its associations.
+            Self::Route53ResolverQueryLoggingConfig => {
+                create_resolver_query_logging_config(ctx, region, resource).await
+            }
+            Self::Route53ResolverQueryLoggingConfigAssociation => {
+                associate_resolver_query_logging_config(ctx, region, resource).await
+            }
+            // The two per-VPC behaviour settings publish no `Tags` either: each declaration is
+            // the ONE call that moves the setting of the VPC it names.
+            Self::Route53ResolverConfig => put_resolver_config(ctx, region, resource).await,
+            Self::Route53ResolverDnssecConfig => {
+                put_resolver_dnssec_config(ctx, region, resource).await
+            }
+            Self::Route53ResolverOutpostResolver => {
+                create_outpost_resolver(ctx, region, resource, propagated).await
+            }
             Self::Route53HostedZone => {
                 create_hosted_zone(ctx, region, resource, propagated).await
             }
