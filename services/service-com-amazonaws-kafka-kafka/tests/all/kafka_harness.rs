@@ -1694,6 +1694,43 @@ pub async fn poll_until_active(emulator: &Emulator, arn: &str, case: &str) -> St
     }
 }
 
+/// Poll `GET uri` until the answer satisfies `holds`, and hand that answer back.
+///
+/// The GENERAL form of the polls above, for a suite whose rule is about what a
+/// client reading a resource OVER AND OVER eventually sees — a cluster reaching a
+/// state through its V2 reader, a topic reaching one, a listing dropping a record
+/// the clock has removed, a reader answering the modelled absence once the resource
+/// is gone. `what` names the condition, so a run that never reaches it says which
+/// one it was waiting for.
+///
+/// Waits for the CONDITION rather than for a span, on [`CLUSTER_ACTIVE_DEADLINE`]
+/// and [`CLUSTER_POLL_INTERVAL`] — the deadline is far above every span this
+/// service owes, so it says nothing about how fast the host runs — and sleeps
+/// between probes with `std::thread::sleep` for the reason [`poll_until_active`]
+/// does.
+pub async fn poll_until_read(
+    emulator: &Emulator,
+    case: &str,
+    what: &str,
+    uri: &str,
+    holds: impl Fn(&Reply) -> bool,
+) -> Reply {
+    let deadline = Instant::now() + CLUSTER_ACTIVE_DEADLINE;
+    loop {
+        let read = emulator.call("GET", uri, None).await;
+        if holds(&read) {
+            return read;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: {what} never happened, last read {} {}",
+            read.status,
+            read.body
+        );
+        std::thread::sleep(CLUSTER_POLL_INTERVAL);
+    }
+}
+
 /// Sleep past the emulator's own `CREATING` -> `ACTIVE` span for a CHANNEL, which
 /// is its own span, so a later read sees a settled channel. Shared by every
 /// channel suite for the same reason [`sleep_past_activation`] is shared by the
