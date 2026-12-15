@@ -74,28 +74,27 @@ const EBS_VOLUME: Option<&str> = Some("/AWS::EC2::Volume");
 /// a resource of its own rather than the volume it was taken of.
 const EBS_SNAPSHOT: Option<&str> = Some("/AWS::EC2::Snapshot");
 
-/// The ONE publication date a catalogue entry carries when this crate does not hold that
-/// document's own date, in milliseconds since the Unix epoch: 2016-01-01T00:00:00Z, the
-/// turn of the year Systems Manager began publishing documents in.
+/// The ONE publication date a catalogue entry carries when the recorded catalogue does not
+/// pin that document's own date, in milliseconds since the Unix epoch: 2016-01-01T00:00:00Z,
+/// the turn of the year Systems Manager began publishing documents in.
 ///
 /// `CreatedDate` is a fact of the catalogue rather than a reading of this store's clock
 /// ([`PublishedDocument::created_date_millis`]), and the day Amazon published any one
-/// document is not in this service's model: the entries whose date this crate holds carry
-/// it as a literal, and every other entry carries THIS one instant — one value, so the date
-/// is visibly the catalogue's stand-in rather than a per-document claim, and it is identical
-/// in every account, every Region and every run of the emulator, so a restart cannot move
-/// it.
+/// document is not in this service's model: the entries whose date the recorded catalogue
+/// pins carry THAT date as a literal, and every other entry carries THIS one instant — one
+/// value, so the date is visibly the catalogue's declared stand-in rather than a
+/// per-document claim, and it is identical in every account, every Region and every run of
+/// the emulator, so a restart cannot move it.
 ///
-/// An entry's date is therefore either the one the catalogue publishes for that document or
-/// THIS stand-in: a value read off a clock is no publication date at all, so an entry whose
-/// published date this crate does not hold carries the stand-in rather than an instant some
-/// run of the emulator happened to read.
+/// An entry's date is therefore either the one the recorded catalogue pins for that document
+/// or THIS stand-in: a value read off a clock is no publication date at all, and neither is
+/// one derived from the document's name, so an entry whose published date this crate does
+/// not hold carries the stand-in rather than an instant nothing published it at.
 const CATALOGUE_PUBLISHED_MILLIS: u64 = 1_451_606_400_000;
 
 /// A catalogue entry whose body this crate AUTHORS: the name, the type, the body const, the
-/// publication date the catalogue holds for it ([`CATALOGUE_PUBLISHED_MILLIS`] where this
-/// crate does not hold that document's own), and the target type the catalogue names (or
-/// `None`).
+/// publication date the catalogue holds for it ([`CATALOGUE_PUBLISHED_MILLIS`] where the
+/// recorded catalogue pins none), and the target type the catalogue names (or `None`).
 macro_rules! authored {
     ($name:expr, $type:expr, $content:expr, $millis:expr, $target:expr) => {
         PublishedDocument {
@@ -359,7 +358,7 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
         patch_runs::RUN_PATCH_BASELINE_DOCUMENT,
         COMMAND,
         patch_runs::RUN_PATCH_BASELINE,
-        CATALOGUE_PUBLISHED_MILLIS,
+        1_786_631_569_844,
         EC2_INSTANCE
     ),
     authored!(
@@ -387,7 +386,7 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
         "AWS-InstallWindowsUpdates",
         COMMAND,
         published_command_documents::INSTALL_WINDOWS_UPDATES,
-        CATALOGUE_PUBLISHED_MILLIS,
+        1_781_017_685_843,
         None
     ),
     authored!(
@@ -443,7 +442,7 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
         "AWS-RunInspecChecks",
         COMMAND,
         published_command_documents::RUN_INSPEC_CHECKS,
-        CATALOGUE_PUBLISHED_MILLIS,
+        1_758_834_488_387,
         None
     ),
     // The session documents Session Manager starts a session with: the ones the recorded
@@ -488,7 +487,7 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
         "AWS-StartEC2Instance",
         AUTOMATION,
         published_automation_runbooks::START_EC2_INSTANCE,
-        CATALOGUE_PUBLISHED_MILLIS,
+        1_782_421_644_712,
         EC2_INSTANCE
     ),
     authored!(
@@ -537,14 +536,14 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
         "AWS-UpdateLinuxAmi",
         AUTOMATION,
         published_automation_runbooks::UPDATE_LINUX_AMI,
-        CATALOGUE_PUBLISHED_MILLIS,
+        1_775_747_623_945,
         None
     ),
     authored!(
         "AWS-PatchInstanceWithRollback",
         AUTOMATION,
         published_automation_runbooks::PATCH_INSTANCE_WITH_ROLLBACK,
-        CATALOGUE_PUBLISHED_MILLIS,
+        1_761_232_679_723,
         EC2_INSTANCE
     ),
     authored!(
