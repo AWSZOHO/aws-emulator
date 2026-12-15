@@ -447,7 +447,10 @@ const EDITED_KEY: &str = "exports/plan-edited.csv";
 
 /// The one data row of `sheet`, by the heading of each of its columns — the way a client's
 /// own comma-separated reader takes it.
-fn row_by_heading(case: &str, sheet: &str) -> std::collections::BTreeMap<String, String> {
+pub(crate) fn row_by_heading(
+    case: &str,
+    sheet: &str,
+) -> std::collections::BTreeMap<String, String> {
     let mut lines = sheet.lines().filter(|line| !line.is_empty());
     let header = lines
         .next()
