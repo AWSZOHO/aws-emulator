@@ -6,14 +6,16 @@
 //! RULE: every endpoint member a cache publishes (`Endpoint`, "represents the information
 //! required for client programs to connect to a cache node", whose `Address` is the host and
 //! whose `Port` is "the port number that the cache engine is listening on") is a pair a
-//! connection to that endpoint is ACCEPTED at, dialled exactly as it was published — an address
-//! of THIS EMULATOR's own: one in the loopback block the core binds its listeners on, or the host
-//! an operator serves this emulator under
-//! (`service_com_amazonaws_elasticache_amazonelasticachev9::state::announced_addresses`). It is
-//! never a hostname this service composed in a zone of its own, because nothing on the machine a
-//! client runs on resolves one, so such an endpoint is one no client can reach at all — and the
-//! security properties a protected cache has (an unauthenticated command refused, nothing served
-//! in the clear on a transit-encryption endpoint) are then never reached either.
+//! connection to that endpoint is ACCEPTED at, dialled exactly as it was published, on a host of
+//! THIS EMULATOR's own: an address in the loopback block the core binds its listeners on, the host
+//! an operator serves this emulator under, or a name the DNS standard reserves for that same
+//! interface — the zone this service publishes a cache's in-VPC names under
+//! (`service_com_amazonaws_elasticache_amazonelasticachev9::state::announced_addresses`,
+//! `::state::vpc_cache_node_names`). It is never a host in a zone AWS or anybody else serves,
+//! because nothing of the emulated environment answers there, so such an endpoint is one no client
+//! can reach at all — and the security properties a protected cache has (an unauthenticated
+//! command refused, nothing served in the clear on a transit-encryption endpoint) are then never
+//! reached either.
 //!
 //! The rows span what the rule generalises over: how many members a group has (one, two, three),
 //! whether it was PLACED in a VPC of the account, whether its keyspace is partitioned (a cluster
@@ -35,7 +37,6 @@
 //! waited for by LOOKING AGAIN at its status.
 
 use std::collections::BTreeSet;
-use std::net::IpAddr;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -255,20 +256,17 @@ fn published_endpoints(row: &Row, described: &Reply) -> Vec<(String, String, Str
 }
 
 /// Assert that `address`:`port` is a pair a client that was handed it can reach this emulator at:
-/// an address in the loopback block the core binds its listeners on, which is where this
-/// emulator's own endpoint is in every test of this crate — never a hostname of this service's
-/// own composing, which no resolver of a client's answers.
+/// a host of this emulator's OWN — an address in the loopback block the core binds its listeners
+/// on, which is where this emulator's own endpoint is in every test of this crate, or a name the
+/// DNS standard reserves for that same interface, which is the zone this service publishes a
+/// cache's in-VPC names under (`crate::harness::is_own_host`, the one reading of that question) —
+/// and never a host in a zone AWS or anybody else serves, which would be an endpoint leading out
+/// of the emulated environment.
 fn assert_published_at_an_own_address(case: &str, what: &str, address: &str, port: &str) {
-    let parsed: IpAddr = address.trim_matches(['[', ']']).parse().unwrap_or_else(|_| {
-        panic!(
-            "case {case:?}: {what} must be published at an address a connection to it is accepted \
-             at, got the name {address:?}, which nothing on a client's machine resolves"
-        )
-    });
     assert!(
-        parsed.is_loopback(),
-        "case {case:?}: {what} must be published on the interface this emulator's listeners are \
-         bound on, got {address:?}"
+        crate::harness::is_own_host(address),
+        "case {case:?}: {what} must be published at a host this emulator answers at, got \
+         {address:?}"
     );
     let parsed: Option<u16> = port.parse().ok();
     assert!(

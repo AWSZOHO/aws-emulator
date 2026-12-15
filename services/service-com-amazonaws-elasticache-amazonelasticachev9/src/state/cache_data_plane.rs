@@ -615,13 +615,12 @@ pub fn cache_facts(
 pub const SERVERLESS_MAXMEMORY_POLICY: &str = "volatile-lru";
 
 /// The whole partition of the cluster mode enabled group `group`: one entry per shard, in
-/// the order the group holds its shards, with the slots it serves and the address of each of
-/// its members.
+/// the order the group holds its shards, with the address of each of its members.
 ///
-/// Derived from the group's own shards and from each member cluster's published node
-/// endpoint — the address that member's socket answers at — so the map a client builds from
-/// `CLUSTER SLOTS` names the very sockets it then connects to, and a member whose role or
-/// address has changed is reported as it is NOW.
+/// Derived from the group's own shards and from each member cluster's published NODE endpoint
+/// — the pair the control plane reports for that node (`CacheNode$Endpoint`) — so the map a
+/// client builds from `CLUSTER SLOTS` names its nodes exactly as the control plane does, and a
+/// member whose role or endpoint has changed is reported as it is NOW.
 fn shard_routing(
     store: &super::ComAmazonawsElasticacheAmazonelasticachev9State,
     group: &super::ReplicationGroupRecord,
@@ -644,9 +643,17 @@ fn shard_routing(
                     // nodes it can really reach.
                     .filter_map(|(cache_cluster_id, primary)| {
                         let served = store.cache_clusters.get(&cache_cluster_id)?;
-                        (!served.endpoint_address.is_empty()).then(|| slot_routing::RoutedNode {
-                            host: served.endpoint_address.clone(),
-                            port: served.endpoint_port,
+                        // The member's own node, which is the one a shard member holds: its
+                        // endpoint is what the control plane publishes for it.
+                        let node = served.nodes.first();
+                        let host = node
+                            .map(|node| node.endpoint_address.clone())
+                            .filter(|host| !host.is_empty())
+                            .unwrap_or_else(|| served.endpoint_address.clone());
+                        let port = node.map_or(served.endpoint_port, |node| node.endpoint_port);
+                        (!host.is_empty()).then_some(slot_routing::RoutedNode {
+                            host,
+                            port,
                             cache_cluster_id,
                             primary,
                         })

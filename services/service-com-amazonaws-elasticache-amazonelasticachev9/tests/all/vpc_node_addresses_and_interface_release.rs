@@ -6,14 +6,15 @@
 //! RULE 1 — a cache placed in a cache subnet group runs in the account's VPC and is reachable
 //! only from INSIDE it, and each of its nodes is reached at an endpoint of its OWN: the
 //! endpoint the control plane publishes for a node (`Endpoint$Address` / `Endpoint$Port`, "the
-//! information required for client programs to connect to a cache node") names an address of
-//! that node's own on the interface this emulator's listeners are bound on, beside the port the
-//! cache's engine accepts connections on — so a group created with N node groups publishes N
-//! endpoints that reach N different backends, and one endpoint wearing every shard's name (the
-//! flat keyspace) is exactly what that rules out. Each node also holds one interface of its own
-//! in a subnet of the group it was placed in, which is its presence in the account's network. A
-//! cache in NO cache subnet group sits in no VPC of the account and holds no interface there,
-//! and its nodes are published at addresses of their own just the same.
+//! information required for client programs to connect to a cache node") names that node alone —
+//! the DNS hostname that VPC's resolver answers for a member of a replication group placed there,
+//! and an address of that node's own on the interface this emulator's listeners are bound on
+//! otherwise — beside the port the cache's engine accepts connections on. So a group created with
+//! N node groups publishes N endpoints that reach N different backends, and one endpoint wearing
+//! every shard's name (the flat keyspace) is exactly what that rules out. Each node also holds one
+//! interface of its own in a subnet of the group it was placed in, which is its presence in the
+//! account's network. A cache in NO cache subnet group sits in no VPC of the account and holds no
+//! interface there, and its nodes are published at addresses of their own just the same.
 //!
 //! WHICH address a node's endpoint carries is the subject of
 //! [`crate::published_cache_endpoint_is_dialable`]: it is always one a connection to that
@@ -286,19 +287,14 @@ async fn every_node_publishes_an_address_of_its_own_in_its_vpc() {
                     "case {:?}: {member} must hold an interface in {vpc}, got {placed:?}",
                     row.case
                 );
-                // And it is published on the interface this emulator's listeners are bound
-                // on — loopback, where the core binds them unless the operator names another
-                // address.
-                let parsed: ::std::net::IpAddr = address.parse().unwrap_or_else(|error| {
-                    panic!(
-                        "case {:?}: {member} must publish an address, got {address:?}: {error}",
-                        row.case
-                    )
-                });
+                // And it is published on a host this emulator answers at: an address of the
+                // interface the core bound its listeners on, or a name the DNS standard
+                // reserves for that same interface, which is the zone this service publishes a
+                // placed cache's node names under.
                 assert!(
-                    parsed.is_loopback(),
-                    "case {:?}: {member} must be published on the interface this emulator's \
-                     listeners are bound on, got {address:?}",
+                    crate::harness::is_own_host(&address),
+                    "case {:?}: {member} must be published at a host this emulator answers at, \
+                     got {address:?}",
                     row.case
                 );
             } else {

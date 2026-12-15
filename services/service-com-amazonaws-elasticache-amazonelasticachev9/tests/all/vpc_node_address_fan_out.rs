@@ -217,16 +217,14 @@ async fn each_node_of_a_cache_in_the_accounts_vpc_publishes_an_endpoint_of_its_o
         let mut by_endpoint: BTreeMap<String, String> = BTreeMap::new();
         for member in &members {
             let (address, port) = node_endpoint(&emulator, row.case, member).await;
-            let parsed: ::std::net::IpAddr = address.parse().unwrap_or_else(|error| {
-                panic!(
-                    "case {:?}: {member} must publish an address, got {address:?}: {error}",
-                    row.case
-                )
-            });
+            // The endpoint is published at a host this emulator answers at: an address of the
+            // interface the core bound its listeners on, or a name the DNS standard reserves
+            // for that same interface, which is the zone this service publishes a placed
+            // cache's node names under.
             assert!(
-                parsed.is_loopback(),
-                "case {:?}: {member} must be published on an address of the interface this \
-                 emulator's listeners are bound on, got {address:?}",
+                crate::harness::is_own_host(&address),
+                "case {:?}: {member} must be published at a host this emulator answers at, got \
+                 {address:?}",
                 row.case
             );
 

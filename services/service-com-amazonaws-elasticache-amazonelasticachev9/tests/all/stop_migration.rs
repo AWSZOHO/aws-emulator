@@ -158,9 +158,9 @@ async fn a_stop_is_served_only_while_the_data_sync_is_syncing() {
                     reply.body
                 );
                 match phase {
-                    // The not-under-migration fault states that error class in the
-                    // sentence the model states for it, with nothing of the request
-                    // in it.
+                    // The not-under-migration fault carries the sentence the SERVICE
+                    // answers for that error class, with nothing of the request in it
+                    // (`crate::not_under_migration_refusal_wording` pins the text).
                     None => assert_eq!(
                         reply.error_message(),
                         state::SERVERLESS_NOT_UNDER_MIGRATION_MESSAGE,

@@ -191,7 +191,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // A data sync only ever runs inside a migration `PrepareMigration` opened,
         // so a cache carrying none has nothing to stop — the cache's own modelled
-        // fault for exactly that, worded as the model states that error class.
+        // fault for exactly that, worded as the service answers that error class.
         let Some(migration) = cache.migration.as_mut() else {
             return Err(
                 StopMigrationErrorModeled::ServerlessCacheNotUnderMigrationFault(

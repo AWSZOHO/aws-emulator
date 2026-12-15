@@ -24,16 +24,17 @@ pub const MIGRATION_STATUS_STOPPED: &str = "stopped";
 pub const MIGRATION_STATUS_CUTOVER: &str = "cutover";
 
 /// How ElastiCache refuses an operation on a serverless cache that carries no
-/// open data migration: the sentence the model states for
-/// `ServerlessCacheNotUnderMigrationFault`, the fault it declares for exactly
-/// that condition.
+/// open data migration, which is the condition
+/// `ServerlessCacheNotUnderMigrationFault` is declared for.
 ///
-/// Wholly fixed text, with nothing of the request in it — the model states the
-/// sentence and states no variable part for it — and stated once so every
-/// operation of this service that answers that fault for a serverless cache
-/// words it the same way.
-pub const SERVERLESS_NOT_UNDER_MIGRATION_MESSAGE: &str =
-    "The serverless cache is not currently under migration.";
+/// The sentence AWS answers for that fault, which is not the sentence the model
+/// DOCUMENTS the error shape with: a shape's documentation describes the
+/// condition, and the message a refusal carries is the service's own text.
+///
+/// Wholly fixed text, with nothing of the request or the store in it, and stated
+/// once so every operation of this service that answers that fault for a
+/// serverless cache words it the same way.
+pub const SERVERLESS_NOT_UNDER_MIGRATION_MESSAGE: &str = "Serverless cache not under migration.";
 
 /// How ElastiCache refuses a `CompleteMigration` on a target whose data
 /// migration is not in flight: the cutover it asks for only exists while data is

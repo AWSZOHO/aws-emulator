@@ -3,15 +3,17 @@
 //! WHERE a replication group's nodes and roles are PUBLISHED, and what the DNS of the VPC they
 //! were placed in answers for their names.
 //!
-//! RULE: every endpoint a cache publishes is an ADDRESS a connection to that endpoint is accepted
-//! at, dialled exactly as it was published — this emulator's own address in the loopback block its
-//! listeners are bound on — and never a hostname composed in a zone no resolver on this machine
-//! answers, which would be an endpoint no client could reach. Each MEMBER of a group is published
-//! at the address its own socket is reached at (`NodeGroupMember$ReadEndpoint`), one per node; each
-//! ROLE of a cluster mode disabled group placed in a VPC of the account is published at an address
-//! of that role's own (`NodeGroup$PrimaryEndpoint` / `NodeGroup$ReaderEndpoint`), which belongs to
-//! the group rather than to a member and is answered by whichever member holds the role when a
-//! connection is opened.
+//! RULE: an endpoint of a cache placed in a VPC of the account whose published pair no socket of
+//! this machine accepts a connection at — a MEMBER of a replication group, which carries the port
+//! the group configured for its engine at an address of the node's own, and each ROLE of a cluster
+//! mode disabled group — is published as the DNS HOSTNAME the resolver of that VPC answers for it
+//! (`Endpoint$Address`, "the DNS hostname of the cache node"), because resolving that name there is
+//! the one use a client has for such an endpoint. A group in NO VPC of the account is named by no
+//! resolver of this emulator, so it keeps the address its own socket is reached at. Each MEMBER is
+//! published under a name of its own (`NodeGroupMember$ReadEndpoint`), one per node; each ROLE of a
+//! cluster mode disabled group under the role's own (`NodeGroup$PrimaryEndpoint` /
+//! `NodeGroup$ReaderEndpoint`), which belongs to the group rather than to a member and is answered
+//! by whichever member holds the role when a connection is opened.
 //!
 //! What the group's NAMES are for is the resolver of the VPC it was placed in: a node's own name
 //! answers with the private address that node's interface holds there — one `A` record per node,
@@ -354,23 +356,17 @@ async fn every_node_of_a_group_in_a_vpc_is_published_at_an_address_and_named_by_
 
         for member in &members {
             let what = format!("{}'s read endpoint", member.cache_cluster_id);
-            // An ADDRESS of this emulator's own, never a hostname of this service's composing:
-            // a client dials exactly what it was handed, and no resolver on this machine
-            // answers such a name.
-            let published: ::std::net::IpAddr =
-                member.read_endpoint.parse().unwrap_or_else(|_| {
-                    panic!(
-                        "case {:?}: {what} must be an address a connection to that node is \
-                         accepted at, got {:?}",
-                        row.case, member.read_endpoint
-                    )
-                });
-            assert!(
-                published.is_loopback(),
-                "case {:?}: {what} must be an address of the interface this emulator's \
-                 listeners are bound on, got {:?}",
-                row.case,
-                member.read_endpoint
+            // The DNS HOSTNAME of that node (`Endpoint$Address`, "the DNS hostname of the
+            // cache node"): the name the resolver of the group's own VPC answers for it,
+            // which is the one value of such an endpoint a client there can use — the pair it
+            // carries is the port the group configured for its engine at an address of the
+            // node's own, which no socket of this machine accepts a connection at.
+            let node_name = node_host_in(&zone, &member.cache_cluster_id, &member.cache_node_id);
+            assert_eq!(
+                member.read_endpoint, node_name,
+                "case {:?}: {what} must be the DNS hostname that VPC's resolver answers for \
+                 that node, got {:?}",
+                row.case, member.read_endpoint
             );
             assert!(
                 names.insert(member.read_endpoint.clone()),
@@ -382,7 +378,6 @@ async fn every_node_of_a_group_in_a_vpc_is_published_at_an_address_and_named_by_
             // The node's own NAME inside the VPC is what that VPC's resolver answers, with
             // exactly ONE address: the one this node's own interface holds, inside the subnet
             // of the zone the node sits in.
-            let node_name = node_host_in(&zone, &member.cache_cluster_id, &member.cache_node_id);
             let answers = resolved(&emulator, row.case, &vpc, &node_name);
             assert_eq!(
                 answers.len(),
@@ -470,18 +465,15 @@ async fn every_node_of_a_group_in_a_vpc_is_published_at_an_address_and_named_by_
         let reader = described
             .text("NodeGroup/ReaderEndpoint/Address")
             .unwrap_or_else(|| panic!("case {:?}: the shard must publish a reader", row.case));
-        for (role, address) in [("writer", writer), ("reader", reader)] {
-            let parsed: ::std::net::IpAddr = address.parse().unwrap_or_else(|_| {
-                panic!(
-                    "case {:?}: the {role} endpoint must be an address a connection to it is \
-                     accepted at, got {address:?}",
-                    row.case
-                )
-            });
-            assert!(
-                parsed.is_loopback(),
-                "case {:?}: the {role} endpoint must be an address of the interface this \
-                 emulator's listeners are bound on, got {address:?}",
+        for (role, address, label) in [
+            ("writer", writer, WRITER_LABEL),
+            ("reader", reader, READER_LABEL),
+        ] {
+            assert_eq!(
+                address,
+                role_host_in(&zone, label),
+                "case {:?}: the {role} endpoint must be the DNS hostname that VPC's resolver \
+                 answers for the role, got {address:?}",
                 row.case
             );
         }
