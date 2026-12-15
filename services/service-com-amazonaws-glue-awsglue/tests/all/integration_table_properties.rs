@@ -63,12 +63,16 @@ const FUNCTION_SPECS: [&str; 5] = ["identity", "year", "month", "day", "hour"];
 const CONVERSION_SPECS: [&str; 3] = ["epoch_sec", "epoch_milli", "iso"];
 
 /// The ARN of the Glue connection `name`, as this emulator mints a connection's ARN.
-fn connection_arn(name: &str) -> String {
+///
+/// Shared with [`crate::integration_table_properties_write_answers_the_record`], so every
+/// suite that addresses an integration's SOURCE leg addresses it the one way.
+pub(crate) fn connection_arn(name: &str) -> String {
     format!("arn:aws:glue:{REGION}:{ACCOUNT_ID}:connection/{name}")
 }
 
-/// The ARN of the Glue database `name`, the same way.
-fn database_arn(name: &str) -> String {
+/// The ARN of the Glue database `name`, the same way, and shared the same way: it is how a
+/// suite addresses an integration's TARGET leg.
+pub(crate) fn database_arn(name: &str) -> String {
     format!("arn:aws:glue:{REGION}:{ACCOUNT_ID}:database/{name}")
 }
 
@@ -79,7 +83,10 @@ fn table_arn(database: &str, table: &str) -> String {
 }
 
 /// Register a Glue connection, the resource a source leg's properties belong to.
-async fn create_connection(router: &MultiServiceRouter, name: &str) {
+///
+/// Shared with [`crate::integration_table_properties_write_answers_the_record`], so both
+/// suites seed a source leg the one way.
+pub(crate) async fn create_connection(router: &MultiServiceRouter, name: &str) {
     ok(
         router,
         "CreateConnection",
@@ -94,8 +101,9 @@ async fn create_connection(router: &MultiServiceRouter, name: &str) {
     .await;
 }
 
-/// Register a Glue database, the resource a target leg's properties belong to.
-async fn create_database(router: &MultiServiceRouter, name: &str) {
+/// Register a Glue database, the resource a target leg's properties belong to. Shared the
+/// same way as [`create_connection`].
+pub(crate) async fn create_database(router: &MultiServiceRouter, name: &str) {
     ok(
         router,
         "CreateDatabase",
@@ -124,8 +132,15 @@ async fn create_properties(router: &MultiServiceRouter, body: &Value) -> Value {
     ok(router, "CreateIntegrationTableProperties", body).await
 }
 
-/// The `GetIntegrationTableProperties` response for one pair.
-async fn get_properties(router: &MultiServiceRouter, resource_arn: &str, table: &str) -> Value {
+/// The `GetIntegrationTableProperties` response for one pair, which must be served.
+///
+/// Shared with [`crate::integration_table_properties_write_answers_the_record`], so the read a
+/// suite holds a write's answer against is the one read.
+pub(crate) async fn get_properties(
+    router: &MultiServiceRouter,
+    resource_arn: &str,
+    table: &str,
+) -> Value {
     ok(
         router,
         "GetIntegrationTableProperties",

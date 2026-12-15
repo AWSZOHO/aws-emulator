@@ -36,14 +36,15 @@ use service_com_amazonaws_glue_awsglue::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::integration_table_properties::{
+    connection_arn, create_connection, create_database, database_arn, get_properties,
+};
+use crate::integration_table_property_update_before_create::{
+    padded, write_for, MAX_NAME_LENGTH,
+};
 use crate::wire::{
     assert_echoed, call, emulator, emulator_on, error_code, error_message, ok, ACCOUNT_ID, REGION,
 };
-
-/// The longest `TableName` or `TargetTableName` the model admits: "len 1..128" on `String128`
-/// (`smithy_query operation=UpdateIntegrationTableProperties`,
-/// `shape=SourceTableConfig,TargetTableConfig`).
-const MAX_NAME_LENGTH: usize = 128;
 
 /// The sentence a write stating both table configurations is refused with.
 const BOTH_TABLE_CONFIGS: &str = "Source and Target config can't both be set.";
@@ -56,46 +57,10 @@ const UNSUPPORTED_SOURCE_MEMBERS: &str = "Unsupported source table properties ar
 /// with.
 const TARGET_TABLE_NAME_INVALID: &str = "Target Table Name contains invalid characters.";
 
-/// The ARN of the Glue connection `name`, as this emulator mints a connection's ARN.
-fn connection_arn(name: &str) -> String {
-    format!("arn:aws:glue:{REGION}:{ACCOUNT_ID}:connection/{name}")
-}
-
-/// The ARN of the Glue database `name`, the same way.
-fn database_arn(name: &str) -> String {
-    format!("arn:aws:glue:{REGION}:{ACCOUNT_ID}:database/{name}")
-}
-
 /// The ARN of the catalog table `table` of `database`, whose resource portion carries both
 /// names.
 fn table_arn(database: &str, table: &str) -> String {
     format!("arn:aws:glue:{REGION}:{ACCOUNT_ID}:table/{database}/{table}")
-}
-
-/// Register a Glue connection, the resource a source leg's properties belong to.
-async fn create_connection(router: &MultiServiceRouter, name: &str) {
-    ok(
-        router,
-        "CreateConnection",
-        &json!({
-            "ConnectionInput": {
-                "Name": name,
-                "ConnectionType": "SAPODATA",
-                "ConnectionProperties": { "HOST": "sap.internal" },
-            },
-        }),
-    )
-    .await;
-}
-
-/// Register a Glue database, the resource a target leg's properties belong to.
-async fn create_database(router: &MultiServiceRouter, name: &str) {
-    ok(
-        router,
-        "CreateDatabase",
-        &json!({ "DatabaseInput": { "Name": name } }),
-    )
-    .await;
 }
 
 /// The sentence a write that reaches no record carries, written here independently of the
@@ -122,16 +87,6 @@ fn invalid_resource_arn_message(resource_arn: &str) -> String {
     format!("Encountered invalid resource arn {resource_arn}")
 }
 
-/// A string of exactly `length` characters starting with `prefix`, for the rows that sit on a
-/// modelled length bound.
-fn padded(prefix: &str, length: usize) -> String {
-    let mut value = prefix.to_string();
-    while value.chars().count() < length {
-        value.push('x');
-    }
-    value
-}
-
 /// Write one record through `CreateIntegrationTableProperties`, which answers with the
 /// record it wrote.
 async fn create_properties(router: &MultiServiceRouter, body: &Value) {
@@ -143,28 +98,9 @@ async fn create_properties(router: &MultiServiceRouter, body: &Value) {
     );
 }
 
-/// The `GetIntegrationTableProperties` response for one pair.
-async fn get_properties(router: &MultiServiceRouter, resource_arn: &str, table: &str) -> Value {
-    ok(
-        router,
-        "GetIntegrationTableProperties",
-        &json!({ "ResourceArn": resource_arn, "TableName": table }),
-    )
-    .await
-}
-
 /// The status and body of one `UpdateIntegrationTableProperties` call.
 async fn update(router: &MultiServiceRouter, body: &Value) -> (u16, Value) {
     call(router, "UpdateIntegrationTableProperties", body).await
-}
-
-/// The request body of a write of one pair, the configuration under test merged onto the two
-/// members that address the record.
-fn write_for(resource_arn: &str, table: &str, config: &Value) -> Value {
-    let mut request = config.clone();
-    request["ResourceArn"] = json!(resource_arn);
-    request["TableName"] = json!(table);
-    request
 }
 
 /// A partition spec of `fields`, each partitioned by `identity` — a list of STRUCTURES, the

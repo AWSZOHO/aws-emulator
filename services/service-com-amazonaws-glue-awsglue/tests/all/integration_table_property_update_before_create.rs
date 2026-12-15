@@ -32,11 +32,15 @@ use crate::wire::{call, emulator, emulator_on, error_code, error_message, ok, AC
 /// The longest `TableName` or `TargetTableName` the model admits: "len 1..128" on `String128`
 /// (`smithy_query operation=UpdateIntegrationTableProperties`,
 /// `shape=TargetTableConfig`).
-const MAX_NAME_LENGTH: usize = 128;
+///
+/// Shared with [`crate::integration_table_properties_write_answers_the_record`], so both suites
+/// sit on the one reading of the bound.
+pub(crate) const MAX_NAME_LENGTH: usize = 128;
 
 /// Every published `UnnestSpec` value: "Valid values are: \"TOPLEVEL\", \"FULL\", or
-/// \"NOUNNEST\"" (`smithy_query shape=UnnestSpec`).
-const UNNEST_SPECS: [&str; 3] = ["TOPLEVEL", "FULL", "NOUNNEST"];
+/// \"NOUNNEST\"" (`smithy_query shape=UnnestSpec`). Shared the same way as
+/// [`MAX_NAME_LENGTH`].
+pub(crate) const UNNEST_SPECS: [&str; 3] = ["TOPLEVEL", "FULL", "NOUNNEST"];
 
 /// The ARN of the Glue database `name` in `region` under `account`, the resource an
 /// integration's TARGET leg is addressed by.
@@ -82,8 +86,8 @@ async fn create_connection(router: &MultiServiceRouter, name: &str) {
 }
 
 /// A string of exactly `length` characters starting with `prefix`, for the rows that sit on a
-/// modelled length bound.
-fn padded(prefix: &str, length: usize) -> String {
+/// modelled length bound. Shared the same way as [`MAX_NAME_LENGTH`].
+pub(crate) fn padded(prefix: &str, length: usize) -> String {
     let mut value = prefix.to_string();
     while value.chars().count() < length {
         value.push('x');
@@ -111,7 +115,10 @@ fn miss_message(resource_arn: &str, table: &str) -> String {
 
 /// The request body addressing one pair, with the configuration under test merged onto the two
 /// members that address the record.
-fn write_for(resource_arn: &str, table: &str, config: &Value) -> Value {
+///
+/// Shared with [`crate::integration_table_properties_write_answers_the_record`], so every suite
+/// that writes one record addresses it the one way.
+pub(crate) fn write_for(resource_arn: &str, table: &str, config: &Value) -> Value {
     let mut request = config.clone();
     request["ResourceArn"] = json!(resource_arn);
     request["TableName"] = json!(table);
@@ -262,7 +269,6 @@ async fn an_update_before_the_create_is_refused_and_the_read_of_the_pair_agrees(
 // The same update once the create has opened the record
 // ---------------------------------------------------------------------------
 
-/// Once `CreateIntegrationTableProperties` has opened the record, the update the pair was
 /// Once `CreateIntegrationTableProperties` has opened the record, the update the pair was
 /// refused is served, answers with the record it left behind, and the read reports every
 /// member as last written.
