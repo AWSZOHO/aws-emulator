@@ -18,8 +18,9 @@
 //! * a service that MIGRATED off that protocol (its model declares a JSON protocol with the
 //!   `awsQueryCompatible` modifier beside it) and still serves the query request form for the
 //!   clients that kept sending it: an old SDK reads the XML that form has always answered,
-//!   while a caller that asks for JSON — an API Gateway integration placing the call for a
-//!   client, which assumes `application/json` — reads the same envelope as a JSON document.
+//!   while a caller that asks for JSON — an API Gateway integration whose configuration maps
+//!   `application/json` onto the integration request's `Accept` — reads the same envelope as a
+//!   JSON document.
 //!
 //! # What the JSON document is
 //!

@@ -26,11 +26,11 @@
 //! themselves are one rule, stated here.
 //!
 //! WHICH SERIALIZATION such a call is answered in is one rule too, and it is stated here
-//! beside them ([`asked_serialization`]): an `AWS` integration places the call for a client of
-//! the METHOD, which reads the answer with a JSON parser, so the integration request asks that
-//! api for `application/json` unless the configuration MAPS another `Accept` onto it — and an
-//! api that serves its query envelope in more than one serialization answers the one that ask
-//! names.
+//! beside them ([`asked_serialization`]): a non-proxy integration request carries only the
+//! headers the configuration MAPS onto it, so it states an `Accept` exactly when the
+//! configuration maps one — and an api that serves its documents in more than one
+//! serialization answers the one that ask names, or, for a call that asks for nothing in
+//! particular, its protocol's own.
 
 use std::collections::BTreeMap;
 
@@ -48,31 +48,22 @@ use super::{mapped_header, mapped_value, unanswered};
 /// by this header.
 const ACCEPT_HEADER_NAME: &str = "Accept";
 
-/// The serialization an `AWS` integration request asks for when the configuration maps no
-/// `Accept` onto it.
-///
-/// API Gateway places the call for a client of the METHOD rather than for an SDK of the
-/// integrated api: that client reads the answer with a JSON parser, and the stage forwards the
-/// bytes the api answered, so the call is made asking that api for a JSON document. An api
-/// that serves its query envelope as JSON beside that form's XML therefore answers JSON
-/// through a stage whose configuration states no `Accept` of its own.
-const DEFAULT_ASKED_SERIALIZATION: &str = "application/json";
-
 /// The serialization the api is asked to answer this call in: the value the integration's
 /// `requestParameters` map onto `integration.request.header.Accept`, resolved against this
-/// call, and [`DEFAULT_ASKED_SERIALIZATION`] where the configuration maps none — so a
-/// configuration that states an `Accept` decides the serialization and one that states none
-/// is answered the JSON document the gateway places the call for.
+/// call, and `None` where the configuration maps none.
+///
+/// A non-proxy integration request carries the headers the configuration maps onto it and no
+/// others — a header the METHOD request carries is not forwarded unless a mapping names it —
+/// so a configuration that states no `Accept` places a call that asks for no serialization in
+/// particular, which every api answers in its protocol's own.
 ///
 /// The reading of what an integration maps onto a header is the plane's one
-/// ([`super::mapped_header`]); what is stated here is only WHICH header that is and what the
-/// call asks for where the configuration maps it nothing.
+/// ([`super::mapped_header`]); what is stated here is only WHICH header that is.
 pub(super) fn asked_serialization(
     integration: &GetIntegrationOutput,
     call: &MethodRequest,
-) -> String {
+) -> Option<String> {
     mapped_header(integration, &call.inputs, ACCEPT_HEADER_NAME)
-        .unwrap_or_else(|| DEFAULT_ASKED_SERIALIZATION.to_string())
 }
 
 /// The most bytes of an integration request this module reads as the service's wire form.
@@ -232,49 +223,52 @@ mod tests {
     }
 
     /// RULE: the serialization a query api is asked to answer an `AWS` integration's call in
-    /// is the value the configuration MAPS onto `integration.request.header.Accept`, and the
-    /// JSON document the gateway places the call for where it maps none.
+    /// is the value the configuration MAPS onto `integration.request.header.Accept`, and
+    /// NOTHING where it maps none — a non-proxy integration request carries no header the
+    /// configuration did not map, so such a call asks for no serialization in particular and
+    /// the api answers its protocol's own.
     ///
     /// The rows differ along how the configuration states the ask — not at all, as a static
     /// value of either serialization, read off a header the call carries, read off one it
     /// does not, as the empty value, and under a key spelled in another case — and along
     /// whether another integration request header is the only one mapped.
     #[test]
-    fn a_configuration_that_maps_no_accept_asks_for_the_json_document() {
+    fn a_configuration_that_maps_no_accept_asks_for_no_serialization_in_particular() {
         const KEY: &str = "integration.request.header.Accept";
         for (case, mapping, asked) in [
-            ("no requestParameters at all", None, DEFAULT_ASKED_SERIALIZATION),
+            ("no requestParameters at all", None, None),
             (
                 "another header mapped, and no Accept",
                 Some((
                     "integration.request.header.Content-Type",
                     "'application/x-www-form-urlencoded'",
                 )),
-                DEFAULT_ASKED_SERIALIZATION,
+                None,
             ),
-            ("a static JSON ask", Some((KEY, "'application/json'")), "application/json"),
-            ("a static XML ask", Some((KEY, "'text/xml'")), "text/xml"),
+            ("a static JSON ask", Some((KEY, "'application/json'")), Some("application/json")),
+            ("a static XML ask", Some((KEY, "'text/xml'")), Some("text/xml")),
             (
                 "an ask read off a header the call carries",
                 Some((KEY, "method.request.header.x-accept")),
-                "text/xml",
+                Some("text/xml"),
             ),
             (
                 "an ask read off a header the call does not carry",
                 Some((KEY, "method.request.header.x-absent")),
-                DEFAULT_ASKED_SERIALIZATION,
+                None,
             ),
-            ("an ask whose value is empty", Some((KEY, "''")), DEFAULT_ASKED_SERIALIZATION),
+            ("an ask whose value is empty", Some((KEY, "''")), None),
             (
                 "a key spelled in another case",
                 Some(("integration.request.header.accept", "'application/xml'")),
-                "application/xml",
+                Some("application/xml"),
             ),
         ] {
             let parameters: Vec<(&str, &str)> = mapping.into_iter().collect();
             let actual = asked_serialization(&integration(&parameters), &call());
             assert_eq!(
-                actual, asked,
+                actual.as_deref(),
+                asked,
                 "case {case:?}: expected the call to ask for {asked:?}, got {actual:?}"
             );
         }

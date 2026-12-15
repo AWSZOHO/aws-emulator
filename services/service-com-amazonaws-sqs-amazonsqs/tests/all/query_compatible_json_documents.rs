@@ -22,7 +22,8 @@
 //!
 //! Who reads it: every consumer of a queue fronted by an API Gateway REST `AWS` integration
 //! — the documented API-Gateway-to-SQS pattern, whose stage forwards this service's own
-//! answer byte for byte and whose integration request assumes `application/json` — reads
+//! answer byte for byte and whose integration request may map `application/json` onto its
+//! `Accept` — reads
 //! `$.SendMessageResponse.SendMessageResult.MessageId` and `.MD5OfMessageBody` off an
 //! accepted send and `$.Error.Code` / `$.Error.Message` off a refused one, as do the mapping
 //! templates API Gateway renders over them.

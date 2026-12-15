@@ -87,8 +87,8 @@ const CONTENT_TYPE_HEADER_NAME: &str = "Content-Type";
 
 /// The header an integration request ASKS to be answered in one serialization or another,
 /// which is the plane's one reading of that ask ([`query_form::asked_serialization`]): the
-/// value the integration MAPS onto the integration request, and the JSON document the gateway
-/// places the call for where it maps none.
+/// value the integration MAPS onto the integration request, and nothing where it maps none —
+/// a non-proxy integration request carries no header the configuration did not map.
 const ACCEPT_HEADER_NAME: &str = "Accept";
 
 /// The field that names the action, which is how a query api carries one.
@@ -137,9 +137,9 @@ pub(super) struct TopicCall {
     /// this call carries, whichever of the three places it came from.
     parameters: BTreeMap<String, String>,
     /// The serialization the api is asked to answer in — the value the integration maps onto
-    /// the `Accept` header of the integration request, and the one the gateway asks for where
-    /// it maps none ([`query_form::asked_serialization`]).
-    accept: String,
+    /// the `Accept` header of the integration request, and `None` where it maps none
+    /// ([`query_form::asked_serialization`]).
+    accept: Option<String>,
 }
 
 impl TopicCall {
@@ -177,17 +177,18 @@ impl TopicCall {
     }
 
     /// The headers that request carries that this plane sets: the media type a query api's
-    /// requests travel under, and the serialization the call asks to be answered in — the
-    /// headers [`answered`] puts on it beside the host. The credential it is signed with is
-    /// not among them — a log carries no credential.
+    /// requests travel under, and the serialization the call asks to be answered in where the
+    /// configuration maps one — the headers [`answered`] puts on it beside the host. The
+    /// credential it is signed with is not among them — a log carries no credential.
     pub(super) fn sent_headers(&self) -> Vec<(String, String)> {
-        vec![
-            (
-                CONTENT_TYPE_HEADER_NAME.to_string(),
-                FORM_CONTENT_TYPE.to_string(),
-            ),
-            (ACCEPT_HEADER_NAME.to_string(), self.accept.clone()),
-        ]
+        let mut headers = vec![(
+            CONTENT_TYPE_HEADER_NAME.to_string(),
+            FORM_CONTENT_TYPE.to_string(),
+        )];
+        if let Some(accept) = &self.accept {
+            headers.push((ACCEPT_HEADER_NAME.to_string(), accept.clone()));
+        }
+        headers
     }
 }
 
@@ -312,7 +313,7 @@ fn resolved_topic(
         topic,
         parameters,
         // The serialization this call asks the api to answer in: the configuration's where it
-        // maps one, and the JSON document the gateway places the call for where it does not.
+        // maps one, and none at all where it does not.
         accept: query_form::asked_serialization(integration, call),
     })
 }
@@ -343,10 +344,13 @@ pub(super) async fn answered(
         .uri(format!("https://{host}/"))
         .header(::http::header::HOST, &host)
         .header(::http::header::CONTENT_TYPE, FORM_CONTENT_TYPE);
-    // The serialization this call asks the api to answer in ([`ACCEPT_HEADER_NAME`]).
-    let built = built
-        .header(::http::header::ACCEPT, &topic.accept)
-        .body(query_form::form_body(&fields));
+    // The serialization this call asks the api to answer in ([`ACCEPT_HEADER_NAME`]), stated
+    // exactly when the configuration maps one.
+    let built = match &topic.accept {
+        Some(accept) => built.header(::http::header::ACCEPT, accept),
+        None => built,
+    };
+    let built = built.body(query_form::form_body(&fields));
     let request = built.map_err(|error| {
         ::tracing::warn!(%error, "the integration's Amazon SNS call does not render an HTTP \
                                   request");
@@ -642,15 +646,15 @@ mod tests {
         }
     }
 
-    /// A `TopicCall` of `action` on `topic`, as [`resolved_topic`] builds one — placed asking
-    /// for the JSON document, which is what a configuration that maps no `Accept` asks for.
+    /// A `TopicCall` of `action` on `topic`, as [`resolved_topic`] builds one — placed with no
+    /// ask of its own, which is what a configuration that maps no `Accept` places.
     fn call(action: &str, topic: &str) -> TopicCall {
         TopicCall {
             region: "us-east-1".to_string(),
             action: action.to_string(),
             topic: topic.to_string(),
             parameters: BTreeMap::new(),
-            accept: "application/json".to_string(),
+            accept: None,
         }
     }
 
