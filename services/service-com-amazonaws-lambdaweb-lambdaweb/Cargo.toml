@@ -123,6 +123,9 @@ aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", 
 # callback: a revision's key is judged against keys the key service really holds, so they
 # are created through its own `CreateKey` rather than written into its store.
 aws-sdk-kms = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# Renders this crate's own traces into a buffer, so the audit-record suite reads back what
+# a state change recorded rather than asserting on the handler's source.
+tracing-subscriber = { workspace = true }
 
 [lints]
 workspace = true

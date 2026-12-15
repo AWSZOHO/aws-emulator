@@ -260,7 +260,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ::tracing::info!(
             operation = "PutResourcePolicy",
             akid = %akid,
-            resource_arn = %input.resource_arn,
+            // Quoted and escaped, not interpolated raw: the value came straight
+            // from the request's URI label, whose own constraint admits a control
+            // character, and the record is one line of the trail.
+            resource_arn = ?input.resource_arn,
             revision_id = %stored.revision_id,
             outcome = "attached",
             "a resource-based policy was attached to a web function"

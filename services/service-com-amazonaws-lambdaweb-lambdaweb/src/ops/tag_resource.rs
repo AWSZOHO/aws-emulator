@@ -258,7 +258,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ::tracing::info!(
             operation = "TagResource",
             akid = %akid,
-            resource = %input.resource,
+            // Quoted and escaped, not interpolated raw: the value came straight
+            // from the request's URI label, whose own constraint admits a control
+            // character, and the record is one line of the trail.
+            resource = ?input.resource,
             applied = applied,
             stored = stored,
             outcome = "tagged",

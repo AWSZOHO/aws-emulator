@@ -242,7 +242,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ::tracing::info!(
             operation = "DeleteResourcePolicy",
             akid = %akid,
-            resource_arn = %input.resource_arn,
+            // Quoted and escaped, not interpolated raw: the value came straight
+            // from the request's URI label, whose own constraint admits a control
+            // character, and the record is one line of the trail.
+            resource_arn = ?input.resource_arn,
             revision_id = %removed.revision_id,
             outcome = "deleted",
             "a web function's resource-based policy was removed"
