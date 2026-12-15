@@ -11,7 +11,9 @@
 //! emulator knows, and that dataset must be a USERS dataset — the type the ARN's last
 //! segment names. Either fault is the same field-level refusal of `datasetArn`
 //! (`InvalidInputException`, 400, "Invalid datasetArn", with nothing from the request or
-//! from state in it), and a dataset marked in use is `ResourceInUseException`, 409.
+//! from state in it), and a dataset marked in use is `ResourceInUseException`, 409 —
+//! answered only for a dataset of the type this put serves, since an ARN naming a dataset
+//! of another type is unservable however long the busy flag stays set.
 //! `properties` must be a JSON object
 //! (`InvalidInputException`, 400). User metadata documents no reserved property keys —
 //! that rule belongs to the two event streams. Each record's `properties` are then the

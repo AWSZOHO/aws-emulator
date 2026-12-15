@@ -14,7 +14,9 @@
 //! member ("Invalid datasetArn", with nothing from the request in it), while an ARN
 //! resolving to a dataset of another type names the submitted dataset and the type this
 //! operation ingests (`crate::state::MetadataKind::dataset_type_mismatch_message`). A
-//! dataset marked in use is `ResourceInUseException`, 409.
+//! dataset marked in use is `ResourceInUseException`, 409 — answered only for a dataset
+//! of the type this put serves, since an ARN naming a dataset of another type is
+//! unservable however long the busy flag stays set.
 //! `properties` must be a JSON object
 //! (`InvalidInputException`, 400). Action metadata documents no reserved property keys —
 //! that rule belongs to the two event streams. Each record's `properties` are then the

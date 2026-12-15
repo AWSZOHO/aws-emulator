@@ -36,7 +36,10 @@
 //! every put; an ARN that resolves to a dataset of ANOTHER type is a different fault, and
 //! the message — the only part of the two refusals that differs, since the status and the
 //! error class are identical — is the one the operation ingesting those records is worded
-//! with ([`MetadataKind::dataset_type_mismatch_message`]).
+//! with ([`MetadataKind::dataset_type_mismatch_message`]). Both are answered before the
+//! dataset's transient busy state (`ResourceInUseException`, 409): no retry changes what
+//! a submitted ARN resolves to or what type it resolves to, so a put that can never be
+//! served is never reported as one that is merely busy.
 //!
 //! An ingestion put asks the same of its `trackingId`, and a tracking id this service
 //! cannot ingest the requested stream through is an INPUT fault too — never a not-found,
@@ -705,7 +708,10 @@ pub enum MetadataPutError {
 ///
 /// The target is resolved FIRST, so a request that names an unusable (or busy) dataset
 /// and also carries an unusable record answers for the target rather than for the
-/// record: the stronger, more specific fault is the one the caller has to fix.
+/// record: the stronger, more specific fault is the one the caller has to fix. Both
+/// questions the ARN itself is asked are answered before the dataset's transient busy
+/// state, so a put no retry could ever serve is refused as the input fault it is rather
+/// than as `ResourceInUseException` (409), which asks the caller to come back later.
 ///
 /// Every record is then checked against the dataset's own SCHEMA
 /// ([`schema::validate_properties`]) — the columns a record's `properties` are written in
@@ -727,17 +733,22 @@ pub fn put_metadata_records(
     let dataset = state.dataset_mut(dataset_arn).ok_or_else(|| {
         MetadataPutError::InvalidInput(INVALID_DATASET_ARN_MESSAGE.to_string())
     })?;
-    if dataset.in_use {
-        return Err(MetadataPutError::InUse);
-    }
 
     // The records' type against the dataset's: the operation decides the records' type
     // and the `datasetArn` the dataset's, and a dataset that is not of the records' type
-    // is not a dataset this put can serve.
+    // is not a dataset this put can serve. Asked BEFORE the dataset's busy state, because
+    // the two faults differ in whether the request could EVER be served: the type is a
+    // property of the ARN the caller submitted and no later moment changes it, while being
+    // in use is a passing condition of the dataset. Reporting a permanently unservable put
+    // as a busy resource would send the caller into a retry that can never succeed.
     if dataset.dataset_type != Some(records_type) {
         return Err(MetadataPutError::InvalidInput(
             kind.dataset_type_mismatch_message(dataset_arn),
         ));
+    }
+
+    if dataset.in_use {
+        return Err(MetadataPutError::InUse);
     }
 
     let mut parsed = Vec::with_capacity(records.len());
@@ -911,3 +922,9 @@ pub fn service_state<Eng: Send + Sync + 'static>(
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsPersonalizeeventsAmazonpersonalizeeventsState>)
 }
+
+/// In which order a metadata put answers the faults of its `datasetArn`, driven through the
+/// router.
+#[cfg(test)]
+#[path = "state/metadata_put_target_refusal_order.rs"]
+mod metadata_put_target_refusal_order;
