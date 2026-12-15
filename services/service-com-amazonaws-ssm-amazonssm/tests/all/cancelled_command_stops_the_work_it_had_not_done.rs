@@ -12,9 +12,10 @@
 //! the script had already written is work that was done, and a cancel does not take it back.
 //!
 //! The rows span what the rule generalises over: how many waits the script takes before it
-//! writes, whether the cancel lands while it is waiting or after the whole run is over, and the
-//! control that cancels nothing at all — whose every write does land, which is what tells a
-//! cancellation that reached the work from one that only renamed the invocation's status.
+//! writes, whether the cancel lands while it is waiting or after the whole run is over, how many
+//! of the command's nodes the cancel names, and the control that cancels nothing at all — whose
+//! every write does land, which is what tells a cancellation that reached the work from one that
+//! only renamed the invocation's status.
 //!
 //! Every case goes through the front door a client uses: `AmazonSSM.SendCommand`,
 //! `AmazonSSM.CancelCommand` and `AmazonSSM.GetCommandInvocation` over `awsJson1_1`, with the
@@ -31,7 +32,10 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use super::ec2_instance_managed_nodes::{Emulator, REGION};
-use super::run_command_in_the_guest::{finish_due, finished, node, send};
+use super::run_command_in_the_guest::{
+    finish_due, finished, guest_writes_due, node, send, send_to_nodes, start_due,
+};
+use super::send_answers_over_a_script_that_waits::invocation;
 
 /// A wait no case gets to the end of: longer than the whole suite takes, so a cancel that lands
 /// while the script is waiting is never racing the end of the run.
@@ -266,15 +270,150 @@ async fn a_write_a_run_had_already_reached_survives_its_cancel() {
     );
 }
 
+/// One row of the SELECTION table: which of the command's nodes the cancel names, and whose
+/// work it therefore stops.
+struct Selected {
+    case: &'static str,
+    /// The nodes the request names in `InstanceIds`, as positions among the command's nodes —
+    /// `None` is the request that names none at all.
+    names: Option<&'static [usize]>,
+    /// The nodes whose unreached work the cancel covers.
+    stops: &'static [usize],
+}
+
+/// The rows, differing along HOW MANY of the command's nodes the cancel names: none of them,
+/// one of two, or both — the axis `CancelCommand$InstanceIds` generalises over ("a list of
+/// managed node IDs on which you want to cancel the command. If not provided, the command is
+/// canceled on every node on which it was requested").
+fn selections() -> Vec<Selected> {
+    vec![
+        Selected {
+            case: "names-no-node",
+            names: None,
+            stops: &[0, 1],
+        },
+        Selected {
+            case: "names-one-of-two",
+            names: Some(&[0]),
+            stops: &[0],
+        },
+        Selected {
+            case: "names-both",
+            names: Some(&[0, 1]),
+            stops: &[0, 1],
+        },
+    ]
+}
+
+/// RULE: a cancel stops the unreached work of exactly the invocations it covers — every node of
+/// the command when the request names none, and the named nodes otherwise — so a node the cancel
+/// does not cover goes on running the command it was sent and makes the write after its wait.
+///
+/// The one case where the command spans SEVERAL nodes, which is what tells a cancel that reached
+/// the work of the nodes it names from one that stopped the whole command's work.
+#[tokio::test]
+async fn a_cancel_stops_the_work_of_the_nodes_it_covers_and_of_no_others() {
+    let emulator = Emulator::new();
+    let nodes = [
+        node(&emulator, "the selection table", "selected-work-role-one").await,
+        node(&emulator, "the selection table", "selected-work-role-two").await,
+    ];
+    let sent_to: Vec<&str> = nodes.iter().map(String::as_str).collect();
+
+    for row in selections() {
+        let script = [
+            writes(row.case, "before"),
+            A_LONG_WAIT.to_string(),
+            writes(row.case, "after"),
+        ];
+        let lines: Vec<&str> = script.iter().map(String::as_str).collect();
+        let command_id = send_to_nodes(&emulator, row.case, &sent_to, &lines).await;
+        // The instant the agents took this command, moved into the past so the move off the
+        // `Pending` a send answers is already owed: what a node the cancel does not cover reports
+        // is then decided by the store rather than by how fast the host gets here. The END of each
+        // run stays where it is, so every script is still inside its wait.
+        start_due(&emulator, &command_id);
+        let named: Option<Vec<&str>> = row
+            .names
+            .map(|named| named.iter().map(|at| nodes[*at].as_str()).collect());
+        cancel_on(&emulator, row.case, &command_id, named.as_deref()).await;
+
+        // What the cancel covers ends `Cancelled`; a node it does not cover is left running the
+        // command it was sent, so nothing of that node reports a cancel.
+        for (at, instance) in nodes.iter().enumerate() {
+            if row.stops.contains(&at) {
+                let answered = finished(&emulator, row.case, &command_id, instance).await;
+                assert_eq!(
+                    answered["Status"].as_str(),
+                    Some("Cancelled"),
+                    "case {:?}: expected the invocation of {instance} \u{2014} a node this \
+                     cancel covers \u{2014} to end Cancelled, got {answered}",
+                    row.case
+                );
+            } else {
+                // A node this cancel does not name is left RUNNING the command it was sent — its
+                // script is still inside the wait. The move off the `Pending` a send answers is
+                // owed a span after the agent took the command, and that instant is moved into the
+                // past through the store rather than waited out, the way every clock-owed instant
+                // of this slice is moved.
+                let read = invocation(&emulator, row.case, &command_id, instance).await;
+                let reported = read["Status"].as_str().unwrap_or_default();
+                assert_eq!(
+                    reported, "InProgress",
+                    "case {:?}: expected the invocation of {instance} \u{2014} a node this \
+                     cancel does not name \u{2014} to be left running, got {read}",
+                    row.case
+                );
+            }
+        }
+
+        // ... and the work itself. The write after the script's wait falls due the stated time
+        // of that wait into the run, which is moved to now rather than waited out: a run the
+        // cancel covers has no such write left to make, and a run it does not reaches it.
+        guest_writes_due(&emulator, &command_id);
+        let before = path(row.case, "before");
+        let after = path(row.case, "after");
+        for (at, instance) in nodes.iter().enumerate() {
+            let stopped = row.stops.contains(&at);
+            let held = held(
+                &emulator,
+                row.case,
+                instance,
+                ::std::slice::from_ref(&before),
+                ::std::slice::from_ref(&after),
+            )
+            .await;
+            assert!(
+                held.contains(&before),
+                "case {:?}: expected {instance} to hold {before:?} \u{2014} work its script had \
+                 done \u{2014} got {held:?}",
+                row.case
+            );
+            assert_eq!(
+                held.contains(&after),
+                !stopped,
+                "case {:?}: expected {instance} {} hold {after:?}, got {held:?}",
+                row.case,
+                if stopped { "never to" } else { "to" }
+            );
+        }
+    }
+}
+
 /// Cancel `command_id` on `instance` and assert the cancel is served.
 async fn cancel(emulator: &Emulator, case: &str, command_id: &str, instance: &str) {
-    let (status, answered) = emulator
-        .ssm(
-            REGION,
-            "CancelCommand",
-            &json!({"CommandId": command_id, "InstanceIds": [instance]}),
-        )
-        .await;
+    cancel_on(emulator, case, command_id, Some(&[instance])).await;
+}
+
+/// Cancel `command_id` on the nodes `named` — or, where `named` is `None`, with no
+/// `InstanceIds` at all, which asks for the cancel "on every node on which it was requested"
+/// (`CancelCommand`) — and assert the cancel is served.
+async fn cancel_on(emulator: &Emulator, case: &str, command_id: &str, named: Option<&[&str]>) {
+    let body = match named {
+        Some(named) => json!({"CommandId": command_id, "InstanceIds": named}),
+        None => json!({"CommandId": command_id}),
+    };
+    let (status, answered) = emulator.ssm(REGION, "CancelCommand", &body).await;
     assert_eq!(
         status, 200,
         "case {case:?}: the cancel must be served, got {status}: {answered}"

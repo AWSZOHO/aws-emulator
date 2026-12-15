@@ -116,13 +116,27 @@ pub(crate) async fn send(
     instance: &str,
     commands: &[&str],
 ) -> String {
+    send_to_nodes(emulator, case, ::std::slice::from_ref(&instance), commands).await
+}
+
+/// Send one script to EVERY node of `instances` as ONE command, and answer the command id.
+///
+/// The same send [`send`] makes — a send names the nodes it is requested on, and one command
+/// of several nodes is one record with an invocation per node — so a suite about what a
+/// command does ACROSS its nodes sends it the same way a suite about one node does.
+pub(crate) async fn send_to_nodes(
+    emulator: &Emulator,
+    case: &str,
+    instances: &[&str],
+    commands: &[&str],
+) -> String {
     let (status, answered) = emulator
         .ssm(
             REGION,
             "SendCommand",
             &json!({
                 "DocumentName": RUN_SHELL_SCRIPT,
-                "InstanceIds": [instance],
+                "InstanceIds": instances,
                 "Parameters": {"commands": commands},
             }),
         )
@@ -205,6 +219,28 @@ pub(crate) fn hold_pending(emulator: &Emulator, command_id: &str) {
         SystemTime::now() + HELD_BEFORE_DUE,
         true,
     );
+}
+
+/// Move the instants the runs of `command_id` still owe their nodes their remaining WRITES at to
+/// now, so a case about what a run goes on to write once a wait of its script is over does not
+/// wait that stated time out on this host's clock.
+///
+/// `pub(crate)` for the same reason [`finish_due`] is: every clock knob of this slice's
+/// invocations belongs in one place. A piece a cancel already dropped is not there to be moved,
+/// which is exactly what a case about cancelled work asks of this.
+pub(crate) fn guest_writes_due(emulator: &Emulator, command_id: &str) {
+    let state = emulator.ssm_state();
+    let mut store = state.lock();
+    let command = store
+        .commands
+        .get_mut(&(REGION.to_string(), command_id.to_string()))
+        .unwrap_or_else(|| panic!("the store must hold the command {command_id}"));
+    let now = SystemTime::now();
+    for invocation in command.invocations.values_mut() {
+        for piece in invocation.staged_writes.iter_mut() {
+            piece.due_at = now;
+        }
+    }
 }
 
 /// Move the instant `command_id`'s invocations were TAKEN at into the past, so the move off
