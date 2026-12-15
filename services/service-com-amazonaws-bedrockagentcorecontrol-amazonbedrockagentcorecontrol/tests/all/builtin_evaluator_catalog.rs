@@ -17,11 +17,15 @@
 //! `smithy_query(query="shape",shape="EvaluatorArn")`), an `evaluatorId` and `evaluatorName`
 //! that are the `Builtin.<Name>` token itself, a level `EvaluatorLevel` declares and a
 //! description. The catalog is not created by any call, so nothing an account does adds to it
-//! or takes from it and its instants are the same on every read.
+//! or takes from it, its instants are the same on every read — one publication instant, on
+//! `createdAt` and `updatedAt` alike, because the catalog was published as a whole — and its
+//! entries are reported at the positions the SERVICE declares them at rather than at the
+//! positions their ids would sort into.
 //!
 //! The rows differ along the entry: every published one is held to the shape above, including
 //! entries no report cites, and along what the account itself did — nothing at all, or created
-//! an evaluator of its own, which the listing reports BESIDE the catalog.
+//! an evaluator of its own, which the listing reports BESIDE the catalog — and, for the order,
+//! along the page size the walk asks for.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -110,6 +114,34 @@ fn text(body: &Value, member: &str) -> String {
 /// Every entry one page reported.
 fn entries(body: &Value) -> Vec<Value> {
     body["evaluators"].as_array().cloned().unwrap_or_default()
+}
+
+/// One timestamp member of an entry, as the epoch seconds `restJson1` renders a `Timestamp`
+/// member as.
+fn instant(entry: &Value, member: &str) -> f64 {
+    entry
+        .get(member)
+        .and_then(Value::as_f64)
+        .unwrap_or_else(|| panic!("the entry reports {member} as a number, got {entry}"))
+}
+
+/// The `evaluatorId` of every PUBLISHED entry among `entries`, in the order they were
+/// reported — the account's own evaluators left out.
+fn published_ids(entries: &[Value]) -> Vec<String> {
+    published_ids_of(
+        &entries
+            .iter()
+            .map(|entry| text(entry, "evaluatorId"))
+            .collect::<Vec<String>>(),
+    )
+}
+
+/// The published ids among `ids`, in the order given.
+fn published_ids_of(ids: &[String]) -> Vec<String> {
+    ids.iter()
+        .filter(|id| id.starts_with(BUILTIN_PREFIX))
+        .cloned()
+        .collect()
 }
 
 /// Walk every page of the listing with `page_size` entries each, and hand back every entry in
@@ -281,6 +313,160 @@ async fn the_catalog_is_published_and_unchanged_by_what_the_account_does() {
             text(entry, "evaluatorId")
         );
     }
+}
+
+/// The catalog is a published SEQUENCE: the listing reports its entries at the positions the
+/// service declares them at, and does not re-derive an order from the ids.
+///
+/// The rows differ along the page size the walk asks for — the smallest, one that splits the
+/// catalog, and one larger than the catalog itself — and along what the account itself did:
+/// nothing at all, or created an evaluator of its own, which is reported AFTER the published
+/// section rather than interleaved into it.
+#[tokio::test]
+async fn the_catalog_is_served_in_the_order_the_service_declares() {
+    let router = router();
+    let case = "the published catalog's order";
+
+    let published = published_ids(&whole_catalog(&router, case, MAX_PAGE_SIZE).await);
+    assert!(
+        published.len() > 1,
+        "case {case:?}: the catalog must hold more than one entry for its order to be \
+         observable, got {published:?}"
+    );
+
+    // The catalog is the service's own sequence, so it is not the ids put in order: a listing
+    // that sorted it would report exactly the sorted sequence.
+    let mut sorted = published.clone();
+    sorted.sort();
+    assert_ne!(
+        published, sorted,
+        "case {case:?}: expected the service's declared catalog order, got the entries sorted \
+         by evaluatorId"
+    );
+
+    // The leading entries of the published catalog, as the service publishes them.
+    let leading = ["Builtin.Correctness", "Builtin.Faithfulness"];
+    assert_eq!(
+        published
+            .iter()
+            .take(leading.len())
+            .map(String::as_str)
+            .collect::<Vec<&str>>(),
+        leading.to_vec(),
+        "case {case:?}: expected the catalog to begin with the entries the service publishes \
+         first, got {published:?}"
+    );
+
+    // An account-owned evaluator joins the listing after the whole published section, so no
+    // published entry changes position because of what the account did.
+    let created = send(
+        &router,
+        "POST",
+        "/evaluators/create",
+        Some(&json!({
+            // `CustomEvaluatorName` is `^[a-zA-Z][a-zA-Z0-9_]{0,47}$`, and this name sorts
+            // before every `Builtin.…` id, so an id-ordered listing would report it first.
+            "evaluatorName": "Aardvark",
+            "evaluatorConfig": {"codeBased": {"lambdaConfig": {
+                "lambdaArn": "arn:aws:lambda:us-east-1:000000000000:function:evaluatorJudge",
+                "lambdaTimeoutInSeconds": 30
+            }}},
+            "level": "TOOL_CALL"
+        })),
+    )
+    .await;
+    assert_eq!(
+        created.0, 202,
+        "setup: expected HTTP 202 from CreateEvaluator, got {} ({})",
+        created.0, created.1
+    );
+    let own = text(&created.1, "evaluatorId");
+
+    for page_size in [1, published.len().div_ceil(2), MAX_PAGE_SIZE] {
+        let row = format!("{case}, walked {page_size} entries at a time");
+        let walked: Vec<String> = whole_catalog(&router, &row, page_size)
+            .await
+            .iter()
+            .map(|entry| text(entry, "evaluatorId"))
+            .collect();
+        assert_eq!(
+            published_ids_of(&walked),
+            published,
+            "case {row:?}: expected the published entries at the positions the service \
+             declares them at, whatever the page size and whatever the account created, got \
+             {walked:?}"
+        );
+        assert_eq!(
+            walked.last().map(String::as_str),
+            Some(own.as_str()),
+            "case {row:?}: expected the account's own evaluator after the whole published \
+             section, got {walked:?}"
+        );
+    }
+}
+
+/// Every published entry carries the catalog's ONE publication instant, on `createdAt` and on
+/// `updatedAt` alike: the catalog was published as a whole, and no call of this account
+/// created it, so the instants are not a clock read.
+#[tokio::test]
+async fn every_published_entry_carries_the_catalogs_publication_instant() {
+    let router = router();
+    let case = "the publication instants of the catalog";
+
+    let entries = whole_catalog(&router, case, MAX_PAGE_SIZE).await;
+    let published: Vec<&Value> = entries
+        .iter()
+        .filter(|entry| text(entry, "evaluatorId").starts_with(BUILTIN_PREFIX))
+        .collect();
+    assert!(
+        !published.is_empty(),
+        "case {case:?}: expected the service to publish its catalog, got {entries:?}"
+    );
+
+    let first = instant(published[0], "createdAt");
+    for entry in &published {
+        let entry_case = format!("{case}: the entry {:?}", text(entry, "evaluatorId"));
+        assert_eq!(
+            (instant(entry, "createdAt"), instant(entry, "updatedAt")),
+            (first, first),
+            "case {entry_case}: expected the catalog's single publication instant on both \
+             members, got {entry}"
+        );
+    }
+
+    // An evaluator this account creates is stamped by the clock, and the catalog was published
+    // before this run: the publication instant is not a clock read this run took.
+    let created = send(
+        &router,
+        "POST",
+        "/evaluators/create",
+        Some(&json!({
+            "evaluatorName": "clockStampedJudge",
+            "evaluatorConfig": {"codeBased": {"lambdaConfig": {
+                "lambdaArn": "arn:aws:lambda:us-east-1:000000000000:function:evaluatorJudge",
+                "lambdaTimeoutInSeconds": 30
+            }}},
+            "level": "TOOL_CALL"
+        })),
+    )
+    .await;
+    assert_eq!(
+        created.0, 202,
+        "setup: expected HTTP 202 from CreateEvaluator, got {} ({})",
+        created.0, created.1
+    );
+    let own = text(&created.1, "evaluatorId");
+    let listed = whole_catalog(&router, case, MAX_PAGE_SIZE).await;
+    let own_entry = listed
+        .iter()
+        .find(|entry| text(entry, "evaluatorId") == own)
+        .unwrap_or_else(|| panic!("case {case:?}: the account's own evaluator is listed"));
+    assert!(
+        first < instant(own_entry, "createdAt"),
+        "case {case:?}: expected the catalog's publication instant to precede an evaluator \
+         this run created, got {first} against {}",
+        instant(own_entry, "createdAt")
+    );
 }
 
 /// The catalog pages by `maxResults` like every other listing of this service: each page holds

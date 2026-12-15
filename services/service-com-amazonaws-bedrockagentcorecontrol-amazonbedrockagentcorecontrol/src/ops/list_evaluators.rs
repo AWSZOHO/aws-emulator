@@ -155,8 +155,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // listing walks the store, so it is not reported as one this account still holds.
         store.expire_deleted_evaluators(now);
 
-        // The token is opaque on the wire: it carries the id the previous page ended on,
-        // hex-encoded, and the next page starts strictly after it.
+        // The token is opaque on the wire: it carries the listing-order key the previous page
+        // ended on, hex-encoded, and the next page starts strictly after it.
         let resume_after = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
@@ -177,12 +177,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // by one rule.
         let page_size = crate::state::page_size(input.max_results, MAX_PAGE_SIZE);
         // "Lists all available evaluators, including both builtin evaluators provided by the
-        // service and custom evaluators created by the user": the service's own catalog
-        // merged with this account's evaluators, in one ascending `evaluatorId` order, so a
-        // page can end anywhere in the merged set and the next one resumes strictly after it.
-        // Each account-owned entry is reported off the same record a read of it answers from
-        // — the status and the modification lock included, both computed at `now` rather than
-        // stored — so a listing and a read cannot disagree about one evaluator.
+        // service and custom evaluators created by the user": the service's own catalog, in
+        // the order the SERVICE declares it, followed by this account's evaluators in
+        // ascending id — one order over the merged set, so a page can end anywhere in it and
+        // the next one resumes strictly after it. The order is the catalog's own and is NOT
+        // re-derived from the ids here, so the published sequence reaches the caller at the
+        // positions the service publishes it at. Each account-owned entry is reported off the
+        // same record a read of it answers from — the status and the modification lock
+        // included, both computed at `now` rather than stored — so a listing and a read cannot
+        // disagree about one evaluator.
         let catalog = store.evaluator_catalog(now);
         let (evaluators, next_token) = crate::state::page_over(
             &catalog,

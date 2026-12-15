@@ -24,9 +24,14 @@
 //! AgentCore models document as the evaluators the service itself ships — the names
 //! `EvaluatorId`'s first pattern alternative is for, of which the models' own examples name
 //! `Helpfulness` and `Correctness` — with the level each evaluates at and a one-sentence
-//! description per entry, in the form the recorded catalog words one. The level, the wording
-//! of a description and the publication instant are this emulator's statement of that family,
-//! not a modelled requirement.
+//! description per entry, in the form the recorded catalog words one. The level and the
+//! wording of a description are this emulator's statement of that family, not a modelled
+//! requirement.
+//!
+//! IN WHAT ORDER. The catalog is a published SEQUENCE: the service declares the order its
+//! entries are reported in, and the listing reports and resumes through that order rather
+//! than re-deriving one from the ids — so a caller that takes the first entry, slices the
+//! first few or diffs two pages is served the same positions this service publishes.
 
 use super::*;
 
@@ -51,10 +56,12 @@ const EVALUATOR_LEVEL_SESSION: &str = "SESSION";
 ///
 /// A FIXED instant and never a clock read: no call creates these evaluators, so their
 /// `createdAt` and `updatedAt` are not a per-run value — two reads of the catalog, in one
-/// process or in two, report the same instants. The instant itself is this emulator's
-/// (2025-12-01T00:00:00Z, the publication of the evaluator catalog it serves), not a modelled
-/// requirement.
-const BUILTIN_EVALUATOR_PUBLISHED_AT_EPOCH_SECONDS: u64 = 1_764_547_200;
+/// process or in two, report the same instants, and EVERY entry reports this one instant on
+/// both members, because the whole catalog was published at once. The instant itself
+/// (2024-10-22T00:00:00Z) is the publication instant of the catalog this service serves, as
+/// the behavioural recording this catalog was implemented against reports it on every entry
+/// alike; the model states none.
+const BUILTIN_EVALUATOR_PUBLISHED_AT_EPOCH_SECONDS: u64 = 1_729_555_200;
 
 /// One evaluator the service provides: the name after
 /// [`BUILTIN_EVALUATOR_ID_PREFIX`](super::evaluators::BUILTIN_EVALUATOR_ID_PREFIX), the scope
@@ -71,25 +78,20 @@ struct BuiltinEvaluator {
     description: &'static str,
 }
 
-/// The catalog itself, in ascending id order — which is the order a page of the listing
-/// reports and resumes through, since the listing pages by `evaluatorId`.
+/// The catalog itself, in the order the service DECLARES it — which is the order a page of
+/// the listing reports and resumes through, and which is not ascending `evaluatorId` order.
+///
+/// The leading entries are the catalog order the behavioural recording this catalog was
+/// implemented against reports (`Correctness`, then `Faithfulness`, then the further
+/// response-quality metrics it names); the entries after them continue the grouping that
+/// order shows — the response-quality metrics together, then the metrics about what the
+/// agent DID — which is this emulator's statement of the rest of the sequence, as the model
+/// declares no order at all.
 ///
 /// Response-quality metrics evaluate ONE agent interaction, so they publish at `TRACE`; an
 /// evaluator about a tool call publishes at `TOOL_CALL`, and one about whether the agent got
 /// where the conversation was going publishes at `SESSION`.
 const BUILTIN_EVALUATORS: [BuiltinEvaluator; 10] = [
-    BuiltinEvaluator {
-        name: "Coherence",
-        level: EVALUATOR_LEVEL_TRACE,
-        description: "Response Quality Metric. Evaluates whether the agent's response is \
-                      internally consistent and follows a logical order",
-    },
-    BuiltinEvaluator {
-        name: "Completeness",
-        level: EVALUATOR_LEVEL_TRACE,
-        description: "Response Quality Metric. Evaluates whether the agent's response covers \
-                      everything the request asked for",
-    },
     BuiltinEvaluator {
         name: "Correctness",
         level: EVALUATOR_LEVEL_TRACE,
@@ -103,28 +105,10 @@ const BUILTIN_EVALUATORS: [BuiltinEvaluator; 10] = [
                       supported by the context the agent was given",
     },
     BuiltinEvaluator {
-        name: "Goal.Accuracy",
-        level: EVALUATOR_LEVEL_SESSION,
-        description: "Agent Behavior Metric. Evaluates whether the agent reached the goal the \
-                      session set out to reach",
-    },
-    BuiltinEvaluator {
-        name: "Groundedness",
-        level: EVALUATOR_LEVEL_TRACE,
-        description: "Response Quality Metric. Evaluates whether the claims in the agent's \
-                      response are grounded in the records it retrieved",
-    },
-    BuiltinEvaluator {
         name: "Helpfulness",
         level: EVALUATOR_LEVEL_TRACE,
         description: "Response Quality Metric. Evaluates whether the agent's response helps the \
                       user with what they asked for",
-    },
-    BuiltinEvaluator {
-        name: "Relevance",
-        level: EVALUATOR_LEVEL_TRACE,
-        description: "Response Quality Metric. Evaluates whether the agent's response stays on \
-                      the subject of the conversation",
     },
     BuiltinEvaluator {
         name: "ResponseRelevance",
@@ -133,10 +117,40 @@ const BUILTIN_EVALUATORS: [BuiltinEvaluator; 10] = [
                       the request it answers",
     },
     BuiltinEvaluator {
+        name: "Relevance",
+        level: EVALUATOR_LEVEL_TRACE,
+        description: "Response Quality Metric. Evaluates whether the agent's response stays on \
+                      the subject of the conversation",
+    },
+    BuiltinEvaluator {
+        name: "Coherence",
+        level: EVALUATOR_LEVEL_TRACE,
+        description: "Response Quality Metric. Evaluates whether the agent's response is \
+                      internally consistent and follows a logical order",
+    },
+    BuiltinEvaluator {
+        name: "Completeness",
+        level: EVALUATOR_LEVEL_TRACE,
+        description: "Response Quality Metric. Evaluates whether the agent's response covers \
+                      everything the request asked for",
+    },
+    BuiltinEvaluator {
+        name: "Groundedness",
+        level: EVALUATOR_LEVEL_TRACE,
+        description: "Response Quality Metric. Evaluates whether the claims in the agent's \
+                      response are grounded in the records it retrieved",
+    },
+    BuiltinEvaluator {
         name: "ToolUse",
         level: EVALUATOR_LEVEL_TOOL_CALL,
         description: "Agent Behavior Metric. Evaluates whether the agent selected the right tool \
                       and called it with the right parameters",
+    },
+    BuiltinEvaluator {
+        name: "Goal.Accuracy",
+        level: EVALUATOR_LEVEL_SESSION,
+        description: "Agent Behavior Metric. Evaluates whether the agent reached the goal the \
+                      session set out to reach",
     },
 ];
 
@@ -156,19 +170,52 @@ pub fn builtin_evaluator_arn(evaluator_id: &str) -> String {
     format!("arn:aws:{ARN_SERVICE}:::evaluator/{evaluator_id}")
 }
 
-/// The published catalog as the listing reports it, keyed by `evaluatorId`.
+/// The two sections of the listing, in the order it reports them: the evaluators the SERVICE
+/// publishes, in the order it declares them ([`BUILTIN_EVALUATORS`]), and then the ones this
+/// account created, in ascending `evaluatorId`.
+///
+/// The marker leads the order key of every entry of its section, so one ascending key order
+/// over the merged set IS the reported order and a page resumes strictly after the key it
+/// ended on, whatever happened to the entry in between.
+const SECTION_PUBLISHED: &str = "0";
+const SECTION_ACCOUNT_OWNED: &str = "1";
+
+/// How wide the position an order key of the published section carries is written, so the
+/// keys of that section compare in declared order rather than in digit order (`10` after `9`,
+/// not after `1`). The catalog is a fixed, small sequence, so four digits are far more than
+/// it can need.
+const PUBLISHED_POSITION_WIDTH: usize = 4;
+
+/// The order key of one entry of the PUBLISHED section: its position in the declared catalog
+/// order, with the id after it so one key names one entry.
+fn published_order_key(position: usize, evaluator_id: &str) -> String {
+    format!("{SECTION_PUBLISHED}/{position:0PUBLISHED_POSITION_WIDTH$}/{evaluator_id}")
+}
+
+/// The order key of one entry of the ACCOUNT-OWNED section: its `evaluatorId`, which orders
+/// that section ascending and sorts after every published entry.
+pub fn account_evaluator_order_key(evaluator_id: &str) -> String {
+    format!("{SECTION_ACCOUNT_OWNED}/{evaluator_id}")
+}
+
+/// The published catalog as the listing reports it, keyed by the order key the listing walks
+/// and resumes by — NOT by `evaluatorId`, which would re-sort the published sequence.
 ///
 /// Every entry is `ACTIVE` and locked for modification: these evaluators are the service's,
 /// so no account's request changes one — which is what `lockedForModification` reports of
-/// them, and what `UpdateEvaluator` and `DeleteEvaluator` already refuse.
+/// them, and what `UpdateEvaluator` and `DeleteEvaluator` already refuse. Every entry also
+/// carries the one publication instant on both of its instants, because the catalog was
+/// published as a whole rather than an entry at a time.
 pub fn builtin_evaluator_summaries() -> BTreeMap<String, EvaluatorSummary> {
     let published = timestamp(
         SystemTime::UNIX_EPOCH + Duration::from_secs(BUILTIN_EVALUATOR_PUBLISHED_AT_EPOCH_SECONDS),
     );
     BUILTIN_EVALUATORS
         .iter()
-        .map(|builtin| {
+        .enumerate()
+        .map(|(position, builtin)| {
             let evaluator_id = builtin_evaluator_id(builtin.name);
+            let order_key = published_order_key(position, &evaluator_id);
             let summary = EvaluatorSummary {
                 evaluator_arn: builtin_evaluator_arn(&evaluator_id),
                 evaluator_id: evaluator_id.clone(),
@@ -186,20 +233,23 @@ pub fn builtin_evaluator_summaries() -> BTreeMap<String, EvaluatorSummary> {
                 // (`smithy_query shape=EvaluatorSummary`).
                 kms_key_arn: None,
             };
-            (evaluator_id, summary)
+            (order_key, summary)
         })
         .collect()
 }
 
 impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
-    /// Every evaluator this endpoint reports, keyed by `evaluatorId`: the service's own
-    /// catalog merged with the evaluators THIS account created.
+    /// Every evaluator this endpoint reports, keyed by the ORDER KEY the listing walks and
+    /// resumes by: the service's own catalog, in the order the service declares it, and then
+    /// the evaluators THIS account created, in ascending `evaluatorId`.
     ///
     /// One keyed, ordered collection, so the listing pages over the whole set by one cursor
     /// rather than walking two: a page boundary can fall anywhere in it and the next page
-    /// resumes strictly after the id the last one ended on. Each account-owned entry is
-    /// summarised off the same record a read of it answers from, status and modification lock
-    /// included, so a listing and a read cannot disagree about one evaluator.
+    /// resumes strictly after the key the last one ended on. The key is the reported ORDER
+    /// and not the id, so the published sequence reaches the wire as published instead of
+    /// re-sorted. Each account-owned entry is summarised off the same record a read of it
+    /// answers from, status and modification lock included, so a listing and a read cannot
+    /// disagree about one evaluator.
     ///
     /// The collection it builds is bounded whatever the caller did: the published catalog is
     /// fixed, and the account's own evaluators are capped at [`MAX_EVALUATORS`] by the create
@@ -208,7 +258,7 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
         let mut catalog = builtin_evaluator_summaries();
         for (evaluator_id, record) in &self.evaluators {
             catalog.insert(
-                evaluator_id.clone(),
+                account_evaluator_order_key(evaluator_id),
                 record.summary(now, self.evaluator_locked_for_modification(evaluator_id)),
             );
         }
