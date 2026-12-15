@@ -1,0 +1,105 @@
+Issue-Source: trace-sweep-divergence
+Issue-Trace: api-image-layer-upload-and-push-workflow
+Issue-Step: setup#1
+Issue-Severity: HIGH
+Issue-Corpus: simparity-wire-aws-v1
+Issue-Corpus-Kind: wire
+Issue-Trace-Ids: api-image-layer-upload-and-push-workflow api-multi-repository-isolation api-repository-creation-catalog-lifecycle api-repository-policy-management api-repository-uri-arn-alias-scoped-regionless api-resource-tagging-workflow api-repository-deletion-and-non-empty-error-paths ecr-public-describe-repositories-max-results-pagination api-registry-level-operations-and-authorization
+Issue-Shape-Id: com.amazonaws.ecrpublic#SpencerFrontendService
+Issue-Key: ecr-public|CreateRepository|2xx->2xx|$.repository.repositoryUri
+Issue-Key: ecr-public|DeleteRepository|2xx->2xx|$.repository.repositoryUri
+Issue-Key: ecr-public|DescribeRepositories|2xx->2xx|$.repositories[*].repositoryUri
+Issue-Key: ecr-public|DescribeRegistries|2xx->2xx|$.registries[*].registryUri
+Issue-Finder-Service: com.amazonaws.ecrpublic#SpencerFrontendService
+Issue-Trace-Services: com.amazonaws.ecrpublic#SpencerFrontendService
+Issue-Commit: 64050c50de05479e6b5d2aa4f78eb47876ade8de
+
+# ECR Public publishes registryUri/repositoryUri on the unreachable name public.ecr.localhost instead of an address this emulator answers on
+
+> _Note: this issue was identified against the code base at commit `64050c50de05479e6b5d2aa4f78eb47876ade8de`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+CreateRepository
+
+## Description
+Wire replay of simparity-wire-aws-v1 against this checkout: 16 fixtures / 180 steps, 148 passed, 32 mismatched, 0 errored, 0 blocked, score 82.2%, emulator_up=true, bootstrap_signal=false, divergence_count=7. Two of the seven clusters (both UploadLayerPart) carry owned_by 20261127T122205Z-ecr-public-uploadlayerpart-error-bodies-diverge-unenforced-region.md and are skipped here. The remaining FIVE clusters — 25 mismatched steps across 8 fixtures — are net-new, all on ecr-public, and every one reports the same per-field verdict host_not_own on a Url-valued response member. This issue bundles FIVE causes and a fixer must close ALL FIVE before submitting; each is named below with its own fixture and step, and the four non-representative ones are repeated in Issue-Trace-Ids so a re-replay exercises every one of them.
+
+Cause count: 5.
+
+=== SHARED ROOT CAUSE (one authority helper, five response surfaces) ===
+
+Every ecr-public URI is composed from ONE helper pair in services/service-com-amazonaws-ecrpublic-spencerfrontendservice/src/state/registry_address.rs: published_gallery_authority(ctx) -> gallery_authority_served_at(...) writes the two fixed labels GALLERY_HOST_LABELS = ["public","ecr"] over service_common::data_plane_addressing::announced_zone_of_authority(<serving address>) and DROPS the port, and state.rs then feeds that authority to registry_uri(authority, alias) and StoredRepository::as_repository() -> repository_uri(registry_uri, name). Against a loopback-served emulator that composition yields the authority 'public.ecr.localhost'. The replay's emulator_detail records that this process is in fact reached at 127.0.0.1 on the :43773 data listener, and the comparator's per-field verdict on all five surfaces is host_not_own: the announced name is not an address the emulator answers on. Two extra DNS labels prepended to the loopback zone are not a name this process serves (RFC 6761 reserves the single label 'localhost', not arbitrary sub-names under it) and the port of the listener that answered the call is discarded, so a client that dials the authority it was handed reaches nothing this emulator serves.
+
+This is the SAME helper pair a resolved issue already rewrote once: 20261109T145923Z, 20261117T034413Z, 20261120T224459Z, 20261129T234638Z, 20261130T010320Z, 20261205T234024Z and 20261209T220151Z-ecr-public-every-published-registryuri-repositoryuri-announces-public.md are all closed against it, the last of them carrying EXACTLY these five replay keys with the authority then being the literal 'public.ecr.aws'. Those keys mismatch again now, so the previous edit substituted one unreachable authority for another rather than satisfying the ownership requirement. The still-open behavioral issue 20261214T203339Z-ecr-public-iam-scoped-arm-describerepositories-createrepository-publish.md reports the other leg of the constraint (the authority must keep the ECR Public shape, not be a bare host:port) and does NOT carry any of this corpus's replay keys, so it does not cover these clusters; both legs must hold at once. The authority has to keep the public-registry SHAPE (leading labels public.ecr., a non-empty domain, no account id, no dkr label, no Region label — a public registry is global, which is why the ecr-public ARN's Region field is empty) while naming an endpoint this process actually answers on, including the port when the serving endpoint has a non-default one, the way registry_address::names_this_emulator already accepts such a value on the way IN.
+
+What is NOT a requirement in any of the five causes: the registry-alias segment. The recordings carry alias 'a6g2m9v2'; the emulator mints 'n7v9k4n5' from the owning account id. AWS documents the alias as an opaque identifier the service assigns the account (RegistryAlias$defaultRegistryAlias / $primaryRegistryAlias, "displayed in both the repository URL and the image URI used in the docker pull commands"), so it is an account-specific value only a live run produces and that literal difference is not filed. The repository names and this run's port are likewise per-run values. The divergence is the announced AUTHORITY in front of the alias.
+
+=== Cause 1 of 5: CreateRepository -> $.repository.repositoryUri ===
+AWS: Smithy com.amazonaws.ecrpublic#Repository$repositoryUri (target Url): "The URI for the repository. You can use this URI for container image push and pull operations." The value is a usable push/pull target for the registry that answered the call: <registry authority>/<primary registry alias>/<repositoryName>. Status 200, no error.
+Emulator: status 200 and the rest of the body agree; $.repository.repositoryUri is published on the authority 'public.ecr.localhost' — verdict host_not_own (expected 'public.ecr.aws/<recorded-alias>/<name>', got 'public.ecr.localhost/n7v9k4n5/<name>'), i.e. the fixed labels over the loopback zone with no port, a name this emulator does not serve.
+Why: a client reads repositoryUri straight into a `docker push` target or an image reference. Composed on this value, the reference resolves to nothing (or, where a resolver maps *.localhost, to port 443 of the loopback, which this emulator does not listen on), so a test that creates a repository and pushes to the URI the API just handed it cannot reach the registry that owns it.
+Fix: the published-authority helper state/registry_address.rs::gallery_authority_served_at / published_gallery_authority feeding state.rs registry_uri(); it must derive the authority from the endpoint this emulator is reached on rather than re-labelling its zone, and must keep any non-default port of that endpoint. The alias and name path segments appended after it are already correct.
+Traces: api-image-layer-upload-and-push-workflow#setup#1 (representative); same cluster (8 steps): api-multi-repository-isolation#setup#1, api-multi-repository-isolation#setup#2, api-repository-creation-catalog-lifecycle#setup#1, api-repository-policy-management#setup#1, api-repository-uri-arn-alias-scoped-regionless#task#2, api-repository-uri-arn-alias-scoped-regionless#task#4, api-resource-tagging-workflow#setup#1.
+
+=== Cause 2 of 5: DeleteRepository -> $.repository.repositoryUri ===
+AWS: DeleteRepository echoes the deleted Repository shape, so Repository$repositoryUri (same member and doc as Cause 1) is reported with the same authority the create reported — a delete is the last reader of the record and must not disagree with it. Status 200.
+Emulator: status 200, $.repository.repositoryUri again on 'public.ecr.localhost'. Verdict host_not_own (expected 'public.ecr.aws/<recorded-alias>/<name>', got 'public.ecr.localhost/n7v9k4n5/<name>').
+Why: teardown and audit paths compare the URI a delete returns against the one recorded at create time, or log it as the resource removed; the pair names a registry nothing answers for, so it cannot confirm WHICH repository went away.
+Fix: same helper, reached through StoredRepository::as_repository(&registry_uri) in state.rs — fixing the authority once must fix this reader with no per-operation special case.
+Traces: api-image-layer-upload-and-push-workflow#teardown#17 (representative); same cluster (8 steps): api-multi-repository-isolation#task#12, api-multi-repository-isolation#teardown#15, api-repository-creation-catalog-lifecycle#teardown#8, api-repository-deletion-and-non-empty-error-paths#task#14, api-repository-deletion-and-non-empty-error-paths#task#23, api-repository-policy-management#teardown#11, api-resource-tagging-workflow#teardown#11.
+
+=== Cause 3 of 5: DescribeRepositories -> $.repositories[*].repositoryUri on a multi-repository page ===
+AWS: DescribeRepositories returns RepositoryList of Repository, and EVERY element of a page carries repositoryUri built on the same registry authority, so a listing of N repositories yields N usable push/pull targets. Status 200.
+Emulator: status 200 and BOTH elements diverge — $.repositories[0].repositoryUri and $.repositories[1].repositoryUri — each on 'public.ecr.localhost'. Verdict host_not_own on both keys (expected 'public.ecr.aws/<recorded-alias>/<name>', got 'public.ecr.localhost/n7v9k4n5/<name>').
+Why: a client that enumerates a registry and then pulls from each listed repository gets a whole page of references aimed at a name nothing serves, so discovery-then-pull breaks for every repository at once rather than for one.
+Fix: same helper; the list serializer must not be given a second, list-specific authority source.
+Traces: api-multi-repository-isolation#task#11 (representative); same cluster (2 steps): ecr-public-describe-repositories-max-results-pagination#task#5.
+
+=== Cause 4 of 5: DescribeRepositories -> $.repositories[0].repositoryUri on single-repository and paginated pages ===
+AWS: same member and doc as Cause 3; the authority does not change with page size, with maxResults (@range 1..1000) or with a nextToken-resumed page. Status 200.
+Emulator: status 200, $.repositories[0].repositoryUri on 'public.ecr.localhost'. Verdict host_not_own (expected 'public.ecr.aws/<recorded-alias>/<name>', got 'public.ecr.localhost/n7v9k4n5/<name>').
+Why: the defect survives pagination, so a client cannot work around it by narrowing the query — a one-repository describe and a maxResults-limited page are equally unusable as pull targets.
+Fix: same helper; this is a separate divergence_key only because the page carries one element, so it must be re-replayed separately to confirm the fix.
+Traces: api-multi-repository-isolation#task#14 (representative); same cluster (5 steps): api-repository-creation-catalog-lifecycle#task#2, api-repository-deletion-and-non-empty-error-paths#task#12, ecr-public-describe-repositories-max-results-pagination#task#3, ecr-public-describe-repositories-max-results-pagination#task#4.
+
+=== Cause 5 of 5: DescribeRegistries -> $.registries[0].registryUri ===
+AWS: Smithy Registry$registryUri is @required, target Url, doc "The URI of a public registry. The URI contains a universal prefix and the registry alias." So it is the authority scoped by the alias with no repository segment, and it must agree with repositoryUri's prefix: registryUri + "/" + repositoryName == repositoryUri. Status 200.
+Emulator: status 200, $.registries[0].registryUri = 'public.ecr.localhost/n7v9k4n5'. The fixture asserts no literal for this member (expected '<shaped-not-asserted>'), so the only check that can have failed is the host-ownership one — verdict host_not_own. This cause is what shows the finding is about the announced authority and not about the alias literal.
+Why: registryUri is the field tooling splits to recover the alias and to decide whether it is talking to a public or a private ECR registry before composing any reference; a registry-wide value naming an address nothing answers on mis-aims every reference derived from it, and a client that validates registryUri by connecting to it fails before it ever lists a repository.
+Fix: same helper, via ComAmazonawsEcrpublicSpencerfrontendserviceState::registry_uri() in state.rs — the registry-level and repository-level values must keep being derived from ONE authority so they stay consistent after the fix.
+Traces: api-registry-level-operations-and-authorization#task#3 (representative); same cluster (2 steps): api-repository-uri-arn-alias-scoped-regionless#task#1.
+
+## Evidence
+Replay summary (simparity-wire-aws-v1): {"kind":"summary","trace_set_id":"simparity-wire-aws-v1","emulator_up":true,"bootstrap_signal":false,"fixtures_replayed":16,"steps_total":180,"steps_passed":148,"steps_mismatched":32,"steps_errored":0,"steps_blocked":0,"not_implemented":0,"score_pct":82.2,"divergence_count":7}. emulator_detail: "/__admin/health answered 200 and the :43773 data listener accepts" — i.e. the address this process is actually reached at. ecr-public IS stood up (get_bootstrap_status reports service-com-amazonaws-ecrpublic-spencerfrontendservice in the bootstrapped set and an EMPTY pending set), so these are fidelity defects, not a bootstrap gap.
+
+Cause 1 — divergence_key "service=ecr-public|CreateRepository|status=200->200|keys=$.repository.repositoryUri", verdict mismatch, expected_status 200, actual_status 200, stub_path "", owned_by []. Representative api-image-layer-upload-and-push-workflow#setup#1, affected_count 8. detail:
+  $.repository.repositoryUri: host_not_own (expected 'public.ecr.aws/a6g2m9v2/sim2real-probe-ecr-public-push-repo-02c1a31d', got 'public.ecr.localhost/n7v9k4n5/sim2real-probe-ecr-public-push-repo-02c1a31d')
+
+Cause 2 — divergence_key "service=ecr-public|DeleteRepository|status=200->200|keys=$.repository.repositoryUri", verdict mismatch, 200->200, stub_path "", owned_by []. Representative api-image-layer-upload-and-push-workflow#teardown#17, affected_count 8. detail:
+  $.repository.repositoryUri: host_not_own (expected 'public.ecr.aws/a6g2m9v2/sim2real-probe-ecr-public-push-repo-02c1a31d', got 'public.ecr.localhost/n7v9k4n5/sim2real-probe-ecr-public-push-repo-02c1a31d')
+
+Cause 3 — divergence_key "service=ecr-public|DescribeRepositories|status=200->200|keys=$.repositories[0].repositoryUri,$.repositories[1].repositoryUri", verdict mismatch, 200->200, stub_path "", owned_by []. Representative api-multi-repository-isolation#task#11, affected_count 2. detail:
+  $.repositories[0].repositoryUri: host_not_own (expected 'public.ecr.aws/a6g2m9v2/sim2real-probe-ecr-public-frontend-repo-27ed4f43', got 'public.ecr.localhost/n7v9k4n5/sim2real-probe-ecr-public-frontend-repo-27ed4f43')
+  $.repositories[1].repositoryUri: host_not_own (expected 'public.ecr.aws/a6g2m9v2/sim2real-probe-ecr-public-backend-repo-27ed4f43', got 'public.ecr.localhost/n7v9k4n5/sim2real-probe-ecr-public-backend-repo-27ed4f43')
+
+Cause 4 — divergence_key "service=ecr-public|DescribeRepositories|status=200->200|keys=$.repositories[0].repositoryUri", verdict mismatch, 200->200, stub_path "", owned_by []. Representative api-multi-repository-isolation#task#14, affected_count 5. detail:
+  $.repositories[0].repositoryUri: host_not_own (expected 'public.ecr.aws/a6g2m9v2/sim2real-probe-ecr-public-backend-repo-27ed4f43', got 'public.ecr.localhost/n7v9k4n5/sim2real-probe-ecr-public-backend-repo-27ed4f43')
+
+Cause 5 — divergence_key "service=ecr-public|DescribeRegistries|status=200->200|keys=$.registries[0].registryUri", verdict mismatch, 200->200, stub_path "", owned_by []. Representative api-registry-level-operations-and-authorization#task#3, affected_count 2. detail:
+  $.registries[0].registryUri: host_not_own (expected '<shaped-not-asserted>', got 'public.ecr.localhost/n7v9k4n5')
+This cluster asserts NO literal for the member, so the only check that can have failed is the host-ownership one.
+
+Expected (AWS/emulator contract): every Url-valued ecr-public response member — Registry$registryUri (@required) and Repository$repositoryUri — names an endpoint this emulator answers on, shaped as an ECR Public universal prefix (leading labels public.ecr., a non-empty domain, no account id, no dkr label, no Region label), followed by the registry's primary alias and, for a repository, the repositoryName, with registryUri + "/" + repositoryName == repositoryUri.
+Actual (emulator): the authority 'public.ecr.localhost' on all five surfaces — services/service-com-amazonaws-ecrpublic-spencerfrontendservice/src/state/registry_address.rs gallery_authority_served_at() writes GALLERY_HOST_LABELS ["public","ecr"] over service_common::data_plane_addressing::announced_zone_of_authority(serving address) and explicitly emits "no port", so a loopback-served process announces two extra labels under the reserved loopback zone and discards the :43773 listener port. Nothing this emulator serves answers at that name, which is the host_not_own verdict.
+Not requirements: the alias literal ('a6g2m9v2' recorded vs 'n7v9k4n5' minted from the owning account id) is an account-specific value only a live run produces; the repository names and this run's port are per-run values. The requirement is that the announced authority be one the emulator serves.
+
+## Steps to Reproduce
+1. Clone this checkout, build and boot the emulator, then replay the simparity-wire-aws-v1 wire corpus (replay_wire_corpus). 32 of 180 steps mismatch: 7 belong to the already-owned UploadLayerPart issue and the other 25 are the five clusters below.
+2. Cause 1 — replay fixture api-image-layer-upload-and-push-workflow, step setup#1: CreateRepository(repositoryName=<name>) and read $.repository.repositoryUri. Observed 'public.ecr.localhost/<alias>/<name>'. Expected an ECR-Public-shaped authority (leading labels public.ecr., non-empty domain, no account id, no dkr/region label) that names an endpoint this emulator answers on, then /<primary alias>/<name>.
+3. Cause 2 — replay fixture api-image-layer-upload-and-push-workflow, step teardown#17: DeleteRepository(force) and read $.repository.repositoryUri; the echoed URI must match what CreateRepository reported for the same repository.
+4. Cause 3 — replay fixture api-multi-repository-isolation, step task#11: create two repositories, call DescribeRepositories() and check EVERY element of the page — $.repositories[0].repositoryUri and $.repositories[1].repositoryUri must both carry the served authority.
+5. Cause 4 — replay fixture api-multi-repository-isolation step task#14 and fixture ecr-public-describe-repositories-max-results-pagination steps task#3 and task#4: a single-repository describe and a maxResults/nextToken-paged describe must carry the same authority, so the value does not depend on page size or on resuming a page.
+6. Cause 5 — replay fixture api-registry-level-operations-and-authorization, step task#3: DescribeRegistries() and read $.registries[0].registryUri. Observed 'public.ecr.localhost/<alias>'. Confirm it names the same authority as repositoryUri and that registryUri + "/" + repositoryName == repositoryUri still holds after the fix.
+7. Reachability check (what host_not_own is about): take the authority CreateRepository returned and try to reach the registry at it — resolve the name and connect. It must be an address this emulator answers on (the host AND, where non-default, the port of the endpoint that served the call, as registry_address::names_this_emulator already accepts on the way in), so a client that composes a container reference from the URI the API handed it stays inside the emulator. Today 'public.ecr.localhost' resolves to nothing this process serves and the :43773 listener port has been dropped.
+8. Regression guard: do NOT swap one unreachable authority for another — the resolved issues 20261209T220151Z (authority was the literal public.ecr.aws) and 20261205T234024Z / 20261214T203339Z (authority was the bare listener host:port, failing the public.ecr. shape) are the two failure modes this helper has already alternated between; the authority must satisfy BOTH at once. The alias segment must stay the registry's own primary alias from DescribeRegistries (do not substitute a recorded account's alias) and ecr-public ARNs must stay region-less (arn:aws:ecr-public::<acct>:repository/<name>).
+9. Re-replay the step named in Issue-Trace/Issue-Step and every step in Issue-Trace-Ids (api-image-layer-upload-and-push-workflow#teardown#17, api-multi-repository-isolation#task#11, api-multi-repository-isolation#task#14, api-registry-level-operations-and-authorization#task#3) and confirm all 25 previously mismatched steps of these five clusters pass.
