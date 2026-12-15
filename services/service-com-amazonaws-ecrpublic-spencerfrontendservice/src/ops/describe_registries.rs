@@ -212,8 +212,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// This registry as the modelled `Registry` shape, published on the address this emulator
-/// answers this registry at (`crate::state::published_gallery_authority`).
+/// This registry as the modelled `Registry` shape, published on the universal prefix of the
+/// gallery this emulator serves (`crate::state::published_gallery_authority`).
 ///
 /// `verified` is "whether the account is a verified Amazon Web Services Marketplace
 /// vendor" (`Registry$verified`) — a standing outside this API, which no operation of
@@ -224,8 +224,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// `RegistryAlias$defaultRegistryAlias` is the one assigned to the registry itself).
 ///
 /// `registryUri` is the registry-wide prefix a client prepends to a repository name and
-/// points a login at, so it is the address every URI of this registry is published on, scoped
-/// by that alias (`crate::state::registry_address`).
+/// points a login at, so it is the universal prefix every URI of this registry is published on,
+/// scoped by that alias (`crate::state::registry_address`).
 /// `premiumStatus` is "whether the registry is enabled for premium repositories", which a
 /// registry reaches by being a verified vendor with an approved custom alias ("your
 /// registry must be verified and have an approved custom registry alias; otherwise, the

@@ -3,22 +3,21 @@
 //! The UNIVERSAL PREFIX on the way IN: a container reference a client wrote on a
 //! public-registry authority still resolves to this gallery, driven end to end over the wire.
 //!
-//! The parent suite asserts what this registry PUBLISHES — the address this emulator answered
-//! the call at, which is what a client that pushes to the value it was handed has to be able to
-//! dial. This child asserts the other direction, which is unchanged by that: the authority
-//! `Registry$registryUri` documents as "a universal prefix" — the fixed `public`.`ecr` labels,
-//! over AWS's own gallery domain or over any other zone — is still READ as naming a public
-//! registry, so a container definition written by hand for AWS, or a reference a client has
-//! been holding, resolves against this registry's own store. The alias segment behind the
-//! authority says WHICH public registry the reference names, and only this registry's own alias
-//! is answered.
+//! The parent suite asserts what this registry PUBLISHES — the ECR Public universal prefix over
+//! the domain this emulator is served in. This child asserts the other direction, which is wider
+//! than what is published: the authority `Registry$registryUri` documents as "a universal prefix"
+//! — the fixed `public`.`ecr` labels, over AWS's own gallery domain or over any other zone — is
+//! READ as naming a public registry, so a container definition written by hand for AWS, or a
+//! reference a client has been holding, resolves against this registry's own store. The alias
+//! segment behind the authority says WHICH public registry the reference names, and only this
+//! registry's own alias is answered.
 //!
 //! The rows span the authority forms such a reference carries (the gallery AWS serves, the
-//! fixed labels over the loopback zone and over a zone of an operator's own, and the address
-//! this emulator published the repository at) crossed with the reference forms a container
-//! runtime writes (an explicit tag, the implicit one, and a digest), over a namespaced
-//! repository name. A registry of somebody else's is not this gallery's to answer and is
-//! refused, whatever this service publishes.
+//! fixed labels over the loopback zone and over a zone of an operator's own, the socket a client
+//! dialled this emulator at, and the authority this registry published the repository at)
+//! crossed with the reference forms a container runtime writes (an explicit tag, the implicit
+//! one, and a digest), over a namespaced repository name. A registry of somebody else's is not
+//! this gallery's to answer and is refused, whatever this service publishes.
 
 use serde_json::json;
 use service_com_amazonaws_ecrpublic_spencerfrontendservice::state::gallery_pull;
@@ -71,7 +70,7 @@ async fn a_reference_a_client_wrote_on_a_public_registry_authority_pulls_from_th
     );
 
     // (case, the authority the reference is written on)
-    let authorities: [(&str, String); 4] = [
+    let authorities: [(&str, String); 5] = [
         ("the gallery AWS serves", GALLERY_HOST.to_string()),
         (
             "the fixed labels over the zone reserved for the loopback interface",
@@ -84,7 +83,11 @@ async fn a_reference_a_client_wrote_on_a_public_registry_authority_pulls_from_th
             registry_address::gallery_host_in_zone("gallery.example.test"),
         ),
         (
-            "the address this registry published the repository at",
+            "the socket a client dialled this emulator at",
+            SERVED_ENDPOINT.to_string(),
+        ),
+        (
+            "the authority this registry published the repository at",
             published
                 .split_once('/')
                 .map(|(authority, _path)| authority.to_string())

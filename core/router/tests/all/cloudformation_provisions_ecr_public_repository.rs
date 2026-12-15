@@ -421,8 +421,8 @@ fn a_cloudformation_stack_creates_and_deletes_the_ecr_public_repositories_it_dec
             );
             // The provisioned repository's own pullable URI is the registry's URI followed by
             // the repository's name — read from the registry this read was answered by rather
-            // than written out as a host here. That URI is an ADDRESS a client dials, so it is
-            // the `host[:port]` this emulator answered the read at.
+            // than written out as a host here. That registry URI carries the ECR Public
+            // universal prefix over a domain this emulator answers on.
             let (_, registries) = ecr_public(
                 &router,
                 &runtime,

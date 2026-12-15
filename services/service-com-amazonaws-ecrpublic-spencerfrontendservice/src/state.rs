@@ -11,7 +11,7 @@
 //! * the ARN every repository carries ([`StoredRepository`] is built once, by
 //!   `CreateRepository`, and read back verbatim by every reporting operation) and the
 //!   registry / repository URIs this registry publishes, which are composed per answer on the
-//!   address this emulator answers that call at ([`registry_address`]);
+//!   universal prefix of the gallery this emulator serves ([`registry_address`]);
 //! * the repository policy document ([`StoredRepository::policy_text`]) that
 //!   `SetRepositoryPolicy` writes in the one rendering this service reports a policy in
 //!   ([`canonical_policy_document`]) and `GetRepositoryPolicy` / `DeleteRepositoryPolicy`
@@ -166,10 +166,11 @@ pub fn unsupported_in_region(
 /// client WRITES BY HAND names this gallery by and how such a reference is read as addressing
 /// this registry ([`gallery_pull::parse_gallery_reference`]).
 ///
-/// It is NOT the authority this service publishes: a published URI is an address a client
-/// dials, so every URI this registry hands out is built on the address this emulator answers
-/// the call at ([`registry_address::published_gallery_authority`]) — while a reference composed
-/// on AWS's own spelling is still read as naming this gallery.
+/// It is NOT the authority this service publishes: a client that dialled a host AWS serves
+/// would leave the emulated environment, so every URI this registry hands out writes those same
+/// fixed labels over the domain THIS EMULATOR is served in
+/// ([`registry_address::published_gallery_authority`]) — while a reference composed on AWS's own
+/// spelling is still read as naming this gallery.
 pub const GALLERY_HOST: &str = "public.ecr.aws";
 
 /// The registry alias ECR Public assigns the public registry of the account `registry_id`.
@@ -1078,8 +1079,8 @@ impl ComAmazonawsEcrpublicSpencerfrontendserviceState {
         ::engine::emulator_arn(ARN_NAMESPACE, "", &format!("registry/{}", self.registry_id))
     }
 
-    /// The URI of the registry, on the address this emulator answers the call at (composed by
-    /// [`published_gallery_authority`]): `Registry$registryUri` documents it as "a
+    /// The URI of the registry, on the universal prefix of the gallery this emulator serves
+    /// (composed by [`published_gallery_authority`]): `Registry$registryUri` documents it as "a
     /// universal prefix and the registry alias", so it is that authority scoped by this
     /// registry's own alias — which is the `repositoryUri` form without the trailing
     /// repository segment.

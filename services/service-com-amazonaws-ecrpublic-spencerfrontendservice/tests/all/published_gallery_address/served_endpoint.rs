@@ -3,16 +3,15 @@
 //! Two rules about what a READER of this registry is handed, driven end to end over the wire.
 //!
 //! The ADDRESS rule, the parent suite's rule taken to what a request CLAIMS: the authority
-//! `Registry$registryUri` and `Repository$repositoryUri` carry is the `host[:port]` THIS
-//! EMULATOR answered the call at, because a client splits such a value on its first `/` and
-//! DIALS what stands ahead of it. A `Host` field, an absolute-form target and the
-//! `X-Forwarded-*` fields a front end writes are the caller's own claim about where it dialled,
-//! so such a claim reaches the value only where this process ANSWERS on the host it names — the
-//! loopback interface the core binds; a value published to later readers must never send them
-//! to a host of some caller's choosing. So the rows below span those claims — a port and a host
-//! this emulator is not served on, the gallery host AWS serves, the fixed public-registry
-//! labels written over another zone, and a host whose first label names a service — and each
-//! names the address the call is answered at.
+//! `Registry$registryUri` and `Repository$repositoryUri` carry is the ECR Public UNIVERSAL
+//! PREFIX — the fixed `public`.`ecr` labels over the domain THIS EMULATOR is served in, with no
+//! port. A `Host` field, an absolute-form target and the `X-Forwarded-*` fields a front end
+//! writes are the caller's own claim about where it dialled, and a public registry's prefix is
+//! not the caller's to choose: no claim reaches the value, however it is made, because the value
+//! is read back by later readers of the same repository. So the rows below span those claims —
+//! a port and a host this emulator is not served on, the gallery host AWS serves, the fixed
+//! public-registry labels written over another zone, and a host whose first label names a
+//! service — and every one of them is published the same prefix.
 //!
 //! The ORDER rule: `DescribeRepositories` reports "a list of repository objects" in the order
 //! the repositories were CREATED, oldest first, filtered or paged alike — `RepositoryList`
@@ -40,9 +39,15 @@ const TARGET_PREFIX: &str = "SpencerFrontendService";
 const SERVED_BASE: &str = "https://127.0.0.1:41125";
 
 /// The `host[:port]` half of [`SERVED_BASE`] — the socket every call below is answered at, and
-/// the `Host` a caller that dialled it states. It is what a published URI names unless the call
-/// stated an endpoint this process also answers on.
+/// the `Host` a caller that dialled it states. It is not what a published URI names: that is
+/// the universal prefix over the DOMAIN this address is served in ([`PUBLISHED_AUTHORITY`]).
 const SERVED_AUTHORITY: &str = "127.0.0.1:41125";
+
+/// The authority every URI this suite's emulator publishes leads with: the two fixed
+/// `public`.`ecr` labels over the zone RFC 6761 reserves for the loopback interface
+/// [`SERVED_BASE`] names, and no port. Spelled out rather than composed from the crate, so what
+/// is asserted is the value itself.
+const PUBLISHED_AUTHORITY: &str = "public.ecr.localhost";
 
 /// One emulator carrying only this service, served at [`SERVED_BASE`].
 fn emulator() -> MultiServiceRouter {
@@ -121,7 +126,7 @@ fn string_at(case: &str, body: &Value, path: &[&str]) -> String {
 }
 
 /// One claim a request can make about the endpoint its caller reached, where it makes it, and
-/// the address this emulator is then answering that call at.
+/// the authority every URI published to that call then carries.
 struct Stated {
     case: &'static str,
     /// The fields the request carries beside its target.
@@ -129,48 +134,48 @@ struct Stated {
     /// The request target: `/` for an origin-form request, or an absolute-form URL whose
     /// authority states an endpoint.
     target: &'static str,
-    /// The `host[:port]` every URI published to that call leads with.
+    /// The authority every URI published to that call leads with — [`PUBLISHED_AUTHORITY`] for
+    /// every row, whatever the claim.
     published: &'static str,
 }
 
 /// The claims the table drives, spanning where a request states an endpoint and what it names.
 ///
-/// A claim naming a host this process ANSWERS on — the loopback interface the core binds — is
-/// the address the call is answered at and so the address published; every other claim names
-/// somewhere this emulator is not, and those rows are published [`SERVED_AUTHORITY`], the socket
-/// this emulator is really served at. The forwarded rows and the public-registry row name hosts
-/// nothing here is listening on at all.
+/// Every one of them is published [`PUBLISHED_AUTHORITY`]: a public registry's universal prefix
+/// is a property of the service and of where this emulator is served, so a claim about the
+/// endpoint a caller reached — including one naming a host this process really does answer on,
+/// on a port it is not served at — reaches neither the labels nor the domain behind them.
 fn stated_endpoints() -> Vec<Stated> {
     vec![
         Stated {
             case: "no endpoint stated at all",
             fields: &[],
             target: "/",
-            published: SERVED_AUTHORITY,
+            published: PUBLISHED_AUTHORITY,
         },
         Stated {
             case: "a Host on the socket this emulator is served on",
             fields: &[("host", SERVED_AUTHORITY)],
             target: "/",
-            published: SERVED_AUTHORITY,
+            published: PUBLISHED_AUTHORITY,
         },
         Stated {
             case: "a Host naming the loopback interface on another port",
             fields: &[("host", "localhost:42899")],
             target: "/",
-            published: "localhost:42899",
+            published: PUBLISHED_AUTHORITY,
         },
         Stated {
             case: "an endpoint carried only on the request target",
             fields: &[],
             target: "https://127.0.0.1:35205/",
-            published: "127.0.0.1:35205",
+            published: PUBLISHED_AUTHORITY,
         },
         Stated {
             case: "a front end stating the host it was dialled at",
             fields: &[("x-forwarded-host", "gallery.example.test:41815")],
             target: "/",
-            published: SERVED_AUTHORITY,
+            published: PUBLISHED_AUTHORITY,
         },
         Stated {
             case: "a front end stating the host and the port separately",
@@ -180,25 +185,25 @@ fn stated_endpoints() -> Vec<Stated> {
                 ("host", SERVED_AUTHORITY),
             ],
             target: "/",
-            published: SERVED_AUTHORITY,
+            published: PUBLISHED_AUTHORITY,
         },
         Stated {
             case: "the gallery host AWS serves",
             fields: &[("host", "public.ecr.aws")],
             target: "/",
-            published: SERVED_AUTHORITY,
+            published: PUBLISHED_AUTHORITY,
         },
         Stated {
             case: "the fixed public-registry labels over another zone",
-            fields: &[("host", "public.ecr.localhost:41815")],
+            fields: &[("host", "public.ecr.gallery.example.test")],
             target: "/",
-            published: SERVED_AUTHORITY,
+            published: PUBLISHED_AUTHORITY,
         },
         Stated {
             case: "a host whose first label the front door reads as a service",
             fields: &[("host", "dynamodb.localhost:9999")],
             target: "/",
-            published: SERVED_AUTHORITY,
+            published: PUBLISHED_AUTHORITY,
         },
     ]
 }
@@ -229,10 +234,10 @@ fn listed_names(case: &str, answered: &Value) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn the_endpoint_a_request_states_reaches_a_published_uri_only_where_this_process_answers() {
-    // RULE: every URI this registry publishes is built on the address this emulator answered the
-    // call at — the endpoint the request stated where this process answers on that host, and the
-    // socket it is served at for every other claim, wherever the claim was made.
+async fn the_endpoint_a_request_states_never_reaches_a_published_uri() {
+    // RULE: every URI this registry publishes is built on the ECR Public universal prefix over
+    // the domain this emulator is SERVED in — whatever the request claims about the endpoint it
+    // reached, and wherever it makes that claim.
     for stated in stated_endpoints() {
         let router = emulator();
         let case = stated.case;
@@ -250,8 +255,8 @@ async fn the_endpoint_a_request_states_reaches_a_published_uri_only_where_this_p
         let published = string_at(case, &registries, &["registries", "0", "registryUri"]);
         assert_eq!(
             published, registry_uri,
-            "case {case:?}: expected the registry URI on the address this emulator answered the \
-             call at, got {published:?}"
+            "case {case:?}: expected the registry URI on the universal prefix of this gallery, \
+             got {published:?}"
         );
 
         for name in CREATED_IN_ORDER {
@@ -308,11 +313,11 @@ async fn the_endpoint_a_request_states_reaches_a_published_uri_only_where_this_p
                     .unwrap_or_else(|| panic!("case {case:?}: {published:?} names no path"));
                 assert_eq!(
                     authority, stated.published,
-                    "case {case:?}: expected {operation} to publish the address this emulator \
-                     answered the call at, got {authority:?}"
+                    "case {case:?}: expected {operation} to publish the universal prefix of this \
+                     gallery, got {authority:?}"
                 );
-                // A claim naming a host this emulator answers NOTHING at does not survive into
-                // the value: the next reader of the record would be sent there.
+                // A claim about the endpoint a caller reached does not survive into the value:
+                // the next reader of the record would be sent there.
                 for (field, value) in stated.fields {
                     if *value == stated.published {
                         continue;

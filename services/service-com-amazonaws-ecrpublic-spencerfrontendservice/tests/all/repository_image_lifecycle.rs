@@ -33,19 +33,23 @@ pub(crate) const REGISTRY_ID: &str = "000000000000";
 /// The ARN prefix of every repository in this partition-wide (region-less) registry.
 pub(crate) const ARN_PREFIX: &str = "arn:aws:ecr-public::000000000000:repository/";
 
-/// The AUTHORITY every URI this registry publishes carries: the ADDRESS this emulator is
-/// answering the call at, because `Repository$repositoryUri` is a value a client splits on its
-/// first `/` and DIALS ("The URI for the repository. You can use this URI for container image
-/// `push` and `pull` operations", `smithy_query(query="shape", shape="Repository")`).
+/// The AUTHORITY every URI this registry publishes carries: the ECR Public UNIVERSAL PREFIX —
+/// the two fixed labels `public`.`ecr` over the domain the gallery is served in, with no port —
+/// because `Registry$registryUri` is "The URI of a public registry. The URI contains a universal
+/// prefix and the registry alias" (`smithy_query(query="shape", shape="Registry")`).
 ///
-/// The router these suites stand up ([`service`]) is served on no port of its own, so the
-/// address it answers on is the base such a process reports for itself
+/// The router these suites stand up ([`service`]) is served on no port of its own, so the domain
+/// those labels stand over is the host of the base such a process reports for itself
 /// (`smithy_server_runtime::UNSERVED_URL_BASE`, a host RFC 6761 reserves so that nothing
-/// resolves it). A suite that serves an emulator at a socket asserts that socket instead —
-/// `published_gallery_address` drives the whole table of them.
+/// resolves it). A suite that serves an emulator at a socket asserts the prefix over THAT
+/// address's own domain instead — `published_gallery_address` drives the whole table of them.
 pub(crate) fn published_authority() -> String {
-    service_common::data_plane_addressing::url_authority(smithy_server_runtime::UNSERVED_URL_BASE)
-        .to_string()
+    format!(
+        "public.ecr.{}",
+        service_common::data_plane_addressing::url_authority(
+            smithy_server_runtime::UNSERVED_URL_BASE
+        )
+    )
 }
 
 /// The alias this account's public registry is assigned
