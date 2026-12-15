@@ -33,7 +33,11 @@ pub(super) static SIXTH_GENERATION_GRAVITON_COMPUTE_INSTANCE_TYPE_FACTS: &[Publi
     // sizes below the `4xlarge` publish a baseline they burst above, up to 4,750 Mbps and
     // 20,000 IOPS, and the bandwidth is dedicated from that size up to the host's 19,000 Mbps
     // and 80,000 IOPS — and its network column is that host's: the sizes below a dedicated
-    // share burst to 10 Gigabit, then 12, 20 and the host's 25.
+    // share burst to 10 Gigabit, then 12, 20 and the host's 25. What each of those burst sizes
+    // SUSTAINS under that ceiling is the published baseline of its own row, which is the plain
+    // family's on the same host — the two read it from the one place it is written
+    // ([`GRAVITON2_COMPUTE_MEDIUM_BASELINE_GBPS`] and the sizes after it) — rather than the
+    // share of the host's 25 Gigabit this size's vCPUs stand for.
     //
     // The volumes come out of the pool the type shares with its interfaces and those local
     // devices, so each virtualized size leaves the limit that pool's own arithmetic counts,
@@ -44,12 +48,16 @@ pub(super) static SIXTH_GENERATION_GRAVITON_COMPUTE_INSTANCE_TYPE_FACTS: &[Publi
     // another host, so no size of the family is migrated on a user-initiated reboot, and the
     // hardware generation carries no local PTP hardware clock; the packets of a session are
     // copied under the bare metal size by the host's own card. Each interface is given the
-    // eight ENA queues the family's adapter carries, whatever the size.
+    // ENA queues the host's adapter carries ([`GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE`],
+    // the count the plain family on that host publishes too), whatever the size.
     PublishedInstanceTypeFacts::of("c6gd.medium")
         .ebs(315, 2_500, 4_750, 20_000)
         .instance_store(1, 59)
-        .network_bandwidth(0.39, GRAVITON2_BURST_GBPS)
-        .ena_queues(GRAVITON2_ENA_QUEUES_PER_INTERFACE)
+        .network_bandwidth(
+            GRAVITON2_COMPUTE_MEDIUM_BASELINE_GBPS,
+            GRAVITON2_COMPUTE_BURST_GBPS,
+        )
+        .ena_queues(GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE)
         .interfaces(2)
         .ipv4_per_interface(4)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
@@ -58,8 +66,11 @@ pub(super) static SIXTH_GENERATION_GRAVITON_COMPUTE_INSTANCE_TYPE_FACTS: &[Publi
     PublishedInstanceTypeFacts::of("c6gd.large")
         .ebs(630, 3_600, 4_750, 20_000)
         .instance_store(1, 118)
-        .network_bandwidth(0.78, GRAVITON2_BURST_GBPS)
-        .ena_queues(GRAVITON2_ENA_QUEUES_PER_INTERFACE)
+        .network_bandwidth(
+            GRAVITON2_COMPUTE_LARGE_BASELINE_GBPS,
+            GRAVITON2_COMPUTE_BURST_GBPS,
+        )
+        .ena_queues(GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .ena_srd(false)
         .nitro_enclaves(true)
@@ -67,24 +78,33 @@ pub(super) static SIXTH_GENERATION_GRAVITON_COMPUTE_INSTANCE_TYPE_FACTS: &[Publi
     PublishedInstanceTypeFacts::of("c6gd.xlarge")
         .ebs(1_188, 6_000, 4_750, 20_000)
         .instance_store(1, 237)
-        .network_bandwidth(1.56, GRAVITON2_BURST_GBPS)
-        .ena_queues(GRAVITON2_ENA_QUEUES_PER_INTERFACE)
+        .network_bandwidth(
+            GRAVITON2_COMPUTE_XLARGE_BASELINE_GBPS,
+            GRAVITON2_COMPUTE_BURST_GBPS,
+        )
+        .ena_queues(GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .ena_srd(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("c6gd.2xlarge")
         .ebs(2_375, 12_000, 4_750, 20_000)
         .instance_store(1, 474)
-        .network_bandwidth(3.12, GRAVITON2_BURST_GBPS)
-        .ena_queues(GRAVITON2_ENA_QUEUES_PER_INTERFACE)
+        .network_bandwidth(
+            GRAVITON2_COMPUTE_2XLARGE_BASELINE_GBPS,
+            GRAVITON2_COMPUTE_BURST_GBPS,
+        )
+        .ena_queues(GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .ena_srd(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("c6gd.4xlarge")
         .ebs(4_750, 20_000, 4_750, 20_000)
         .instance_store(1, 950)
-        .network_bandwidth(6.25, GRAVITON2_BURST_GBPS)
-        .ena_queues(GRAVITON2_ENA_QUEUES_PER_INTERFACE)
+        .network_bandwidth(
+            GRAVITON2_COMPUTE_4XLARGE_BASELINE_GBPS,
+            GRAVITON2_COMPUTE_BURST_GBPS,
+        )
+        .ena_queues(GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .ena_srd(false)
         .host_features(false, false),
@@ -92,7 +112,7 @@ pub(super) static SIXTH_GENERATION_GRAVITON_COMPUTE_INSTANCE_TYPE_FACTS: &[Publi
         .ebs(9_500, 40_000, 9_500, 40_000)
         .instance_store(1, 1_900)
         .network_bandwidth(12.0, 12.0)
-        .ena_queues(GRAVITON2_ENA_QUEUES_PER_INTERFACE)
+        .ena_queues(GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .ena_srd(false)
         .host_features(false, false),
@@ -100,7 +120,7 @@ pub(super) static SIXTH_GENERATION_GRAVITON_COMPUTE_INSTANCE_TYPE_FACTS: &[Publi
         .ebs(14_250, 50_000, 14_250, 50_000)
         .instance_store(2, 1_425)
         .network_bandwidth(20.0, 20.0)
-        .ena_queues(GRAVITON2_ENA_QUEUES_PER_INTERFACE)
+        .ena_queues(GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .ena_srd(false)
         .host_features(false, false),
@@ -108,7 +128,7 @@ pub(super) static SIXTH_GENERATION_GRAVITON_COMPUTE_INSTANCE_TYPE_FACTS: &[Publi
         .ebs(19_000, 80_000, 19_000, 80_000)
         .instance_store(2, 1_900)
         .network_bandwidth(GRAVITON2_HOST_GBPS, GRAVITON2_HOST_GBPS)
-        .ena_queues(GRAVITON2_ENA_QUEUES_PER_INTERFACE)
+        .ena_queues(GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .ena_srd(false)
         .host_features(false, false),
@@ -120,7 +140,7 @@ pub(super) static SIXTH_GENERATION_GRAVITON_COMPUTE_INSTANCE_TYPE_FACTS: &[Publi
         .ebs_attachments(31)
         .instance_store(2, 1_900)
         .network_bandwidth(GRAVITON2_HOST_GBPS, GRAVITON2_HOST_GBPS)
-        .ena_queues(GRAVITON2_ENA_QUEUES_PER_INTERFACE)
+        .ena_queues(GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .ena_srd(false)
         .traffic_mirroring(true)
@@ -223,11 +243,6 @@ pub(super) static SIXTH_GENERATION_GRAVITON_COMPUTE_INSTANCE_TYPE_FACTS: &[Publi
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ),
 ];
 
-/// The ENA queues each interface of one of these instances is given by default
-/// (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the queue count of the adapter the
-/// families' network card carries, which every size of them publishes whatever its vCPUs.
-const GRAVITON2_ENA_QUEUES_PER_INTERFACE: i32 = 8;
-
 /// The ENA queues each interface of an instance on the NETWORK optimized Graviton2 host is given
 /// by default (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the queue count of the
 /// adapter that host's network card carries, which the sizes from the `8xlarge` up — the ones
@@ -239,10 +254,6 @@ const GRAVITON2_NETWORK_ENA_QUEUES_PER_INTERFACE: i32 = 32;
 /// optimized family's largest virtualized size has — the "Network performance" column of that
 /// size's row.
 const GRAVITON2_HOST_GBPS: f64 = 25.0;
-
-/// The bandwidth, in Gbps, a size of that host below its full share bursts to: the ceiling the
-/// published table reports those sizes as "Up to".
-const GRAVITON2_BURST_GBPS: f64 = 10.0;
 
 /// The same two figures for the host built for the network: four times the bandwidth, and a
 /// burst ceiling the published table writes as "Up to 25 Gigabit" — which is also the figure

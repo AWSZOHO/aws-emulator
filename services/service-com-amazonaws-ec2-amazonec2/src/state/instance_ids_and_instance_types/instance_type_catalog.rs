@@ -1213,6 +1213,31 @@ const GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE: i32 = 8;
 /// the host it sustains under it.
 const GRAVITON2_COMPUTE_BURST_GBPS: f64 = 10.0;
 
+/// The bandwidth, in Gbps, the narrowest size of the AWS Graviton2 compute optimized host
+/// SUSTAINS under that ceiling: the "Baseline bandwidth" column of its own row in the published
+/// network specifications of the families carved out of that host.
+///
+/// The five constants that follow are that column, one per size that bursts above its baseline,
+/// and they are figures of the published ROW rather than of the size's vCPUs: a four-vCPU size
+/// of this 64-vCPU host publishes 1.25, not the 1.5625 its share of the host's 25 Gigabit would
+/// give, and the one-vCPU size publishes more than its share. Every family on the host — the
+/// plain compute optimized one and the one with local NVMe devices — publishes the same column,
+/// so the two read these figures rather than writing them twice.
+const GRAVITON2_COMPUTE_MEDIUM_BASELINE_GBPS: f64 = 0.5;
+
+/// The same column for the `large` size of that host.
+const GRAVITON2_COMPUTE_LARGE_BASELINE_GBPS: f64 = 0.75;
+
+/// The same column for the `xlarge` size of that host.
+const GRAVITON2_COMPUTE_XLARGE_BASELINE_GBPS: f64 = 1.25;
+
+/// The same column for the `2xlarge` size of that host.
+const GRAVITON2_COMPUTE_2XLARGE_BASELINE_GBPS: f64 = 2.5;
+
+/// The same column for the `4xlarge` size of that host, the widest size that still bursts above
+/// what it sustains.
+const GRAVITON2_COMPUTE_4XLARGE_BASELINE_GBPS: f64 = 5.0;
+
 /// The bandwidth, in Gbps, the NARROW sizes of the AWS Graviton3 families can REACH: the one
 /// ceiling the `Up to` of the three smallest sizes' published column names, whatever share of
 /// the host each of them sustains under it. A figure of the GENERATION's host rather than of
@@ -2018,7 +2043,10 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     PublishedInstanceTypeFacts::of("c6g.medium")
         .ebs(315, 2_500, 4_750, 20_000)
         .network("Up to 10 Gigabit")
-        .network_bandwidth(0.5, GRAVITON2_COMPUTE_BURST_GBPS)
+        .network_bandwidth(
+            GRAVITON2_COMPUTE_MEDIUM_BASELINE_GBPS,
+            GRAVITON2_COMPUTE_BURST_GBPS,
+        )
         .ena_queues(GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE)
         .interfaces(2)
         .ipv4_per_interface(4)
@@ -2027,7 +2055,10 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     PublishedInstanceTypeFacts::of("c6g.large")
         .ebs(630, 3_600, 4_750, 20_000)
         .network("Up to 10 Gigabit")
-        .network_bandwidth(0.75, GRAVITON2_COMPUTE_BURST_GBPS)
+        .network_bandwidth(
+            GRAVITON2_COMPUTE_LARGE_BASELINE_GBPS,
+            GRAVITON2_COMPUTE_BURST_GBPS,
+        )
         .ena_queues(GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .ena_srd(false)
@@ -2035,20 +2066,29 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     PublishedInstanceTypeFacts::of("c6g.xlarge")
         .ebs(1_188, 6_000, 4_750, 20_000)
         .network("Up to 10 Gigabit")
-        .network_bandwidth(1.25, GRAVITON2_COMPUTE_BURST_GBPS)
+        .network_bandwidth(
+            GRAVITON2_COMPUTE_XLARGE_BASELINE_GBPS,
+            GRAVITON2_COMPUTE_BURST_GBPS,
+        )
         .ena_queues(GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .ena_srd(false),
     PublishedInstanceTypeFacts::of("c6g.2xlarge")
         .ebs(2_375, 12_000, 4_750, 20_000)
         .network("Up to 10 Gigabit")
-        .network_bandwidth(2.5, GRAVITON2_COMPUTE_BURST_GBPS)
+        .network_bandwidth(
+            GRAVITON2_COMPUTE_2XLARGE_BASELINE_GBPS,
+            GRAVITON2_COMPUTE_BURST_GBPS,
+        )
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .ena_srd(false),
     PublishedInstanceTypeFacts::of("c6g.4xlarge")
         .ebs(4_750, 20_000, 4_750, 20_000)
         .network("Up to 10 Gigabit")
-        .network_bandwidth(5.0, GRAVITON2_COMPUTE_BURST_GBPS)
+        .network_bandwidth(
+            GRAVITON2_COMPUTE_4XLARGE_BASELINE_GBPS,
+            GRAVITON2_COMPUTE_BURST_GBPS,
+        )
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .ena_srd(false),
     PublishedInstanceTypeFacts::of("c6g.8xlarge")
