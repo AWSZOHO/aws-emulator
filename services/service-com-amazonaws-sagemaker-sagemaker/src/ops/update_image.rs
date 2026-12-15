@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateImage
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateImage`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: applies the properties the request carries — `Description`,
+//! `DisplayName` and `RoleArn` — to the image `crate::state` holds under `ImageName`,
+//! deletes the properties `DeleteProperties` names, moves the image's
+//! `LastModifiedTime`, and refuses an image nothing is stored under with the modelled
+//! `ResourceNotFound`. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateImage::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A member the request does NOT carry leaves the stored value exactly as it was; a
+//! member it carries replaces it; and a property named in `DeleteProperties` ("only the
+//! Description and DisplayName properties can be deleted") leaves the image with none.
+//! Setting and deleting the same property in one call states two things about it, which
+//! is a bad request rather than a guess at which one wins.
 //!
 //! ## Shape of an operation
 //!
@@ -80,6 +82,14 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The two properties `DeleteProperties` admits, as `ImageDeleteProperty`'s own pattern
+/// spells them (`^(^DisplayName$)|(^Description$)$`): "only the Description and
+/// DisplayName properties can be deleted". Named here so the refusal below and the
+/// deletion itself match the one spelling.
+const IMAGE_PROPERTY_DESCRIPTION: &str = "Description";
+/// See [`IMAGE_PROPERTY_DESCRIPTION`].
+const IMAGE_PROPERTY_DISPLAY_NAME: &str = "DisplayName";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -149,18 +159,75 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateImage` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateImageErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateImage"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let deleted = input.delete_properties.clone().unwrap_or_default();
+        // A property this call both SETS and DELETES states two things about one value, so
+        // the request is refused before anything is written rather than one of the two
+        // being picked. The model bounds the list but cannot express the exclusion, so this
+        // is a 400 `ValidationException` naming the property.
+        for (property, supplied) in [
+            (IMAGE_PROPERTY_DESCRIPTION, input.description.is_some()),
+            (IMAGE_PROPERTY_DISPLAY_NAME, input.display_name.is_some()),
+        ] {
+            if supplied && deleted.iter().any(|named| named == property) {
+                return Err(crate::scaffolded::Scaffolded::validation(format!(
+                    "1 validation error detected: {property} cannot be updated and deleted \
+                     in a single call to UpdateImage."
+                )));
+            }
+        }
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        let Some(image) = store.images.get_mut(&input.image_name) else {
+            // Nothing to update, so never a 200: one wording of one fact, as every
+            // operation that cannot resolve an image states it.
+            let image_arn = crate::state::resource_arn(
+                &crate::state::request_region(ctx),
+                crate::state::IMAGE_ARN_KIND,
+                &input.image_name,
+            );
+            return Err(UpdateImageErrorModeled::ResourceNotFound(ResourceNotFound {
+                message: Some(crate::state::image_does_not_exist(&image_arn)),
+            })
+            .into());
+        };
+
+        // The transition the clock already owed is materialised first, so the image this
+        // call modifies is the one any reader would have reported at this instant.
+        image.settle_status(now);
+
+        // Every member the request CARRIES replaces the stored one.
+        if let Some(description) = input.description {
+            image.description = Some(description);
+        }
+        if let Some(display_name) = input.display_name {
+            image.display_name = Some(display_name);
+        }
+        if let Some(role_arn) = input.role_arn {
+            image.role_arn = role_arn;
+        }
+        // And a property `DeleteProperties` names is left with no value at all, which is
+        // what a reader then reports for it.
+        for property in &deleted {
+            if property == IMAGE_PROPERTY_DESCRIPTION {
+                image.description = None;
+            }
+            if property == IMAGE_PROPERTY_DISPLAY_NAME {
+                image.display_name = None;
+            }
+        }
+        // This call is a mutation, so `LastModifiedTime` moves to now even when the
+        // request carried no member that changed a value.
+        image.last_modified_time = now;
+        let arn = image.arn.clone();
+        drop(store);
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(UpdateImageOutput {
+            image_arn: Some(arn),
+        })
     }
 }

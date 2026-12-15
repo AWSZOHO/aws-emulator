@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateImageVersion
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateImageVersion`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: applies the metadata members the request carries to the version of
+//! `ImageName` it selects — by `Version`, by `Alias`, or, when it names neither, the
+//! latest one — adds and deletes the aliases it names, moves the version's
+//! `LastModifiedTime`, and refuses a selection nothing is stored under with the modelled
+//! `ResourceNotFound`. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateImageVersion::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A member the request does NOT carry leaves the stored value exactly as it was, and a
+//! member it carries replaces it. An alias resolves to at most one version of an image, so
+//! an `AliasesToAdd` entry another version of the same image already holds is refused with
+//! the modelled `ResourceInUse` and nothing of the call is applied.
 //!
 //! ## Shape of an operation
 //!
@@ -165,18 +166,212 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateImageVersion` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateImageVersionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateImageVersion"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // `Version` and `Alias` are two ways to name ONE version, so a request carrying
+        // both states no single selection — the same exclusion `DescribeImageVersion`
+        // refuses, worded the same way.
+        if input.version.is_some() && input.alias.is_some() {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                "Version and Alias both select a single image version, so at most one of \
+                 them may be specified.",
+            ));
+        }
+
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+        let to_add = input.aliases_to_add.clone().unwrap_or_default();
+        let to_delete = input.aliases_to_delete.clone().unwrap_or_default();
+
+        // `SageMakerImageVersionAliases` is modelled with no length, so nothing at the
+        // request boundary bounds either list: the service applies its own bound
+        // (`crate::state::MAX_ALIASES_PER_IMAGE_VERSION`) to the REQUEST FIRST, before any
+        // per-alias work and before the store is locked, exactly as `CreateImageVersion`
+        // does — so neither the alias walks below nor what the version ends up holding can
+        // be sized by the request. The operation models no limit error, so a list past the
+        // bound is a 400 `ValidationException` naming the member and the bound.
+        for (member, named) in [("AliasesToAdd", &to_add), ("AliasesToDelete", &to_delete)] {
+            if named.len() > crate::state::MAX_ALIASES_PER_IMAGE_VERSION {
+                return Err(crate::scaffolded::Scaffolded::validation(format!(
+                    "The service limit for aliases on one image version is {}, and \
+                     {member} carries {}.",
+                    crate::state::MAX_ALIASES_PER_IMAGE_VERSION,
+                    named.len()
+                )));
+            }
+        }
+
+        let mut store = state.lock();
+
+        // The selection, resolved exactly as the reader resolves it: an explicit
+        // `Version`, the version an `Alias` is attached to, or the latest version of the
+        // image.
+        let selected = if let Some(version) = input.version {
+            store
+                .image_versions
+                .contains_key(&(input.image_name.clone(), version))
+                .then_some(version)
+        } else if let Some(alias) = input.alias.as_deref() {
+            store
+                .versions_of(&input.image_name)
+                .find(|version| version.aliases.iter().any(|held| held == alias))
+                .map(|version| version.version)
+        } else {
+            store
+                .latest_version_of(&input.image_name)
+                .map(|version| version.version)
+        };
+
+        let Some(selected) = selected else {
+            // Whether the image itself is unknown or it holds no version matching the
+            // selection, the resource being accessed is not found, and the refusal names
+            // the resource the REQUEST identified — the one wording every operation that
+            // cannot resolve an image version states it with.
+            let image_arn = crate::state::resource_arn(
+                &region,
+                crate::state::IMAGE_ARN_KIND,
+                &input.image_name,
+            );
+            let message = if !store.images.contains_key(&input.image_name) {
+                crate::state::image_does_not_exist(&image_arn)
+            } else if let Some(version) = input.version {
+                crate::state::image_version_does_not_exist(&crate::state::image_version_arn(
+                    &region,
+                    &input.image_name,
+                    version,
+                ))
+            } else {
+                let selector = match input.alias.as_deref() {
+                    Some(alias) => format!("alias \"{alias}\""),
+                    None => "any version".to_string(),
+                };
+                crate::state::image_version_not_resolved(&image_arn, &selector)
+            };
+            return Err(UpdateImageVersionErrorModeled::ResourceNotFound(ResourceNotFound {
+                message: Some(message),
+            })
+            .into());
+        };
+
+        // An alias resolves to at most one version of an image, so an alias this call
+        // would ADD while ANOTHER version of the same image holds it is in use: the update
+        // is refused whole and no alias moves. The alias -> owning version index is built
+        // in one pass, the way the create builds it; an alias this same version already
+        // holds is not a collision, because adding it changes nothing.
+        let collision = {
+            let taken: ::std::collections::BTreeMap<&str, &str> = store
+                .versions_of(&input.image_name)
+                .filter(|version| version.version != selected)
+                .flat_map(|version| {
+                    version
+                        .aliases
+                        .iter()
+                        .map(|alias| (alias.as_str(), version.arn.as_str()))
+                })
+                .collect();
+            to_add.iter().find_map(|alias| {
+                taken
+                    .get(alias.as_str())
+                    .map(|holder| (alias.clone(), (*holder).to_string()))
+            })
+        };
+        if let Some((alias, holder_arn)) = collision {
+            return Err(UpdateImageVersionErrorModeled::ResourceInUse(ResourceInUse {
+                message: Some(format!(
+                    "Alias \"{alias}\" is already in use by image version \"{holder_arn}\"."
+                )),
+            })
+            .into());
+        }
+
+        // What the version WOULD hold after this call, computed once, from the stored
+        // aliases: the deletes first — so a call that deletes and adds the same alias
+        // leaves the version holding it, and a delete of an alias the version does not hold
+        // changes nothing rather than failing, as the alias members' own idempotent reading
+        // has it — then the adds it does not already hold. Membership is a set lookup, so
+        // the walk is linear in the lists the bound above already caps, and the result is
+        // what the mutation below assigns, so the two cannot drift.
+        let deleted: ::std::collections::BTreeSet<&str> =
+            to_delete.iter().map(String::as_str).collect();
+        let aliases_after: Vec<String> = {
+            let held = store
+                .image_versions
+                .get(&(input.image_name.clone(), selected))
+                .map(|version| version.aliases.as_slice())
+                .unwrap_or_default();
+            let mut kept: Vec<String> = held
+                .iter()
+                .filter(|alias| !deleted.contains(alias.as_str()))
+                .cloned()
+                .collect();
+            let mut present: ::std::collections::BTreeSet<String> = kept.iter().cloned().collect();
+            for alias in &to_add {
+                if present.insert(alias.clone()) {
+                    kept.push(alias.clone());
+                }
+            }
+            kept
+        };
+        // The store is bounded the same way the create bounds it: a version holds at most
+        // `crate::state::MAX_ALIASES_PER_IMAGE_VERSION` aliases. The operation models no
+        // limit error, so an update that would leave it holding more is a 400
+        // `ValidationException`.
+        if aliases_after.len() > crate::state::MAX_ALIASES_PER_IMAGE_VERSION {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "The service limit for aliases on one image version is {}, and the update \
+                 would leave it holding {}.",
+                crate::state::MAX_ALIASES_PER_IMAGE_VERSION,
+                aliases_after.len(),
+            )));
+        }
+
+        let version = store
+            .image_versions
+            .get_mut(&(input.image_name.clone(), selected))
+            .ok_or_else(|| {
+                // Unreachable: the key was just resolved from this same locked store.
+                crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE)
+            })?;
+
+        // The transition the clock already owed is materialised first, so the version this
+        // call modifies is the one any reader would have reported at this instant.
+        version.settle_status(now);
+
+        // Every member the request CARRIES replaces the stored one; the ones it omits are
+        // left as they stand.
+        if let Some(vendor_guidance) = input.vendor_guidance {
+            version.vendor_guidance = vendor_guidance;
+        }
+        if let Some(job_type) = input.job_type {
+            version.job_type = Some(job_type);
+        }
+        if let Some(ml_framework) = input.ml_framework {
+            version.ml_framework = Some(ml_framework);
+        }
+        if let Some(programming_lang) = input.programming_lang {
+            version.programming_lang = Some(programming_lang);
+        }
+        if let Some(processor) = input.processor {
+            version.processor = Some(processor);
+        }
+        if let Some(horovod) = input.horovod {
+            version.horovod = Some(horovod);
+        }
+        if let Some(release_notes) = input.release_notes {
+            version.release_notes = Some(release_notes);
+        }
+        // The aliases the version holds after this call, as computed above.
+        version.aliases = aliases_after;
+        // This call is a mutation, so `LastModifiedTime` moves to now even when the
+        // request carried no member that changed a value.
+        version.last_modified_time = now;
+        let arn = version.arn.clone();
+        drop(store);
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(UpdateImageVersionOutput {
+            image_version_arn: Some(arn),
+        })
     }
 }

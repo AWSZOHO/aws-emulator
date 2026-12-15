@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateUserProfile
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateUserProfile`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: applies the `UserSettings` the request carries to the user profile
+//! `crate::state` holds under its `(DomainId, UserProfileName)` pair, moves its
+//! `LastModifiedTime`, and refuses a pair nothing is stored under with the modelled
+//! `ResourceNotFound`. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateUserProfile::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The settings are the profile's whole configuration, so a request that carries them
+//! REPLACES the stored collection and one that carries none leaves it exactly as it was —
+//! stored as they were sent, the way the create stores them, so a profile reports the
+//! settings it was given and no member nobody sent.
 //!
 //! ## Shape of an operation
 //!
@@ -145,18 +145,65 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateUserProfile` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateUserProfileErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateUserProfile"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let now = ::std::time::SystemTime::now();
+        let region = crate::state::request_region(ctx);
+        let mut store = state.lock();
+        // The removals the clock already completed are materialised first, so a profile
+        // whose teardown is done is gone here too. Each was due at its stored instant
+        // whether or not anybody called.
+        store.release_deleted_user_profiles(now);
+        // The two members that address a profile, resolved through the crate's one user
+        // profile lookup so this call and every reader agree on which pairs resolve.
+        let Some(profile) = store.user_profile_mut(&input.domain_id, &input.user_profile_name, now)
+        else {
+            return Err(UpdateUserProfileErrorModeled::ResourceNotFound(ResourceNotFound {
+                message: Some(crate::state::user_profile_arn_not_found(
+                    &region,
+                    &input.domain_id,
+                    &input.user_profile_name,
+                )),
+            })
+            .into());
+        };
+
+        // The provisioning the clock already owed is materialised BEFORE the update is
+        // weighed, so the status this call is decided against is the one any reader would
+        // have reported at this instant.
+        profile.settle_status(now);
+
+        // A profile the service is already tearing down has nothing left to configure: the
+        // work is in flight, which is what `ResourceInUse` reports.
+        if profile.is_deleting() {
+            let refusal = crate::state::studio_resource_not_updatable(
+                crate::state::USER_PROFILE_ENTITY,
+                &profile.arn,
+                &profile.status,
+            );
+            return Err(UpdateUserProfileErrorModeled::ResourceInUse(ResourceInUse {
+                message: Some(refusal),
+            })
+            .into());
+        }
+
+        // The one member this operation takes: a request that carries it replaces the
+        // stored collection, one that does not leaves it as it stands. The settings are
+        // stored exactly as they were sent, the way the create stores them
+        // (`crate::state::UserProfile::user_settings`).
+        if input.user_settings.is_some() {
+            profile.user_settings = input.user_settings;
+        }
+        // This call is a mutation, so `LastModifiedTime` moves to now even when the request
+        // carried no member that changed a value.
+        profile.last_modified_time = now;
+        let arn = profile.arn.clone();
+        drop(store);
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(UpdateUserProfileOutput {
+            user_profile_arn: Some(arn),
+        })
     }
 }

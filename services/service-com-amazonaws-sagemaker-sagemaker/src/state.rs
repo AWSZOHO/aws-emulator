@@ -1818,9 +1818,9 @@ pub const HUB_QUOTA: usize = 1_000;
 /// credentials signed the call that created it, and the one that signed the last call to
 /// modify it — recorded when each call happens, as [`caller_user_context`] builds it, and
 /// replayed unchanged, exactly as every other resource of this service records its
-/// creator. Nothing a caller can send modifies a hub yet, so the modifying identity is the
-/// creating one until a modifying call records its own (the clock's own
-/// `Creating` -> `InService` transition is nobody's call and records none).
+/// creator. The modifying identity is the creating one until an `UpdateHub` records its
+/// own (the clock's own `Creating` -> `InService` transition is nobody's call and records
+/// none).
 #[derive(Debug, Clone)]
 pub struct Hub {
     pub name: String,

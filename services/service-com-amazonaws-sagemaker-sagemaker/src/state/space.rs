@@ -81,6 +81,15 @@ pub const SPACE_RELEASED_AFTER: Duration = USER_PROFILE_RELEASED_AFTER;
 /// space.
 pub const SPACE_ENTITY: &str = "Space";
 
+/// How `UpdateSpace` states the one change its `SpaceSettings` does not admit: the
+/// sentence that operation's own documentation states the rule in — "You can't edit the app
+/// type of a space in the SpaceSettings."
+///
+/// FIXED text, carrying nothing from the request: the rule is about the member, not about
+/// any value a caller chose.
+pub const SPACE_APP_TYPE_NOT_EDITABLE: &str =
+    "You can't edit the app type of a space in the SpaceSettings.";
+
 /// The store key a `(DomainId, SpaceName)` pair maps to.
 ///
 /// A space is created "in a domain", so the domain is part of its identity: the same name

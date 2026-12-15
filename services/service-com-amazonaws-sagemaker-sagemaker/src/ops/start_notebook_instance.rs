@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartNotebookInstance
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartNotebookInstance`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: launches the ML compute instance of the `Stopped` notebook instance
+//! `crate::state` holds under `NotebookInstanceName` — the status moves to `Pending` and
+//! the clock owes `InService`, "after configuring the notebook instance, SageMaker AI sets
+//! the notebook instance status to InService" — keeping every member the instance was
+//! stopped with, and refuses an instance in any other status, naming the statuses a start
+//! is taken from. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartNotebookInstance::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The lifecycle configuration's `OnStart` script is NOT run from here: what a notebook
+//! instance's hooks perform is the subject of the lifecycle-hook work behind
+//! `CreateNotebookInstance`, and this operation claims no effect it does not produce.
 //!
 //! ## Shape of an operation
 //!
@@ -155,18 +156,71 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartNotebookInstance` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartNotebookInstanceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartNotebookInstance"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+        // Every decision is taken under ONE guard, which is released before anything is
+        // recorded, so no record is emitted while the store is locked. The block answers
+        // the instance's ARN and the status a start could not be taken from.
+        let (arn, refusal, settled) = {
+            let mut store = state.lock();
+            let Some(notebook) = store
+                .notebook_instances
+                .get_mut(&input.notebook_instance_name)
+            else {
+                // A call that ACTS on the instance names the resource it could not act on,
+                // in this family's `does not exist` sentence; the READER alone answers the
+                // bare sentinel token.
+                let arn = crate::state::resource_arn(
+                    &region,
+                    crate::state::NOTEBOOK_INSTANCE_ARN_KIND,
+                    &input.notebook_instance_name,
+                );
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::notebook_instance_does_not_exist(&arn),
+                ));
+            };
+
+            // Whatever the clock already owed is materialised FIRST, so the status this
+            // transition is decided against is the one any reader would have reported at
+            // this instant — an instance whose stop came due counts as `Stopped` here even
+            // if nobody described it in between.
+            let settled = notebook.settle_status(now);
+            let arn = notebook.arn.clone();
+
+            // There is no ML compute instance to launch from any other status, so the
+            // start is refused below and the stored status stands.
+            let startable = notebook.is_startable();
+            let refusal = (!startable).then(|| notebook.status.clone());
+            if startable {
+                notebook.begin_start(now);
+            }
+            (arn, refusal, settled)
+        };
+
+        if let Some(status) = refusal {
+            if settled {
+                // The clock's own transition is a state change in its own right, so it
+                // leaves the same record a reporting call would leave even though this call
+                // is refused.
+                crate::state::record_state_change(Self::NAME, &arn, ctx);
+            }
+            // The operation models no error for this, so the refusal is a 400
+            // `ValidationException`. The statuses a start is taken from travel as the same
+            // bracketed list the stop's and the delete's own guards state their sets in.
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::notebook_instance_transition_refusal(
+                    &status,
+                    &crate::state::NOTEBOOK_INSTANCE_STARTABLE_STATUSES,
+                    crate::state::NOTEBOOK_INSTANCE_STATUS_PENDING,
+                    &arn,
+                ),
+            ));
+        }
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(StartNotebookInstanceOutput)
     }
 }

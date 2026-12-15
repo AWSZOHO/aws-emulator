@@ -4,9 +4,9 @@
 //!
 //! ## What this handler does
 //!
-//! `UpdateModelCard` changes ONE of a stored model card's two mutable aspects, never
-//! both: "You cannot update both model card content and model card status in a single
-//! call" (the operation's own documentation). The two aspects are versioned differently:
+//! `UpdateModelCard` changes a stored model card's two mutable aspects — its content and
+//! its approval status — either on its own or both in one call. They are versioned
+//! differently:
 //!
 //! * new `Content` APPENDS the next version of the card
 //!   ([`crate::state::ModelCard::next_version`]), carrying forward the status and the
@@ -15,7 +15,17 @@
 //!   addresses;
 //! * a new `ModelCardStatus` is the approval state of the version under review, so it is
 //!   applied IN PLACE to the latest version and adds none: the versions behind it are
-//!   history, and `ListModelCardVersions` filters by the status each one carries.
+//!   history, and `ListModelCardVersions` filters by the status each one carries. A call
+//!   that carries both therefore appends the version the content states and records the
+//!   status against it, which is the one version the status belongs to.
+//!
+//! A call that carries NEITHER asks for no change at all, which is a bad request rather
+//! than a 200 that changed nothing.
+//!
+//! NOTE on the model text quoted further down ("You cannot update both model card content
+//! and model card status in a single call"): the service ANSWERS 200 to a call carrying
+//! both, appending the version the content states and recording the status against it, so
+//! that sentence is stale and this handler follows the service. Do not re-add the refusal.
 //!
 //! Either way the call records itself on the version it touched (`LastModifiedTime` /
 //! `LastModifiedBy`) and answers with the card's stored ARN.
@@ -95,13 +105,15 @@
 use super::types::*;
 
 /// The one change this call makes. `Content` and `ModelCardStatus` are independently
-/// optional members, but the operation accepts EXACTLY one of them, so the pair is
-/// reduced to this before any state is touched.
-enum Change {
-    /// New content, which appends the next version of the card.
-    Content(String),
-    /// A new approval status for the card's latest version.
-    Status(String),
+/// optional members and a call may carry either or both, so the pair is reduced to this
+/// before any state is touched.
+struct Change {
+    /// New content, which appends the next version of the card; `None` when the call
+    /// carries none.
+    content: Option<String>,
+    /// A new approval status for the card's latest version — which is the version this
+    /// call appends when it also carries content; `None` when the call carries none.
+    status: Option<String>,
 }
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -177,32 +189,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
 
-        // "You cannot update both model card content and model card status in a single
-        // call", and a call that names neither asks for no change at all. Both are
-        // request-shape rules the model cannot express (each member is independently
-        // optional), so they are refused here as a 400 `ValidationException` — never a
-        // 501, and never a 200 that changed nothing.
+        // A call that names neither aspect asks for no change at all — a request-shape
+        // rule the model cannot express (each member is independently optional), so it is
+        // refused here as a 400 `ValidationException`, never a 501 and never a 200 that
+        // changed nothing.
         let change = match (input.content, input.model_card_status) {
-            (Some(_), Some(_)) => {
-                return Err(crate::scaffolded::Scaffolded::validation(
-                    "1 validation error detected: Content and ModelCardStatus cannot both \
-                     be updated in a single call to UpdateModelCard.",
-                ))
-            }
-            (Some(content), None) => Change::Content(content),
-            (None, Some(status)) => Change::Status(status),
             (None, None) => {
                 return Err(crate::scaffolded::Scaffolded::validation(
                     "1 validation error detected: UpdateModelCard must specify either \
                      Content or ModelCardStatus.",
                 ))
             }
+            (content, status) => Change { content, status },
         };
 
         // `Content` must be "in model card JSON schema and provided as a string", and the
         // model bounds only its length — the same structural claim `CreateModelCard`
         // enforces, checked before anything is written.
-        if let Change::Content(content) = &change {
+        if let Some(content) = &change.content {
             if !crate::state::is_model_card_content(content) {
                 return Err(crate::scaffolded::Scaffolded::validation(
                     "1 validation error detected: value for member Content must be in model \
@@ -244,66 +248,65 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        match change {
-            // New content is a new version of the card, carrying forward the aspects this
-            // call does not change (the status and the security configuration), so the
-            // version it follows stays readable exactly as it was recorded.
-            Change::Content(content) => {
-                // Every content update appends, so a card's version history is bounded the
-                // way the card store is; `ResourceLimitExceeded` is the limit failure this
-                // operation models.
-                if !card.versions_below_quota() {
-                    let held = card.versions.len();
-                    return Err(UpdateModelCardErrorModeled::ResourceLimitExceeded(
-                        ResourceLimitExceeded {
-                            message: Some(format!(
-                                "The account-level service limit for versions of one model \
-                                 card is {}, with current utilization of {held} and a \
-                                 request delta of 1.",
-                                crate::state::MODEL_CARD_VERSION_QUOTA,
-                            )),
-                        },
-                    )
-                    .into());
-                }
-                let version = card.next_version();
-                let (status, security_config) = card.latest_version().map_or_else(
-                    // Unreachable: a card exists only once its first version does.
-                    || (String::new(), None),
-                    |held| (held.status.clone(), held.security_config.clone()),
-                );
-                card.versions.push(crate::state::ModelCardVersion {
-                    version,
-                    content,
-                    status,
-                    security_config,
-                    creation_time: now,
-                    created_by: modifier.clone(),
-                    last_modified_time: now,
-                    // This version exists BECAUSE the card was modified, so the
-                    // modification has an identity to report from the start.
-                    last_modified_by: Some(modifier),
-                });
+        // New content is a new version of the card, carrying forward the aspects this
+        // call does not change (the status and the security configuration), so the version
+        // it follows stays readable exactly as it was recorded.
+        if let Some(content) = change.content {
+            // Every content update appends, so a card's version history is bounded the
+            // way the card store is; `ResourceLimitExceeded` is the limit failure this
+            // operation models.
+            if !card.versions_below_quota() {
+                let held = card.versions.len();
+                return Err(UpdateModelCardErrorModeled::ResourceLimitExceeded(
+                    ResourceLimitExceeded {
+                        message: Some(format!(
+                            "The account-level service limit for versions of one model \
+                             card is {}, with current utilization of {held} and a \
+                             request delta of 1.",
+                            crate::state::MODEL_CARD_VERSION_QUOTA,
+                        )),
+                    },
+                )
+                .into());
             }
-            // A status is the approval state of the version under review: it moves that
-            // version rather than minting one, so the history behind it is untouched.
-            Change::Status(status) => {
-                let Some(latest) = card.latest_version_mut() else {
-                    // Unreachable, as above: a stored card always holds a version.
-                    return Err(UpdateModelCardErrorModeled::ResourceNotFound(
-                        ResourceNotFound {
-                            message: Some(crate::state::model_card_not_found(
-                                &crate::state::request_region(ctx),
-                                &input.model_card_name,
-                            )),
-                        },
-                    )
-                    .into());
-                };
-                latest.status = status;
-                latest.last_modified_time = now;
-                latest.last_modified_by = Some(modifier);
-            }
+            let version = card.next_version();
+            let (status, security_config) = card.latest_version().map_or_else(
+                // Unreachable: a card exists only once its first version does.
+                || (String::new(), None),
+                |held| (held.status.clone(), held.security_config.clone()),
+            );
+            card.versions.push(crate::state::ModelCardVersion {
+                version,
+                content,
+                status,
+                security_config,
+                creation_time: now,
+                created_by: modifier.clone(),
+                last_modified_time: now,
+                // This version exists BECAUSE the card was modified, so the
+                // modification has an identity to report from the start.
+                last_modified_by: Some(modifier.clone()),
+            });
+        }
+        // A status is the approval state of the version under review: it moves that
+        // version rather than minting one, so the history behind it is untouched. When the
+        // same call also appended a version, that version is the one under review.
+        if let Some(status) = change.status {
+            let Some(latest) = card.latest_version_mut() else {
+                // Unreachable, as above: a stored card always holds a version.
+                return Err(UpdateModelCardErrorModeled::ResourceNotFound(
+                    ResourceNotFound {
+                        message: Some(crate::state::model_card_not_found(
+                            &crate::state::request_region(ctx),
+                            &input.model_card_name,
+                        )),
+                    },
+                )
+                .into());
+            };
+            latest.status = status;
+            latest.last_modified_time = now;
+            latest.last_modified_by = Some(modifier);
         }
 
         let arn = card.arn.clone();

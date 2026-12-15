@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateHub
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateHub`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: applies the members the request carries — `HubDescription`,
+//! `HubDisplayName` and `HubSearchKeywords` — to the hub `crate::state` holds under the
+//! `HubNameOrArn` the request addresses, moves its `LastModifiedTime`/`LastModifiedBy`,
+//! and refuses a hub nothing is stored under with the modelled `ResourceNotFound`. This
+//! is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateHub::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A member the request does NOT carry leaves the stored value exactly as it was, and a
+//! member it does carry REPLACES it — `HubSearchKeywords` is "the searchable keywords for
+//! the hub", one list, so a supplied list is the hub's keyword set from then on rather
+//! than being merged with the one it had.
 //!
 //! ## Shape of an operation
 //!
@@ -142,18 +143,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateHub` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateHubErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateHub"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // The identity behind this call, read before the store is borrowed.
+        let last_modified_by = crate::state::caller_user_context(&*self.engine, ctx);
+        let now = ::std::time::SystemTime::now();
+        // `HubName` is modelled `HubNameOrArn`, so either form names the same record —
+        // resolved the way every reader of a hub resolves it.
+        let name = crate::state::name_from_arn_or_name(&input.hub_name).to_string();
+
+        let mut store = state.lock();
+        let Some(hub) = store.hubs.get_mut(&name) else {
+            // Nothing to update, so never a 200: a caller cannot tell that from an update
+            // that landed.
+            return Err(UpdateHubErrorModeled::ResourceNotFound(ResourceNotFound {
+                message: Some(crate::state::hub_not_found(&name)),
+            })
+            .into());
+        };
+
+        // The provisioning the clock already owed is materialised first, so the hub this
+        // call modifies is the one any reader would have reported at this instant.
+        hub.settle_status(now);
+
+        // Only the members the request CARRIES are applied; a member it omits leaves the
+        // stored value as it stands.
+        if let Some(description) = input.hub_description {
+            hub.description = description;
+        }
+        if let Some(display_name) = input.hub_display_name {
+            hub.display_name = Some(display_name);
+        }
+        if let Some(search_keywords) = input.hub_search_keywords {
+            hub.search_keywords = Some(search_keywords);
+        }
+        // This call is a mutation, so `LastModifiedTime` moves to now and `LastModifiedBy`
+        // becomes the identity behind this call, even when the request carried no member
+        // that changed a value.
+        hub.last_modified_time = now;
+        hub.last_modified_by = last_modified_by;
+        let arn = hub.arn.clone();
+        drop(store);
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(UpdateHubOutput { hub_arn: arn })
     }
 }

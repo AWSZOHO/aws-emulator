@@ -583,9 +583,10 @@ async fn a_created_trial_reads_back_through_describe_trial() {
     }
 }
 
-/// RULE: `UpdateModelCard` applies the one change the request names to the stored card
-/// — a status in place, new content as the next version — and refuses a request naming
-/// both or neither of `Content` and `ModelCardStatus`.
+/// RULE: `UpdateModelCard` applies the change the request names to the stored card
+/// — a status in place, new content as the next version, and both together as the next
+/// version carrying that status — and refuses a request naming neither of `Content` and
+/// `ModelCardStatus`.
 #[tokio::test]
 async fn update_model_card_applies_one_change_at_a_time() {
     let emulator = Emulator::new();
@@ -752,23 +753,19 @@ async fn update_model_card_applies_one_change_at_a_time() {
          got {described}"
     );
 
-    // The model: "You cannot update both model card content and model card status in a
-    // single call." And an update naming neither changes nothing.
-    for (label, body) in [
-        (
-            "both",
-            json!({"ModelCardName": "card-b", "Content": "{}", "ModelCardStatus": "Draft"}),
-        ),
-        ("neither", json!({"ModelCardName": "card-b"})),
-    ] {
-        let (status, parsed) = emulator.call("UpdateModelCard", &body).await;
-        assert_eq!(
-            (status, error_code(&parsed).as_str()),
-            (400, "ValidationException"),
-            "case {label}: expected 400 ValidationException, got {status} {parsed}"
-        );
-    }
-    // Neither refusal changed the card.
+    // An update naming NEITHER aspect asks for no change at all and is refused; the card
+    // is at its version quota here, so what the accepted calls left stands. (A call naming
+    // BOTH aspects is applied, which the `model_card_updates` suite asserts on a card that
+    // can still take a version.)
+    let (status, parsed) = emulator
+        .call("UpdateModelCard", &json!({"ModelCardName": "card-b"}))
+        .await;
+    assert_eq!(
+        (status, error_code(&parsed).as_str()),
+        (400, "ValidationException"),
+        "case neither: expected 400 ValidationException, got {status} {parsed}"
+    );
+    // The refusal changed nothing.
     let described = emulator
         .ok("DescribeModelCard", &json!({"ModelCardName": "card-b"}))
         .await;

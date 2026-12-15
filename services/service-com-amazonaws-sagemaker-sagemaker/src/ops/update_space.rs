@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateSpace
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateSpace`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: applies the `SpaceSettings` and the `SpaceDisplayName` the request
+//! carries to the space `crate::state` holds under its `(DomainId, SpaceName)` pair,
+//! moves its `LastModifiedTime`, and refuses a pair nothing is stored under with the
+//! modelled `ResourceNotFound`. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateSpace::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The settings are merged MEMBER BY MEMBER — "a collection of space settings", which an
+//! update states a subset of — with the one clause this operation documents, "you can't
+//! edit the app type of a space in the SpaceSettings": an update may only restate the app
+//! type the space already holds, and any other value, including one for a space that holds
+//! none, is refused.
 //!
 //! ## Shape of an operation
 //!
@@ -148,18 +149,125 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateSpace` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateSpaceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateSpace"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let now = ::std::time::SystemTime::now();
+        let region = crate::state::request_region(ctx);
+        let mut store = state.lock();
+        // The removals the clock already completed are materialised first, so a space whose
+        // teardown is done is gone here too. Each was due at its stored instant whether or
+        // not anybody called.
+        store.release_deleted_spaces(now);
+        // The two members that address a space, resolved through the crate's one space
+        // lookup so this call and every reader agree on which pairs resolve.
+        let Some(space) = store.space_mut(&input.domain_id, &input.space_name, now) else {
+            return Err(UpdateSpaceErrorModeled::ResourceNotFound(ResourceNotFound {
+                message: Some(crate::state::space_arn_not_found(
+                    &region,
+                    &input.domain_id,
+                    &input.space_name,
+                )),
+            })
+            .into());
+        };
+
+        // The provisioning the clock already owed is materialised BEFORE the update is
+        // weighed, so the status this call is decided against is the one any reader would
+        // have reported at this instant.
+        space.settle_status(now);
+
+        // A space the service is already tearing down has nothing left to configure: the
+        // work is in flight, which is what `ResourceInUse` reports.
+        if space.is_deleting() {
+            let refusal = crate::state::studio_resource_not_updatable(
+                crate::state::SPACE_ENTITY,
+                &space.arn,
+                &space.status,
+            );
+            return Err(UpdateSpaceErrorModeled::ResourceInUse(ResourceInUse {
+                message: Some(refusal),
+            })
+            .into());
+        }
+
+        // "You can't edit the app type of a space in the SpaceSettings" (this operation's
+        // own documentation): the app type is settled when the space is created, so an
+        // update may only RESTATE the one the space already holds — asking for any other
+        // value, including one for a space that holds none, is refused before anything is
+        // written, with the sentence the model states the rule in. The operation models no
+        // error for a bad request, so this is a 400 `ValidationException`.
+        let asked_app_type = input
+            .space_settings
+            .as_ref()
+            .and_then(|settings| settings.app_type.as_deref());
+        let held_app_type = space
+            .space_settings
+            .as_ref()
+            .and_then(|settings| settings.app_type.as_deref());
+        if asked_app_type.is_some() && asked_app_type != held_app_type {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::SPACE_APP_TYPE_NOT_EDITABLE,
+            ));
+        }
+
+        // Every member the request CARRIES replaces the stored one, member by member; the
+        // ones it omits are left as they stand.
+        if let Some(settings) = input.space_settings {
+            space.space_settings = Some(updated_space_settings(
+                space.space_settings.take().unwrap_or_default(),
+                settings,
+            ));
+        }
+        if let Some(display_name) = input.space_display_name {
+            space.display_name = Some(display_name);
+        }
+        // This call is a mutation, so `LastModifiedTime` moves to now even when the request
+        // carried no member that changed a value.
+        space.last_modified_time = now;
+        let arn = space.arn.clone();
+        drop(store);
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(UpdateSpaceOutput {
+            space_arn: Some(arn),
+        })
     }
+}
+
+/// The space settings `stored` becomes once `asked` is applied to it: every member the
+/// update CARRIED replaces the stored one, and every member it did not carry is left as it
+/// stands.
+///
+/// `SpaceSettings` is "a collection of space settings", which an update states a subset of
+/// — the same member-by-member reading `UpdateDomain` applies to the domain's own
+/// settings. `AppType` is not assigned here: an update may only restate the app type the
+/// space already holds — every other value is refused above — so the stored value stands
+/// whatever the request said about it.
+fn updated_space_settings(mut stored: SpaceSettings, asked: SpaceSettings) -> SpaceSettings {
+    if let Some(jupyter_server_app_settings) = asked.jupyter_server_app_settings {
+        stored.jupyter_server_app_settings = Some(jupyter_server_app_settings);
+    }
+    if let Some(kernel_gateway_app_settings) = asked.kernel_gateway_app_settings {
+        stored.kernel_gateway_app_settings = Some(kernel_gateway_app_settings);
+    }
+    if let Some(code_editor_app_settings) = asked.code_editor_app_settings {
+        stored.code_editor_app_settings = Some(code_editor_app_settings);
+    }
+    if let Some(jupyter_lab_app_settings) = asked.jupyter_lab_app_settings {
+        stored.jupyter_lab_app_settings = Some(jupyter_lab_app_settings);
+    }
+    if let Some(space_storage_settings) = asked.space_storage_settings {
+        stored.space_storage_settings = Some(space_storage_settings);
+    }
+    if let Some(space_managed_resources) = asked.space_managed_resources {
+        stored.space_managed_resources = Some(space_managed_resources);
+    }
+    if let Some(custom_file_systems) = asked.custom_file_systems {
+        stored.custom_file_systems = Some(custom_file_systems);
+    }
+    if let Some(remote_access) = asked.remote_access {
+        stored.remote_access = Some(remote_access);
+    }
+    stored
 }

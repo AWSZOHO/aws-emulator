@@ -301,13 +301,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 name: input.user_profile_name,
                 single_sign_on_user_identifier: input.single_sign_on_user_identifier,
                 single_sign_on_user_value: input.single_sign_on_user_value,
-                // The settings the create carried, with every member the service resolves a
-                // value for filled in, so a reader reports the configuration the profile
-                // CARRIES rather than the subset the request happened to mention
-                // (`crate::state::resolved_user_profile_settings`).
-                user_settings: Some(crate::state::resolved_user_profile_settings(
-                    input.user_settings,
-                )),
+                // The settings the create carried, exactly as they were sent — and none at
+                // all for a create that named none, because every member a profile does
+                // not state is its domain's to answer
+                // (`crate::state::UserProfile::user_settings`).
+                user_settings: input.user_settings,
                 home_efs_file_system_uid,
                 tags: input.tags.unwrap_or_default(),
                 // Nothing has signed in as this profile yet, so it holds no presigned-URL

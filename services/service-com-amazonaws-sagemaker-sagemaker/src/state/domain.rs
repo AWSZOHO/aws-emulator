@@ -336,6 +336,18 @@ pub fn studio_resource_not_deletable(entity: &str, arn: &str, status: &str) -> S
     format!("{entity} [{arn}] cannot be deleted while it is in {status} status.")
 }
 
+/// How a Studio operation states that the resource it addresses cannot take the CHANGE
+/// asked of it while the service is already removing it: the same subject form
+/// [`studio_resource_not_deletable`] words a refused removal with, with the change in place
+/// of the removal.
+///
+/// One sentence for the whole family — the domain and every member it holds — so an update
+/// of any of them that lands on a teardown already in flight reports it the same way, with
+/// only the entity and the resource changing.
+pub fn studio_resource_not_updatable(entity: &str, arn: &str, status: &str) -> String {
+    format!("{entity} [{arn}] cannot be updated while it is in {status} status.")
+}
+
 /// How a Studio create states that the domain already holds a member under the name the
 /// request carried: the entity, then the name IN SINGLE QUOTES, then the `DomainId` it is
 /// taken in — recorded AWS behaviour for the user profile's own collision, whose whole
@@ -419,7 +431,7 @@ fn domain_arn_region(arn: &str) -> Option<&str> {
 /// [`domain_not_deletable`] beside it, with the change it could not make in place of the
 /// removal.
 pub fn domain_not_updatable(arn: &str, status: &str) -> String {
-    format!("Domain [{arn}] cannot be updated while it is in {status} status.")
+    studio_resource_not_updatable(DOMAIN_ENTITY, arn, status)
 }
 
 /// The `HomeEfsFileSystemCreation` member a domain that HAS a home EFS file system carries,

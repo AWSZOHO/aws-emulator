@@ -78,6 +78,30 @@ pub const NOTEBOOK_INSTANCE_DELETABLE_STATUSES: [&str; 2] = [
     NOTEBOOK_INSTANCE_STATUS_FAILED,
 ];
 
+/// The `NotebookInstanceStatus` an instance carries while SageMaker is applying an
+/// `UpdateNotebookInstance` to it, from the modelled `NotebookInstanceStatus` enum
+/// (`smithy_query shape=NotebookInstanceStatus`). It is the status a refused update names
+/// as the one it could not move the instance to.
+pub const NOTEBOOK_INSTANCE_STATUS_UPDATING: &str = "Updating";
+
+/// The statuses an `UpdateNotebookInstance` is taken FROM: the ones in which no ML compute
+/// instance is running for the instance, so its type, volume, repositories and metadata
+/// configuration can be changed before it is launched again. From every other status the
+/// update is refused naming this set, which is recorded SageMaker's own answer for an
+/// instance that is still serving.
+pub const NOTEBOOK_INSTANCE_UPDATABLE_STATUSES: [&str; 2] = [
+    NOTEBOOK_INSTANCE_STATUS_STOPPED,
+    NOTEBOOK_INSTANCE_STATUS_FAILED,
+];
+
+/// The statuses a `StartNotebookInstance` launches an ML compute instance FROM: the one
+/// where the instance exists with its ML storage volume detached and nothing running for
+/// it. `StartNotebookInstance` "launches an ML compute instance … and attaches your ML
+/// storage volume", which is what a `Stopped` instance is waiting for; from every other
+/// status there is either an instance running already or none to launch, so the call is
+/// refused rather than moving the status.
+pub const NOTEBOOK_INSTANCE_STARTABLE_STATUSES: [&str; 1] = [NOTEBOOK_INSTANCE_STATUS_STOPPED];
+
 /// The statuses a `StopNotebookInstance` transitions an instance OUT of: the ones where
 /// an ML compute instance exists to terminate, because it is serving (`InService`) or
 /// coming up (`Pending`). From every other `NotebookInstanceStatus` there is nothing to
@@ -125,7 +149,42 @@ pub fn notebook_instance_transition_refusal(
     )
 }
 
-/// The IMDS version a notebook instance reports when the create named none:
+/// The IMDS version a notebook instance reports when the create named none, for the
+/// platform the instance runs on.
+///
+/// `MinimumInstanceMetadataServiceVersion`'s own doc says that "when passed as part of
+/// `CreateNotebookInstance`, if no value is selected, then it defaults to IMDSv1" — which
+/// holds for the platforms that serve IMDSv1 at all. The Amazon Linux 2023 notebook
+/// platforms serve the instance metadata service over IMDSv2 only, so an instance on one of
+/// them has no IMDSv1 to fall back to and its minimum version is 2. That sentence of the
+/// model is therefore narrower than it reads: SageMaker ANSWERS 2 for an instance created
+/// without the member on the current default platform ([`DEFAULT_PLATFORM_IDENTIFIER`]),
+/// which is what this resolves, so the doc text alone is not a reason to put the default
+/// back to 1 for every platform.
+///
+/// The platform is matched by its FAMILY prefix rather than by a list of identifiers, so a
+/// later `notebook-al2023-*` platform the model gains is read the same way.
+#[must_use]
+pub fn default_imds_version(platform_identifier: &str) -> &'static str {
+    if platform_identifier.starts_with(IMDSV2_ONLY_PLATFORM_FAMILY) {
+        return IMDS_VERSION_2;
+    }
+    DEFAULT_IMDS_VERSION
+}
+
+/// The notebook platform family that serves the instance metadata service over IMDSv2
+/// only, i.e. the prefix [`default_imds_version`] reads a platform by. The modelled
+/// `PlatformIdentifier` pattern spells its members `notebook-al2023-v1` and
+/// `notebook-al2023-v2`.
+pub const IMDSV2_ONLY_PLATFORM_FAMILY: &str = "notebook-al2023";
+
+/// `MinimumInstanceMetadataServiceVersion`'s other value, i.e. IMDSv2 — one of the two the
+/// member's `^(1|2)$` pattern admits. Named beside [`DEFAULT_IMDS_VERSION`] so no handler
+/// compares a bare string literal.
+pub const IMDS_VERSION_2: &str = "2";
+
+/// The IMDS version a notebook instance reports when the create named none and the
+/// platform it runs on serves IMDSv1:
 /// `MinimumInstanceMetadataServiceVersion`'s doc says that "when passed as part of
 /// `CreateNotebookInstance`, if no value is selected, then it defaults to IMDSv1".
 pub const DEFAULT_IMDS_VERSION: &str = "1";
@@ -307,6 +366,36 @@ impl NotebookInstance {
     /// status is one of [`NOTEBOOK_INSTANCE_STOPPABLE_STATUSES`].
     pub fn is_stoppable(&self) -> bool {
         NOTEBOOK_INSTANCE_STOPPABLE_STATUSES.contains(&self.status.as_str())
+    }
+
+    /// Whether `StartNotebookInstance` has an ML compute instance to launch, i.e. the
+    /// status is one of [`NOTEBOOK_INSTANCE_STARTABLE_STATUSES`].
+    pub fn is_startable(&self) -> bool {
+        NOTEBOOK_INSTANCE_STARTABLE_STATUSES.contains(&self.status.as_str())
+    }
+
+    /// Whether `UpdateNotebookInstance` can change the instance, i.e. the status is one of
+    /// [`NOTEBOOK_INSTANCE_UPDATABLE_STATUSES`].
+    pub fn is_updatable(&self) -> bool {
+        NOTEBOOK_INSTANCE_UPDATABLE_STATUSES.contains(&self.status.as_str())
+    }
+
+    /// Launch the ML compute instance `StartNotebookInstance` asked for: the status moves
+    /// to `Pending` now and the clock owes `InService` at
+    /// [`NOTEBOOK_INSTANCE_IN_SERVICE_AFTER`] from `now`, which
+    /// [`NotebookInstance::settle_status`] materialises once it comes due — the same span
+    /// and the same transition the create owes, because "after configuring the notebook
+    /// instance, SageMaker AI sets the notebook instance status to InService".
+    ///
+    /// Every stored member is left as it stands: the instance comes back with the ML
+    /// storage volume and the configuration it was stopped with, including whatever an
+    /// `UpdateNotebookInstance` changed while it was stopped.
+    pub fn begin_start(&mut self, now: SystemTime) {
+        self.status = NOTEBOOK_INSTANCE_STATUS_PENDING.to_string();
+        self.last_modified_time = now;
+        self.in_service_at = now + NOTEBOOK_INSTANCE_IN_SERVICE_AFTER;
+        // No stop is in flight any more, so the clock owes no `Stopped` transition.
+        self.stopped_at = None;
     }
 
     /// Whether `DeleteNotebookInstance` can take the instance away, i.e. the status is one

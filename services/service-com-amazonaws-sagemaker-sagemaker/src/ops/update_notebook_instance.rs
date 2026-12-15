@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateNotebookInstance
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateNotebookInstance`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: applies the members the request carries to the notebook instance
+//! `crate::state` holds under `NotebookInstanceName`, removes what the `Disassociate*`
+//! flags ask to remove, moves its `LastModifiedTime`, and refuses a name nothing is
+//! stored under. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateNotebookInstance::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A member the request does NOT carry leaves the stored value exactly as it was, and a
+//! member it carries replaces it — including `VolumeSizeInGB`, whose own note about not
+//! being able to decrease the volume describes the ML storage volume rather than a refusal
+//! this API makes: recorded SageMaker answers 200 to such an update, so the stated size is
+//! applied. A `Disassociate*` flag removes what it names, and is idempotent, so a flag for
+//! something the instance does not have changes nothing.
+//!
+//! An update changes the ML compute instance's own configuration, so it is taken only from
+//! a status in which nothing is running for the instance
+//! ([`crate::state::NOTEBOOK_INSTANCE_UPDATABLE_STATUSES`]) — recorded SageMaker refuses an
+//! update of a serving instance, naming that set — and an instance it refuses keeps every
+//! stored member.
 //!
 //! ## Shape of an operation
 //!
@@ -208,18 +216,118 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateNotebookInstance` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateNotebookInstanceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateNotebookInstance"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        let Some(notebook) = store
+            .notebook_instances
+            .get_mut(&input.notebook_instance_name)
+        else {
+            // A call that ACTS on the instance names the resource it could not act on:
+            // the ARN the requested name resolves to in the Region signed for, in this
+            // family's `does not exist` sentence
+            // (`crate::state::notebook_instance_does_not_exist`). The READER alone answers
+            // the bare sentinel token.
+            let arn = crate::state::resource_arn(
+                &crate::state::request_region(ctx),
+                crate::state::NOTEBOOK_INSTANCE_ARN_KIND,
+                &input.notebook_instance_name,
+            );
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::notebook_instance_does_not_exist(&arn),
+            ));
+        };
+
+        // Whatever the clock already owed is materialised FIRST, so the status this call
+        // is weighed against is the one any reader would have reported at this instant.
+        let settled = notebook.settle_status(now);
+        let arn = notebook.arn.clone();
+
+        // An update changes the ML compute instance's own configuration — its type, its
+        // storage volume, its repositories and its metadata service — so it is taken only
+        // from a status in which nothing is running for the instance
+        // (`crate::state::NOTEBOOK_INSTANCE_UPDATABLE_STATUSES`): an instance that is
+        // serving, coming up or still stopping is refused and keeps every stored member.
+        // The operation models no error for this, so the refusal is a 400
+        // `ValidationException`, with the statuses the update is taken from as the same
+        // bracketed list the stop's and the delete's own guards state their sets in.
+        if !notebook.is_updatable() {
+            let status = notebook.status.clone();
+            drop(store);
+            if settled {
+                // The clock's own transition is a state change in its own right, so it
+                // leaves the same record a reporting call would leave even though this call
+                // is refused.
+                crate::state::record_state_change(Self::NAME, &arn, ctx);
+            }
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::notebook_instance_transition_refusal(
+                    &status,
+                    &crate::state::NOTEBOOK_INSTANCE_UPDATABLE_STATUSES,
+                    crate::state::NOTEBOOK_INSTANCE_STATUS_UPDATING,
+                    &arn,
+                ),
+            ));
+        }
+
+        // Every member the request CARRIES replaces the stored one; the ones it omits are
+        // left as they stand.
+        if let Some(instance_type) = input.instance_type {
+            notebook.instance_type = instance_type;
+        }
+        if let Some(ip_address_type) = input.ip_address_type {
+            notebook.ip_address_type = ip_address_type;
+        }
+        if let Some(platform_identifier) = input.platform_identifier {
+            notebook.platform_identifier = platform_identifier;
+        }
+        if let Some(role_arn) = input.role_arn {
+            notebook.role_arn = role_arn;
+        }
+        if let Some(lifecycle_config_name) = input.lifecycle_config_name {
+            notebook.lifecycle_config_name = Some(lifecycle_config_name);
+        }
+        if let Some(volume_size_in_gb) = input.volume_size_in_gb {
+            notebook.volume_size_in_gb = volume_size_in_gb;
+        }
+        if let Some(default_code_repository) = input.default_code_repository {
+            notebook.default_code_repository = Some(default_code_repository);
+        }
+        if let Some(additional_code_repositories) = input.additional_code_repositories {
+            notebook.additional_code_repositories = additional_code_repositories;
+        }
+        if let Some(accelerator_types) = input.accelerator_types {
+            notebook.accelerator_types = accelerator_types;
+        }
+        if let Some(root_access) = input.root_access {
+            notebook.root_access = root_access;
+        }
+        if let Some(configuration) = input.instance_metadata_service_configuration {
+            notebook.instance_metadata_service_configuration = configuration;
+        }
+        // And what the `Disassociate*` flags ask to remove is removed. "This operation is
+        // idempotent": a flag set for something the instance does not have changes nothing
+        // rather than failing.
+        if input.disassociate_lifecycle_config == Some(true) {
+            notebook.lifecycle_config_name = None;
+        }
+        if input.disassociate_default_code_repository == Some(true) {
+            notebook.default_code_repository = None;
+        }
+        if input.disassociate_additional_code_repositories == Some(true) {
+            notebook.additional_code_repositories.clear();
+        }
+        if input.disassociate_accelerator_types == Some(true) {
+            notebook.accelerator_types.clear();
+        }
+        // This call is a mutation, so `LastModifiedTime` moves to now even when the
+        // request carried no member that changed a value.
+        notebook.last_modified_time = now;
+        drop(store);
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(UpdateNotebookInstanceOutput {})
     }
 }

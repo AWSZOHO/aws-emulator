@@ -421,10 +421,10 @@ async fn describe_user_profile_replays_exactly_what_create_user_profile_stored()
                 continue;
             }
             if member == "UserSettings" {
-                // The settings are reported as RESOLVED: every value the create carried,
-                // beside the members the service resolves for a profile that named none of
-                // them (`state::resolved_user_profile_settings`), which the suite that drives
-                // that resolution pins.
+                // The settings are replayed exactly as the create carried them: a profile
+                // reports the configuration it was GIVEN and no member nobody sent
+                // (`state::UserProfile::user_settings`), which the suite that drives the
+                // settings updates pins.
                 let reported = described.get(member);
                 for (setting, carried) in value.as_object().expect("the settings are an object")
                 {

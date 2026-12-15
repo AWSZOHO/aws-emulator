@@ -284,13 +284,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
 
         // `DirectInternetAccess`'s doc: "You can set the value of this parameter to
-        // Disabled only if you set a value for the SubnetId parameter." The operation
-        // models no error for a bad request, so this is a 400 `ValidationException`.
+        // Disabled only if you set a value for the SubnetId parameter." An instance whose
+        // internet access is disabled reaches the network through the VPC placement
+        // instead, so both halves of that placement are required; the sentence is the one
+        // recorded SageMaker answers such a request with. The operation models no error for
+        // a bad request, so this is a 400 `ValidationException`.
         if input.direct_internet_access.as_deref() == Some(DIRECT_INTERNET_ACCESS_DISABLED)
             && input.subnet_id.is_none()
         {
             return Err(crate::scaffolded::Scaffolded::validation(
-                "DirectInternetAccess can only be set to Disabled when a SubnetId is provided.",
+                "Subnet id and security groups are required when Internet access is not enabled",
             ));
         }
 
@@ -305,8 +308,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .notebook_instances
                 .contains_key(&input.notebook_instance_name)
             {
+                // The sentence recorded SageMaker answers a second create of a name it
+                // already holds with: the instance it could not create, by ARN, in round
+                // brackets.
                 return Err(crate::scaffolded::Scaffolded::validation(format!(
-                    "Cannot create already existing notebook instance \"{arn}\"."
+                    "Cannot create a duplicate Notebook Instance ({arn})"
                 )));
             }
             // The store is bounded, so a caller varying `NotebookInstanceName` cannot grow
@@ -330,6 +336,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // instance reports the same network interface.
             let network_interface_id = crate::state::mint_network_interface_id();
             let now = ::std::time::SystemTime::now();
+            // The platform the instance runs on, which also decides the minimum IMDS
+            // version a create that named none reports
+            // (`crate::state::default_imds_version`), so the pair is resolved once here.
+            let platform_identifier = input
+                .platform_identifier
+                .clone()
+                .unwrap_or_else(|| crate::state::DEFAULT_PLATFORM_IDENTIFIER.to_string());
+            let instance_metadata_service_configuration = input
+                .instance_metadata_service_configuration
+                .clone()
+                .unwrap_or_else(|| InstanceMetadataServiceConfiguration {
+                    minimum_instance_metadata_service_version:
+                        crate::state::default_imds_version(&platform_identifier).to_string(),
+                });
             store.notebook_instances.insert(
                 input.notebook_instance_name.clone(),
                 crate::state::NotebookInstance {
@@ -371,19 +391,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .root_access
                         .clone()
                         .unwrap_or_else(|| crate::state::DEFAULT_ROOT_ACCESS.to_string()),
-                    platform_identifier: input
-                        .platform_identifier
-                        .clone()
-                        .unwrap_or_else(|| crate::state::DEFAULT_PLATFORM_IDENTIFIER.to_string()),
-                    // `MinimumInstanceMetadataServiceVersion`'s doc: on a create that names
-                    // no value, "it defaults to IMDSv1".
-                    instance_metadata_service_configuration: input
-                        .instance_metadata_service_configuration
-                        .clone()
-                        .unwrap_or_else(|| InstanceMetadataServiceConfiguration {
-                            minimum_instance_metadata_service_version:
-                                crate::state::DEFAULT_IMDS_VERSION.to_string(),
-                        }),
+                    platform_identifier,
+                    // The configuration the create carried, else the minimum IMDS version
+                    // the platform above serves (`crate::state::default_imds_version`).
+                    instance_metadata_service_configuration,
                     tags: input.tags.clone().unwrap_or_default(),
                     creation_time: now,
                     last_modified_time: now,

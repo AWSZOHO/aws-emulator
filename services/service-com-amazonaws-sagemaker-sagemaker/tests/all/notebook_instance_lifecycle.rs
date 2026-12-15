@@ -310,8 +310,11 @@ async fn omitted_members_come_back_at_their_documented_defaults() {
         ("PlatformIdentifier", json!("notebook-al2023-v1")),
         ("VolumeSizeInGB", json!(5)),
         (
+            // The default platform above serves the instance metadata service over IMDSv2
+            // only, so the minimum version an instance created without the member reports
+            // on it is 2 (`crate::state::default_imds_version`).
             "InstanceMetadataServiceConfiguration",
-            json!({ "MinimumInstanceMetadataServiceVersion": "1" }),
+            json!({ "MinimumInstanceMetadataServiceVersion": "2" }),
         ),
     ];
     for (member, expected) in defaults {

@@ -340,15 +340,15 @@ async fn a_status_update_moves_only_the_version_that_is_latest_when_it_runs() {
     }
 }
 
-/// RULE: `UpdateModelCard` accepts EXACTLY one of `Content` and `ModelCardStatus` — "you
-/// cannot update both model card content and model card status in a single call", and a
-/// call that carries neither asks for no change — and both refusals are HTTP 400
-/// `ValidationException` that persist nothing.
+/// RULE: `UpdateModelCard` applies whichever of `Content` and `ModelCardStatus` the call
+/// carries, including BOTH in one call — the content appends the next version and the status
+/// is recorded against the version under review, which is the one the same call appended —
+/// while a call that carries NEITHER asks for no change and is refused with HTTP 400
+/// `ValidationException`, persisting nothing.
 #[tokio::test]
-async fn naming_both_aspects_or_neither_is_refused_and_persists_nothing() {
-    // Rows: both members together, over every status and several content shapes, and
-    // then the body that carries only the card's name.
-    let mut cases: Vec<(String, Value)> = Vec::new();
+async fn a_call_carrying_both_aspects_applies_both_and_one_carrying_neither_is_refused() {
+    // Rows: both members together, over every status and several content shapes.
+    let mut cases: Vec<(String, Value, &str, &str)> = Vec::new();
     for status in MODEL_CARD_STATUSES {
         for content in ["{}", r#"{"model_overview":{"model_id":"m"}}"#] {
             cases.push((
@@ -358,16 +358,14 @@ async fn naming_both_aspects_or_neither_is_refused_and_persists_nothing() {
                     "ModelCardStatus": status,
                     "Content": content,
                 }),
+                status,
+                content,
             ));
         }
     }
-    cases.push((
-        "neither member".to_string(),
-        json!({ "ModelCardName": "exclusive-card" }),
-    ));
 
     let stored = content_with_description("the only content this card ever had");
-    for (case, body) in cases {
+    for (case, body, status, content) in cases {
         let emulator = Emulator::new();
         emulator
             .ok(
@@ -376,48 +374,103 @@ async fn naming_both_aspects_or_neither_is_refused_and_persists_nothing() {
             )
             .await;
 
-        let (status_code, refused) = emulator.call("UpdateModelCard", &body).await;
+        let updated = emulator.ok("UpdateModelCard", &body).await;
         assert_eq!(
-            status_code, 400,
-            "case {case}: expected HTTP 400, got {status_code} with {refused}"
-        );
-        assert_eq!(
-            error_code(&refused),
-            "ValidationException",
-            "case {case}: expected ValidationException, got {refused:?}"
-        );
-        assert!(
-            message(&refused).contains("Content") && message(&refused).contains("ModelCardStatus"),
-            "case {case}: expected the refusal to name both members, got {:?}",
-            message(&refused)
+            str_field(&updated, "ModelCardArn"),
+            format!("arn:aws:sagemaker:us-east-1:{ACCOUNT}:model-card/exclusive-card"),
+            "case {case}: the update must answer the card's stored ARN, got {updated:?}"
         );
 
-        // Nothing moved: the card is still version 1, Draft, with the stored content.
+        // The content appended version 2, and the status the same call carried is the
+        // status that version holds.
         let described = emulator
             .ok("DescribeModelCard", &describe_body("exclusive-card", None))
             .await;
         assert_eq!(
             number_field(&described, "ModelCardVersion"),
-            1.0,
-            "case {case}: expected the refused update to add no version, got {described:?}"
+            2.0,
+            "case {case}: expected the content to append version 2, got {described:?}"
         );
         assert_eq!(
             str_field(&described, "ModelCardStatus"),
-            "Draft",
-            "case {case}: expected the status to be untouched, got {described:?}"
+            status,
+            "case {case}: expected the status the call carried, got {described:?}"
         );
         assert_eq!(
             str_field(&described, "Content"),
+            content,
+            "case {case}: expected the content the call carried, got {described:?}"
+        );
+        // The version it followed is untouched history.
+        let first = emulator
+            .ok("DescribeModelCard", &describe_body("exclusive-card", Some(1)))
+            .await;
+        assert_eq!(
+            str_field(&first, "Content"),
             stored,
-            "case {case}: expected the content to be untouched, got {described:?}"
+            "case {case}: expected version 1 to keep the content it was created with, \
+             got {first:?}"
         );
         assert_eq!(
-            described.get("LastModifiedBy"),
-            Some(&json!({})),
-            "case {case}: expected no modifier to be recorded for a refused update, so the \
-             member stays the empty UserContext, got {described:?}"
+            str_field(&first, "ModelCardStatus"),
+            "Draft",
+            "case {case}: expected version 1 to keep the status it was created with, \
+             got {first:?}"
         );
     }
+
+    // And the body that carries only the card's name changes nothing.
+    let emulator = Emulator::new();
+    emulator
+        .ok(
+            "CreateModelCard",
+            &create_body("exclusive-card", "Draft", &stored),
+        )
+        .await;
+    let case = "neither member";
+    let (status_code, refused) = emulator
+        .call("UpdateModelCard", &json!({ "ModelCardName": "exclusive-card" }))
+        .await;
+    assert_eq!(
+        status_code, 400,
+        "case {case}: expected HTTP 400, got {status_code} with {refused}"
+    );
+    assert_eq!(
+        error_code(&refused),
+        "ValidationException",
+        "case {case}: expected ValidationException, got {refused:?}"
+    );
+    assert!(
+        message(&refused).contains("Content") && message(&refused).contains("ModelCardStatus"),
+        "case {case}: expected the refusal to name both members, got {:?}",
+        message(&refused)
+    );
+
+    // Nothing moved: the card is still version 1, Draft, with the stored content.
+    let described = emulator
+        .ok("DescribeModelCard", &describe_body("exclusive-card", None))
+        .await;
+    assert_eq!(
+        number_field(&described, "ModelCardVersion"),
+        1.0,
+        "case {case}: expected the refused update to add no version, got {described:?}"
+    );
+    assert_eq!(
+        str_field(&described, "ModelCardStatus"),
+        "Draft",
+        "case {case}: expected the status to be untouched, got {described:?}"
+    );
+    assert_eq!(
+        str_field(&described, "Content"),
+        stored,
+        "case {case}: expected the content to be untouched, got {described:?}"
+    );
+    assert_eq!(
+        described.get("LastModifiedBy"),
+        Some(&json!({})),
+        "case {case}: expected no modifier to be recorded for a refused update, so the \
+         member stays the empty UserContext, got {described:?}"
+    );
 }
 
 /// RULE: an update that names a card the store does not hold is refused with the modelled
