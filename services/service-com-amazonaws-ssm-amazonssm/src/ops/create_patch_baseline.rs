@@ -226,6 +226,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(why));
         }
 
+        // Each approval rule has to say WHEN the patches it selects become approved: the
+        // model makes both fields that can say so optional on their own, so the rule between
+        // them is checked here — before anything is written, like the one above
+        // ([`crate::state::patch_baselines::approval_timing_rejection`]).
+        if let Some(why) = crate::state::patch_baselines::approval_timing_rejection(
+            input.approval_rules.as_ref(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(why));
+        }
+
         // "Defines the operating system the patch baseline applies to. The default value is
         // WINDOWS": which operating system this create is about decides which criteria it
         // may state, so it is resolved before the filters are held to it.

@@ -287,6 +287,30 @@ fn instance_role<Eng: Send + Sync + 'static>(
     })
 }
 
+/// The ACCESS KEY ID of the credential this emulator publishes inside the guest of
+/// `instance_id` right now — the one a program in that machine signs its calls with — or
+/// `None` where this emulator holds none to publish: an instance whose guest has never been
+/// served credentials, and one whose held session the clock has already expired.
+///
+/// A READ: nothing is minted and nothing is given up, so asking cannot change what the
+/// guest is served next ([`instance_role_credentials`] is what mints and rotates). It is
+/// what lets a service decide whether a signed request was made BY that machine — an access
+/// key id identifies the credential presented, which no other principal holds — rather than
+/// merely by something speaking for the same role.
+#[must_use]
+pub fn published_access_key_id<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    instance_id: &str,
+    now: SystemTime,
+) -> Option<String> {
+    let sessions = sessions_state(engine)?;
+    let held = sessions.lock();
+    held.held
+        .get(instance_id)
+        .filter(|held| held.credentials.expires_at > now)
+        .map(|held| held.credentials.access_key_id.clone())
+}
+
 /// Mint one session of `role` for the instance `instance_id`, through the token service's own
 /// role-session mint.
 fn mint<Eng: Send + Sync + 'static>(

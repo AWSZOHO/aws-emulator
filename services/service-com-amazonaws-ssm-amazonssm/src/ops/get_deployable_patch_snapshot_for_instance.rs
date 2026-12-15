@@ -14,8 +14,10 @@
 //!    request NAMED, exactly as they decide every other signed call of this service
 //!    ([`crate::state::identity_authorization`]);
 //! 2. then WHO the caller is decides it: a request that is not the node's own — a client's
-//!    local credentials, another node's session — is refused `AccessDeniedException`
-//!    ([`crate::state::node_identity`]), which no policy can grant;
+//!    local credentials, another node's session, or a session of the node's own role assumed
+//!    off the node — is refused `AccessDeniedException`
+//!    ([`crate::state::node_identity`], which asks whether the request presents the credential
+//!    this emulator publishes inside that machine), which no policy can grant;
 //! 3. the node's own snapshot is then taken of the patch baseline in force for it, or of the
 //!    baseline the request overrode it with, and held: a snapshot is frozen at the instant it
 //!    is first taken, so the same node and snapshot id are answered the same thing however
@@ -244,6 +246,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(denied(message));
         }
         let caller = iam_gate::caller_arn(&*self.engine, ctx);
+        // WHICH CREDENTIAL the request presents, which is what decides whether it was made by
+        // the node itself ([`node_identity`]): the access key id every service reads the
+        // caller's identity from.
+        let presented = ::emulator_server::extract_akid(&ctx.parts().headers);
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
 
@@ -258,14 +264,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let store = state.lock();
             store.managed_node(&region, &input.instance_id).cloned()
         };
+        let now = ::std::time::SystemTime::now();
         // A node this account holds none of cannot be the caller either, so that request is
         // refused the same way and says no more: a caller that is not the node learns nothing
         // about which nodes the account holds. The refusal is decided here, BEFORE anything of
         // the node's operating system is looked at, so a caller that is not the node is told
         // that and never told instead what would be unsupported on a node it cannot read.
-        let Some(node) =
-            held_node.filter(|node| node_identity::request_is_from_node(&caller, node))
-        else {
+        let Some(node) = held_node.filter(|node| {
+            node_identity::request_is_from_node(&*self.engine, &caller, &presented, node, now)
+        }) else {
             return Err(denied(node_identity::not_the_node_message(
                 &input.instance_id,
             )));
@@ -299,8 +306,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(unsupported(named));
             }
         }
+        // An override states a baseline, so each approval rule it carries has to say WHEN the
+        // patches it selects become approved — the one rule every `PatchRule` this service
+        // reads is held to ([`crate::state::patch_baselines::approval_timing_rejection`]).
+        if let Some(why) = crate::state::patch_baselines::approval_timing_rejection(
+            input
+                .baseline_override
+                .as_ref()
+                .and_then(|overridden| overridden.approval_rules.as_ref()),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(why));
+        }
 
-        let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         // A snapshot already taken is reported as it was taken: a snapshot is frozen, so
         // nothing here re-evaluates the baseline for one this store already holds.

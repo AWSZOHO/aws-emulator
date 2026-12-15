@@ -60,6 +60,11 @@ const WINDOW_NAME_EXPRESSION: &str = r"^[a-zA-Z0-9_\-.]{3,128}$";
 const TASK_DOCUMENT_VERSION_EXPRESSION: &str =
     r"([$]LATEST|[$]DEFAULT|[$]APPROVED|[$]PENDING_REVIEW|^[1-9][0-9]*$)";
 
+/// The expression the service publishes for the `MaxConcurrency` a window TASK runs with
+/// (`smithy_query(query="shape",shape="MaxConcurrency")`: `length 1..7`, that pattern), the
+/// pair included.
+const MAX_CONCURRENCY_EXPRESSION: &str = "^([1-9][0-9]*|[1-9][0-9]%|[1-9]%|100%)$";
+
 /// A `WindowId` of the published form that no create has minted, so a boundary refusal is
 /// reached with nothing else about the request in question.
 const A_WINDOW_ID: &str = "mw-0123456789abcdef0";
@@ -323,6 +328,22 @@ async fn the_refusals_of_this_plane_state_no_value() {
                 "Filters": [{ "Key": "STATUS", "Values": ["x".repeat(MAX_FILTER_VALUE + 1)] }],
             }),
             vec![valueless("filters.1.member.values", &filter_value_band())],
+        ),
+        (
+            // The EDIT of a registered task, the sibling of the register: the rate a task
+            // runs at is stated by its member and its expression, with the refused value
+            // withheld like every other clause of this plane's writes.
+            "an expression, on the edit of a registered task",
+            "UpdateMaintenanceWindowTask",
+            json!({
+                "WindowId": A_WINDOW_ID,
+                "WindowTaskId": A_WINDOW_UUID,
+                "MaxConcurrency": "0",
+            }),
+            vec![valueless(
+                "maxConcurrency",
+                &pattern(MAX_CONCURRENCY_EXPRESSION),
+            )],
         ),
         (
             // The REGISTER of a window's target is outside that set and quotes the value it

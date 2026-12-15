@@ -152,7 +152,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             patch_baseline_page_size, PatchBaselineIdentityRecord, PATCH_BASELINE_FILTER_KEYS,
             PATCH_BASELINE_FILTER_KEY_MISSING,
         };
-        use crate::state::{invalid_filter_key_message, request_region, INVALID_NEXT_TOKEN};
+        use crate::state::{invalid_filter_key_message, request_region};
 
         // The `Filters` list's length, each filter value's length and the `MaxResults`
         // range are MODELLED constraints the centralized walk has already refused anything
@@ -216,13 +216,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // previous call.)": a page hands out the id of the baseline the next page starts
         // at, so a token naming no baseline of this result is not a page of it to resume.
         // This operation models no `InvalidNextToken`, so such a token is refused as the
-        // invalid request it is rather than answered with an arbitrary page.
+        // invalid request it is rather than answered with an arbitrary page — in the words
+        // THIS listing states that refusal in
+        // ([`crate::state::patch_baselines::INVALID_PATCH_BASELINE_NEXT_TOKEN`]).
         let start = match input.next_token.as_deref() {
             None | Some("") => 0,
             Some(token) => matching
                 .iter()
                 .position(|identity| identity.baseline_id == token)
-                .ok_or_else(|| crate::scaffolded::Scaffolded::validation(INVALID_NEXT_TOKEN))?,
+                .ok_or_else(|| {
+                    crate::scaffolded::Scaffolded::validation(
+                        crate::state::patch_baselines::INVALID_PATCH_BASELINE_NEXT_TOKEN,
+                    )
+                })?,
         };
         // `start` is a position in `matching`, so the page is a suffix of it; `get` keeps
         // that in-bounds without indexing on a value the request steers.

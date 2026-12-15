@@ -196,11 +196,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The same reading of a `ResourceArn` the write goes through: a value naming no
         // resource that can hold a policy is a bad parameter, not a resource holding none,
         // and an ARN naming another account or another Region names nothing reachable
-        // here.
+        // here. The refusal NAMES that member, in the sentence the plane states for it
+        // ([`policies::RESOURCE_ARN_INVALID`]).
         let Some(resource) = policies::parse_policy_resource(&input.resource_arn) else {
             return Err(invalid_parameter(
                 &[policies::RESOURCE_ARN_MEMBER],
-                policies::INVALID_PARAMETER,
+                policies::RESOURCE_ARN_INVALID,
             ));
         };
         let region = crate::state::request_region(ctx.parts());

@@ -6,6 +6,12 @@
 //! [`crate::state::ops_item_related_items`], narrowed by the filters the model declares
 //! and paged by the cursor that store's order makes total.
 //!
+//! The listing is OF one OpsItem, which the model leaves optional, so three rules of its own
+//! are enforced here and worded in [`crate::state::ops_item_related_items`]: the OpsItem has to
+//! be named, the only property the listing may then narrow by is the related item's resource
+//! type, and a `NextToken` it did not hand out resumes nothing — each refused
+//! `OpsItemInvalidParameterException`, naming the member at fault in `ParameterNames`.
+//!
 //!
 //! ---
 //!
@@ -137,6 +143,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             )
         };
+        let refused = |rejection: crate::state::ops_items::ParameterRejection| {
+            invalid_parameter(&rejection.parameter, rejection.message)
+        };
+
+        // The listing is OF one OpsItem, which the model leaves optional: a request naming
+        // none names nothing whose related items could be listed, so it is refused before
+        // anything is asked of the store rather than served an empty page
+        // ([`related_items::OPS_ITEM_ID_REQUIRED`]).
+        let Some(ops_item_id) = input
+            .ops_item_id
+            .as_deref()
+            .filter(|ops_item_id| !ops_item_id.is_empty())
+        else {
+            return Err(refused(related_items::listing_rejection(
+                related_items::OPS_ITEM_ID_MEMBER,
+                related_items::OPS_ITEM_ID_REQUIRED,
+            )));
+        };
 
         // A filter that names no property of a related item, or an operator this
         // operation does not support, cannot be served: the request is refused before
@@ -149,7 +173,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 related_items::filter_rejection(&filter.key, &filter.operator, &filter.values)
             })
         {
-            return Err(invalid_parameter(&rejection.parameter, rejection.message));
+            return Err(refused(rejection));
+        }
+
+        // Which property of a related item this listing may narrow by, given that it names
+        // the OpsItem the items belong to: the resource type and no other
+        // ([`related_items::filter_combination_rejection`]).
+        if let Some(rejection) = related_items::filter_combination_rejection(
+            filters.iter().map(|filter| filter.key.as_str()),
+        ) {
+            return Err(refused(rejection));
         }
 
         let page_size = related_items::related_item_page_size(input.max_results)
@@ -170,19 +203,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reports them neither.
         store.materialize_due(::std::time::SystemTime::now());
         // Systems Manager is regional, and an association belongs to the OpsItem it was
-        // created against: a listing reports this Region's associations, narrowed to the
-        // one OpsItem when the request names one and spanning every OpsItem of the Region
-        // when it names none. The store yields them in ascending
+        // created against: a listing reports the associations of the ONE OpsItem it names,
+        // held at the endpoint that OpsItem lives at. The store yields them in ascending
         // `(ops item id, association id)` order, which is what makes the resume cursor
         // total.
         let selected = store
-            .related_items_in_region(&region)
-            .filter(|record| {
-                input
-                    .ops_item_id
-                    .as_deref()
-                    .is_none_or(|wanted| record.ops_item_id == wanted)
-            })
+            .related_items_of(&region, ops_item_id)
             // Two filters narrow together, and the values of one filter are alternatives
             // for the property it names.
             .filter(|record| {
@@ -211,11 +237,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             summaries.push(record.to_summary());
         }
         if resuming {
-            return Err(invalid_parameter(
-                "NextToken",
-                "The specified NextToken isn't valid. Verify the token and try again."
-                    .to_string(),
-            ));
+            return Err(refused(related_items::listing_rejection(
+                related_items::NEXT_TOKEN_MEMBER,
+                related_items::NEXT_TOKEN_INVALID,
+            )));
         }
 
         Ok(ListOpsItemRelatedItemsOutput {

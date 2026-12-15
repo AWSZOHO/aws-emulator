@@ -348,6 +348,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(why));
         }
 
+        // Each approval rule the baseline would be left stating has to say WHEN the patches
+        // it selects become approved, the same rule every write of a baseline is held to
+        // ([`crate::state::patch_baselines::approval_timing_rejection`]). Decided on the
+        // baseline the update WOULD leave behind and before anything is written, so the rules
+        // the store already holds are left exactly as they were.
+        if let Some(why) = crate::state::patch_baselines::approval_timing_rejection(
+            record.approval_rules.as_ref(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(why));
+        }
+
         // "The key for the filter. Run the DescribePatchProperties command to view lists of
         // valid keys for each operating system type": every key the baseline would be left
         // stating has to name a property the patches of its own operating system carry — no

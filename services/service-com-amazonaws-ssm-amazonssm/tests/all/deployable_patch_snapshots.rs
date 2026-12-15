@@ -4,13 +4,17 @@
 //! deploys its patch baseline from.
 //!
 //! RULE under test: this read is served to the managed node it NAMES and to nobody else — the
-//! caller has to be that node, which it is when the principal it signed with is a session of
-//! the node's registration role named for the node (the credentials that node's guest is
-//! served), and every other principal, a client's own credentials included, is refused the
+//! caller has to BE that node, which it is only when the credential it signed with is the one
+//! this emulator publishes inside that machine (the session of its instance profile's role its
+//! own metadata service serves a program in its guest), so a session of the very same role
+//! assumed OFF the node and named for it is refused too; every other principal, a client's own
+//! credentials included, is refused the
 //! modelled `AccessDeniedException` saying so in Systems Manager's own words — "Instance Id
 //! <InstanceId> doesn't match the credentials", the request's own id interpolated — and writing
 //! nothing, while a refusal by the caller's own identity-based policies is a different decision
-//! and keeps IAM's own sentence. The node
+//! and keeps IAM's own sentence. A node this emulator publishes no credential inside — a hybrid
+//! machine, which no operation of this service registers — is the session of its registration
+//! role named for it, that being every fact about its identity the node store holds. The node
 //! itself is answered the snapshot of the patch baseline in force for it — the id it asked
 //! with, the product of its own operating system release, and a URL of this emulator the
 //! snapshot is downloadable from — which is FROZEN at the instant it was first taken, so a
@@ -26,7 +30,9 @@
 //!
 //! The rows differ along what each rule generalises over: which principal signs the call (the
 //! account's own published credential, a session of another role named for the node, a session
-//! of the node's role named for another node, the node's own session), and which release of
+//! of the node's role named for another node, a session of the node's own role named for the
+//! node but assumed off it, the credential published inside the node's guest), and which
+//! release of
 //! which operating system the node is of (a Linux node and a Windows node launched from the
 //! images Amazon publishes, and nodes reporting their platform from inside the guest or
 //! reporting none at all).
@@ -34,6 +40,7 @@
 use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_ec2_amazonec2::state as ec2_state;
 use service_com_amazonaws_ssm_amazonssm::state::{
     ManagedNodeRecord, RESOURCE_TYPE_EC2_INSTANCE, RESOURCE_TYPE_MANAGED_INSTANCE,
 };
@@ -268,6 +275,37 @@ async fn registered_node(emulator: &Emulator, case: &str, name: &str, pattern: &
     instance
 }
 
+/// The credentials this emulator publishes INSIDE the node's guest: the session of its
+/// instance profile's role that the machine's own metadata service serves a program running
+/// in it (`service_com_amazonaws_ec2_amazonec2::state::instance_role_credentials`, the one
+/// mint of them), which is the credential the node's own agent signs with and the only one
+/// that IS the node.
+///
+/// A session of the same role assumed from ANYWHERE ELSE ([`session_of`]) carries a different
+/// access key id, however it is named — which is exactly what the rule under test turns on.
+fn guest_of(emulator: &Emulator, case: &str, instance_id: &str) -> Principal {
+    // The request verifier is off in this harness, so the credential's secrets are never
+    // presented; the store the mint records it in is this call's own.
+    let store = ::emulator_server::CredentialStore::default();
+    let credentials = ec2_state::instance_role_credentials(
+        &**emulator.engine(),
+        &store,
+        instance_id,
+        SystemTime::now(),
+    )
+    .unwrap_or_else(|| {
+        panic!("case {case:?}: this emulator publishes credentials inside {instance_id}")
+    });
+    Principal {
+        access_key_id: credentials.access_key_id.clone(),
+        arn: format!(
+            "arn:aws:sts::{}:assumed-role/{}/{instance_id}",
+            engine::emulator_account_id(),
+            credentials.role_name
+        ),
+    }
+}
+
 /// One `GetDeployablePatchSnapshotForInstance`, signed with `principal`'s key for the Region
 /// the nodes of this suite are held in.
 async fn snapshot_as(
@@ -392,8 +430,17 @@ async fn a_snapshot_is_served_to_the_node_itself_and_refused_to_every_other_prin
             false,
         ),
         (
-            "the node's own credentials: a session of its role, named for it",
+            // The credential a holder of the node's role can mint anywhere: the session is
+            // of the node's own role and NAMED for the node, so nothing of its identity
+            // tells it apart from the node — and it is still not the node, because it is
+            // not the credential published inside that machine.
+            "a session of the node's own role, named for it, assumed off the node",
             session_of(&emulator, case, "snapshot-node", &node).await,
+            false,
+        ),
+        (
+            "the node's own credentials: the session published inside its guest",
+            guest_of(&emulator, case, &node),
             true,
         ),
     ];
@@ -609,7 +656,7 @@ async fn a_snapshot_is_downloadable_and_frozen_at_the_instant_it_was_taken() {
     let case = "the snapshot a node downloads";
     let emulator = Emulator::new();
     let node = registered_node(&emulator, case, "snapshot-download", AL2023_NAME_PATTERN).await;
-    let agent = session_of(&emulator, case, "snapshot-download", &node).await;
+    let agent = guest_of(&emulator, case, &node);
 
     let (status, answered) = snapshot_as(&emulator, &agent, &node, SNAPSHOT, None).await;
     assert_eq!(
@@ -760,7 +807,7 @@ async fn an_override_decides_the_baseline_and_one_of_another_operating_system_is
     let case = "the override";
     let emulator = Emulator::new();
     let node = registered_node(&emulator, case, "snapshot-override", AL2023_NAME_PATTERN).await;
-    let agent = session_of(&emulator, case, "snapshot-override", &node).await;
+    let agent = guest_of(&emulator, case, &node);
 
     // An override of the node's OWN operating system: the snapshot is of it rather than of the
     // baseline in force.
@@ -854,7 +901,7 @@ async fn a_snapshot_names_the_product_of_the_node_it_was_taken_for() {
     for (case, pattern, product) in launched {
         let emulator = Emulator::new();
         let node = registered_node(&emulator, case, "snapshot-product", pattern).await;
-        let agent = session_of(&emulator, case, "snapshot-product", &node).await;
+        let agent = guest_of(&emulator, case, &node);
         let (status, answered) = snapshot_as(&emulator, &agent, &node, SNAPSHOT, None).await;
         assert_eq!(
             status, 200,
@@ -973,7 +1020,7 @@ async fn the_credential_mismatch_refusal_never_carries_iams_authorization_senten
     let case = "the refusal wording table";
     let emulator = Emulator::new();
     let node = registered_node(&emulator, case, "snapshot-wording", AL2023_NAME_PATTERN).await;
-    let agent = session_of(&emulator, case, "snapshot-wording", &node).await;
+    let agent = guest_of(&emulator, case, &node);
     let client = Principal::account(&emulator, case).await;
 
     // The node's own read, at the endpoint it registered at, IS served — so what the rows

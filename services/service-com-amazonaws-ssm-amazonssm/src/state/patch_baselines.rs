@@ -221,6 +221,35 @@ pub fn approval_coverage_rejection(
     (!approves_by_name && !approves_by_rule).then_some(APPROVAL_COVERAGE_REQUIRED)
 }
 
+/// How Patch Manager words the refusal of an approval rule that states no approval timing.
+///
+/// Fixed text for the class, naming the shape whose rule was broken and nothing of the
+/// request: neither the rule's position in the group nor any of its filters appears, so a
+/// group carrying several such rules reads the same as one carrying a single one.
+pub const APPROVAL_TIMING_REQUIRED: &str = "Approval time fields of PatchRule cannot be null";
+
+/// Why `approval_rules` holds a rule that approves patches at no stated time, or `None`
+/// when every rule in it states one.
+///
+/// A `PatchRule` says WHEN the patches its filters select become approved, and the model
+/// makes each of the two fields that can say so optional on its own while documenting the
+/// rule between them: "this parameter is marked as `Required: No`, but your request must
+/// include a value for either `ApproveAfterDays` or `ApproveUntilDate`"
+/// (`smithy_query(query="doc",shape="PatchRule",member="ApproveAfterDays")`, and the same
+/// sentence on `ApproveUntilDate`). A rule stating neither approves nothing at any time,
+/// which is a baseline AWS cannot hold — so every write of a baseline is held to it, and a
+/// baseline carrying such a rule can be neither created nor updated into existence.
+pub fn approval_timing_rejection(
+    approval_rules: Option<&PatchRuleGroup>,
+) -> Option<&'static str> {
+    let rules = approval_rules?;
+    rules
+        .patch_rules
+        .iter()
+        .any(|rule| rule.approve_after_days.is_none() && rule.approve_until_date.is_none())
+        .then_some(APPROVAL_TIMING_REQUIRED)
+}
+
 /// The member path a refusal of an update that replaces a baseline without naming it
 /// names: the `Name` of `UpdatePatchBaselineRequest`, in the spelling this service's
 /// refusals carry a member in — its modelled name with a lowercase first letter, the way
@@ -299,6 +328,20 @@ pub const MIN_PATCH_BASELINE_PAGE_SIZE: i32 = 1;
 /// page the caller asked to be bounded, so a caller asking for no bound is served the
 /// whole page the operation allows.
 pub const MAX_PATCH_BASELINE_PAGE_SIZE: i32 = 100;
+
+/// How the baseline LISTING states a `NextToken` it did not issue: with the reason, as
+/// fixed text carrying nothing of the token the caller sent.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, unit
+/// `ssm.describe-patch-baselines-unissued-next-token-rejected`): a `DescribePatchBaselines`
+/// given a token it never handed out is refused 400 `ValidationException` beside this
+/// sentence.
+///
+/// The wording of that refusal is each READ's own rather than the service's: the reads whose
+/// recorded refusal states nothing state nothing ([`super::INVALID_NEXT_TOKEN`]), the
+/// compliance plane states its own reason ([`super::UNREADABLE_COMPLIANCE_NEXT_TOKEN`]), and
+/// this listing states this one.
+pub const INVALID_PATCH_BASELINE_NEXT_TOKEN: &str = "Invalid Token";
 
 /// The page size a baseline listing serves, or the refusal message for a `MaxResults`
 /// outside the modelled range — which the boundary walk already refuses, so this is a

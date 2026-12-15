@@ -425,6 +425,13 @@ const LISTED_VALUE_ORDERS: &StatedEnumValueSets<'static> =
 ///   (`ssm-maintenance-window-schedule-max-results-floor` step `task#3`, stated
 ///   `Value at 'maxResults' …`). The one maintenance-window read recorded BEFORE them is
 ///   stated the same way (`DescribeMaintenanceWindowsForTarget`, above).
+/// * The EDIT of a registered window task, the sibling of the register above — unit
+///   `ssm.update-maintenance-window-task-zero-max-concurrency-rejected` (corpus
+///   `simparity-behavioral-aws-v1`), where an `UpdateMaintenanceWindowTask` whose
+///   `MaxConcurrency` is outside the expression its shape publishes is refused
+///   `Value at 'maxConcurrency' failed to satisfy constraint: Member must satisfy regular
+///   expression pattern: …`, the member and the expression alone — so the pair of operations
+///   that WRITE a window's task withholds the value, as the pair of tag operations does.
 /// * The four operations below, each recorded in corpus `simparity-wire-aws-v1` and each
 ///   over a member of its own: the preview a `GetExecutionPreview` reads
 ///   (`ssm-get-execution-preview-id-length-bounds` step `task#4`, stated
@@ -535,6 +542,7 @@ const VALUELESS_OPERATIONS: &[&str] = &[
     "GetMaintenanceWindowExecutionTaskInvocation",
     "DescribeMaintenanceWindowExecutionTaskInvocations",
     "RegisterTaskWithMaintenanceWindow",
+    "UpdateMaintenanceWindowTask",
     "DescribeMaintenanceWindowSchedule",
     "GetExecutionPreview",
     "RemoveTagsFromResource",

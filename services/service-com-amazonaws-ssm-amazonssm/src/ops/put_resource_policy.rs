@@ -196,10 +196,17 @@ impl From<PutResourcePolicyErrorModeled> for PutResourcePolicyError {
 /// The modelled refusal for a request whose parameters are not valid, naming the members
 /// that are not: "one or more parameters specified for the call aren't valid".
 fn invalid_parameter(members: &[&str]) -> PutResourcePolicyError {
+    invalid_parameter_stated(members, policies::INVALID_PARAMETER)
+}
+
+/// The same refusal, stating `message`: a `ResourceArn` that names no resource able to hold
+/// a policy is stated by the sentence naming THAT member
+/// ([`policies::RESOURCE_ARN_INVALID`]), and every other member by the generic sentence.
+fn invalid_parameter_stated(members: &[&str], message: &str) -> PutResourcePolicyError {
     PutResourcePolicyErrorModeled::ResourcePolicyInvalidParameterException(
         ResourcePolicyInvalidParameterException {
             parameter_names: Some(members.iter().map(|member| (*member).to_string()).collect()),
-            message: Some(policies::INVALID_PARAMETER.to_string()),
+            message: Some(message.to_string()),
         },
     )
     .into()
@@ -309,7 +316,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // anything else names no resource a policy could be attached to, which is a bad
         // parameter rather than a resource that is missing.
         let Some(resource) = policies::parse_policy_resource(&input.resource_arn) else {
-            return Err(invalid_parameter(&[policies::RESOURCE_ARN_MEMBER]));
+            return Err(invalid_parameter_stated(
+                &[policies::RESOURCE_ARN_MEMBER],
+                policies::RESOURCE_ARN_INVALID,
+            ));
         };
 
         // The resource is reached through the endpoint this request was signed for, which

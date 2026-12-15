@@ -4,6 +4,12 @@
 //! resource with an OpsItem, `ListOpsItemRelatedItems` reports what was associated and
 //! `DisassociateOpsItemRelatedItem` deletes one of those associations again.
 //!
+//! The listing is OF one OpsItem, so three of its own rules are pinned here beside what it
+//! reports: the OpsItem has to be named, the only property it may then narrow by is the
+//! related item's resource type, and a `NextToken` it did not hand out resumes nothing — each
+//! refused `OpsItemInvalidParameterException` with the member in `ParameterNames` and the
+//! rule's own sentence, framed the way this service frames a refusal it worded itself.
+//!
 //! Every case goes through the front door a client uses — the shared harness in
 //! `all/parameter_store.rs` ([`router`], [`call`], [`call_in_region`], [`error_code`])
 //! dispatches `POST /` with `X-Amz-Target: AmazonSSM.<Operation>` through the
@@ -39,6 +45,63 @@ const RESOURCE_TYPES: &[&str] = &["AWS::SSMIncidents::IncidentRecord", "AWS::SSM
 /// shape="OpsItemRelatedItemsFilterKey")`: `ResourceType`, `AssociationId`,
 /// `ResourceUri`).
 const FILTER_KEYS: &[&str] = &["ResourceType", "AssociationId", "ResourceUri"];
+
+/// The one of them a listing may narrow by BESIDE the OpsItem it names, as the refusal of
+/// every other one says — written out here rather than read from the crate, so the rule
+/// itself is what the assertions check.
+const COMBINABLE_FILTER_KEY: &str = "ResourceType";
+
+/// The sentence a listing that names no OpsItem is refused with.
+const OPS_ITEM_ID_REQUIRED: &str = "OpsItemId is required.";
+
+/// The sentence a listing narrowed by any other filter key is refused with.
+const OPS_ITEM_ID_COMBINATION: &str =
+    "OpsItemId should only be used in combination of ResourceType filter key.";
+
+/// The sentence a `NextToken` this listing did not hand out is refused with.
+const NEXT_TOKEN_INVALID: &str = "NextToken is invalid.";
+
+/// Where the frame that trails one of those sentences opens, naming the service, the status
+/// and the error code the response itself carries.
+const INVALID_PARAMETER_OPENING: &str = " (Service: AmazonSSM; Status Code: 400; \
+     Error Code: OpsItemInvalidParameterException; Request ID: ";
+
+/// Assert that `response` is this listing's own refusal: HTTP 400
+/// `OpsItemInvalidParameterException`, `ParameterNames` naming `member` alone, and a message
+/// that is `sentence` followed by the frame this service appends to a refusal it worded
+/// itself — whose only variable part is the response's own request id.
+fn assert_refused_by_the_listings_own_rule(
+    case: &str,
+    status: u16,
+    response: &Value,
+    member: &str,
+    sentence: &str,
+) {
+    assert_eq!(
+        (status, error_code(response).as_str()),
+        (400, "OpsItemInvalidParameterException"),
+        "case {case}: expected 400 OpsItemInvalidParameterException, got {status} {response}"
+    );
+    assert_eq!(
+        response["ParameterNames"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default(),
+        vec![Value::String(member.to_string())],
+        "case {case}: the refusal must name {member}, got {response}"
+    );
+    let message = response["Message"].as_str().unwrap_or_default();
+    let framed = format!("{sentence}{INVALID_PARAMETER_OPENING}");
+    assert!(
+        message.starts_with(&framed) && message.ends_with(SDK_ENVELOPE_CLOSING),
+        "case {case}: expected {framed:?}<request id>{SDK_ENVELOPE_CLOSING:?}, got {message:?}"
+    );
+    let request_id = &message[framed.len()..message.len() - SDK_ENVELOPE_CLOSING.len()];
+    assert!(
+        is_uuid(request_id),
+        "case {case}: the frame carries a request id, got {request_id:?} in {message:?}"
+    );
+}
 
 /// The bounds the modelled `OpsItemRelatedItemsMaxResults` carries (`smithy_query(
 /// query="operation", operation="ListOpsItemRelatedItems")`: range 1..50).
@@ -691,25 +754,19 @@ async fn every_filter_key_narrows_the_listing() {
     )
     .await;
 
-    // One row per filter key, each asked for the document's own value — so every key the
-    // model declares is exercised, not just the one a recording filtered on.
-    let expected_for_key = |key: &str| -> String {
-        match key {
-            "ResourceType" => "AWS::SSM::Document".to_string(),
-            "AssociationId" => document.clone(),
-            _ => document_uri.to_string(),
-        }
-    };
-    for key in FILTER_KEYS {
-        let case = format!("the {key} filter");
+    // The ONE key a listing of an OpsItem narrows by, asked for each resource type a related
+    // item can carry — so the key is exercised over every value of the property it names,
+    // rather than over the one a recording filtered on.
+    for resource_type in RESOURCE_TYPES {
+        let case = format!("the ResourceType filter on {resource_type}");
         let response = list_ok(
             &router,
             &case,
             &json!({
                 "OpsItemId": ops_item_id,
                 "Filters": [{
-                    "Key": key,
-                    "Values": [expected_for_key(key)],
+                    "Key": COMBINABLE_FILTER_KEY,
+                    "Values": [resource_type],
                     "Operator": "Equal",
                 }],
             }),
@@ -724,11 +781,15 @@ async fn every_filter_key_narrows_the_listing() {
                     .collect()
             })
             .unwrap_or_default();
+        let expected = if *resource_type == "AWS::SSM::Document" {
+            document.as_str()
+        } else {
+            incident.as_str()
+        };
         assert_eq!(
             ids,
-            vec![document.as_str()],
-            "case {case}: expected only the document's association, got {}",
-            response
+            vec![expected],
+            "case {case}: expected only the {resource_type} association, got {response}"
         );
     }
 
@@ -771,18 +832,99 @@ async fn every_filter_key_narrows_the_listing() {
         &json!({
             "OpsItemId": ops_item_id,
             "Filters": [{
-                "Key": "ResourceUri",
-                "Values": ["arn:aws:ssm:us-west-2:111122223333:document/Nothing"],
+                "Key": "ResourceType",
+                "Values": ["AWS::SSM::Document"],
                 "Operator": "Equal",
             }],
+            "MaxResults": 50,
         }),
     )
     .await;
     assert_eq!(
         response["Summaries"].as_array().map(Vec::len),
-        Some(0),
-        "case a value nothing holds: expected no summary, got {response}"
+        Some(1),
+        "case a value nothing holds: expected the document's association, got {response}"
     );
+}
+
+/// RULE: a listing names the OpsItem whose related items it reports, and the only property it
+/// may then narrow by is the related item's resource type — every other key the model declares
+/// is refused, naming the member that may only be combined with that one.
+///
+/// The rows are the keys themselves: each key `OpsItemRelatedItemsFilterKey` declares, the one
+/// that may be combined asserted servable and every other refused, alone and beside it.
+#[tokio::test]
+async fn a_filter_key_other_than_the_resource_type_is_refused() {
+    let router = router();
+    let ops_item_id = ops_item(&router, "an OpsItem with one related item").await;
+    let document_uri = "arn:aws:ssm:us-west-2:111122223333:document/RunPatchBaseline";
+    let association = associate_ok(
+        &router,
+        "the related item",
+        &json!({
+            "OpsItemId": ops_item_id,
+            "AssociationType": "RelatesTo",
+            "ResourceType": "AWS::SSM::Document",
+            "ResourceUri": document_uri,
+        }),
+    )
+    .await;
+
+    // What each declared key would be asked for, had it been servable: the value the stored
+    // association really carries, so a refusal cannot be mistaken for "nothing matched".
+    let value_for = |key: &str| -> String {
+        match key {
+            "ResourceType" => "AWS::SSM::Document".to_string(),
+            "AssociationId" => association.clone(),
+            _ => document_uri.to_string(),
+        }
+    };
+    for key in FILTER_KEYS {
+        let case = format!("the {key} filter beside the OpsItem");
+        let filter = json!({ "Key": key, "Values": [value_for(key)], "Operator": "Equal" });
+        let (status, response) = call(
+            &router,
+            "ListOpsItemRelatedItems",
+            &json!({ "OpsItemId": ops_item_id, "Filters": [filter.clone()] }),
+        )
+        .await;
+        if *key == COMBINABLE_FILTER_KEY {
+            assert_eq!(
+                status, 200,
+                "case {case}: the one combinable key must be served, got {status} {response}"
+            );
+            continue;
+        }
+        assert_refused_by_the_listings_own_rule(
+            &case,
+            status,
+            &response,
+            "OpsItemId",
+            OPS_ITEM_ID_COMBINATION,
+        );
+
+        // The same key beside the one that may be combined: the rule is about the key, not
+        // about how many filters the request carried.
+        let (status, response) = call(
+            &router,
+            "ListOpsItemRelatedItems",
+            &json!({
+                "OpsItemId": ops_item_id,
+                "Filters": [
+                    { "Key": COMBINABLE_FILTER_KEY, "Values": ["AWS::SSM::Document"], "Operator": "Equal" },
+                    filter,
+                ],
+            }),
+        )
+        .await;
+        assert_refused_by_the_listings_own_rule(
+            &format!("{case}, beside the resource type"),
+            status,
+            &response,
+            "OpsItemId",
+            OPS_ITEM_ID_COMBINATION,
+        );
+    }
 }
 
 /// A filter this operation cannot serve is refused rather than ignored.
@@ -927,48 +1069,57 @@ async fn a_listing_pages_through_every_association() {
     );
 }
 
-/// A listing that names no OpsItem reports the Region's associations across every OpsItem,
-/// and an OpsItem nothing associated anything with reports none.
+/// RULE: a listing is OF one OpsItem, so a request naming none is refused rather than served
+/// an empty page or the Region's associations, and an OpsItem nothing associated anything with
+/// reports none.
+///
+/// The rows differ along what else the request carries — nothing, a page size, a servable
+/// filter — because the member is required whatever else was asked for.
 #[tokio::test]
-async fn a_listing_without_an_ops_item_spans_the_region() {
+async fn a_listing_that_names_no_ops_item_is_refused() {
     let router = router();
-    let mut expected = Vec::new();
     for index in 0..3 {
         let case = format!("OpsItem {index}");
         let ops_item_id = ops_item(&router, &case).await;
-        expected.push(
-            associate_ok(
-                &router,
-                &case,
-                &json!({
-                    "OpsItemId": ops_item_id,
-                    "AssociationType": ASSOCIATION_TYPES[index % ASSOCIATION_TYPES.len()],
-                    "ResourceType": "AWS::SSM::Document",
-                    "ResourceUri": format!(
-                        "arn:aws:ssm:us-west-2:111122223333:document/Spanning-{index}"
-                    ),
-                }),
-            )
-            .await,
+        associate_ok(
+            &router,
+            &case,
+            &json!({
+                "OpsItemId": ops_item_id,
+                "AssociationType": ASSOCIATION_TYPES[index % ASSOCIATION_TYPES.len()],
+                "ResourceType": "AWS::SSM::Document",
+                "ResourceUri": format!(
+                    "arn:aws:ssm:us-west-2:111122223333:document/Spanning-{index}"
+                ),
+            }),
+        )
+        .await;
+    }
+
+    let bodies: Vec<(&str, Value)> = vec![
+        ("nothing else at all", json!({})),
+        ("a page size", json!({ "MaxResults": 10 })),
+        (
+            "a filter it could have narrowed by",
+            json!({
+                "Filters": [{
+                    "Key": COMBINABLE_FILTER_KEY,
+                    "Values": ["AWS::SSM::Document"],
+                    "Operator": "Equal",
+                }],
+            }),
+        ),
+    ];
+    for (case, body) in bodies {
+        let (status, response) = call(&router, "ListOpsItemRelatedItems", &body).await;
+        assert_refused_by_the_listings_own_rule(
+            case,
+            status,
+            &response,
+            "OpsItemId",
+            OPS_ITEM_ID_REQUIRED,
         );
     }
-    expected.sort();
-
-    let response = list_ok(&router, "every OpsItem", &json!({})).await;
-    let mut reported: Vec<String> = response["Summaries"]
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|summary| summary["AssociationId"].as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    reported.sort();
-    assert_eq!(
-        reported, expected,
-        "case every OpsItem: a listing naming no OpsItem reports the Region's associations"
-    );
 
     let bare = ops_item(&router, "an OpsItem with nothing associated").await;
     let reported = summaries(&router, "an OpsItem with nothing associated", &bare).await;
@@ -976,6 +1127,58 @@ async fn a_listing_without_an_ops_item_spans_the_region() {
         reported.is_empty(),
         "case an OpsItem with nothing associated: expected no summary, got {reported:?}"
     );
+}
+
+/// RULE: a `NextToken` this listing did not hand out resumes no page of it, so it is refused
+/// with the member and the verdict — the token itself is never echoed back.
+///
+/// The rows differ along the SHAPE of the token: a value that is no id at all, one shaped like
+/// the association ids this listing hands out, and the id of an association of ANOTHER OpsItem
+/// (which this listing never issued for the OpsItem named).
+#[tokio::test]
+async fn an_unissued_next_token_is_refused_naming_the_member() {
+    let router = router();
+    let (ops_item_id, _) = ops_item_with_related_items(&router, "the token table", 1).await;
+    let (elsewhere, association_elsewhere) =
+        ops_item_with_related_items(&router, "another OpsItem", 1).await;
+    assert_ne!(
+        ops_item_id, elsewhere,
+        "the two OpsItems of this case are different"
+    );
+
+    let tokens: Vec<(&str, String)> = vec![
+        ("a value that is no association id", "not-a-token".to_string()),
+        (
+            "a value shaped like an association id",
+            "00000000-0000-4000-8000-000000000000".to_string(),
+        ),
+        (
+            "the id of an association of another OpsItem",
+            association_elsewhere[0].clone(),
+        ),
+    ];
+    for (case, token) in tokens {
+        let (status, response) = call(
+            &router,
+            "ListOpsItemRelatedItems",
+            &json!({ "OpsItemId": ops_item_id, "NextToken": token }),
+        )
+        .await;
+        assert_refused_by_the_listings_own_rule(
+            case,
+            status,
+            &response,
+            "NextToken",
+            NEXT_TOKEN_INVALID,
+        );
+        assert!(
+            !response["Message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(&token),
+            "case {case}: the refusal must not echo the token, got {response}"
+        );
+    }
 }
 
 /// The fixed sentence Systems Manager words for

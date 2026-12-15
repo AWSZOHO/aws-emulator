@@ -140,12 +140,15 @@ impl From<DeleteResourcePolicyErrorModeled> for DeleteResourcePolicyError {
     }
 }
 
-/// The modelled refusal for a `ResourceArn` naming no resource that can hold a policy.
-fn invalid_parameter(members: &[&str]) -> DeleteResourcePolicyError {
+/// The modelled refusal for a member whose value isn't valid, naming it and stating
+/// `message`: a `ResourceArn` that names no resource able to hold a policy is stated by the
+/// sentence naming THAT member ([`policies::RESOURCE_ARN_INVALID`]), and every other member
+/// by the exception's generic sentence ([`policies::INVALID_PARAMETER`]).
+fn invalid_parameter_stated(members: &[&str], message: &str) -> DeleteResourcePolicyError {
     DeleteResourcePolicyErrorModeled::ResourcePolicyInvalidParameterException(
         ResourcePolicyInvalidParameterException {
             parameter_names: Some(members.iter().map(|member| (*member).to_string()).collect()),
-            message: Some(policies::INVALID_PARAMETER.to_string()),
+            message: Some(message.to_string()),
         },
     )
     .into()
@@ -219,7 +222,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resource that can hold a policy is a bad parameter, and an ARN naming another
         // account or another Region names nothing reachable here.
         let Some(resource) = policies::parse_policy_resource(&input.resource_arn) else {
-            return Err(invalid_parameter(&[policies::RESOURCE_ARN_MEMBER]));
+            return Err(invalid_parameter_stated(
+                &[policies::RESOURCE_ARN_MEMBER],
+                policies::RESOURCE_ARN_INVALID,
+            ));
         };
         let region = crate::state::request_region(ctx.parts());
         if !resource.is_local(&region) {

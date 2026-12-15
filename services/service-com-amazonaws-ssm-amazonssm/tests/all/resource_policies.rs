@@ -11,7 +11,9 @@
 //!   a one-element "String or Array of strings" element written as that string, an account
 //!   principal named by its id written as that account's root ARN, and every other byte the
 //!   caller's — with the `PolicyHash` the write answered;**
-//! * **that rendering is a fixed point, and the hash is its digest, so one grant written
+//! * **that rendering is a fixed point, and the hash is its digest — 32 lowercase
+//!   hexadecimal characters, the width the service answers and the reads round-trip — so one
+//!   grant written
 //!   two ways reads back as one text under one hash and a document changed in any other way
 //!   hashes to a different one;**
 //! * **every one of the three operations resolves its `ResourceArn` against the store that
@@ -37,7 +39,8 @@
 //!   nothing and is refused `ResourcePolicyNotFoundException`;**
 //! * **a `Policy` that is not a resource-policy document is refused
 //!   `MalformedResourcePolicyDocumentException`, a `ResourceArn` naming no resource that
-//!   can hold a policy `ResourcePolicyInvalidParameterException`, one naming a parameter
+//!   can hold a policy `ResourcePolicyInvalidParameterException` whose sentence NAMES that
+//!   member rather than saying some parameter isn't valid, one naming a parameter
 //!   or document this account does not hold — or one of another account or Region —
 //!   `ResourceNotFoundException`, and a request past either documented limit
 //!   `ResourcePolicyLimitExceededException`.**
@@ -85,6 +88,11 @@ const ONLY_ADVANCED_MESSAGE: &str = "Only advanced parameters can be shared";
 
 /// What a `Policy` that cannot be read is refused with. Fixed text, no variable part.
 const MALFORMED_POLICY_MESSAGE: &str = "Policy is malformed and cannot be parsed";
+
+/// What a `ResourceArn` naming no resource that can hold a resource policy is refused with:
+/// the sentence NAMES that member, and carries nothing of the value the caller sent. Written
+/// out here rather than read from the crate, so the wording itself is what is checked.
+const RESOURCE_ARN_INVALID: &str = "ResourceArn is invalid";
 
 /// What an ARN naming a parameter this account does not hold is refused with: the ARN is
 /// the request's own.
@@ -226,10 +234,16 @@ async fn policies_of(router: &MultiServiceRouter, case: &str, resource_arn: &str
         .unwrap_or_else(|| panic!("case {case:?}: a read reports Policies, got {response}"))
 }
 
-/// Whether `value` is the digest form a `PolicyHash` carries: lowercase hexadecimal of a
-/// 256-bit digest.
+/// How many characters a `PolicyHash` is: `PolicyHash` is an unconstrained string in the
+/// model (`smithy_query(query="shape",shape="PolicyHash")`), so the width is the service's
+/// recorded behaviour — 32 lowercase hexadecimal characters. Written out here rather than
+/// read from the crate, so the width itself is what the assertions check.
+const POLICY_HASH_CHARACTERS: usize = 32;
+
+/// Whether `value` is the digest form a `PolicyHash` carries: lowercase hexadecimal, of the
+/// width above.
 fn is_policy_hash(value: &str) -> bool {
-    value.len() == 64
+    value.len() == POLICY_HASH_CHARACTERS
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
@@ -696,7 +710,7 @@ async fn an_update_proceeds_only_against_the_stored_policy_version() {
             }
             Addressed::UnknownHash => {
                 fields.insert("PolicyId".into(), json!(policy_id));
-                fields.insert("PolicyHash".into(), json!("f".repeat(64)));
+                fields.insert("PolicyHash".into(), json!("f".repeat(POLICY_HASH_CHARACTERS)));
             }
             Addressed::UnknownId => {
                 fields.insert("PolicyId".into(), json!("00000000-0000-4000-8000-000000000000"));
@@ -835,7 +849,7 @@ async fn a_delete_removes_only_the_policy_its_id_and_hash_name() {
         let mut body = json!({
             "ResourceArn": resource_arn,
             "PolicyId": if row.stored_id { policy_id.clone() } else { "00000000-0000-4000-8000-000000000000".to_string() },
-            "PolicyHash": if row.stored_hash { policy_hash.clone() } else { "f".repeat(64) },
+            "PolicyHash": if row.stored_hash { policy_hash.clone() } else { "f".repeat(POLICY_HASH_CHARACTERS) },
         });
         if let Some(mode) = row.deletion_mode {
             body.as_object_mut()
@@ -1043,7 +1057,7 @@ async fn a_resource_arn_naming_no_policy_holding_resource_is_refused() {
                 json!({
                     "ResourceArn": resource_arn,
                     "PolicyId": "00000000-0000-4000-8000-000000000000",
-                    "PolicyHash": "f".repeat(64),
+                    "PolicyHash": "f".repeat(POLICY_HASH_CHARACTERS),
                 }),
             ),
         ];
@@ -1059,6 +1073,19 @@ async fn a_resource_arn_naming_no_policy_holding_resource_is_refused() {
                 response["ParameterNames"].as_array().cloned().unwrap_or_default(),
                 vec![Value::String("ResourceArn".to_string())],
                 "case {case:?}: expected {operation} to name ResourceArn, got {response}"
+            );
+            // The sentence NAMES that member rather than saying some parameter isn't valid,
+            // so a multi-parameter call can be corrected from the refusal — and carries
+            // nothing of the ARN the caller sent.
+            let message = error_message(&response);
+            assert_eq!(
+                message, RESOURCE_ARN_INVALID,
+                "case {case:?}: expected {operation} to state {RESOURCE_ARN_INVALID:?}, got \
+                 {response}"
+            );
+            assert!(
+                !message.contains(resource_arn),
+                "case {case:?}: the sentence must not echo the ARN, got {message:?}"
             );
         }
     }
@@ -1855,7 +1882,7 @@ async fn an_arn_addresses_the_resource_the_endpoint_holds() {
                 json!({
                     "ResourceArn": resource_arn,
                     "PolicyId": "00000000-0000-4000-8000-000000000000",
-                    "PolicyHash": "f".repeat(64),
+                    "PolicyHash": "f".repeat(POLICY_HASH_CHARACTERS),
                 }),
             ),
         ];

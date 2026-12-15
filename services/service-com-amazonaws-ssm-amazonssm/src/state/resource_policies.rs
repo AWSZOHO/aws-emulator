@@ -97,6 +97,18 @@ pub const NEXT_TOKEN_MEMBER: &str = "NextToken";
 pub const INVALID_PARAMETER: &str = "One or more parameters specified for the call aren't \
      valid. Verify the parameters and their values and try again.";
 
+/// What the resource-policy plane says of a `ResourceArn` it can read as the ARN of no
+/// resource able to hold a resource policy: the sentence NAMES that member, as fixed text
+/// with nothing of the request in it — the ARN the caller sent is not echoed back.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, unit
+/// `ssm.get-resource-policies-opsitem-arn-rejected`): an ARN of a resource type that holds no
+/// policy is refused 400 `ResourcePolicyInvalidParameterException` beside this sentence
+/// rather than the generic one above, so a caller of a multi-parameter call learns WHICH
+/// parameter was rejected. Every operation of the plane reads its `ResourceArn` the one way
+/// ([`parse_policy_resource`]), so each states this one sentence for it.
+pub const RESOURCE_ARN_INVALID: &str = "ResourceArn is invalid";
+
 /// What `MalformedResourcePolicyDocumentException` says of a text that is not a readable
 /// policy document: the resource-policy plane reports that the document could not be
 /// parsed, and names nothing from the request.
@@ -420,16 +432,29 @@ pub fn resolve_holder(
     }
 }
 
-/// The `PolicyHash` of a policy document: the digest of the document as it is stored,
-/// rendered lowercase hexadecimal.
+/// How many lowercase hexadecimal characters a `PolicyHash` is.
 ///
-/// The same content digest this service hashes a document's content with
-/// ([`super::document_content_hash`]), for the same reason: it is derived from the
-/// CONTENT, so the hash a write answers is reproducible from the policy a read reports
-/// and an obsolete hash is recognisable as one. Not a per-run value, and not a secret.
+/// `PolicyHash` is an unconstrained string in the model
+/// (`smithy_query(query="shape",shape="PolicyHash")`), so the width is RECORDED BEHAVIOUR
+/// (corpus `simparity-behavioral-aws-v1`, unit
+/// `ssm.resource-policy-update-replaces-document-and-hash`): the value a write answers and
+/// the reads round-trip is 32 lowercase hexadecimal characters, which is 128 bits of digest.
+pub const POLICY_HASH_CHARACTERS: usize = 32;
+
+/// The `PolicyHash` of a policy document: the digest of the document as it is stored,
+/// rendered lowercase hexadecimal in the width the service answers
+/// ([`POLICY_HASH_CHARACTERS`]).
+///
+/// Derived from the document's CONTENT — the leading half of the content digest this
+/// service hashes a document's content with ([`super::document_content_hash`]) — so the
+/// hash a write answers is reproducible from the policy a read reports, two writes of one
+/// document answer one hash, a document changed in any way hashes to another, and an
+/// obsolete hash is recognisable as one. Not a per-run value, and not a secret.
 #[must_use]
 pub fn policy_hash(policy: &str) -> String {
-    super::document_content_hash(policy)
+    let mut digest = super::document_content_hash(policy);
+    digest.truncate(POLICY_HASH_CHARACTERS);
+    digest
 }
 
 /// One attached resource policy: the policy's id, the document as stored, and the

@@ -214,6 +214,76 @@ pub fn filter_rejection(
     })
 }
 
+/// The input member a related-item listing names the OpsItem it reports the items of, which
+/// is the member every refusal of this listing's own rules reports as at fault.
+pub const OPS_ITEM_ID_MEMBER: &str = "OpsItemId";
+
+/// The input member that resumes a page of them, on the same terms.
+pub const NEXT_TOKEN_MEMBER: &str = "NextToken";
+
+/// What a related-item listing that names no OpsItem is refused with: the member and the
+/// requirement, as fixed text carrying nothing of the request.
+///
+/// `OpsItemId` is optional in the model, and the listing is nevertheless OF one OpsItem —
+/// "lists all related-item resources associated with a Systems Manager OpsCenter OpsItem"
+/// (`smithy_query(query="doc",shape="ListOpsItemRelatedItems")`) — so a request naming none
+/// names nothing to list the related items of.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, unit
+/// `ssm.ops-item-related-items-invalid-parameter-rejected`): such a call is refused 400
+/// `OpsItemInvalidParameterException` with this sentence and this member in
+/// `ParameterNames`, rather than served an empty page.
+pub const OPS_ITEM_ID_REQUIRED: &str = "OpsItemId is required.";
+
+/// The one filter key a listing may narrow by BESIDE the OpsItem it names, from the sentence
+/// the refusal below states: the resource type of the related item.
+pub const COMBINABLE_FILTER_KEY: &str = "ResourceType";
+
+/// What a listing that narrows by any OTHER filter key is refused with, naming the member
+/// that may only be combined with [`COMBINABLE_FILTER_KEY`] and the key it may be combined
+/// with — fixed text carrying nothing of the request.
+///
+/// RECORDED BEHAVIOUR (same unit): a listing of one OpsItem narrowed by an `AssociationId`
+/// filter is refused 400 `OpsItemInvalidParameterException` with this sentence and
+/// `OpsItemId` in `ParameterNames`. Since the OpsItem is required ([`OPS_ITEM_ID_REQUIRED`]),
+/// the resource type is the one property of a related item this listing narrows by at all.
+pub const OPS_ITEM_ID_COMBINATION: &str =
+    "OpsItemId should only be used in combination of ResourceType filter key.";
+
+/// What a `NextToken` this listing did not hand out is refused with: the member and the
+/// verdict, as fixed text carrying nothing of the token the caller sent.
+///
+/// RECORDED BEHAVIOUR (same unit): a token this listing never issued is refused 400
+/// `OpsItemInvalidParameterException` with this sentence and `NextToken` in
+/// `ParameterNames`.
+pub const NEXT_TOKEN_INVALID: &str = "NextToken is invalid.";
+
+/// The refusal of this listing's own rule `sentence` about `member`: the sentence, followed
+/// by the frame this service appends to a refusal it worded itself
+/// ([`super::ops_items::ops_item_invalid_parameter_message`], whose only variable part is
+/// the serving response's own request id).
+///
+/// One builder, so each of the three rules this listing is held to refuses in the one shape
+/// a client reads.
+pub fn listing_rejection(member: &str, sentence: &str) -> ParameterRejection {
+    ParameterRejection::new(
+        member,
+        super::ops_items::ops_item_invalid_parameter_message(sentence),
+    )
+}
+
+/// Why a listing that names an OpsItem may not narrow by the filter keys `keys`, or `None`
+/// when every one of them is the key it may be combined with ([`COMBINABLE_FILTER_KEY`]).
+///
+/// The keys are the ones the request carried, already held to the model's own value set
+/// ([`filter_rejection`]).
+pub fn filter_combination_rejection<'a>(
+    mut keys: impl Iterator<Item = &'a str>,
+) -> Option<ParameterRejection> {
+    keys.any(|key| key != COMBINABLE_FILTER_KEY)
+        .then(|| listing_rejection(OPS_ITEM_ID_MEMBER, OPS_ITEM_ID_COMBINATION))
+}
+
 /// One related-item association as the store holds it.
 ///
 /// Every member `ListOpsItemRelatedItems` reports is here, so a listing projects this
