@@ -48,7 +48,7 @@ const MAX_PAGES: usize = 50;
 
 /// An Amazon SNS client over the in-process callback into this emulator: the SDK's own
 /// serializer and signer, reaching the same router the tagging calls below reach.
-fn sns(router: &MultiServiceRouter) -> ::aws_sdk_sns::Client {
+pub(crate) fn sns(router: &MultiServiceRouter) -> ::aws_sdk_sns::Client {
     let callback = EmbeddedEmulator::from_router(router.clone());
     let config = ::aws_sdk_sns::Config::builder()
         .behavior_version(::aws_sdk_sns::config::BehaviorVersion::latest())
@@ -65,7 +65,7 @@ fn sns(router: &MultiServiceRouter) -> ::aws_sdk_sns::Client {
 }
 
 /// One modelled tag, as the SDK's own builder renders it.
-fn tag(key: &str, value: &str) -> ::aws_sdk_sns::types::Tag {
+pub(crate) fn tag(key: &str, value: &str) -> ::aws_sdk_sns::types::Tag {
     ::aws_sdk_sns::types::Tag::builder()
         .key(key)
         .value(value)
@@ -109,7 +109,7 @@ async fn get_resources(router: &MultiServiceRouter, request: &Value) -> (u16, Va
 /// one answer is carried into the next request until it comes back empty, which is how a
 /// client's paginator walks this operation. Every page is asserted to be the modelled success,
 /// so a filter that selects nothing is read as the empty list it is and not as a refusal.
-async fn index(
+pub(crate) async fn index(
     router: &MultiServiceRouter,
     case: &str,
     request: &Value,
