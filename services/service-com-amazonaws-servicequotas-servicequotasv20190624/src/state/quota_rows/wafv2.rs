@@ -55,7 +55,15 @@ use super::*;
 /// published over), the IP ADDRESSES one IP SET may hold the quota published under
 /// `L-B24834C1` (10000, counted on the IP SET — so the row names that resource type — and
 /// NOT adjustable) and the WEB ACL CAPACITY UNITS of one regional RULE GROUP the quota
-/// published under `L-91DEFBB6` (counted on the RULE GROUP).
+/// published under `L-91DEFBB6` (counted on the RULE GROUP, at the capacity figure it states
+/// for that code). It states five further bindings: the `Description` published under
+/// `L-B24834C1` states the IP addresses ALLOWED in an IP set, the AWS Verified Access INSTANCE
+/// associations of one regional web ACL are the quota published under `L-08788A4E` (100, a row
+/// of the association class), the CUSTOM RESPONSE HEADERS of one regional web ACL or rule
+/// group the quota published under `L-E4E414A8` (100) and the inspectable request-body size,
+/// in kilobytes, of the Application Load Balancer and AWS AppSync protections the quota
+/// published under `L-8B48556D` (published in `Unit` `None`, the unit being stated in the
+/// quota's own name).
 ///
 /// THE ADJUSTABILITY OF A CODE is reported by the recorded listing per CODE rather than per
 /// plane, so every row below carries the adjustability recorded for ITS code — and, for a
@@ -81,11 +89,9 @@ use super::*;
 /// published `Description` no source available here states carries none, rather than a
 /// sentence this emulator words itself.
 ///
-/// The per-web-ACL IP set references,
-/// which this catalog used to key on `L-BF0029B0`, are carried by `L-08788A4E` as the
-/// module header says a code whose own quota no source names does.
-/// That is not a claim that AWS publishes that plane under that code, and it is replaced
-/// the moment the quota that code publishes can be sourced. The rules of one rule group,
+/// The per-web-ACL IP set references, the web ACLs of one CloudFront distribution and the
+/// CloudFront body-inspection size, which this catalog used to key on `L-08788A4E`,
+/// `L-E4E414A8` and `L-8B48556D`, the rules of one rule group,
 /// the tags of one resource, the scope-down statements of one managed rule group reference,
 /// the characters of one regular expression and the inspectable request-body size of a
 /// regional resource, which this catalog used to key on `L-D9F31E8A`, `L-C5E4D334`,
@@ -119,14 +125,24 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
             .adjustable_at(LEVEL_ACCOUNT, "AWS::WAFv2::WebACL")
             .counted_per_resource()
             .describe("The maximum number of text transformations in one rule."),
-        // A code whose own published quota no source available here states, carrying the
-        // plane the `L-BF0029B0` binding displaced (see the header), at this code's own
-        // recorded adjustability and the level that follows from it.
-        quota("IP set references per web ACL", 50.0)
-            .code("L-08788A4E")
-            .adjustable_at(LEVEL_ALL, "AWS::WAFv2::WebACL")
-            .counted_per_resource()
-            .describe("The maximum number of IP set references in one web ACL."),
+        // The AWS Verified Access INSTANCE associations of ONE regional web ACL, which the
+        // recorded listing publishes under this code at 100: a row of the association class, so
+        // it is counted on the web ACL and raised per web ACL as well as account-wide, under
+        // the name and the sentence it states for the plane. The per-web-ACL IP set references
+        // this code had carried are left with no code of their own and are therefore published
+        // under no row (see the header).
+        quota(
+            "Maximum number of AWS Verified Access instance associations per web ACL in WAF \
+             for regional",
+            100.0,
+        )
+        .code("L-08788A4E")
+        .adjustable_at(LEVEL_ALL, "AWS::WAFv2::WebACL")
+        .counted_per_resource()
+        .describe(
+            "The maximum number of AWS Verified Access instance associations per web ACL for \
+             regional.",
+        ),
         quota("IP addresses per IP set", 10_000.0)
             .code("L-0A8A309C")
             .fixed()
@@ -262,20 +278,30 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
             .code("L-74EBD1DD")
             .fixed()
             .describe("The maximum number of token domains configured on one web ACL."),
-        quota("Body inspection size for CloudFront distributions", 65_536.0)
-            .code("L-8B48556D")
-            .unit("Bytes")
-            .fixed()
-            .describe(
-                "The maximum size, in bytes, of the request body AWS WAF inspects for a \
-                 CloudFront distribution.",
-            ),
+        // The request body AWS WAF inspects for the two protections this row's own name lists,
+        // which the recorded listing publishes under this code: the service states the unit in
+        // the name, so the row is published in `Unit` `None` rather than in bytes, and its
+        // figure is the kilobytes AWS's published WAF quotas give those two protections
+        // ([`PUBLISHED_ALB_APPSYNC_BODY_INSPECTION_KILOBYTES`]). The CloudFront body-inspection
+        // size this code had carried is left with no code of its own and is therefore published
+        // under no row (see the header).
+        quota(
+            "Maximum size in kilobytes of a web request body that can be inspected for \
+             Application Load Balancer and AWS AppSync protections",
+            PUBLISHED_ALB_APPSYNC_BODY_INSPECTION_KILOBYTES,
+        )
+        .code("L-8B48556D")
+        .fixed()
+        .describe(
+            "The maximum size in kilobytes of a web request body that can be inspected for \
+             Application Load Balancer and AWS AppSync protections.",
+        ),
         // The WEB ACL CAPACITY UNITS of ONE regional RULE GROUP, which the recorded listing
         // publishes under this code: a bare COUNT of capacity units, counted on the RULE
         // GROUP rather than on a web ACL — so the row names that resource type — under the
         // name and the sentence of the capacity-unit class as this service words it for its
-        // web ACL plane (`L-D9F31E8A`). Its published figure is the one AWS's published WAF
-        // quotas give a rule group's capacity ([`PUBLISHED_RULE_GROUP_CAPACITY_UNITS`]). The
+        // web ACL plane (`L-D9F31E8A`). Its published figure is the one the recorded listing
+        // states under this code ([`PUBLISHED_RULE_GROUP_CAPACITY_UNITS`]). The
         // inspectable request-body size of a regional resource this code had carried is left
         // with no code of its own and is therefore published under no row (see the header).
         quota(
@@ -363,7 +389,7 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
         .fixed()
         .adjustable_at(LEVEL_ACCOUNT, "AWS::WAFv2::IPSet")
         .counted_per_resource()
-        .describe("The maximum number of IP addresses in an IP set for regional."),
+        .describe("The maximum number of IP addresses allowed in an IP set for regional."),
         // The API Gateway REST API associations of ONE regional web ACL, which AWS
         // publishes as adjustable for an individual web ACL as well as for the account,
         // counted on the web ACL.
@@ -489,11 +515,25 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
             "The maximum number of web ACL capacity units allowed in a web ACL for \
              regional.",
         ),
-        quota("Web ACLs per CloudFront distribution", 1.0)
-            .code("L-E4E414A8")
-            .adjustable_at(LEVEL_ALL, "AWS::WAFv2::WebACL")
-            .counted_per_resource()
-            .describe("The maximum number of web ACLs associated with one CloudFront distribution."),
+        // The CUSTOM RESPONSE HEADERS of one regional web ACL or rule group, which the recorded
+        // listing publishes under this code at 100: a row of the per-web-ACL-or-rule-group
+        // class, so it is counted on the web ACL and raised per web ACL as well as
+        // account-wide, under the name and the sentence it states for the plane — the sentence
+        // of the regional class, like its custom-REQUEST-header sibling (`L-2D9CB303`). The web
+        // ACLs of one CloudFront distribution this code had carried are left with no code of
+        // their own and are therefore published under no row (see the header).
+        quota(
+            "Maximum number of custom response headers per web ACL or rule group for \
+             regional",
+            100.0,
+        )
+        .code("L-E4E414A8")
+        .adjustable_at(LEVEL_ALL, "AWS::WAFv2::WebACL")
+        .counted_per_resource()
+        .describe(
+            "The maximum number of custom response headers per web ACL or rule group for \
+             regional.",
+        ),
     ]
 }
 
@@ -506,9 +546,19 @@ const WAF_USAGE_METRIC_SERVICE: &str = "AWS WAF";
 
 /// The default WEB ACL CAPACITY UNITS AWS publishes for one regional RULE GROUP.
 ///
-/// SOURCE: AWS's published AWS WAF quotas (the "AWS WAF quotas" page of the AWS WAF
-/// Developer Guide), which publishes the capacity units of one rule group at this figure.
-/// The recorded listing states which code the plane is published under but not the figure
-/// under it, so the published figure is carried here and named rather than spelled at the
-/// row.
-const PUBLISHED_RULE_GROUP_CAPACITY_UNITS: f64 = 1500.0;
+/// SOURCE: the recorded default-quota listing of `wafv2`, which publishes the capacity units
+/// of one rule group at this figure under `L-91DEFBB6` — the same figure it publishes for the
+/// capacity units of one web ACL. It is held here rather than spelled at the row so the figure
+/// and the plane it belongs to are stated together.
+const PUBLISHED_RULE_GROUP_CAPACITY_UNITS: f64 = 5000.0;
+
+/// The KILOBYTES of a web request body AWS WAF inspects for Application Load Balancer and AWS
+/// AppSync protections.
+///
+/// SOURCE: AWS's published AWS WAF quotas (the "AWS WAF quotas" page of the AWS WAF Developer
+/// Guide), which publishes the inspectable body size of those two protections at this figure,
+/// beside the 64 kilobytes it publishes for the protections the sibling row (`L-D95DED7E`)
+/// names. The recorded listing states which code the plane is published under and that it is
+/// published in `Unit` `None` but not the figure under it, so the published figure is carried
+/// here and named rather than spelled at the row.
+const PUBLISHED_ALB_APPSYNC_BODY_INSPECTION_KILOBYTES: f64 = 8.0;

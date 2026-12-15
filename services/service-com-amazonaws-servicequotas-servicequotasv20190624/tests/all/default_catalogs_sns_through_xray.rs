@@ -238,13 +238,17 @@ const ROWS: &[Row] = &[
     Row {
         service_code: "sns",
         quota_code: "L-A228E0EB",
-        quota_name: "Message Size",
-        value: 262_144.0,
-        unit: "Bytes",
+        quota_name: "SetPlatformApplicationAttributes Transactions per Second",
+        value: 900.0,
+        unit: "None",
         adjustable: true,
-        description: "The size, in bytes, of a published message.",
-        period: None,
-        metric: Metric::None,
+        description: "The maximum number of times the SetPlatformApplicationAttributes action \
+                      can be called per second.",
+        period: Some((1, "SECOND")),
+        metric: Metric::Calls {
+            usage_service: "SNS",
+            api: "SetPlatformApplicationAttributes",
+        },
         resource_plane: None,
     },
     Row {
@@ -1266,6 +1270,10 @@ const UNPUBLISHED: &[(&str, &str)] = &[
     // word it with: the service publishes that rate as a count of MESSAGES per second, so
     // no row carries a `Publish` call rate.
     ("sns", "Publish Transactions per Second"),
+    // The MESSAGE SIZE plane, which `L-A228E0EB` carried until the recorded listing bound that
+    // code to the `SetPlatformApplicationAttributes` rate: that binding vacated a code for the
+    // message-ATTRIBUTE plane and none for this one, so it is left with no code of its own.
+    ("sns", "Message Size"),
     ("sqs", "Message Retention Period"),
     ("sqs", "Transactions per Second per API Action"),
     ("sqs", "FIFO Queue Transactions per Second"),
@@ -1304,7 +1312,14 @@ const UNPUBLISHED: &[(&str, &str)] = &[
     ("storagegateway", "File shares per file gateway"),
     ("timestream", "Query timeout"),
     ("timestream", "Magnetic store retention"),
-    ("timestream", "DescribeTable request rate"),
+    // The `Query` rate, the `DescribeEndpoints` rate and the measure VALUES of one
+    // multi-measure record, which `L-89E3B36D`, `L-FA296006` and `L-9F20DF3A` carried until the
+    // recorded listing bound those codes to the `DescribeTable`, `DeleteScheduledQuery` and
+    // `ResumeBatchLoadTask` rates: those bindings vacated no code, so the three planes are left
+    // with none of their own.
+    ("timestream", "Query request rate"),
+    ("timestream", "DescribeEndpoints request rate"),
+    ("timestream", "Measure values per record"),
     ("timestream", "Query string length"),
     ("timestream", "CancelQuery request rate"),
     ("vpc", "Entries per customer-managed prefix list"),
@@ -1337,12 +1352,24 @@ const UNPUBLISHED: &[(&str, &str)] = &[
     ("wafv2", "Regular expressions per regex pattern set"),
     ("wafv2", "Regex pattern sets per Region"),
     ("wafv2", "Rate-based rules per web ACL"),
+    // The per-web-ACL IP set references, the web ACLs of one CloudFront distribution and the
+    // CloudFront body-inspection size, which `L-08788A4E`, `L-E4E414A8` and `L-8B48556D`
+    // carried until the recorded listing bound those codes to the Verified Access instance
+    // associations, the custom response headers and the ALB/AppSync body-inspection size:
+    // those bindings vacated no code, so the three planes are left with none of their own.
+    ("wafv2", "IP set references per web ACL"),
+    ("wafv2", "Web ACLs per CloudFront distribution"),
+    ("wafv2", "Body inspection size for CloudFront distributions"),
     ("workspaces", "Connection alias associations per alias"),
     ("workspaces", "Rate of DescribeAccount requests"),
     ("workspaces", "Rate of CreateTags requests"),
     ("workspaces", "Certificate-based authentication certificates per directory"),
     ("workspaces", "Rate of StartWorkspaces requests"),
     ("workspaces", "Rate of StopWorkspaces requests"),
+    // The `DeleteTags` rate, which `L-9C1F7EB2` carried until the recorded listing bound that
+    // code to the `Graphics.g7.8xlarge` bundle plane: the binding vacated no code, so the rate
+    // is left with none of its own.
+    ("workspaces", "Rate of DeleteTags requests"),
     ("xray", "Sampling rules"),
     ("xray", "Rate of BatchGetTraces requests"),
     ("xray", "Rate of PutTraceSegments requests"),

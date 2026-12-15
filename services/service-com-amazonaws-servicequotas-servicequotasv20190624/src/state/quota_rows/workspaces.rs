@@ -35,7 +35,9 @@ use super::*;
 /// `L-2F7BEDD3` (the General Purpose PERFORMANCE streaming instances of its WorkSpaces
 /// Pools, 50) and under `L-337DA39D` (`Graphics.gr6.8xlarge WorkSpaces`), under
 /// `L-925915DC` (`Graphics.g6.2xlarge WorkSpaces`, 0) and under `L-465DA8AF` (the
-/// GeneralPurpose 4xlarge streaming instances of the account's WorkSpaces), every one of them
+/// GeneralPurpose 4xlarge streaming instances of the account's WorkSpaces), and under
+/// `L-254B485B` (`GraphicsPro WorkSpaces`, 0) and `L-9C1F7EB2` (`Graphics.g7.8xlarge
+/// WorkSpaces`, whose count is published under the series that spelling gives), every one of them
 /// metered by that
 /// plane's resource count and described by that plane's own sentence — except the
 /// per-directory plane, which is counted on one directory rather than on the account and
@@ -43,7 +45,7 @@ use super::*;
 /// connection-alias
 /// association count, the `DescribeAccount` and `CreateTags` rates, the per-directory
 /// certificate count, the `StartWorkspaces`, `AssociateIpGroups`, `RebootWorkspaces`,
-/// `StopWorkspaces` and `CreateWorkspaces`
+/// `StopWorkspaces`, `CreateWorkspaces` and `DeleteTags`
 /// rates, the image copy requests in progress, the account's REGISTERED DIRECTORIES
 /// and the per-Region IP access control groups
 /// this catalog used to key on those
@@ -66,12 +68,13 @@ use super::*;
 /// plane, so every row below carries the adjustability recorded for ITS code rather than
 /// one its plane would imply.
 ///
-/// THE CODE NO SOURCE BINDS. `L-158CE743` is a code this catalog publishes whose own quota
+/// THE CODES NO SOURCE BINDS. `L-158CE743` is a code this catalog publishes whose own quota
 /// no source available here names: the recording fixes its limit (0) and its adjustability
 /// and nothing else, so the row keeps that limit and carries the plane the `L-9A67B5CB`
 /// binding displaced — the `DeleteIpGroup` rate — for the members no source states, as the
-/// module header says such a row does. That is not a claim that AWS publishes that rate
-/// under that code.
+/// module header says such a row does. `L-07C6D3A5` is another: it carries the account's
+/// IMAGES, the plane the `L-254B485B` binding displaced. Neither row is a claim that AWS
+/// publishes that quota under that code.
 ///
 /// WHAT IS STILL UNBOUND. The recorded listing shows that the quota published under each of
 /// this catalog's REMAINING codes is not the row served under it here, but states neither
@@ -106,14 +109,16 @@ pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
             "Graphics WorkSpaces",
         )
         .fixed(),
-        resource_count_plane(
-            "L-07C6D3A5",
-            "GraphicsPro WorkSpaces",
-            0.0,
-            WORKSPACES_USAGE_SERVICE,
-            "GraphicsProWorkSpace",
-            "GraphicsPro WorkSpaces",
-        ),
+        // A code whose own published quota no source available here states, carrying the plane
+        // the `L-254B485B` binding displaced — the account's WorkSpaces IMAGES — at this code's
+        // own recorded adjustability (see the header). That is not a claim that AWS publishes
+        // that plane under this code.
+        quota("Images", 5.0)
+            .code("L-07C6D3A5")
+            .describe(
+                "The maximum number of WorkSpaces images in this account in the current \
+                 Region.",
+            ),
         resource_count_plane(
             "L-0B7D5CA2",
             "Graphics.g4dn WorkSpaces",
@@ -152,12 +157,19 @@ pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
                 "The maximum number of custom WorkSpaces Personal bundles in this account \
                  in the current Region.",
             ),
-        quota("Images", 5.0)
-            .code("L-254B485B")
-            .describe(
-                "The maximum number of WorkSpaces images in this account in the current \
-                 Region.",
-            ),
+        // The `GraphicsPro` bundle plane, which the recorded listing publishes under this code
+        // like the other bundle rows: a counted plane of the account, metered by that plane's
+        // own resource count over the window those counts are published over. The account's
+        // IMAGES this code had carried are published under `L-07C6D3A5` above, the code this
+        // binding vacated.
+        resource_count_plane(
+            "L-254B485B",
+            "GraphicsPro WorkSpaces",
+            HARDWARE_FAMILY_LIMIT,
+            WORKSPACES_USAGE_SERVICE,
+            "GraphicsProWorkSpace",
+            "GraphicsPro WorkSpaces",
+        ),
         // The General Purpose PERFORMANCE streaming instances of the account's WorkSpaces
         // Pools, which the recorded listing publishes under this code at 50: a counted plane
         // of the account, so it is metered by that plane's own resource count over the
@@ -264,7 +276,17 @@ pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
             "StandbyWorkSpace",
             "Standby WorkSpaces",
         ),
-        rate("L-9C1F7EB2", "DeleteTags", 5.0),
+        // The `Graphics.g7.8xlarge` bundle plane, which the recorded listing publishes under
+        // this code like the other bundle rows — a counted plane of the account, metered by
+        // that plane's own resource count over the window those counts are published over,
+        // never as a per-second call count of an API. The `DeleteTags` rate this code had
+        // carried is left with no code of its own and is therefore published under no row (see
+        // the header).
+        graphics_bundle(
+            "L-9C1F7EB2",
+            "Graphics.g7.8xlarge",
+            "GraphicsG78xlargeWorkSpace",
+        ),
         rate("L-BCACAEBC", "DeleteWorkspaceImage", 5.0),
         graphics_bundle(
             "L-BD784BE1",

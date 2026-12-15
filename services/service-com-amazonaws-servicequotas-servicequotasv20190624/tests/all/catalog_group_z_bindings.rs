@@ -406,7 +406,6 @@ const DISPLACED: &[(&str, &str, &str)] = &[
         "L-4659BFC2",
         "GetDataProtectionPolicy Transactions per Second",
     ),
-    ("timestream", "L-71D80F70", "DescribeEndpoints request rate"),
     ("vpc-lattice", "L-D64E952E", "Targets per target group"),
     (
         "vpc-lattice",
@@ -420,6 +419,10 @@ const DISPLACED: &[(&str, &str, &str)] = &[
 /// quota under an identity AWS never assigned it.
 const UNCITED: &[(&str, &str)] = &[
     ("sns", "ListSubscriptions Transactions per Second"),
+    // The `DescribeEndpoints` rate, which `L-FA296006` carried until the recorded listing bound
+    // that code to the `DeleteScheduledQuery` rate: that binding vacated no code, so the rate is
+    // left with none of its own.
+    ("timestream", "DescribeEndpoints request rate"),
     // The measure-name length, which `L-3F031494` carried until the recorded listing bound
     // that code to the DIMENSIONS of one table: the binding vacated no code, so the plane is
     // left with none of its own.

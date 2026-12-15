@@ -23,10 +23,10 @@
 //!   only.
 //!
 //! The pinned table spans what a binding can get wrong: a rate published at ONE call per
-//! second and as NOT adjustable beside rates published at 900 and 30 000, a counted plane
-//! with no window and no usage metric, a metered plane over the five-minute window a
-//! resource count is published on, a rate metered by a resource-usage series rather than by
-//! an API call count, and a quota measured in `Bytes` beside the counted ones.
+//! second and as NOT adjustable beside rates published at 900, 30 000 and the ten this
+//! service publishes its permission APIs at, a counted plane with no window and no usage
+//! metric, a metered plane over the five-minute window a resource count is published on, and
+//! a rate metered by a resource-usage series rather than by an API call count.
 //!
 //! The harness (`client`, `emulator`, `default_quotas`) is the one `quota_workflow.rs`
 //! owns, and "is this a code AWS mints" is asked through `catalog_identity.rs`'s single
@@ -169,17 +169,43 @@ const BOUND: &[Bound] = &[
         period: Some((5, "MINUTE")),
         metric: Some(("ResourceCount", "Maximum", "ApproximateNumberOfTopics")),
     },
-    // A plane published over no window and with no usage metric at all: the shape of one
-    // message, measured in `Bytes`.
+    // A plane published over no window and with no usage metric at all: the FILTER POLICIES of
+    // one topic, a count of what one topic carries rather than of what an account does.
     Bound {
-        quota_code: "L-A228E0EB",
-        quota_name: "Message Size",
-        value: 262_144.0,
-        unit: "Bytes",
+        quota_code: "L-B96EDA7D",
+        quota_name: "Filter Policies per Topic",
+        value: 200.0,
+        unit: "None",
         adjustable: true,
-        description: "The size, in bytes, of a published message.",
+        description: "The maximum number of filter policies on one topic.",
         period: None,
         metric: None,
+    },
+    // The rate class at the 900 calls per second this service publishes its attribute APIs at,
+    // under the code the recorded listing binds that action to.
+    Bound {
+        quota_code: "L-A228E0EB",
+        quota_name: "SetPlatformApplicationAttributes Transactions per Second",
+        value: 900.0,
+        unit: "None",
+        adjustable: true,
+        description: "The maximum number of times the SetPlatformApplicationAttributes action \
+                      can be called per second.",
+        period: Some((1, "SECOND")),
+        metric: Some(("CallCount", "Sum", "SetPlatformApplicationAttributes")),
+    },
+    // The rate of the action whose sibling `RemovePermission` this service publishes at the
+    // same ten calls per second, under the code the recorded listing binds it to.
+    Bound {
+        quota_code: "L-A05852B7",
+        quota_name: "AddPermission Transactions per Second",
+        value: 10.0,
+        unit: "None",
+        adjustable: false,
+        description: "The maximum number of times the AddPermission action can be called per \
+                      second.",
+        period: Some((1, "SECOND")),
+        metric: Some(("CallCount", "Sum", "AddPermission")),
     },
 ];
 
@@ -190,7 +216,6 @@ const RATE_SUFFIX: &str = " Transactions per Second";
 /// prove nothing about a row of another shape.
 #[test]
 fn the_pinned_table_spans_the_classes_a_binding_can_get_wrong() {
-    let units: BTreeSet<&str> = BOUND.iter().map(|bound| bound.unit).collect();
     let windows: BTreeSet<Option<&str>> = BOUND
         .iter()
         .map(|bound| bound.period.map(|(_, unit)| unit))
@@ -206,16 +231,15 @@ fn the_pinned_table_spans_the_classes_a_binding_can_get_wrong() {
     let values: BTreeSet<u64> = BOUND.iter().map(|bound| bound.value as u64).collect();
     assert_eq!(
         (
-            units.len(),
             windows.len(),
             metrics.len(),
             values.len(),
             BOUND.iter().any(|bound| bound.adjustable),
             BOUND.iter().any(|bound| !bound.adjustable),
         ),
-        (2, 3, 4, 7, true, true),
-        "case table: expected two units {units:?}, three windows {windows:?}, four metric \
-         shapes {metrics:?}, seven limits {values:?} and both adjustabilities"
+        (3, 4, 8, true, true),
+        "case table: expected three windows {windows:?}, four metric shapes {metrics:?}, eight \
+         limits {values:?} and both adjustabilities"
     );
 }
 

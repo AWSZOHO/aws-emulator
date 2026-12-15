@@ -518,10 +518,9 @@ const DISPLACED: &[(&str, &str, &str)] = &[
 /// quota that exists in AWS look nonexistent.
 const MOVED_ONTO: &[(&str, &str, &str)] = &[
     ("sns", "L-9A72FF33", "ListSMSSandboxPhoneNumbers Transactions per Second"),
-    ("sns", "L-B96EDA7D", "GetTopicAttributes Transactions per Second"),
+    ("sns", "L-01EACE54", "GetTopicAttributes Transactions per Second"),
     ("sns", "L-A30AD1BE", "FIFO Topics per Account"),
     ("timestream", "L-8FD9593E", "UpdateTable request rate"),
-    ("timestream", "L-FA296006", "DescribeEndpoints request rate"),
     ("workspaces", "L-34D55C89", "Rate of RebuildWorkspaces requests"),
 ];
 
@@ -540,6 +539,10 @@ const UNPUBLISHED: &[(&str, &str)] = &[
     // code, so both planes are left with none of their own.
     ("timestream", "Dimensions per series"),
     ("timestream", "Measure name length"),
+    // The `DescribeEndpoints` rate, which `L-FA296006` carried until the recorded listing bound
+    // that code to the `DeleteScheduledQuery` rate: that binding vacated no code, so the rate is
+    // left with none of its own.
+    ("timestream", "DescribeEndpoints request rate"),
     ("vpc", "Versions per customer-managed prefix list"),
     ("vpc", "Traffic mirror sessions per Region"),
     ("vpc-lattice", "Target groups per rule"),

@@ -220,14 +220,14 @@ fn rows() -> Vec<PublishedRow> {
             10_000.0,
         )
         .fixed()
-        .describe("The maximum number of IP addresses in an IP set for regional."),
-        // The capacity units of one rule group: a bare COUNT in `Unit` `None`, at the figure
-        // AWS's published WAF quotas give a rule group's capacity.
+        .describe("The maximum number of IP addresses allowed in an IP set for regional."),
+        // The capacity units of one rule group: a bare COUNT in `Unit` `None`, at the figure the
+        // recorded listing publishes under that code.
         published_row(
             "wafv2",
             "L-91DEFBB6",
             "Maximum number of web ACL capacity units in a rule group in WAF for regional",
-            1500.0,
+            5000.0,
         )
         .fixed()
         .describe(
