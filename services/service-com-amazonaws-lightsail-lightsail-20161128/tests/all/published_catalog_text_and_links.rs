@@ -1578,6 +1578,12 @@ const WINDOWS_SERVER_AGREEMENT: &str =
 const WINDOWS_SERVER_2019_AGREEMENT: &str =
     "ef297a90-3ad0-4674-83b4-7f0ec07c39bb/8dcaef51-8e20-41b3-a622-57864d247f86.txt";
 
+/// The agreement AWS publishes for the Windows Server 2016 image, which a
+/// recorded answer names for that release: the row carries its own document, not
+/// the one the releases published after it share.
+const WINDOWS_SERVER_2016_AGREEMENT: &str =
+    "13c2dbc9-57fc-4958-922e-a1ba7e223b0d/fdfd055c-b2ff-4c64-a699-504da826ccd4.txt";
+
 const IMAGE_LINKS: &[ImageLinks] = &[
     ImageLinks {
         blueprint_id: "windows_server_2025",
@@ -1597,7 +1603,7 @@ const IMAGE_LINKS: &[ImageLinks] = &[
     ImageLinks {
         blueprint_id: "windows_server_2016",
         product_url: "https://aws.amazon.com/marketplace/pp/B01M7SJEU7",
-        license: ExpectedLicense::Agreement(WINDOWS_SERVER_AGREEMENT),
+        license: ExpectedLicense::Agreement(WINDOWS_SERVER_2016_AGREEMENT),
     },
     ImageLinks {
         blueprint_id: "windows_server_2022_sql_2022_express",
@@ -1695,6 +1701,12 @@ async fn every_published_image_links_to_the_listing_and_agreement_published_for_
         agreement_of("windows_server_2019"),
         agreement_of("windows_server_2022"),
         "case windows_server_2019: the agreement a recording names for this release is its own, \
+         got {windows_agreements:?}"
+    );
+    assert_ne!(
+        agreement_of("windows_server_2016"),
+        agreement_of("windows_server_2022"),
+        "case windows_server_2016: the agreement a recording names for this release is its own, \
          got {windows_agreements:?}"
     );
     assert!(

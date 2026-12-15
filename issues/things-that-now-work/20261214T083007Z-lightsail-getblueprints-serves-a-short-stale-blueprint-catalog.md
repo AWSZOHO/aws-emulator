@@ -45,3 +45,37 @@ The requirement is the catalog's membership and per-entry published metadata; th
 1. Boot the emulator from this checkout and point a lightsail client at it.
 2. Replay fixture lightsail-catalog-get-blueprints step task#1 and fixture lightsail-catalog-and-operations-lifecycle step task#4.
 3. Or by hand: call GetBlueprints and count the returned blueprints and inspect them — the list is shorter than AWS's published catalog, app blueprints AWS offers (e.g. blueprintId 'openclaw_ls_1_0') are absent so later positions name different images, and the 'windows_server_2016' entry's licenseUrl is not the EULA URL AWS publishes.
+
+## Resolution
+
+The published catalog reports every image the service offers, in the published order, so the
+answer's Nth entry is the service's Nth image. The application image the published order opens its
+application block with — the `app` row published under its own group, offered under a page of the
+AWS product site rather than through a Marketplace listing of its own — was missing from
+`src/state/blueprints.rs`, so the Marketplace-listed stacks each stood one position early and the
+first application position named another image. That row is published now, carrying the members
+the reports name for it (`group`, `type` `app`, `platform` `LINUX_UNIX`, the application-stack plan
+floor and the AWS product-site page reported at that position); it resolves for `CreateInstances`
+like any other active row, and an instance created from it reads back carrying it. The new suite
+`tests/all/blueprint_application_block.rs` pins the block's membership and positions over all three
+answers (`includeInactive` absent, false and true), the row's published members, its launch and
+read-back, and the per-image rule for agreement documents.
+
+Cause 1's quoted instance is closed with it: `windows_server_2016` linked the agreement document the
+Windows Server releases published after it share, where the report's Evidence names a document of its
+own for that release. The catalog now publishes it as `WINDOWS_SERVER_2016_LICENSE_AGREEMENT`,
+exactly as the 2019 release already carried its own, and `tests/all/published_catalog_text_and_links.rs`
+pins both per-release documents beside the shared one and asserts catalog-wide that neither release
+links a neighbour's.
+
+STILL OPEN, with nothing invented for it (the `$.blueprints[*]` key): AWS's catalog paragraph for
+the rows after `ubuntu_22_04` (the replay's first diverging position is `$.blueprints[10]`, whose
+every other member already matches), the Marketplace product codes and agreement documents of the
+application stacks, the agreement document of the row added here (a recorded answer reports the
+document FORM for it but names no path it is served at, so the optional member stays absent), and
+the rows a recorded answer serves after `plesk_ubuntu_18_0_35`. A marketing paragraph, a Marketplace
+product code and an agreement-document id are values no AWS rule produces; they are named nowhere in
+this report, in the replay detail (which withholds recorded values) or in this repository, and the
+emulator has no egress to read AWS's catalogs. Writing them from guesswork would publish exactly the
+locally authored catalog data this issue is about, so they wait for a recording that reports their
+contents.

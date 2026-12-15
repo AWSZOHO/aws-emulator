@@ -224,6 +224,22 @@ const EXPECTED: &[Expected] = &[
         publishes_product_url: true,
         publishes_license_url: true,
     },
+    // The application image the published order opens its application block with:
+    // offered under a page of the AWS product site rather than through a
+    // Marketplace listing of its own, so it publishes a page where the stacks
+    // below publish none, and no agreement document, whose path no recording
+    // names.
+    Expected {
+        blueprint_id: "openclaw_ls_1_0",
+        blueprint_type: "app",
+        name: "Openclaw",
+        group: "openclaw_ls",
+        platform: "LINUX_UNIX",
+        is_active: true,
+        min_power: APPLICATION_STACK_MIN_POWER,
+        publishes_product_url: true,
+        publishes_license_url: false,
+    },
     // The application stacks: AWS publishes each on a Marketplace listing named
     // by a product CODE, which this catalog does not hold, so these rows publish
     // neither link.

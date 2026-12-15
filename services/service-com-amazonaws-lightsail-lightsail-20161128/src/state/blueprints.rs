@@ -349,11 +349,25 @@ pub const MARKETPLACE_USAGE_TERMS_FRAGMENT: &str = "#pdp-usage";
 /// SOURCE: the recorded `GetBlueprints` answer, which reports this document on
 /// more than one Windows Server entry. The agreement is published PER IMAGE,
 /// though — the recorded answer names a document of its own for the 2019 release
-/// ([`WINDOWS_SERVER_2019_LICENSE_AGREEMENT`]) — so a release whose own document a
+/// ([`WINDOWS_SERVER_2019_LICENSE_AGREEMENT`]) and for the 2016 one
+/// ([`WINDOWS_SERVER_2016_LICENSE_AGREEMENT`]) — so a release whose own document a
 /// recording names carries that one and the releases it names none for carry
 /// this.
 pub const WINDOWS_SERVER_LICENSE_AGREEMENT: &str =
     "b0e459f5-2c38-4939-ad2a-d9784ecab690/0e7c7387-f24a-45b5-9206-e5ab5ff5fd9c.txt";
+
+/// The end-user licence agreement AWS publishes for the Windows Server 2016
+/// operating-system image, as the `<product>/<agreement>.txt` path it is served
+/// at under [`BLUEPRINT_LICENSE_AGREEMENT_URL_PREFIX`].
+///
+/// SOURCE: a recorded `GetBlueprints` answer, which names THIS document for that
+/// release where it names [`WINDOWS_SERVER_LICENSE_AGREEMENT`] for the releases
+/// it reports no document of their own for — the same per-image rule the 2019
+/// release's document records: the agreement a caller accepts by launching an
+/// image is published for the image, so a release does not link a neighbour's
+/// document.
+pub const WINDOWS_SERVER_2016_LICENSE_AGREEMENT: &str =
+    "13c2dbc9-57fc-4958-922e-a1ba7e223b0d/fdfd055c-b2ff-4c64-a699-504da826ccd4.txt";
 
 /// The end-user licence agreement AWS publishes for the Windows Server 2019
 /// operating-system image, as the `<product>/<agreement>.txt` path it is served
@@ -538,16 +552,16 @@ macro_rules! windows_family_copy {
 /// application stack follows `centos_stream_9` — the last operating system of the
 /// published order.
 ///
-/// The ROW SET is the rows a recorded answer names. A recorded answer serves one
-/// application stack BEFORE the stacks here — an `app` row published under its
-/// own group with the Lightsail product page and the Lightsail agreement — and
-/// further rows after the last stack here, whose ids, names, catalog text,
-/// versions, groups, links and plan floors are named nowhere this crate can read;
-/// writing them from guesswork would publish images `CreateInstances` has no
-/// business creating an instance from, so they wait for a recording that reports
-/// their contents. The stacks this catalog does hold therefore follow the
-/// operating systems immediately, one position earlier than the recorded answer
-/// reports them.
+/// The ROW SET is the rows a recorded answer names. The application block opens
+/// with the image offered under a page of the AWS product site rather than
+/// through a Marketplace listing of its own (`openclaw_ls_1_0`), which a recorded
+/// answer reports at the first position after the last operating system, so the
+/// Marketplace-listed stacks follow it at the positions that answer reports them
+/// at. The further rows a recorded answer serves after the last stack here are
+/// named nowhere this crate can read — their ids, names, catalog text, versions,
+/// groups, links and plan floors included; writing them from guesswork would
+/// publish images `CreateInstances` has no business creating an instance from, so
+/// they wait for a recording that reports their contents.
 pub const BLUEPRINTS: &[BlueprintSpec] = &[
     // Windows Server operating systems, newest release first.
     BlueprintSpec {
@@ -610,7 +624,10 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         description: windows_family_copy!("2016"),
         version: BLUEPRINT_IMAGE_BUILD_VERSION,
         product_page: "marketplace/pp/B01M7SJEU7",
-        license: BlueprintLicense::Agreement(WINDOWS_SERVER_LICENSE_AGREEMENT),
+        // A recorded answer names this release's OWN agreement document, as it
+        // does for the 2019 one: the document is published per image, so this row
+        // does not link the one the releases above it share.
+        license: BlueprintLicense::Agreement(WINDOWS_SERVER_2016_LICENSE_AGREEMENT),
     },
     // The Windows SQL Server application images: an edition of the database
     // engine preinstalled on a Windows Server image, which the catalog publishes
@@ -876,6 +893,48 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         // order.
         product_page: "marketplace/pp/prodview-k66o7o642dfve",
         license: BlueprintLicense::ListingUsageTerms,
+    },
+    // The application image the published order opens its application block with:
+    // an image offered under a page of the AWS product site rather than through a
+    // Marketplace listing of its own, which a recorded answer reports at the first
+    // position after the last operating system — ahead of the Marketplace-listed
+    // stacks below.
+    BlueprintSpec {
+        blueprint_id: "openclaw_ls_1_0",
+        // The id names the product, this service and the generation it is
+        // published at (`<product>_ls_<major>_<minor>`), so its words are a
+        // catalog token rather than a name to show a user ([`blueprint_name`]
+        // would render it `Openclaw Ls 1 0`): the published name is the product
+        // the id names, the same way the Research image `lfr_ubuntu_1_0`
+        // publishes `Ubuntu`.
+        published_name: Some("Openclaw"),
+        // No floor of its own above its class's: a recorded answer reports this
+        // row with the application-stack floor
+        // ([`APPLICATION_STACK_BLUEPRINT_MIN_POWER`]).
+        published_min_power: None,
+        group: "openclaw_ls",
+        blueprint_type: BLUEPRINT_TYPE_APP,
+        is_active: true,
+        description: "Openclaw packaged for Amazon Lightsail is an application image that \
+                      installs the application together with the runtime, web server and database \
+                      it serves from, configured to answer as soon as the instance starts, so the \
+                      stack does not have to be assembled on the instance first.",
+        // The generation the id publishes. An application stack rebuilt with the
+        // Windows family carries that build's date
+        // ([`BLUEPRINT_IMAGE_BUILD_VERSION`]); this row is published at a
+        // generation of its own instead, which its id is the only release label
+        // this catalog holds for.
+        version: "1.0",
+        // The page a recorded answer reports for this row: the AWS product site's
+        // Lightsail page, not a Marketplace listing — which is why the row's
+        // licence cannot be read off a listing.
+        product_page: "lightsail/features/#topic-0",
+        // A recorded answer reports this image's agreement in the DOCUMENT form,
+        // but names no path the document is served at, so the optional member is
+        // reported absent until a recording names it — exactly as
+        // [`BlueprintSpec::license`] records for such a row. A path written here
+        // would name another product's agreement.
+        license: BlueprintLicense::NotPublished,
     },
     // Application stacks. A recorded answer reports every one of these images on
     // a Marketplace listing published at a product CODE, which this catalog does
