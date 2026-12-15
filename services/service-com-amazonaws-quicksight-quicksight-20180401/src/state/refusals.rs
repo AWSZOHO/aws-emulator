@@ -711,3 +711,85 @@ pub fn deleted_user_not_found_message(
         user_scope_fields(aws_account_id, namespace, user_name)
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The two ways a pair of members of which exactly one must be set can be wrong are
+    /// distinct classes with their own sentences, and the only variable parts of either
+    /// sentence are the two member names the caller is told about — nothing of the
+    /// request's values and nothing of the service's state.
+    ///
+    /// The rows vary the pair, so what is pinned is the WORDING rather than one member's
+    /// spelling: the import source's pair, as the service spells it in that refusal, and
+    /// a second pair of other names.
+    #[test]
+    fn an_exclusive_pair_is_refused_with_one_sentence_per_class() {
+        let pairs = [
+            (
+                "the import source's pair",
+                ASSET_BUNDLE_IMPORT_SOURCE_S3_URI,
+                ASSET_BUNDLE_IMPORT_SOURCE_BODY,
+            ),
+            ("another pair of members", "Alpha.One", "Alpha.Two"),
+        ];
+
+        for (case, first, second) in pairs {
+            let neither = exclusive_members_message(first, second, ExclusiveMembers::Neither);
+            assert_eq!(
+                neither,
+                format!(
+                    "Both {first} and {second} are null in the request - one or the other \
+                     must be set"
+                ),
+                "case {case:?}: the empty class states both members are null, got \
+                 {neither:?}"
+            );
+
+            let both = exclusive_members_message(first, second, ExclusiveMembers::Both);
+            assert_eq!(
+                both,
+                format!(
+                    "Both {first} and {second} are present in the request - only one should \
+                     be set"
+                ),
+                "case {case:?}: the over-specified class states both members are present, \
+                 got {both:?}"
+            );
+
+            assert_ne!(
+                neither, both,
+                "case {case:?}: the two classes must be told apart by their text, got \
+                 {neither:?} for both"
+            );
+        }
+    }
+
+    /// The import source's own refusal names the pair the way the service words it — the
+    /// `S3Uri` before the `Body`, both of an asset bundle INPUT source — whatever the
+    /// modelled request member is called.
+    #[test]
+    fn the_import_source_refusal_names_the_members_the_service_states() {
+        let rows = [
+            (
+                ExclusiveMembers::Neither,
+                "Both AssetBundleInputSource.S3Uri and AssetBundleInputSource.Body are null \
+                 in the request - one or the other must be set",
+            ),
+            (
+                ExclusiveMembers::Both,
+                "Both AssetBundleInputSource.S3Uri and AssetBundleInputSource.Body are \
+                 present in the request - only one should be set",
+            ),
+        ];
+
+        for (stated, expected) in rows {
+            let message = asset_bundle_import_source_message(stated);
+            assert_eq!(
+                message, expected,
+                "case {stated:?}: expected {expected:?}, got {message:?}"
+            );
+        }
+    }
+}
