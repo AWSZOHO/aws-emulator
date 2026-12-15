@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Why a request about a resource INSIDE a cluster is refused when the cluster the request
-//! names cannot be resolved, and WHICH of the two modelled refusals it earns.
+//! Why a request whose `clusterIdentifier` cannot be resolved is refused, and WHICH of the
+//! two modelled refusals it earns.
 //!
 //! `ClusterIdentifier` admits two forms (`@pattern
 //! ^(pcs_[a-zA-Z0-9]+|[A-Za-z][A-Za-z0-9-]{2,40})$`): the generated id PCS mints for a cluster
-//! ([`super::GENERATED_ID_PREFIX`]) and a cluster NAME. Every cluster-scoped child operation
-//! models `ResourceNotFoundException` and `AccessDeniedException` side by side, and the FORM
-//! of the identifier is what selects between them ([`unresolved_cluster`]):
+//! ([`super::GENERATED_ID_PREFIX`]) and a cluster NAME. Every operation that resolves one —
+//! the cluster's own read, update and delete as much as the operations whose subject lives
+//! inside a cluster — models `ResourceNotFoundException` and `AccessDeniedException` side by
+//! side, and the FORM of the identifier is what selects between them
+//! ([`unresolved_cluster`]):
 //!
 //! * a GENERATED ID that resolves to nothing names a cluster of this account's own namespace
 //!   and nothing else, so there is nothing to decide a permission about: the call is the
@@ -16,9 +18,9 @@
 //!   is what lets provisioning code that creates a cluster and then a child by the id it was
 //!   handed treat "not there yet" as retryable;
 //! * a NAME that resolves to nothing may be any account's, so PCS decides whether the caller
-//!   may perform `pcs:<Operation>` on the cluster the request names before it looks for the
-//!   queue or the compute node group inside it, and an unresolvable name cannot be authorized
-//!   at all: the call is refused as a PERMISSIONS failure ([`cluster_denied`]). "The cluster
+//!   may perform `pcs:<Operation>` on the cluster the request names before it reads that
+//!   cluster or anything inside it, and an unresolvable name cannot be authorized at all: the
+//!   call is refused as a PERMISSIONS failure ([`cluster_denied`]). "The cluster
 //!   ID doesn't exist" is one of the examples `AccessDeniedException`'s own documentation
 //!   gives (`smithy_query(query="shape",shape="AccessDeniedException")`), and the refusal does
 //!   not disclose whether such a cluster exists: the sentence is the same whether the name
@@ -31,9 +33,10 @@
 //! resource a not-found names, the identifier it reports, or the caller and action a denial
 //! blames.
 //!
-//! Only an operation whose OWN resource is the cluster (`GetCluster`, `DeleteCluster`,
-//! `UpdateCluster`, and the child lookups once their cluster HAS resolved) reports a not-found
-//! for the resource it addresses ([`super::not_found`]).
+//! A CHILD a request names inside a cluster that HAS resolved is a different question: the
+//! caller has been shown to reach the cluster, so a `queueIdentifier` or a
+//! `computeNodeGroupIdentifier` that names no such child is the plain not-found for the
+//! resource the call addresses ([`super::not_found`]).
 //!
 //! The denial sentence itself is IAM's ([`not_authorized`]), built from the request and the
 //! caller identity: the principal that signed the call, the action it asked for and the
@@ -87,8 +90,8 @@ fn not_authorized(principal: &str, action: &str, resource: &str) -> String {
     )
 }
 
-/// What a cluster-scoped child operation answers when its `clusterIdentifier` resolves to no
-/// cluster: decided by the FORM of the identifier alone (see the module docs).
+/// What an operation that resolves a `clusterIdentifier` answers when that identifier
+/// resolves to no cluster: decided by the FORM of the identifier alone (see the module docs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UnresolvedCluster {
     /// The identifier is a generated cluster id (`pcs_…`) nothing holds: the modelled
@@ -105,8 +108,8 @@ enum UnresolvedCluster {
 /// draws: a value carrying the generated-id prefix ([`super::GENERATED_ID_PREFIX`]) can only
 /// ever have been minted by this service, so one nothing holds is a resource that is not
 /// there; a NAME is a value the caller chose and says nothing about whose cluster it is.
-/// Asked only by [`cluster_refusal`], which is what every cluster-scoped child operation
-/// asks, so none of them can word the answer or fill it differently.
+/// Asked only by [`cluster_refusal`], which is what every operation that resolves a
+/// `clusterIdentifier` asks, so none of them can word the answer or fill it differently.
 ///
 /// TOTAL for every value a caller can send, which is why a handler may ask it while the
 /// store's guard is held: the whole body is one `str::starts_with` over the identifier as
@@ -121,7 +124,7 @@ fn unresolved_cluster(cluster_identifier: &str) -> UnresolvedCluster {
     }
 }
 
-/// The modelled `AccessDeniedException` a cluster-scoped operation is refused with when the
+/// The modelled `AccessDeniedException` an operation is refused with when the
 /// `clusterIdentifier` it names is a NAME that resolves to no cluster this account holds.
 ///
 /// `principal` is the caller ([`caller_principal_arn`]), `operation` the operation's own
@@ -142,8 +145,8 @@ fn cluster_denied(
     }
 }
 
-/// The refusal a cluster-scoped child operation answers with when its `clusterIdentifier`
-/// resolves to no cluster: the modelled exception itself, already built.
+/// The refusal an operation answers with when the `clusterIdentifier` it names resolves to no
+/// cluster: the modelled exception itself, already built.
 ///
 /// The two variants are the two errors every such operation models side by side. Each
 /// handler matches on this enum and wraps the payload in its own generated `*ErrorModeled`
@@ -160,7 +163,7 @@ pub enum ClusterRefusal {
 }
 
 /// The whole refusal an unresolvable `cluster_identifier` earns — which exception, and with
-/// which values — asked by every cluster-scoped child operation so none of them can word it
+/// which values — asked by every operation that resolves one so none of them can word it
 /// or fill it differently.
 ///
 /// `principal` is the caller ([`caller_principal_arn`], read before this service's store is

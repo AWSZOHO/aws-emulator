@@ -156,7 +156,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetClusterErrorModeled::InternalServerException(
                 InternalServerException {
@@ -166,16 +165,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The principal a refusal of the CALLER names, read before this service's store is
+        // locked so the session registry is never reached while the guard is held.
+        let caller = crate::state::cluster_authorization::caller_principal_arn(&*self.engine, ctx);
+
         // A reporting operation. The one write it drives is `settle`, which materialises
         // only the lifecycle transitions an EARLIER request had already made due — owed
         // at this same instant even if nobody had called.
         let mut state = state.lock();
         state.settle();
 
+        // WHICH refusal an identifier that resolves to no cluster earns is decided by its
+        // FORM, by the one rule every operation that resolves a `clusterIdentifier` shares:
+        // a generated cluster id names a cluster that is not there, a cluster NAME is a
+        // permissions failure; see `crate::state::cluster_authorization`.
         let Some(cluster) = state.cluster(&input.cluster_identifier) else {
-            return Err(GetClusterErrorModeled::ResourceNotFoundException(
-                crate::state::not_found(crate::state::CLUSTER, &input.cluster_identifier),
-            )
+            return Err(match crate::state::cluster_authorization::cluster_refusal(
+                &caller,
+                Self::NAME,
+                &input.cluster_identifier,
+            ) {
+                crate::state::cluster_authorization::ClusterRefusal::NotFound(refusal) => {
+                    GetClusterErrorModeled::ResourceNotFoundException(refusal)
+                }
+                crate::state::cluster_authorization::ClusterRefusal::Denied(refusal) => {
+                    GetClusterErrorModeled::AccessDeniedException(refusal)
+                }
+            }
             .into());
         };
         Ok(GetClusterOutput {

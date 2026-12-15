@@ -6,13 +6,13 @@
 //! RULE under test: only a bound the MODEL declares is a rule about the request at the
 //! boundary; a bound this emulator imposes on the RECORD it would write — the ceiling on a
 //! caller-sized list the model leaves unbounded, the ceiling on the tag set a resource holds —
-//! is a rule about a resource inside a cluster, so it is asked only once that cluster has
+//! is a rule about a record inside a cluster, so it is asked only once that cluster has
 //! resolved. A request naming no cluster is therefore answered about the cluster, whatever the
 //! rest of its body carries: the modelled `ResourceNotFoundException` with the service's fixed
-//! cluster sentence for the generated-id form, the permissions failure for a cluster NAME on an
-//! operation whose resource is nested in one. That matters to a client that branches on the
-//! error code, because a not-found means "the cluster is not there (yet)" and is retried, while
-//! a constraint violation naming a member the caller is free to send is not.
+//! cluster sentence for the generated-id form, the permissions failure for a cluster NAME. That
+//! matters to a client that branches on the error code, because a not-found means "the cluster
+//! is not there (yet)" and is retried, while a constraint violation naming a member the caller
+//! is free to send is not.
 //!
 //! The other half, pinned beside it: the bounds themselves are unchanged — the same bodies,
 //! sent against a cluster that DOES resolve, are refused by the bound, with the member it is
@@ -21,7 +21,8 @@
 //! The rows span what the rule generalises over: which operation (a child create, a child
 //! update and an update of the cluster itself), which bound (a list ceiling and the tag
 //! ceiling), which member carries the over-sized value, and both forms `ClusterIdentifier`
-//! admits.
+//! admits. Which refusal the unresolvable identifier earns follows its FORM alone, so the rows
+//! that address the CLUSTER itself answer it the same way as the rows addressing a child.
 //!
 //! Driven over the awsJson1_0 wire through the router the emulator serves from, on the harness
 //! [`crate::cluster_lifecycle`] builds. Each test builds its own engine, and nothing here waits
@@ -84,10 +85,6 @@ struct Row {
     case: &'static str,
     /// The operation under test.
     operation: &'static str,
-    /// Whether the operation's own resource is NESTED in the cluster. A nested resource's
-    /// unresolvable cluster NAME is a permissions failure, while an operation whose own
-    /// resource IS the cluster reports the not-found for either form of identifier.
-    nested: bool,
     /// The modelled error the bound itself earns once the cluster resolves.
     bound_error: &'static str,
     /// The member that refusal names, or `None` for the tag ceiling, whose refusal is about
@@ -102,7 +99,6 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a queue create whose association list is past the ceiling",
             operation: "CreateQueue",
-            nested: true,
             bound_error: "ValidationException",
             bound_member: Some("computeNodeGroupConfigurations"),
             body: |cluster| {
@@ -116,7 +112,6 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a queue create whose Slurm settings are past the ceiling",
             operation: "CreateQueue",
-            nested: true,
             bound_error: "ValidationException",
             bound_member: Some("slurmConfiguration.slurmCustomSettings"),
             body: |cluster| {
@@ -132,7 +127,6 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a queue create whose tag set is past the tag ceiling",
             operation: "CreateQueue",
-            nested: true,
             bound_error: "ServiceQuotaExceededException",
             bound_member: None,
             body: |cluster| {
@@ -146,7 +140,6 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a compute node group create whose tag set is past the tag ceiling",
             operation: "CreateComputeNodeGroup",
-            nested: true,
             bound_error: "ServiceQuotaExceededException",
             bound_member: None,
             body: |cluster| {
@@ -158,7 +151,6 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a queue update whose association list is past the ceiling",
             operation: "UpdateQueue",
-            nested: true,
             bound_error: "ValidationException",
             bound_member: Some("computeNodeGroupConfigurations"),
             body: |cluster| {
@@ -172,7 +164,6 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a queue update whose Slurm settings are past the ceiling",
             operation: "UpdateQueue",
-            nested: true,
             bound_error: "ValidationException",
             bound_member: Some("slurmConfiguration.slurmCustomSettings"),
             body: |cluster| {
@@ -188,7 +179,6 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a cluster update whose Slurm settings are past the ceiling",
             operation: "UpdateCluster",
-            nested: false,
             bound_error: "ValidationException",
             bound_member: Some("slurmConfiguration.slurmCustomSettings"),
             body: |cluster| {
@@ -203,7 +193,6 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a cluster update whose slurmdbd settings are past the ceiling",
             operation: "UpdateCluster",
-            nested: false,
             bound_error: "ValidationException",
             bound_member: Some("slurmConfiguration.slurmdbdCustomSettings"),
             body: |cluster| {
@@ -240,9 +229,9 @@ async fn a_record_bound_never_decides_a_request_whose_cluster_identifier_is_abse
 }
 
 /// RULE, the other form of the identifier: a cluster NAME that resolves to nothing says nothing
-/// about whose cluster it is, so an operation whose resource is nested in the cluster keeps the
-/// permissions refusal and one whose own resource IS the cluster reports the not-found — in
-/// neither case the refusal the body's own over-sized value would earn.
+/// about whose cluster it is, so every one of these calls keeps the permissions refusal —
+/// whether its own resource is nested in the cluster or IS the cluster — and in no case the
+/// refusal the body's own over-sized value would earn.
 #[tokio::test]
 async fn a_record_bound_never_decides_a_request_whose_cluster_name_is_absent() {
     let router = emulator();
@@ -251,10 +240,6 @@ async fn a_record_bound_never_decides_a_request_whose_cluster_name_is_absent() {
     for row in rows() {
         let case = format!("{} naming {absent}", row.case);
         let (status, refused) = call(&router, row.operation, &(row.body)(absent)).await;
-        if !row.nested {
-            assert_cluster_not_found(&case, status, &refused, absent);
-            continue;
-        }
         assert_eq!(
             (status, error_code(&refused).as_str()),
             (CLIENT_ERROR_STATUS, "AccessDeniedException"),

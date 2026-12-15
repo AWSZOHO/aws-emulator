@@ -35,7 +35,8 @@ use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cluster_lifecycle::{
-    call, create_cluster, create_compute_node_group, create_queue, emulator, settled_removal,
+    absent_resource_refusal, call, create_cluster, create_compute_node_group, create_queue,
+    emulator, settled_removal,
 };
 
 /// The compute node group the queue rows assign jobs to: a queue is stored only with an
@@ -382,13 +383,16 @@ async fn a_token_whose_delete_was_carried_out_again_replays_that_call() {
             let (status, replayed) = call(&router, delete.operation, &retry).await;
             assert_empty_success(&case, delete.operation, status, &replayed);
 
-            // And once the removal that delete owed has fallen due, the same retry is the
-            // not-found the model declares: a token outlives no resource.
+            // And once the removal that delete owed has fallen due, the same retry is
+            // refused: a token outlives no resource. WHICH refusal is the one the resource
+            // the retry addresses earns — the modelled not-found, or, for a cluster named by
+            // a NAME the service no longer resolves, the permissions failure that form earns
+            // (`crate::cluster_lifecycle::absent_resource_refusal`).
             await_forgotten(&router, delete, cluster.as_deref(), &second_id, &case).await;
             let (status, gone) = call(&router, delete.operation, &retry).await;
             assert_eq!(
                 (status, error_code(&gone).as_str()),
-                (CLIENT_ERROR_STATUS, "ResourceNotFoundException"),
+                (CLIENT_ERROR_STATUS, absent_resource_refusal(&retry)),
                 "case {case}: expected the retry to report the resource gone once it is, \
                  got {status} with {gone}"
             );

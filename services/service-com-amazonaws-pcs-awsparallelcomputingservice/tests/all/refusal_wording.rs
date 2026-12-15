@@ -376,9 +376,9 @@ async fn a_not_found_names_the_identifier_it_could_not_resolve_and_its_kind() {
 
     // Each row: the call, the identifier that resolves to nothing, the kind of resource
     // the sentence names, and the kind of identifier `resourceType` reports. Every row
-    // either addresses the cluster itself or names a cluster that EXISTS: a child operation
-    // naming a cluster that does not is refused about the caller instead
-    // (`crate::cluster_scoped_refusals`).
+    // either addresses the cluster itself BY ITS GENERATED-ID FORM or names a cluster that
+    // EXISTS: an identifier that resolves to no cluster is refused about the caller when it
+    // is a cluster NAME (`crate::cluster_scoped_refusals`).
     let rows: Vec<(&str, Value, &str, &str, &str)> = vec![
         (
             "GetCluster",
@@ -389,15 +389,15 @@ async fn a_not_found_names_the_identifier_it_could_not_resolve_and_its_kind() {
         ),
         (
             "GetCluster",
-            json!({"clusterIdentifier": "no-such-cluster"}),
-            "no-such-cluster",
+            json!({"clusterIdentifier": "pcs_7"}),
+            "pcs_7",
             "cluster",
             "Cluster ID",
         ),
         (
             "DeleteCluster",
-            json!({"clusterIdentifier": "AnotherMissingOne"}),
-            "AnotherMissingOne",
+            json!({"clusterIdentifier": "pcs_aB3zZ9"}),
+            "pcs_aB3zZ9",
             "cluster",
             "Cluster ID",
         ),
@@ -429,7 +429,7 @@ async fn a_not_found_names_the_identifier_it_could_not_resolve_and_its_kind() {
             }),
             "no-such-group",
             "compute node group",
-            "Compute Node Group ID",
+            "NodeGroup ID",
         ),
         (
             "DeleteComputeNodeGroup",
@@ -439,7 +439,7 @@ async fn a_not_found_names_the_identifier_it_could_not_resolve_and_its_kind() {
             }),
             "pcs_44444444444444444444",
             "compute node group",
-            "Compute Node Group ID",
+            "NodeGroup ID",
         ),
     ];
 
@@ -544,7 +544,7 @@ async fn the_identifier_and_arn_paths_word_the_same_missing_resource_differently
                 "computeNodeGroupIdentifier": "pcs_22222222222222222222",
             }),
             identifier: "pcs_22222222222222222222",
-            identifier_label: "Compute Node Group ID",
+            identifier_label: "NodeGroup ID",
             noun: "compute node group",
             arn: format!(
                 "arn:aws:pcs:{REGION}:{account}:cluster/{cluster}/computenodegroup/\
@@ -710,7 +710,7 @@ async fn a_resource_a_request_names_in_its_body_is_refused_by_the_same_vocabular
             (
                 Some("AWS PCS couldn't find the compute node group you specified."),
                 Some(*unresolved),
-                Some("Compute Node Group ID"),
+                Some("NodeGroup ID"),
             ),
             "case {case:?}: got {refused}"
         );
@@ -851,11 +851,12 @@ async fn an_arn_addressed_not_found_reports_the_arn_the_request_carried() {
 
     // The identifier-addressed path is untouched: it names the kind of resource, reports
     // the identifier in the modelled members, and carries no ARN — the caller supplied
-    // none.
+    // none. Addressed in the generated-id form, which is the form a cluster that resolves to
+    // nothing is reported not-found for (`crate::cluster_scoped_refusals`).
     let (status, refused) = call(
         &router,
         "GetCluster",
-        &json!({"clusterIdentifier": "no-such-cluster"}),
+        &json!({"clusterIdentifier": "pcs_00000000000000000000"}),
     )
     .await;
     assert_eq!(

@@ -29,7 +29,9 @@ use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT
 use service_com_amazonaws_pcs_awsparallelcomputingservice::state::MAX_STORED_LIST_ENTRIES;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::cluster_lifecycle::{call, create_cluster, create_compute_node_group, emulator};
+use crate::cluster_lifecycle::{
+    absent_cluster_refusal, call, create_cluster, create_compute_node_group, emulator,
+};
 
 /// The cluster the rows are scoped to, and a compute node group of it a queue can assign
 /// its jobs to ("You must associate 1 or more compute node groups with the queue",
@@ -424,11 +426,18 @@ async fn a_create_is_refused_one_entry_past_the_ceiling() {
         );
 
         // Nothing the refused call asked for was stored: the resource it named is not there,
-        // which the reader states as the modelled not-found rather than as any other refusal.
+        // which the reader states as the refusal that absent resource earns — the modelled
+        // not-found for a child of a cluster that resolves, and the refusal the FORM of the
+        // identifier earns where the resource IS the cluster
+        // (`crate::cluster_lifecycle::absent_cluster_refusal`).
+        let absent = match row.operation {
+            "CreateCluster" => absent_cluster_refusal(&name),
+            _ => "ResourceNotFoundException",
+        };
         let (status, read) = read_back(&router, row.operation, &host.cluster, &name).await;
         assert_eq!(
             (status, read["__type"].as_str()),
-            (CLIENT_ERROR_STATUS, Some("ResourceNotFoundException")),
+            (CLIENT_ERROR_STATUS, Some(absent)),
             "case {case:?}: expected the resource the refused create named to be absent, got \
              {status} with {read}"
         );

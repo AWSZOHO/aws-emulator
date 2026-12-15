@@ -537,7 +537,7 @@ async fn a_delete_of_a_resource_nothing_holds_is_not_found() {
                 "computeNodeGroupIdentifier": "no-such-group",
             }),
             "no-such-group",
-            "Compute Node Group ID",
+            "NodeGroup ID",
         ),
         (
             "DeleteComputeNodeGroup",
@@ -546,7 +546,7 @@ async fn a_delete_of_a_resource_nothing_holds_is_not_found() {
                 "computeNodeGroupIdentifier": "pcs_11111111111111111111",
             }),
             "pcs_11111111111111111111",
-            "Compute Node Group ID",
+            "NodeGroup ID",
         ),
     ];
 
@@ -679,7 +679,7 @@ async fn a_queue_cannot_reference_a_compute_node_group_whose_delete_was_accepted
             ),
             (
                 Some(doomed.as_addressed(*reference)),
-                Some("Compute Node Group ID")
+                Some("NodeGroup ID")
             ),
             "case {case}: expected the refusal to name the configuration's identifier, got \
              {refused}"
@@ -704,7 +704,7 @@ async fn a_queue_cannot_reference_a_compute_node_group_whose_delete_was_accepted
                 CLIENT_ERROR_STATUS,
                 "ResourceNotFoundException",
                 Some(GROUP_NOT_FOUND),
-                Some("Compute Node Group ID")
+                Some("NodeGroup ID")
             ),
             "case {case}: expected a configuration naming an unheld group to be refused the \
              same way, got {status} with {unknown_refusal}"

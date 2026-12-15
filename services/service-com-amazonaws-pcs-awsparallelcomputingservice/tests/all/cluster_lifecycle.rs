@@ -78,8 +78,8 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT_ERROR_STATUS;
 use service_com_amazonaws_pcs_awsparallelcomputingservice::state::{
-    MAX_CLUSTERS, MAX_COMPUTE_NODE_GROUPS_PER_CLUSTER, MAX_QUEUES_PER_CLUSTER,
-    MAX_STORED_LIST_ENTRIES,
+    GENERATED_ID_PREFIX, MAX_CLUSTERS, MAX_COMPUTE_NODE_GROUPS_PER_CLUSTER,
+    MAX_QUEUES_PER_CLUSTER, MAX_STORED_LIST_ENTRIES,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -281,24 +281,57 @@ pub(crate) async fn settled_cluster(router: &MultiServiceRouter, identifier: &st
     read["cluster"].clone()
 }
 
-/// Wait until `operation` reports the resource `request` names as GONE — the modelled
-/// `ResourceNotFoundException`, which is what a resource whose removal has fallen due earns.
+/// Wait until `operation` reports the resource `request` names as GONE — the refusal an
+/// identifier the service can no longer resolve earns ([`absent_resource_refusal`]).
 pub(crate) async fn settled_removal(
     router: &MultiServiceRouter,
     case: &str,
     operation: &str,
     request: &Value,
 ) {
+    let expected = absent_resource_refusal(request);
     let (status, body) = poll_until(router, case, operation, request, |status, body| {
-        status == CLIENT_ERROR_STATUS && body["__type"] == json!("ResourceNotFoundException")
+        status == CLIENT_ERROR_STATUS && body["__type"] == json!(expected)
     })
     .await;
     assert_eq!(
         (status, body["__type"].as_str()),
-        (CLIENT_ERROR_STATUS, Some("ResourceNotFoundException")),
-        "case {case}: expected {operation} {request} to report the resource gone, got \
-         {status} with {body}"
+        (CLIENT_ERROR_STATUS, Some(expected)),
+        "case {case}: expected {operation} {request} to report the resource gone with \
+         {expected}, got {status} with {body}"
     );
+}
+
+/// The refusal a `clusterIdentifier` that resolves to NO cluster earns, as the awsJson1_0
+/// `__type` names it.
+///
+/// The service answers it by the FORM of the identifier — the generated id PCS mints names a
+/// cluster that is not there, a cluster NAME is a permissions failure — for every operation
+/// that resolves one, which is the rule `crate::cluster_scoped_refusals` reads over the whole
+/// surface; a wait for a removal only has to know which refusal that is.
+pub(crate) fn absent_cluster_refusal(cluster_identifier: &str) -> &'static str {
+    match cluster_identifier.starts_with(GENERATED_ID_PREFIX) {
+        true => "ResourceNotFoundException",
+        false => "AccessDeniedException",
+    }
+}
+
+/// The refusal a reader of a resource this service no longer holds answers for `request`, as
+/// the awsJson1_0 `__type` names it.
+///
+/// A request addressing a CHILD of a cluster is refused about that child, which is the
+/// modelled not-found; a request whose own subject is the cluster is refused about the
+/// cluster, so it is answered the refusal the FORM of its `clusterIdentifier` earns
+/// ([`absent_cluster_refusal`]). A request that names no cluster at all — one addressing a
+/// resource by ARN — is refused about the resource it addressed.
+pub(crate) fn absent_resource_refusal(request: &Value) -> &'static str {
+    let addresses_a_child = ["queueIdentifier", "computeNodeGroupIdentifier"]
+        .iter()
+        .any(|member| request.get(*member).is_some());
+    match request["clusterIdentifier"].as_str() {
+        Some(identifier) if !addresses_a_child => absent_cluster_refusal(identifier),
+        _ => "ResourceNotFoundException",
+    }
 }
 
 /// Create a cluster and answer its id. The request that follows the create observes it
@@ -398,21 +431,25 @@ async fn a_cluster_round_trips_through_create_get_list_and_delete() {
         "case duplicate CreateCluster: got {conflict}"
     );
 
-    let (status, missing) = call(
-        &router,
-        "GetCluster",
-        &json!({"clusterIdentifier": "no-such-cluster"}),
-    )
-    .await;
-    assert_eq!(
-        status, CLIENT_ERROR_STATUS,
-        "case GetCluster on an unknown identifier: got {missing}"
-    );
-    assert_eq!(
-        missing["__type"],
-        json!("ResourceNotFoundException"),
-        "case GetCluster on an unknown identifier: got {missing}"
-    );
+    // An identifier that resolves to no cluster is answered the refusal its FORM earns
+    // ([`absent_cluster_refusal`]), read here in both forms `ClusterIdentifier` admits.
+    for identifier in ["pcs_00000000000000000000", "no-such-cluster"] {
+        let (status, missing) = call(
+            &router,
+            "GetCluster",
+            &json!({"clusterIdentifier": identifier}),
+        )
+        .await;
+        assert_eq!(
+            status, CLIENT_ERROR_STATUS,
+            "case GetCluster on {identifier}: got {missing}"
+        );
+        assert_eq!(
+            missing["__type"],
+            json!(absent_cluster_refusal(identifier)),
+            "case GetCluster on {identifier}: got {missing}"
+        );
+    }
 
     let (status, listed) = call(&router, "ListClusters", &json!({})).await;
     assert_eq!(status, 200, "case ListClusters: got {listed}");

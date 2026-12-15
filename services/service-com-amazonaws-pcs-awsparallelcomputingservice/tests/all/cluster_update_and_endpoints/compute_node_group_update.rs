@@ -98,12 +98,17 @@ async fn active_group(
     cluster_name: &str,
     group_name: &str,
 ) -> (String, String) {
-    let (status, created) = call(
-        router,
-        "CreateCluster",
-        &create_cluster(cluster_name, "SMALL"),
-    )
-    .await;
+    // The rows below carry the per-group `scaleDownIdleTimeInSeconds` override, whose own
+    // documentation asks for a scheduler release ("Requires Slurm version 25.11 or later"),
+    // so the cluster these groups live in runs that release.
+    let mut request = create_cluster(cluster_name, "SMALL");
+    if let Some(target) = request.as_object_mut() {
+        target.insert(
+            "scheduler".to_string(),
+            json!({"type": "SLURM", "version": "25.11"}),
+        );
+    }
+    let (status, created) = call(router, "CreateCluster", &request).await;
     assert_eq!(status, 200, "setup: CreateCluster got {status} with {created}");
     let cluster_id = created["cluster"]["id"]
         .as_str()

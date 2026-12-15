@@ -14,13 +14,13 @@
 //!    [`CLIENT_ERROR_STATUS`], whatever `@httpError` the error shape declares — the class a
 //!    client branches on travels in the body's `__type`. A server-side failure keeps its own
 //!    status instead.
-//! 2. the cluster is the authorization boundary of every resource nested in one, so a
-//!    cluster-scoped operation whose `clusterIdentifier` resolves to no cluster of this
-//!    account is refused `AccessDeniedException`, stating the IAM sentence (the caller, the
+//! 2. the cluster is the authorization boundary of every PCS resource, so an operation whose
+//!    `clusterIdentifier` resolves to no cluster of this account is refused
+//!    `AccessDeniedException`, stating the IAM sentence (the caller, the
 //!    action `pcs:<Operation>` and the identifier the request named) in the `Message`
-//!    member. An operation whose OWN resource is the cluster reports
-//!    `ResourceNotFoundException` instead, and so does a child lookup whose cluster DID
-//!    resolve.
+//!    member — whether the resource it addresses is nested in the cluster or IS the cluster.
+//!    The generated-id form of that identifier reports `ResourceNotFoundException` instead,
+//!    and so does a child lookup whose cluster DID resolve.
 //!
 //! 3. the ORDER in which a cluster-scoped operation decides the two questions: the cluster
 //!    it is scoped to first, the child it names only once that cluster has resolved — so
@@ -409,13 +409,14 @@ async fn a_resolvable_cluster_is_refused_about_the_resource_the_call_names() {
         }
     }
 
-    // An operation whose OWN resource is the cluster reports a not-found, carrying the
-    // service's fixed sentence, the identifier as supplied and the kind of identifier that
-    // did not resolve.
+    // An operation whose OWN resource is the cluster answers the refusal the FORM of the
+    // identifier earns, exactly as the operations above do: the generated-id form reports the
+    // not-found, carrying the service's fixed sentence, the identifier as supplied and the
+    // kind of identifier that did not resolve, while a NAME is refused about the caller.
     let own_calls: Vec<(&str, Value)> = vec![
         (
             "GetCluster",
-            json!({"clusterIdentifier": "no-such-cluster"}),
+            json!({"clusterIdentifier": "pcs_0123456789abcdef"}),
         ),
         (
             "DeleteCluster",
@@ -424,7 +425,7 @@ async fn a_resolvable_cluster_is_refused_about_the_resource_the_call_names() {
         (
             "UpdateCluster",
             json!({
-                "clusterIdentifier": "AnotherMissingOne",
+                "clusterIdentifier": "pcs_7",
                 "slurmConfiguration": {"scaleDownIdleTimeInSeconds": 700},
             }),
         ),
@@ -453,6 +454,43 @@ async fn a_resolvable_cluster_is_refused_about_the_resource_the_call_names() {
              {refused}"
         );
     }
+
+    // The same three operations naming a cluster NAME nothing resolves are refused about the
+    // caller, in the IAM sentence naming their own action: which refusal an unresolvable
+    // identifier earns follows its form and not which resource the call addresses.
+    let own_calls_by_name: Vec<(&str, Value)> = vec![
+        (
+            "GetCluster",
+            json!({"clusterIdentifier": "no-such-cluster"}),
+        ),
+        (
+            "DeleteCluster",
+            json!({"clusterIdentifier": "AnotherMissingOne"}),
+        ),
+        (
+            "UpdateCluster",
+            json!({
+                "clusterIdentifier": "still-no-cluster",
+                "slurmConfiguration": {"scaleDownIdleTimeInSeconds": 700},
+            }),
+        ),
+    ];
+    for (operation, request) in own_calls_by_name {
+        let identifier = request["clusterIdentifier"].as_str().unwrap_or_default();
+        let case = format!("{operation} naming {identifier}");
+        let (status, refused) = call(&router, operation, &request).await;
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            (CLIENT_ERROR_STATUS, "AccessDeniedException"),
+            "case {case}: expected the permissions failure, got {status} with {refused}"
+        );
+        assert_eq!(
+            refused["Message"].as_str(),
+            Some(not_authorized(operation, identifier).as_str()),
+            "case {case}: expected the IAM sentence naming this caller, pcs:{operation} and \
+             the identifier as supplied, got {refused}"
+        );
+    }
 }
 
 /// Both cluster-scoped DELETEs, as `(operation, the request naming `cluster` and `child`,
@@ -475,7 +513,7 @@ fn cluster_scoped_deletes(
                 "clusterIdentifier": cluster,
                 "computeNodeGroupIdentifier": child,
             }),
-            "Compute Node Group ID",
+            "NodeGroup ID",
         ),
     ]
 }

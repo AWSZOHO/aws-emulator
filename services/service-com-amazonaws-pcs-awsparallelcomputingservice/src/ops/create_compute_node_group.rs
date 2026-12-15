@@ -430,6 +430,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A per-group `scaleDownIdleTimeInSeconds` the cluster's scheduler cannot honour,
+        // refused by the one rule every path that writes that override shares
+        // ([`crate::state::scale_down_idle_time_override_violation`]): the member's own
+        // documentation states the release it requires, and the release the OWNING cluster
+        // runs is what decides it — so the question is asked once this create's cluster has
+        // resolved, and before anything is minted.
+        if let Some(refusal) = crate::state::scale_down_idle_time_override_violation(
+            &cluster.scheduler.version,
+            input
+                .slurm_configuration
+                .as_ref()
+                .and_then(|slurm| slurm.scale_down_idle_time_in_seconds),
+        ) {
+            return Err(CreateComputeNodeGroupErrorModeled::ValidationException(refusal).into());
+        }
+
         // A name another group of this cluster already holds is a conflict: the name
         // identifies the group inside its cluster, so a second group cannot take it
         // (`crate::state::name_already_exists`).

@@ -361,6 +361,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // A per-group `scaleDownIdleTimeInSeconds` the cluster's scheduler cannot honour,
+        // refused by the one rule every path that writes that override shares
+        // ([`crate::state::scale_down_idle_time_override_violation`]): the member's own
+        // documentation states the release it requires, and the release the OWNING cluster
+        // runs is what decides it — so the question is asked once this update's cluster has
+        // resolved, and before any member of the request is applied.
+        let cluster_scheduler_version = state
+            .clusters
+            .get(&cluster_id)
+            .map(|cluster| cluster.scheduler.version.clone());
+        if let Some(refusal) = cluster_scheduler_version.as_deref().and_then(|version| {
+            crate::state::scale_down_idle_time_override_violation(
+                version,
+                input
+                    .slurm_configuration
+                    .as_ref()
+                    .and_then(|slurm| slurm.scale_down_idle_time_in_seconds),
+            )
+        }) {
+            return Err(UpdateComputeNodeGroupErrorModeled::ValidationException(refusal).into());
+        }
+
         // The group the update is addressed to, resolved by its generated id or by its name
         // — the two forms `ComputeNodeGroupIdentifier` allows.
         let Some(group_id) = state

@@ -31,7 +31,9 @@ use service_com_amazonaws_pcs_awsparallelcomputingservice::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::cluster_lifecycle::{call, create_cluster, create_compute_node_group, emulator};
+use crate::cluster_lifecycle::{
+    absent_cluster_refusal, call, create_cluster, create_compute_node_group, emulator,
+};
 
 /// A subnet id of the form `SubnetId`'s `@pattern` admits (`^subnet-\w{8,17}$`), distinct per
 /// index so a list of them carries distinct values.
@@ -177,12 +179,14 @@ async fn a_cluster_is_created_over_at_most_the_documented_number_of_subnets() {
                 }]),
                 "case {case:?}: expected one fieldList entry naming the member, got {body}"
             );
-            // Nothing the refused create named was stored.
+            // Nothing the refused create named was stored: the name resolves to no cluster,
+            // which is refused as the FORM of that identifier earns
+            // (`crate::cluster_lifecycle::absent_cluster_refusal`).
             let (status, read) =
                 call(&router, "GetCluster", &json!({"clusterIdentifier": &name})).await;
             assert_eq!(
                 (status, read["__type"].as_str()),
-                (CLIENT_ERROR_STATUS, Some("ResourceNotFoundException")),
+                (CLIENT_ERROR_STATUS, Some(absent_cluster_refusal(&name))),
                 "case {case:?}: expected the cluster to be absent, got {status} with {read}"
             );
         }

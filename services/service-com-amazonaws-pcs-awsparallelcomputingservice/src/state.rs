@@ -228,6 +228,20 @@ pub const NETWORK_TYPE_IPV4: &str = "IPV4";
 /// request sets it, and the cluster's is the one that answers for it.
 pub const DEFAULT_SCALE_DOWN_IDLE_TIME_IN_SECONDS: i32 = 600;
 
+/// How a refusal names the per-group `scaleDownIdleTimeInSeconds` override: the member's own
+/// name, which is how the refusal of a member whose DOCUMENTATION rules the value out names
+/// it ([`member_invalid`]) — the path the request carried it under is what a refusal built
+/// from a member CONSTRAINT names ([`constraint_violations`]).
+pub const SCALE_DOWN_IDLE_TIME_OVERRIDE_MEMBER: &str = "scaleDownIdleTimeInSeconds";
+
+/// The scheduler release the per-group `scaleDownIdleTimeInSeconds` override needs:
+/// "Requires Slurm version 25.11 or later"
+/// (`ComputeNodeGroupSlurmConfiguration$scaleDownIdleTimeInSeconds`, worded identically on
+/// `ComputeNodeGroupSlurmConfigurationRequest` and on
+/// `UpdateComputeNodeGroupSlurmConfigurationRequest`). The version is the member's
+/// documentation's, not a release this emulator picked.
+pub const SCALE_DOWN_IDLE_TIME_OVERRIDE_SCHEDULER_VERSION: &str = "25.11";
+
 /// The value a compute node group's `scaleDownIdleTimeInSeconds` names to DROP the
 /// per-group override rather than to set one: "A value of -1 removes the override and
 /// applies the cluster-level setting to this compute node group"
@@ -1658,6 +1672,26 @@ pub fn field_validation(member: &str, constraint: String) -> ValidationException
     constraint_violations(&[(member, constraint)])
 }
 
+/// The modelled `ValidationException` (HTTP 400) for ONE member whose value this service
+/// rules out by the member's own DOCUMENTATION rather than by a constraint the model
+/// declares, `clause` being what that documentation states about it.
+///
+/// Such a refusal is not a constraint violation — nothing the model declares was broken and
+/// no walk detected it — so it is not stated in the counted envelope those are stated in
+/// ([`validation_envelope`]): it names the member that was invalid and then says why. The
+/// modelled members carry the same answer the counted envelope's do
+/// ([`constraint_exception`]): the `@required` reason [`REASON_FIELD_VALIDATION_FAILED`] and
+/// one `fieldList` entry whose `name` is the member and whose `message` is the clause, so a
+/// client reads the same failure from the sentence, from `reason` and from `fieldList`.
+pub fn member_invalid(member: &str, clause: String) -> ValidationException {
+    let stated = [(member.to_string(), clause)];
+    constraint_exception(&stated, |clauses| {
+        clauses
+            .first()
+            .map(|clause| format!("Invalid {member}: {clause}"))
+    })
+}
+
 /// The clause a refusal states about ONE member: the member path the request carried the
 /// value under, then the requirement that value failed.
 ///
@@ -1805,7 +1839,10 @@ pub const QUEUE: ResourceKind = ResourceKind {
 pub const COMPUTE_NODE_GROUP: ResourceKind = ResourceKind {
     resource_type: "computenodegroup",
     noun: "compute node group",
-    identifier_label: "Compute Node Group ID",
+    // Recorded behaviour: PCS names this kind of identifier `NodeGroup ID`, not after the
+    // noun its own sentences use for the resource. The model does not enumerate the token
+    // set ([`ResourceKind::identifier_label`]), so the token is the service's to publish.
+    identifier_label: "NodeGroup ID",
 };
 
 /// The kind an ARN names when its resource part is none of the three above: the service
@@ -2200,14 +2237,30 @@ pub fn scheduler_version_order_violation(
 /// `25.05` and `25.05.0` label one release too and only a nonzero patch component is newer
 /// than the bare `major.minor`.
 fn names_a_newer_release(stored: &str, requested: &str) -> bool {
-    let stored = scheduler_release_components(stored);
-    let requested = scheduler_release_components(requested);
-    let width = stored.len().max(requested.len());
+    compare_scheduler_releases(requested, stored) == ::std::cmp::Ordering::Greater
+}
+
+/// Whether `version` labels a release that is `minimum` or newer — the question a member
+/// whose documentation states the release it needs is held to
+/// ([`scheduler_version_feature_violation`]), as opposed to the strict one an update to a
+/// newer release is held to ([`names_a_newer_release`]).
+fn names_a_release_at_least(version: &str, minimum: &str) -> bool {
+    compare_scheduler_releases(version, minimum) != ::std::cmp::Ordering::Less
+}
+
+/// How two scheduler release labels ORDER: by their numeric components read left to right,
+/// each label read with zero for every component the other carries and it omits. The one
+/// reading of release order, so the questions asked about a version cannot disagree about
+/// which of two releases is the newer.
+fn compare_scheduler_releases(left: &str, right: &str) -> ::std::cmp::Ordering {
+    let left = scheduler_release_components(left);
+    let right = scheduler_release_components(right);
+    let width = left.len().max(right.len());
     let read_to_width = |mut components: Vec<u64>| {
         components.resize(width, 0);
         components
     };
-    read_to_width(requested) > read_to_width(stored)
+    read_to_width(left).cmp(&read_to_width(right))
 }
 
 /// The numeric components of a scheduler release label, each component that reads as no
@@ -2243,6 +2296,61 @@ fn service_validation(message: String) -> ValidationException {
         reason: "other".to_string(),
         field_list: None,
     }
+}
+
+/// The clause this service states about a member the scheduler the resource runs does not
+/// support yet: the member, the release its documentation requires, and nothing else.
+///
+/// Nothing of the request or of the resource is echoed in it — neither the value the request
+/// carried nor the release the cluster is on — so the clause states the requirement and the
+/// caller reads the release it must reach out of it.
+pub fn unsupported_before_scheduler_version(member: &str, minimum: &str) -> String {
+    format!("{member} is only supported for Slurm version {minimum} or later.")
+}
+
+/// The modelled `ValidationException` (HTTP 400) a member a request carries is refused with
+/// when the cluster's scheduler runs a release OLDER than the one that member's documentation
+/// requires, or `None` when the cluster is on that release or newer.
+///
+/// THE RULE: a minimum scheduler release a member's own documentation states is one the
+/// service enforces against the release the owning cluster runs, exactly as a maximum a
+/// member's documentation states is enforced where the traits declare none
+/// ([`documented_list_maximum_violation`]) — a requirement the model cannot express is still
+/// the service's requirement. The question is asked about the member a request CARRIES: a
+/// request that names none asks for nothing the scheduler has to support.
+///
+/// Stated once here so every path that writes such a member refuses the same requests in the
+/// same words, and refused before anything of the request is persisted. `minimum` and the
+/// member name are the documentation's ([`unsupported_before_scheduler_version`]), and the
+/// comparison is the one reading of release order ([`names_a_release_at_least`]).
+pub fn scheduler_version_feature_violation(
+    member: &str,
+    minimum: &str,
+    cluster_version: &str,
+) -> Option<ValidationException> {
+    (!names_a_release_at_least(cluster_version, minimum)).then(|| {
+        member_invalid(member, unsupported_before_scheduler_version(member, minimum))
+    })
+}
+
+/// The modelled `ValidationException` a per-group `scaleDownIdleTimeInSeconds` override is
+/// refused with when the cluster it would be stored in runs a scheduler release older than
+/// the one that member requires, or `None` when the service stores it.
+///
+/// [`scheduler_version_feature_violation`] for the release that member's documentation
+/// states ([`SCALE_DOWN_IDLE_TIME_OVERRIDE_SCHEDULER_VERSION`]), asked by every path that
+/// writes the override — the create and the update of a compute node group — so neither can
+/// store a configuration the cluster's scheduler cannot honour.
+pub fn scale_down_idle_time_override_violation(
+    cluster_version: &str,
+    requested: Option<i32>,
+) -> Option<ValidationException> {
+    requested?;
+    scheduler_version_feature_violation(
+        SCALE_DOWN_IDLE_TIME_OVERRIDE_MEMBER,
+        SCALE_DOWN_IDLE_TIME_OVERRIDE_SCHEDULER_VERSION,
+        cluster_version,
+    )
 }
 
 /// The value a stored record carries for a member whose own documentation states what the

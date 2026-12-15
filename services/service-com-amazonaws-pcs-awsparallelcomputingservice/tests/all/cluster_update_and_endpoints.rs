@@ -61,6 +61,12 @@ mod compute_node_group_configuration_members;
 #[path = "cluster_update_and_endpoints/direct_setting_members.rs"]
 mod direct_setting_members;
 
+// What a member whose own documentation names the scheduler release it NEEDS is refused with
+// on a cluster running an older one, and served with on a cluster running it, is its own
+// suite, declared the same way.
+#[path = "cluster_update_and_endpoints/scheduler_version_feature_gate.rs"]
+mod scheduler_version_feature_gate;
+
 use serde_json::{json, Value};
 use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT_ERROR_STATUS;
 
@@ -575,8 +581,14 @@ async fn update_cluster_persists_the_slurm_options_the_request_carries() {
 async fn update_cluster_refuses_a_cluster_it_cannot_find_or_cannot_update() {
     let router = emulator();
 
-    // Nothing by that identifier, in either of the two forms `ClusterIdentifier` allows.
-    for identifier in ["no-such-cluster", "pcs_0123456789abcdef"] {
+    // Nothing by that identifier, in either of the two forms `ClusterIdentifier` allows —
+    // and WHICH refusal each form earns is the service's one rule about an identifier that
+    // resolves to no cluster: a generated id names a cluster that is not there, a cluster
+    // NAME is a permissions failure (`crate::cluster_scoped_refusals`).
+    for (identifier, expected) in [
+        ("no-such-cluster", "AccessDeniedException"),
+        ("pcs_0123456789abcdef", "ResourceNotFoundException"),
+    ] {
         let (status, missing) = call(
             &router,
             "UpdateCluster",
@@ -588,12 +600,12 @@ async fn update_cluster_refuses_a_cluster_it_cannot_find_or_cannot_update() {
         .await;
         assert_eq!(
             status, CLIENT_ERROR_STATUS,
-            "case UpdateCluster {identifier}: expected a not-found, got {missing}"
+            "case UpdateCluster {identifier}: expected the refusal its form earns, got {missing}"
         );
         assert_eq!(
             missing["__type"],
-            json!("ResourceNotFoundException"),
-            "case UpdateCluster {identifier}: got {missing}"
+            json!(expected),
+            "case UpdateCluster {identifier}: expected {expected}, got {missing}"
         );
     }
 
@@ -662,21 +674,12 @@ async fn a_not_found_refusal_names_the_resource_kind_and_no_identifier() {
     // the same for every one of them, so it carries none of them.
     let unknown = ["no-such-cluster", "AnotherMissingOne", "pcs_0123456789abcdef"];
     for identifier in unknown {
-        // (operation, request, the kind the refusal names). A child operation naming an
-        // unknown CLUSTER is refused about the caller instead (see
-        // `tests/all/cluster_scoped_refusals.rs`), so every row here either addresses the
-        // cluster itself or names a cluster that exists.
-        let cases: [(&str, Value, &str); 4] = [
-            (
-                "GetCluster",
-                json!({"clusterIdentifier": identifier}),
-                "cluster",
-            ),
-            (
-                "DeleteCluster",
-                json!({"clusterIdentifier": identifier}),
-                "cluster",
-            ),
+        // (operation, request, the kind the refusal names). A call whose `clusterIdentifier`
+        // resolves to nothing is refused about the CALLER when that identifier is a NAME,
+        // whichever resource the call addresses (see `tests/all/cluster_scoped_refusals.rs`),
+        // so a row that addresses the CLUSTER itself is here only for the generated-id form —
+        // the form a not-found answers — and every other row names a cluster that exists.
+        let mut cases: Vec<(&str, Value, &str)> = vec![
             (
                 "GetQueue",
                 json!({"clusterIdentifier": name, "queueIdentifier": identifier}),
@@ -691,6 +694,18 @@ async fn a_not_found_refusal_names_the_resource_kind_and_no_identifier() {
                 "compute node group",
             ),
         ];
+        if identifier.starts_with("pcs_") {
+            cases.push((
+                "GetCluster",
+                json!({"clusterIdentifier": identifier}),
+                "cluster",
+            ));
+            cases.push((
+                "DeleteCluster",
+                json!({"clusterIdentifier": identifier}),
+                "cluster",
+            ));
+        }
         for (operation, request, kind) in cases {
             let (status, missing) = call(&router, operation, &request).await;
             assert_eq!(

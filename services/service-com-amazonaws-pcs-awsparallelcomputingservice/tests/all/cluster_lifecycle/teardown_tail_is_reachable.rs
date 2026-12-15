@@ -107,7 +107,7 @@ const QUEUE_NOT_FOUND: NotFound = NotFound {
 /// A compute node group this service cannot find.
 const GROUP_NOT_FOUND: NotFound = NotFound {
     sentence: "AWS PCS couldn't find the compute node group you specified.",
-    identifier_kind: "Compute Node Group ID",
+    identifier_kind: "NodeGroup ID",
 };
 
 /// How a request addresses a resource: by the generated `pcs_...` id, or by the

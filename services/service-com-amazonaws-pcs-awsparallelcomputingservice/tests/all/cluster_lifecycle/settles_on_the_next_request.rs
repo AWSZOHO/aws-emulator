@@ -36,13 +36,14 @@ use service_com_amazonaws_pcs_awsparallelcomputingservice::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::{
-    call, create_cluster, create_compute_node_group, create_queue, emulator, emulator_with_engine,
-    poll_until,
+    absent_resource_refusal, call, create_cluster, create_compute_node_group, create_queue,
+    emulator, emulator_with_engine, poll_until,
 };
 
 /// One probe: the status `operation` reports for the resource `request` names, or `None`
-/// when that reader answers the modelled `ResourceNotFoundException` because the resource
-/// is gone.
+/// when that reader refuses the request because the resource is gone — the refusal an
+/// identifier the service can no longer resolve earns
+/// ([`crate::cluster_lifecycle::absent_resource_refusal`]).
 ///
 /// Exactly one request, so a suite can count what a workflow costs a polling client —
 /// which is what the sibling suite `teardown_tail_is_reachable` polls through, so this
@@ -58,9 +59,9 @@ pub(crate) async fn observe(
     if status == CLIENT_ERROR_STATUS {
         assert_eq!(
             body["__type"],
-            json!("ResourceNotFoundException"),
+            json!(absent_resource_refusal(request)),
             "case {case}: expected {operation} {request} to report a resource that is gone \
-             as a not-found, got {body}"
+             with the refusal its identifier earns, got {body}"
         );
         return None;
     }
@@ -321,7 +322,8 @@ async fn every_owed_transition_is_settled_once_it_falls_due() {
             "case {case}: expected the cluster to report the status its delete recorded"
         );
         poll_until(&router, case, "GetCluster", &read_cluster, |status, body| {
-            status == CLIENT_ERROR_STATUS && body["__type"] == json!("ResourceNotFoundException")
+            status == CLIENT_ERROR_STATUS
+                && body["__type"] == json!(absent_resource_refusal(&read_cluster))
         })
         .await;
     }
@@ -470,7 +472,8 @@ async fn a_chained_workflow_sees_each_create_settled_on_its_first_probe() {
             "case {case}: DeleteCluster got {status} with {deleted}"
         );
         poll_until(&router, case, "GetCluster", &read_cluster, |status, body| {
-            status == CLIENT_ERROR_STATUS && body["__type"] == json!("ResourceNotFoundException")
+            status == CLIENT_ERROR_STATUS
+                && body["__type"] == json!(absent_resource_refusal(&read_cluster))
         })
         .await;
     }

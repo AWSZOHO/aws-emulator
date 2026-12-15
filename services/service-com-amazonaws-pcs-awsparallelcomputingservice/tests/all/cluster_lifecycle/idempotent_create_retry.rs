@@ -28,7 +28,10 @@ use serde_json::{json, Value};
 use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT_ERROR_STATUS;
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::{call, create_cluster, create_compute_node_group, create_queue, emulator};
+use super::{
+    absent_resource_refusal, call, create_cluster, create_compute_node_group, create_queue,
+    emulator,
+};
 
 /// A token of the length `SBClientToken` admits
 /// (`smithy_query(query="shape",shape="SBClientToken")`: `@length(min: 8, max: 100)`).
@@ -246,16 +249,14 @@ async fn a_create_token_replayed_under_another_name_conflicts_and_creates_nothin
                  {refused}"
             );
 
-            // Nothing was created for the name the retry asked for.
-            let (status, missing) = call(
-                &router,
-                create.reader,
-                &read_request(create, cluster.as_deref(), &other_name),
-            )
-            .await;
+            // Nothing was created for the name the retry asked for: the reader answers the
+            // refusal that absent resource earns
+            // (`crate::cluster_lifecycle::absent_resource_refusal`).
+            let request = read_request(create, cluster.as_deref(), &other_name);
+            let (status, missing) = call(&router, create.reader, &request).await;
             assert_eq!(
                 (status, error_code(&missing).as_str()),
-                (CLIENT_ERROR_STATUS, "ResourceNotFoundException"),
+                (CLIENT_ERROR_STATUS, absent_resource_refusal(&request)),
                 "case {case}: expected {other_name} not to have been created, got {status} \
                  {missing}"
             );

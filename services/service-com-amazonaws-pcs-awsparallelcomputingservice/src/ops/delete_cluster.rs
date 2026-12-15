@@ -177,6 +177,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The delete this call accepts, written with the store LOCKED — and the guard
         // released before the hop below, so nothing of this service's state is held across a
         // call to another service.
+        //
+        // The principal a refusal of the CALLER names is read before that guard is taken, so
+        // the session registry is never reached while it is held.
+        let caller = crate::state::cluster_authorization::caller_principal_arn(&*self.engine, ctx);
         let (cluster_arn, held_secrets) = {
             let mut state = store.lock();
             state.settle();
@@ -215,10 +219,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 None => {}
             }
 
+            // WHICH refusal an identifier that resolves to no cluster earns is decided by its
+            // FORM, by the one rule every operation that resolves a `clusterIdentifier`
+            // shares: a generated cluster id names a cluster that is not there, a cluster
+            // NAME is a permissions failure; see `crate::state::cluster_authorization`.
             let Some(cluster) = state.cluster_mut(&input.cluster_identifier) else {
-                return Err(DeleteClusterErrorModeled::ResourceNotFoundException(
-                    crate::state::not_found(crate::state::CLUSTER, &input.cluster_identifier),
-                )
+                return Err(match crate::state::cluster_authorization::cluster_refusal(
+                    &caller,
+                    Self::NAME,
+                    &input.cluster_identifier,
+                ) {
+                    crate::state::cluster_authorization::ClusterRefusal::NotFound(refusal) => {
+                        DeleteClusterErrorModeled::ResourceNotFoundException(refusal)
+                    }
+                    crate::state::cluster_authorization::ClusterRefusal::Denied(refusal) => {
+                        DeleteClusterErrorModeled::AccessDeniedException(refusal)
+                    }
+                }
                 .into());
             };
 
