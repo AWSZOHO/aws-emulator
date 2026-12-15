@@ -56,6 +56,19 @@ pub trait ServesHttp: Send + Sync + 'static {
     /// could not be served rather than as a response.
     fn serve(&self, method: &str, path: &str) -> Option<AddressAnswer>;
 
+    /// The same answer for a request the caller can name the SOURCE of: `from` is the address
+    /// the client reached this server from, as the workload's own network read it.
+    ///
+    /// [`Self::serve`] by default, which is every server whose answer does not depend on who
+    /// asked. A server that RUNS the workload's own code to answer overrides it, because the
+    /// code reads the client's address off its connection and a handler written to answer or to
+    /// log by source needs the one the packet really came from. `None` is a caller that can
+    /// read no source address for the request.
+    fn serve_from(&self, method: &str, path: &str, from: Option<&str>) -> Option<AddressAnswer> {
+        let _ = from;
+        self.serve(method, path)
+    }
+
     /// Whether the documents this server answers out of are ones this emulator HOLDS.
     ///
     /// `true` by default: a server answers out of the documents the workload's own program
@@ -177,6 +190,21 @@ impl ServedAddresses {
             .map(|(answered, _)| answered)
     }
 
+    /// The same answer for a request whose SOURCE the caller can name: `from` is the address the
+    /// client reached the workload from ([`ServesHttp::serve_from`]).
+    #[must_use]
+    pub fn serve_from(
+        &self,
+        address: &str,
+        port: i32,
+        method: &str,
+        path: &str,
+        from: Option<&str>,
+    ) -> Option<AddressAnswer> {
+        self.served_from(address, port, method, path, from)
+            .map(|(answered, _)| answered)
+    }
+
     /// The same answer, beside whether the server that produced it answers out of documents
     /// this emulator HOLDS ([`ServesHttp::holds_what_it_serves`]).
     ///
@@ -190,12 +218,26 @@ impl ServedAddresses {
         method: &str,
         path: &str,
     ) -> Option<(AddressAnswer, bool)> {
+        self.served_from(address, port, method, path, None)
+    }
+
+    /// The same two answers for a request whose SOURCE the caller can name
+    /// ([`ServesHttp::serve_from`]).
+    #[must_use]
+    pub fn served_from(
+        &self,
+        address: &str,
+        port: i32,
+        method: &str,
+        path: &str,
+        from: Option<&str>,
+    ) -> Option<(AddressAnswer, bool)> {
         let server = {
             let store = self.0.lock();
             Arc::clone(&store.answering.get(&key(address, port))?.server)
         };
         let holds_what_it_serves = server.holds_what_it_serves();
-        Some((server.serve(method, path)?, holds_what_it_serves))
+        Some((server.serve_from(method, path, from)?, holds_what_it_serves))
     }
 
     /// The ports a workload of this emulator is LISTENING on at `address` — the ports a server

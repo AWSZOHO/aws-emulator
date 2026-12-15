@@ -835,3 +835,296 @@ async fn a_rule_admits_the_source_range_and_the_port_it_names_and_nothing_else()
          port it names, so the client must be answered by the task, got {served:?}"
     );
 }
+
+/// The family the SERVING revision whose container is a PROGRAM is registered under, and the
+/// container of it.
+const PROGRAM_SERVER_FAMILY: &str = "eni-reachable-program-server";
+const PROGRAM_SERVER_CONTAINER: &str = "program-server";
+
+/// The lines that program writes: what the task metadata endpoint reports as its own networks,
+/// the value it minted for this run, and the source address of each request it answered.
+const METADATA_LINE: &str = "SRVMETA ";
+const NONCE_LINE: &str = "SRVNONCE ";
+const HIT_LINE: &str = "SRVHIT ";
+
+/// The SERVER a container's own Python program is: it reports the addresses the task metadata
+/// endpoint says its interfaces hold, mints one value for this run and keeps it in its
+/// container's filesystem, answers every request with that value, and writes the source address
+/// of each request it answered.
+///
+/// A program that serves does not return, so what keeps the container up is the server itself.
+const SERVER_PROGRAM: &str = r#"
+import json
+import os
+import random
+import urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+NONCE_PATH = "/srv/nonce"
+
+
+def nonce():
+    """The value this run serves: minted once and kept in the container's own filesystem, so
+    every request of this server answers with the value this run minted."""
+    try:
+        with open(NONCE_PATH) as held:
+            return held.read()
+    except OSError:
+        pass
+    minted = "nonce-%d" % random.randrange(10 ** 9)
+    try:
+        os.makedirs("/srv")
+    except OSError:
+        pass
+    with open(NONCE_PATH, "w") as held:
+        held.write(minted)
+    return minted
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = (nonce() + "\n").encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, fmt, *args):
+        print("SRVHIT " + self.client_address[0])
+
+
+task = json.loads(
+    urllib.request.urlopen(os.environ["ECS_CONTAINER_METADATA_URI_V4"])
+    .read()
+    .decode("utf-8")
+)
+addresses = []
+for network in task.get("Networks") or []:
+    addresses.extend(network.get("IPv4Addresses") or [])
+print("SRVMETA " + json.dumps(addresses))
+print("SRVNONCE " + nonce())
+HTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
+"#;
+
+/// The program ONE probing client runs: it asks the server for its document once and writes
+/// what came back, then the status it exited with.
+fn program_probe_command(address: &str, port: i32) -> Vec<String> {
+    vec![
+        "/bin/sh".to_string(),
+        "-c".to_string(),
+        format!(
+            ": > /tmp/body; curl -s -o /tmp/body --max-time 5 http://{address}:{port}/; S=$?; \
+             cat /tmp/body; echo {EXIT_LINE}$S"
+        ),
+    ]
+}
+
+/// Launch one probing task in `security_group` that asks `address` for the program server's
+/// document, and answer the lines its container delivered.
+async fn program_probe(
+    router: &MultiServiceRouter,
+    network: &Network,
+    security_group: &str,
+    address: &str,
+    case: &str,
+) -> Vec<String> {
+    let task_arn = run_task(
+        router,
+        network,
+        CLIENT_FAMILY,
+        CLIENT_CONTAINER,
+        security_group,
+        Some(program_probe_command(address, SERVED_PORT)),
+        case,
+    )
+    .await;
+    let stream = stream_of(CLIENT_CONTAINER, &task_arn);
+    let settled = poll_until(
+        case,
+        "the probing container to deliver what it observed, and the status it exited with, to \
+         its own log stream",
+        || async { json!({ "delivered": delivered(router, &stream).await }) },
+        |body| {
+            body["delivered"].as_array().is_some_and(|lines| {
+                lines
+                    .last()
+                    .and_then(|line| line.as_str())
+                    .is_some_and(|line| line.starts_with(EXIT_LINE))
+            })
+        },
+    )
+    .await;
+    settled["delivered"]
+        .as_array()
+        .map(|lines| {
+            lines
+                .iter()
+                .filter_map(|line| line.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The lines the serving container has delivered so far, waited for until `wanted` is among
+/// them.
+async fn server_lines(
+    router: &MultiServiceRouter,
+    stream: &str,
+    wanted: &str,
+    case: &str,
+) -> Vec<String> {
+    let settled = poll_until(
+        case,
+        "the serving container to deliver the line asked about to its own log stream",
+        || async { json!({ "delivered": delivered(router, stream).await }) },
+        |body| {
+            body["delivered"].as_array().is_some_and(|lines| {
+                lines
+                    .iter()
+                    .filter_map(|line| line.as_str())
+                    .any(|line| line.starts_with(wanted))
+            })
+        },
+    )
+    .await;
+    settled["delivered"]
+        .as_array()
+        .map(|lines| {
+            lines
+                .iter()
+                .filter_map(|line| line.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The one line of `lines` starting with `name`, with that prefix removed.
+fn reading<'a>(lines: &'a [String], name: &str, case: &str) -> &'a str {
+    lines
+        .iter()
+        .find_map(|line| line.strip_prefix(name))
+        .unwrap_or_else(|| panic!("case {case:?}: expected a {name:?} line among {lines:?}"))
+}
+
+/// RULE (the same one, where what answers is the container's OWN PROGRAM rather than a server of
+/// the image's catalog): a task whose program BINDS a port answers on the private address of its
+/// own interface — the very address the task metadata endpoint reports in its `Networks` — out
+/// of what that program's own handler computes, the program observes each admitted client's own
+/// interface address as the source of its request and no other, and a client no rule of the
+/// task's security group names is answered by nothing at all.
+#[tokio::test]
+async fn an_awsvpc_tasks_own_program_serves_on_its_eni_address_and_sees_each_clients_address() {
+    let case = "a task whose own program is the server";
+    let router = emulator();
+    create_cluster(&router, CLUSTER, case).await;
+    let network = network(&router, case).await;
+    create_log_group(&router, case).await;
+    let execution_role = create_execution_role(&router, case).await;
+    register(
+        &router,
+        PROGRAM_SERVER_FAMILY,
+        PROGRAM_SERVER_CONTAINER,
+        vec![
+            "python3".to_string(),
+            "-c".to_string(),
+            SERVER_PROGRAM.to_string(),
+        ],
+        &execution_role,
+        case,
+    )
+    .await;
+    register(
+        &router,
+        CLIENT_FAMILY,
+        CLIENT_CONTAINER,
+        vec!["/bin/sh".to_string(), "-c".to_string(), "true".to_string()],
+        &execution_role,
+        case,
+    )
+    .await;
+    let server_group = security_group(&router, &network.vpc_id, "eni-program-server", case).await;
+    let admitted = security_group(&router, &network.vpc_id, "eni-program-client", case).await;
+    let excluded = security_group(&router, &network.vpc_id, "eni-program-other", case).await;
+    change_ingress(
+        &router,
+        "AuthorizeSecurityGroupIngress",
+        &server_group,
+        SERVED_PORT,
+        &Source::Group(&admitted),
+        case,
+    )
+    .await;
+    let server_task = run_task(
+        &router,
+        &network,
+        PROGRAM_SERVER_FAMILY,
+        PROGRAM_SERVER_CONTAINER,
+        &server_group,
+        None,
+        case,
+    )
+    .await;
+    let address = served_address(&router, &server_task, case).await;
+    let server_stream = stream_of(PROGRAM_SERVER_CONTAINER, &server_task);
+
+    // The program reports the addresses the task metadata endpoint says its interfaces hold,
+    // which is the very address the attachment reports and the address it is reached at.
+    let started = server_lines(&router, &server_stream, NONCE_LINE, case).await;
+    let reported = reading(&started, METADATA_LINE, case);
+    let reported: Value = serde_json::from_str(reported).unwrap_or_else(|error| {
+        panic!("case {case:?}: expected the reported addresses as JSON, got {reported:?} ({error})")
+    });
+    assert_eq!(
+        reported.as_array().map(Vec::as_slice),
+        Some([Value::String(address.clone())].as_slice()),
+        "case {case:?}: expected the metadata endpoint to report the task's own interface \
+         address {address:?}, got {reported}"
+    );
+    let minted = reading(&started, NONCE_LINE, case).to_string();
+    assert!(
+        !minted.is_empty(),
+        "case {case:?}: expected the program to mint a value for this run, got {started:?}"
+    );
+
+    // A client a rule of the server's group names reaches it, and what it reads back is what the
+    // program's own handler computed — the value this run minted.
+    let answered = program_probe(&router, &network, &admitted, &address, case).await;
+    assert_eq!(
+        answered,
+        vec![minted.clone(), format!("{EXIT_LINE}{CURL_ANSWERED}")],
+        "case {case:?}: expected the admitted client to read the program's own document, got \
+         {answered:?}"
+    );
+
+    // A client NO rule of that group names is answered by nothing at all: the packet is dropped,
+    // so the client waits its request out rather than being refused.
+    let dropped = program_probe(&router, &network, &excluded, &address, case).await;
+    assert_eq!(
+        dropped,
+        vec![format!("{EXIT_LINE}{CURL_TIMED_OUT}")],
+        "case {case:?}: expected the client no rule names to be answered by nothing, got \
+         {dropped:?}"
+    );
+
+    // And the server observed the ADMITTED client's own interface address as the source of the
+    // request it answered — and no other, because nothing else reached it.
+    let observed = server_lines(&router, &server_stream, HIT_LINE, case).await;
+    let sources: Vec<&str> = observed
+        .iter()
+        .filter_map(|line| line.strip_prefix(HIT_LINE))
+        .collect();
+    assert!(
+        !sources.is_empty() && sources.iter().all(|source| *source != address),
+        "case {case:?}: expected the server to observe its clients' addresses rather than its \
+         own, got {sources:?}"
+    );
+    for source in &sources {
+        assert!(
+            source.starts_with("10.72."),
+            "case {case:?}: expected every observed source to be an address of the subnet the \
+             clients run in, got {sources:?}"
+        );
+    }
+}
+

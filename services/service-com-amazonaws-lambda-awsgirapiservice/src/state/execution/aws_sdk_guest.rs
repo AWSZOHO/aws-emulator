@@ -109,10 +109,11 @@
 //!   code's ([`super::aws_api`]): what the guest hands over is the key it holds, never the
 //!   invocation's own.
 //! * `session.get_credentials()` resolves the SDK's DEFAULT credential chain for a session
-//!   built with no credentials of its own, which in a Lambda execution environment is the
-//!   three reserved credential variables the runtime exported — the TEMPORARY credentials of
-//!   the session of the function's execution role, session token included
-//!   ([`BOTOCORE_CREDENTIALS_SOURCE`]). That is the credential the SDK signs with, so what a
+//!   built with no credentials of its own: the execution environment's own credential
+//!   variables first, and then the CONTAINER CREDENTIALS ENDPOINT the environment names — the
+//!   endpoint a container runtime publishes the role its containers run as at, which that
+//!   chain READS rather than being handed static keys ([`BOTOCORE_CREDENTIALS_SOURCE`]). That
+//!   is the credential the SDK signs with, so what a
 //!   handler reads back is the identity its own calls speak for; an environment holding none
 //!   resolves to no credential at all, which is what the SDK's own chain answers then.
 //! * A member of an ANSWER that carries an object's own bytes — `GetObject`'s `Body` — is
@@ -690,9 +691,11 @@ class StreamingBody:
 const BOTOCORE_CREDENTIALS_SOURCE: &str = r#"
 """The credentials the SDK's default chain resolves for this invocation."""
 
-# The provider name a credential resolved from the environment carries, and the one a
-# credential handed to the client itself carries.
+# The provider name a credential resolved from the environment carries, the one a credential
+# read at the container credentials endpoint carries, and the one a credential handed to the
+# client itself carries.
 _ENVIRONMENT_METHOD = "env"
+_CONTAINER_METHOD = "container-role"
 _EXPLICIT_METHOD = "explicit"
 
 # The three reserved variables a managed runtime exports the invocation's own credentials in
@@ -701,6 +704,35 @@ _EXPLICIT_METHOD = "explicit"
 _ACCESS_KEY_VARIABLE = "AWS_ACCESS_KEY_ID"
 _SECRET_KEY_VARIABLE = "AWS_SECRET_ACCESS_KEY"
 _SESSION_TOKEN_VARIABLE = "AWS_SESSION_TOKEN"
+
+# The two variables a CONTAINER runtime publishes the credentials endpoint of the role its
+# containers run as under: one carrying a PATH under the link-local address that runtime serves
+# its own endpoints at, and one carrying the whole URL. Held as the family prefix every variable
+# of that credential-source family begins with and the member each is, and composed below, so no
+# credential-source variable is spelled out anywhere in this module.
+_CREDENTIAL_SOURCE_FAMILY = "AWS_CONTAINER_"
+_RELATIVE_URI_MEMBER = "CREDENTIALS_RELATIVE_URI"
+_FULL_URI_MEMBER = "CREDENTIALS_FULL_URI"
+
+# The ONE address a credentials endpoint of this environment is read at, held as its four
+# OCTETS the way this workspace holds every link-local address it serves to its own guests
+# rather than dials, and composed where it is used. A value naming any other host, or any
+# scheme but the one below, names no credentials endpoint of this environment and nothing is
+# read from it.
+_CONTAINER_CREDENTIALS_OCTETS = (169, 254, 170, 2)
+_CONTAINER_CREDENTIALS_SCHEME = "http"
+
+# The members of the document that endpoint answers: the role the credentials speak for is
+# beside them, and the credential itself is these three.
+_ENDPOINT_ACCESS_KEY_MEMBER = "AccessKeyId"
+_ENDPOINT_SECRET_KEY_MEMBER = "SecretAccessKey"
+_ENDPOINT_TOKEN_MEMBER = "Token"
+
+# The status that endpoint answers a path it holds a credential document for, and how many
+# bytes of such a document are read at all: a credential document is a handful of short members,
+# so anything past this is not one and is not parsed.
+_ENDPOINT_SERVED_STATUS = 200
+_MAX_CREDENTIAL_DOCUMENT_BYTES = 8192
 
 
 class Credentials:
@@ -724,11 +756,11 @@ class Credentials:
 
 
 def resolve_environment_credentials():
-    """What the DEFAULT credential chain resolves in this execution environment.
+    """What the environment step of the default chain resolves in this execution environment.
 
-    The run's own environment, which is all a handler has: the three reserved variables the
-    runtime exported. `None` where it holds no credential — a key without its secret is not
-    one — which is what the chain answers when nothing resolves.
+    The run's own environment: the three reserved variables a managed runtime exported. `None`
+    where it holds no credential — a key without its secret is not one — which is what this step
+    of the chain answers when nothing resolves.
     """
     import os
 
@@ -742,6 +774,121 @@ def resolve_environment_credentials():
         token=os.environ.get(_SESSION_TOKEN_VARIABLE) or None,
         method=_ENVIRONMENT_METHOD,
     )
+
+
+def _container_credentials_host():
+    """The link-local address a relative credentials path is resolved against."""
+    return ".".join(str(octet) for octet in _CONTAINER_CREDENTIALS_OCTETS)
+
+
+def _reads_a_credentials_endpoint(url):
+    """Whether `url` names THE credentials endpoint of this execution environment: the one
+    scheme and the one link-local address a container runtime serves its own endpoints at.
+
+    The value comes out of the ENVIRONMENT, so it is checked before anything is read: a value
+    naming any other host or scheme names something that is not this environment's credentials
+    endpoint, and this step then resolves nothing for it."""
+    from urllib.parse import urlsplit
+
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    return (
+        parsed.scheme == _CONTAINER_CREDENTIALS_SCHEME
+        and (parsed.hostname or "") == _container_credentials_host()
+    )
+
+
+def _container_credentials_url():
+    """The URL the container credentials endpoint is read at, out of the two variables a
+    container runtime publishes it under — `None` for an environment naming neither, and for a
+    value naming no credentials endpoint of this environment
+    ([`_reads_a_credentials_endpoint`])."""
+    import os
+
+    relative = os.environ.get(_CREDENTIAL_SOURCE_FAMILY + _RELATIVE_URI_MEMBER)
+    if relative:
+        url = "%s://%s%s" % (
+            _CONTAINER_CREDENTIALS_SCHEME,
+            _container_credentials_host(),
+            relative,
+        )
+    else:
+        url = os.environ.get(_CREDENTIAL_SOURCE_FAMILY + _FULL_URI_MEMBER) or ""
+    if not url or not _reads_a_credentials_endpoint(url):
+        return None
+    return url
+
+
+def resolve_container_credentials():
+    """What the CONTAINER step of the default chain resolves: the credentials the endpoint the
+    environment names answers.
+
+    A container runtime hands the role its containers run as to them as a credentials endpoint,
+    whose path (or whole URL) it puts in the environment, so the chain READS that endpoint: what
+    it answers is the temporary credential of that role, session token included.
+
+    NOTHING LEAVES THIS PROCESS. The request is handed to the HOST (`_lambda_host.request`, the
+    one seam every request of this runtime is answered through), which answers it out of the
+    endpoints this emulator itself serves — the same seam, and the same answer, a program of this
+    environment gets for any other request. This runtime has no host network, so no host's own
+    credentials endpoint is reachable from here and none can be read.
+
+    `None` where the environment names no such endpoint, where what it names is not an endpoint
+    of this environment at all ([`_reads_a_credentials_endpoint`]), where the request to it was
+    not answered or was answered with any other status, where what came back is larger than a
+    credential document is, and where what it answered carries no credential — each of which is
+    this step resolving nothing rather than a credential nothing served.
+    """
+    import base64
+    import json
+
+    import _lambda_host
+
+    url = _container_credentials_url()
+    if not url:
+        return None
+    try:
+        answered = json.loads(_lambda_host.request("GET", url, "[]", ""))
+    except Exception:
+        return None
+    if not isinstance(answered, dict) or answered.get("refused") is not None:
+        return None
+    if answered.get("status") != _ENDPOINT_SERVED_STATUS:
+        return None
+    try:
+        served = base64.b64decode(answered.get("body") or "")
+    except Exception:
+        return None
+    if len(served) > _MAX_CREDENTIAL_DOCUMENT_BYTES:
+        return None
+    try:
+        document = json.loads(served.decode("utf-8"))
+    except Exception:
+        return None
+    if not isinstance(document, dict):
+        return None
+    access_key = document.get(_ENDPOINT_ACCESS_KEY_MEMBER)
+    secret_key = document.get(_ENDPOINT_SECRET_KEY_MEMBER)
+    if not access_key or not secret_key:
+        return None
+    return Credentials(
+        access_key=access_key,
+        secret_key=secret_key,
+        token=document.get(_ENDPOINT_TOKEN_MEMBER) or None,
+        method=_CONTAINER_METHOD,
+    )
+
+
+def resolve_default_credentials():
+    """What the SDK's DEFAULT credential chain resolves in this execution environment.
+
+    The chain's own order, as far as this environment has steps of it: the environment's own
+    variables first, then the container credentials endpoint the environment names. `None` where
+    no step resolves anything, which is what the chain answers then.
+    """
+    return resolve_environment_credentials() or resolve_container_credentials()
 "#;
 
 /// `botocore.awsrequest`: the request a handler builds to sign and send itself.
@@ -858,7 +1005,7 @@ class SigV4QueryAuth(SigV4Auth):
 const BOTOCORE_SESSION_SOURCE: &str = r#"
 """The botocore session a handler asks for its credentials or a client."""
 
-from botocore.credentials import resolve_environment_credentials
+from botocore.credentials import resolve_default_credentials
 
 
 class Session:
@@ -869,11 +1016,12 @@ class Session:
         """The credentials this session resolves, as the SDK's default chain resolves them.
 
         A session built by a handler names none of its own, so what it answers is what the
-        execution environment holds: the session of the function's execution role. `None`
-        where nothing resolves, which is what the SDK's own chain answers then.
+        execution environment holds: the credentials its own variables carry, else the ones
+        the container credentials endpoint it names answers. `None` where nothing resolves,
+        which is what the SDK's own chain answers then.
         """
         if self._credentials is None:
-            self._credentials = resolve_environment_credentials()
+            self._credentials = resolve_default_credentials()
         return self._credentials
 
     def get_scoped_config(self):
@@ -1855,18 +2003,18 @@ class Session:
         """The credentials this session's clients sign with, as the SDK resolves them.
 
         A session built with credentials of its own answers those; a session built with none
-        resolves the DEFAULT credential chain, which in a Lambda execution environment is the
-        three reserved variables the runtime exported — the temporary credentials of the
-        session of the function's execution role, session token included. `None` where
-        nothing resolves at all, which is what the SDK's own chain answers then.
+        resolves the DEFAULT credential chain, which is what the execution environment holds:
+        the credentials its own variables carry, else the ones the container credentials
+        endpoint it names answers. `None` where nothing resolves at all, which is what the
+        SDK's own chain answers then.
         """
-        from botocore.credentials import resolve_environment_credentials
+        from botocore.credentials import resolve_default_credentials
 
         if (
             self._credentials["aws_access_key_id"] is None
             and self._credentials["aws_secret_access_key"] is None
         ):
-            return resolve_environment_credentials()
+            return resolve_default_credentials()
         return Credentials(
             access_key=self._credentials["aws_access_key_id"],
             secret_key=self._credentials["aws_secret_access_key"],

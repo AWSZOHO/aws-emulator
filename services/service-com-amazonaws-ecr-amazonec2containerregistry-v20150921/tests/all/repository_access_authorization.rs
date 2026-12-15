@@ -1251,3 +1251,114 @@ async fn naming_this_accounts_own_registry_is_as_served_as_naming_none() {
         }
     }
 }
+
+/// The registry-level operation the rows below ask for: the one call of this service that
+/// addresses no repository — "A client can use the returned token to access any Amazon ECR
+/// registry that the IAM principal has access to" (`GetAuthorizationToken`), so a statement
+/// allowing it names the wildcard resource.
+const REGISTRY_OPERATION: &str = "GetAuthorizationToken";
+
+/// The resource such a call is decided on: the wildcard an IAM statement names a
+/// registry-level action on.
+const ANY_RESOURCE: &str = "*";
+
+/// RULE: a call that addresses the REGISTRY itself rather than a repository is served only
+/// where a policy in force on the calling principal allows that operation's own action on the
+/// wildcard resource — the identity-based documents alone, because the call names no
+/// repository whose own policy could share it.
+///
+/// The rows differ along what the rule generalises over: what the principal's documents say
+/// (nothing of this service, the action on the wildcard, a wildcard of this service's actions,
+/// an action-prefix pattern, the action on ONE repository only — which is not the resource
+/// this call addresses — and an explicit deny beside a wildcard allow).
+#[tokio::test]
+async fn a_registry_level_call_is_decided_by_the_identity_policies_in_force() {
+    let emulator = seeded().await;
+    emulator.create_role(ROLE).await;
+    let session = emulator.assume(ROLE).await;
+    let action = action_of(REGISTRY_OPERATION);
+    // (case, the one inline policy the role carries, the refusal the call must carry — `None`
+    // for a call a document allows)
+    let rows: Vec<(String, String, Option<String>)> = vec![
+        (
+            "no statement of this service at all".to_string(),
+            allow("s3:GetObject", ANY_RESOURCE),
+            Some(no_policy_allows(&session.arn, &action, ANY_RESOURCE)),
+        ),
+        (
+            "the action itself, on the resource it addresses".to_string(),
+            allow(&action, ANY_RESOURCE),
+            None,
+        ),
+        (
+            "every action of this service".to_string(),
+            allow("ecr:*", ANY_RESOURCE),
+            None,
+        ),
+        (
+            "an action-prefix pattern covering it".to_string(),
+            allow("ecr:Get*", ANY_RESOURCE),
+            None,
+        ),
+        (
+            "the action on one repository only".to_string(),
+            allow(&action, &repository_arn(REPOSITORY)),
+            Some(no_policy_allows(&session.arn, &action, ANY_RESOURCE)),
+        ),
+        (
+            "an explicit deny beside a wildcard allow".to_string(),
+            allow_all_but(&action),
+            Some(explicit_deny(
+                &session.arn,
+                &action,
+                ANY_RESOURCE,
+                "an identity-based policy",
+            )),
+        ),
+    ];
+    let request = json!({});
+    for (case, policy, refusal) in rows {
+        emulator.put_role_policy(ROLE, &policy).await;
+        match refusal {
+            Some(message) => {
+                assert_denied(
+                    &emulator,
+                    &case,
+                    &session.access_key_id,
+                    REGISTRY_OPERATION,
+                    &request,
+                    &message,
+                )
+                .await;
+            }
+            None => {
+                let answered = assert_not_denied(
+                    &emulator,
+                    &case,
+                    &session.access_key_id,
+                    REGISTRY_OPERATION,
+                    &request,
+                )
+                .await;
+                assert!(
+                    answered["authorizationData"]
+                        .as_array()
+                        .is_some_and(|data| !data.is_empty()),
+                    "case {case:?}: expected the token an authorized caller is issued, got \
+                     {answered:?}"
+                );
+            }
+        }
+    }
+    // And the account's own published credential, which holds no IAM policies at all, is not
+    // refused by the default deny — the same caller the repository-scoped decision cannot
+    // refuse either.
+    assert_not_denied(
+        &emulator,
+        "the account's own published credential",
+        ACCOUNT_ACCESS_KEY_ID,
+        REGISTRY_OPERATION,
+        &request,
+    )
+    .await;
+}

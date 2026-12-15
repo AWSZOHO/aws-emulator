@@ -127,6 +127,8 @@ impl ContainerShell {
                         standard_input: standard_input.as_deref(),
                         files: &files,
                         host_ceiling,
+                        // The container's own command, not a request to a server it started.
+                        request: None,
                     },
                     &seam,
                     &console,
@@ -188,48 +190,77 @@ impl ContainerShell {
                     self.abandoned = true;
                     EXIT_FAILURE
                 }
+                // The program is SERVING: it bound its ports and reached the call that runs its
+                // own accept loop, which a program that serves does not return from. So the
+                // ports it bound are published at the task's own address and the container is
+                // HELD, exactly as a foreground server's command holds it
+                // ([`Self::serve_guest_python`]).
+                container_python::GuestPythonOutcome::Serving {
+                    ports,
+                    wrote,
+                    removed,
+                    ..
+                } => {
+                    self.keep_what_the_program_left(&wrote, &removed);
+                    self.serve_guest_python(interpreter, program, &ports).await
+                }
             }
         })
+    }
+
+    /// Publish the servers a guest program BOUND and hold the container's program while they are
+    /// listening — which is what running a server in the FOREGROUND does.
+    ///
+    /// Each port is published at the address the task is reached at, so whatever sends this task
+    /// traffic reaches it ([`container_servers::published_python_server`]), and each request to
+    /// one of them is answered by RUNNING that same program again over the container's filesystem
+    /// as it stands then. The servers stop being reachable when this session ends: the handles
+    /// that keep them listening are held here.
+    ///
+    /// A container whose task this emulator holds no address for publishes nothing, and one
+    /// whose session was given no seam to run a program through could not answer a request
+    /// anyway: the program is serving either way, so the container is held either way — a server
+    /// inside a task nothing can address is still a server that does not return.
+    ///
+    /// The command itself answers success, and what the CONTAINER then exits with is decided by
+    /// the signal that ended the wait, exactly as it is for a foreground server of the catalog
+    /// ([`super::ContainerShell::run_server`]).
+    async fn serve_guest_python(
+        &mut self,
+        interpreter: &str,
+        program: &container_python::GuestPythonProgram,
+        ports: &[i32],
+    ) -> i32 {
+        if let Some((serving, seam)) = self.serving.clone().zip(self.guest_python.clone()) {
+            let served = Arc::new(container_servers::ServedPythonProgram::new(
+                interpreter.to_string(),
+                program.clone(),
+                self.variables.clone(),
+                self.filesystem.clone(),
+                seam,
+                container_python::GUEST_HOST_CEILING,
+            ));
+            let published = container_servers::published_python_server(
+                &serving,
+                &served,
+                &self.output,
+                ports,
+            );
+            self.listening.extend(published);
+        }
+        // Until the container is stopped, or until this emulator's own bound on the run ends it —
+        // which is the wait every other wait of this session is clamped to.
+        self.wait_for(None).await;
+        EXIT_SUCCESS
     }
 
     /// The files the container's filesystem holds, by ABSOLUTE path — what the run's own tree is
     /// seeded with, so a file the commands around the program wrote is the file it opens.
     ///
-    /// Walked from the root rather than from the directory the session stands in, because a
-    /// program reads the container's whole filesystem by path; bounded by what one server of the
-    /// same container reads out of that same tree ([`container_servers::MAX_SERVED_FILES`],
-    /// [`container_servers::MAX_SERVED_DIRECTORIES`], [`container_servers::MAX_SERVED_DEPTH`]) —
-    /// the layer holds no more than that anyway
-    /// ([`super::super::container_filesystem::CONTAINER_LAYER_LIMITS`]), so no tree a program
-    /// writes makes this walk unbounded.
+    /// The ONE reading of that tree ([`container_python::guest_files`]), shared with the server a
+    /// program of this container is listening with.
     fn container_files(&self) -> BTreeMap<String, String> {
-        let mut held: BTreeMap<String, String> = BTreeMap::new();
-        let mut directories: Vec<(String, usize)> = vec![(FILESYSTEM_ROOT.to_string(), 0)];
-        let mut walked: usize = 0;
-        while let Some((directory, depth)) = directories.pop() {
-            walked = walked.saturating_add(1);
-            if walked > container_servers::MAX_SERVED_DIRECTORIES {
-                return held;
-            }
-            for name in self.filesystem.entry_names(&directory) {
-                if held.len() >= container_servers::MAX_SERVED_FILES {
-                    return held;
-                }
-                let path = format!("{}/{name}", directory.trim_end_matches('/'));
-                if self.filesystem.is_directory(&path) {
-                    if depth < container_servers::MAX_SERVED_DEPTH
-                        && directories.len() < container_servers::MAX_SERVED_DIRECTORIES
-                    {
-                        directories.push((path, depth.saturating_add(1)));
-                    }
-                    continue;
-                }
-                if let Ok(contents) = self.filesystem.read(&path) {
-                    held.insert(path, contents);
-                }
-            }
-        }
-        held
+        container_python::guest_files(&self.filesystem)
     }
 
     /// Deliver ONE write a guest program made, on the stream it was written on — through this
@@ -259,9 +290,6 @@ impl ContainerShell {
         }
     }
 }
-
-/// The ROOT of the container's filesystem, which is the tree a guest program is handed.
-const FILESYSTEM_ROOT: &str = "/";
 
 #[cfg(test)]
 mod tests {
@@ -343,19 +371,21 @@ mod tests {
                 outcome: ContainerOutcome::Abandoned,
             },
             SessionCase {
-                // The shape a container that SERVES takes: a program that binds a port and
-                // serves it. A port to LISTEN on is what the one contained interpreter this
-                // workspace embeds does not provide, so the program ends on that rather than on
-                // anything it computed — and nothing is claimed about a container whose real
-                // program would still be serving.
-                case: "a program that asks for a port to listen on, which it is not given",
+                // A program that asks the operating system for a port DIRECTLY, rather than
+                // through the server layer the runtime puts under one that binds through
+                // `socketserver`: a socket to listen on is what the one contained interpreter
+                // this workspace embeds does not provide, so the program ends on that rather
+                // than on anything it computed — and nothing is claimed about a container whose
+                // real program would still be running.
+                case: "a program that asks the system for a port, which it is not given",
                 argv: words(&[
                     "python3",
                     "-c",
-                    "import http.server, socketserver\n\
+                    "import socket\n\
                      print('binding')\n\
-                     socketserver.TCPServer(('', 8080), \
-                     http.server.SimpleHTTPRequestHandler).serve_forever()",
+                     held = socket.socket()\n\
+                     held.bind(('', 8080))\n\
+                     held.listen(5)",
                 ]),
                 // What it wrote before it asked is delivered: the container really wrote it.
                 lines: words(&["binding"]),
@@ -396,5 +426,127 @@ mod tests {
                 row.lines
             );
         }
+    }
+
+    /// The address the task of the serving case below is reached at, and the address the client
+    /// that probes it reaches it FROM.
+    const TASK_ADDRESS: &str = "10.60.1.7";
+    const CLIENT_ADDRESS: &str = "10.60.2.9";
+
+    /// The port the serving program binds.
+    const SERVED_PORT: i32 = 8080;
+
+    /// How long the serving session is given: a program that serves does not return, so the
+    /// session ends when this emulator's own bound on the run does — which is what the case
+    /// waits for, generously above the handful of runs it makes.
+    const SERVED_SESSION_LIFETIME: Duration = Duration::from_secs(20);
+
+    /// A program that BINDS a port and answers each request out of what its own handler computes
+    /// — reporting the client's own address, which is what a server written to log who reached
+    /// it reports.
+    const SERVING_PROGRAM: &str = "import http.server\n\
+         class Handler(http.server.BaseHTTPRequestHandler):\n    \
+             def do_GET(self):\n        \
+                 body = ('seen ' + self.client_address[0]).encode('utf-8')\n        \
+                 self.send_response(200)\n        \
+                 self.send_header('Content-Type', 'text/plain')\n        \
+                 self.send_header('Content-Length', str(len(body)))\n        \
+                 self.end_headers()\n        \
+                 self.wfile.write(body)\n    \
+             def log_message(self, fmt, *args):\n        \
+                 print('HIT ' + self.client_address[0])\n\
+         print('serving')\n\
+         http.server.HTTPServer(('0.0.0.0', 8080), Handler).serve_forever()";
+
+    /// RULE: a container's Python program that binds a port is SERVING — the port is published at
+    /// the address its task is reached at, each request there is answered by that program's own
+    /// handler over the client's own source address, what the handler writes reaches the
+    /// container's log driver, and the container is HELD for as long as the server is listening
+    /// rather than ending the moment the program reached its accept loop.
+    #[tokio::test]
+    async fn a_program_that_binds_a_port_serves_at_its_tasks_address() {
+        use ::service_common::served_http_addresses::ServedAddresses;
+
+        use super::super::container_servers::ContainerServing;
+
+        let case = "a Python program that binds a port";
+        let engine = ::engine::InMemoryEngine::new();
+        let addresses = ServedAddresses::of(&engine).expect("the engine vends the records");
+        let collected = Arc::new(CollectedOutput::default());
+        let mut shell = ContainerShell::new(
+            BTreeMap::new(),
+            Arc::new(ContainerOutput::collecting(Arc::clone(&collected))),
+            Arc::new(ContainerSignals::new()),
+            Instant::now() + SERVED_SESSION_LIFETIME,
+            ContainerFilesystem::new(Some("/app"), Vec::new()),
+            Some(ContainerServing::new(
+                TASK_ADDRESS.to_string(),
+                addresses.clone(),
+            )),
+        )
+        .with_guest_python(container_python::ContainerGuestPython::default());
+        let argv: Vec<String> = ["python3", "-c", SERVING_PROGRAM]
+            .iter()
+            .map(|word| (*word).to_string())
+            .collect();
+        let program = ContainerProgram::resolve(None, Some(&argv))
+            .unwrap_or_else(|| panic!("case {case:?}: expected the vector to name a program"));
+        // The session performs the program while the probe beside it waits for the port to be
+        // published and then asks the server for a document: the two are awaited TOGETHER,
+        // because the program is still serving when the request arrives.
+        let probing = async {
+            let mut answered = None;
+            while answered.is_none() {
+                if addresses
+                    .listening_ports(TASK_ADDRESS)
+                    .contains(&SERVED_PORT)
+                {
+                    answered = addresses.serve_from(
+                        TASK_ADDRESS,
+                        SERVED_PORT,
+                        "GET",
+                        "/",
+                        Some(CLIENT_ADDRESS),
+                    );
+                }
+                if answered.is_none() {
+                    ::tokio::task::yield_now().await;
+                }
+            }
+            answered
+        };
+        let (outcome, answered) = ::tokio::join!(shell.run(&program), probing);
+        let answered = answered
+            .unwrap_or_else(|| panic!("case {case:?}: expected the program's server to answer"));
+        assert_eq!(
+            answered.status, 200,
+            "case {case:?}: expected the status the handler set, got {answered:?}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&answered.body),
+            format!("seen {CLIENT_ADDRESS}"),
+            "case {case:?}: expected the handler's own document, naming the client's own \
+             address, got {answered:?}"
+        );
+        // The container is HELD while it serves, so the session ends on this emulator's own
+        // bound on the run rather than on the program returning.
+        assert_eq!(
+            outcome,
+            ContainerOutcome::Abandoned,
+            "case {case:?}: expected the container to be held while its server listens, got \
+             {outcome:?} ({:?})",
+            shell.run_detail()
+        );
+        let delivered = collected.take();
+        assert!(
+            delivered.iter().any(|line| line == "serving"),
+            "case {case:?}: expected what the program wrote as it started, got {delivered:?}"
+        );
+        assert!(
+            delivered
+                .iter()
+                .any(|line| line == &format!("HIT {CLIENT_ADDRESS}")),
+            "case {case:?}: expected what the handler wrote while answering, got {delivered:?}"
+        );
     }
 }

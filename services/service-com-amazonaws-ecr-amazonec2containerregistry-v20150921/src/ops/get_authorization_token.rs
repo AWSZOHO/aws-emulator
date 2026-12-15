@@ -194,6 +194,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(server_error());
         };
 
+        // Who is asking, and whether anything in force lets it. `GetAuthorizationToken`
+        // addresses no repository — "A client can use the returned token to access any
+        // Amazon ECR registry that the IAM principal has access to" — so it is decided on
+        // the wildcard an IAM statement names a registry-level action on, and on the
+        // identity-based documents alone: there is no repository here whose own policy
+        // could share one (`crate::state::authorization`). It is the same question the
+        // in-process pull gate asks before an agent fetches a manifest, asked here of the
+        // principal that signed this call, and it is taken BEFORE any credential is minted
+        // — a refused caller is issued nothing.
+        if let Some(denied) =
+            crate::state::authorization::denied_on_registry(&*self.engine, ctx, Self::NAME)
+        {
+            return Err(denied);
+        }
+
         let Some(password) = mint_registry_password(ctx.credential_store()) else {
             // The credential store minted no secret, and this operation will not invent
             // one: a token nothing generated is not a credential.

@@ -91,7 +91,7 @@
 use ::std::collections::BTreeMap;
 use ::std::sync::atomic::{AtomicUsize, Ordering};
 use ::std::sync::Arc;
-use ::std::time::Duration;
+use ::std::time::{Duration, Instant};
 
 use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::aws_api::Refusal;
 use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::guest_http::Answered;
@@ -453,7 +453,43 @@ impl GuestPlace {
             }
         }
     }
+
+    /// Take a place, WAITING up to `wait` for one to come free.
+    ///
+    /// Which run waits is which run something is waiting FOR. A container's own program is
+    /// STARTED by the agent, which starts it as soon as this process can run it: a container
+    /// whose start found every interpreter busy is a container that starts a moment later, not
+    /// one that runs nothing — so that run waits. A run ANSWERING a request waits for none: the
+    /// client is holding a connection open for the answer, so a request this process could not
+    /// run at all is answered by nothing rather than held ([`GUEST_PLACE_WAIT`] is what a start
+    /// waits, and a run answering a request passes a zero wait).
+    ///
+    /// Called on the blocking thread the run itself happens on, never on an asynchronous
+    /// worker.
+    fn taken_within(wait: Duration) -> Option<Self> {
+        let until = Instant::now() + wait;
+        loop {
+            if let Some(place) = Self::taken() {
+                return Some(place);
+            }
+            if Instant::now() >= until {
+                return None;
+            }
+            ::std::thread::sleep(GUEST_PLACE_POLL.min(wait));
+        }
+    }
 }
+
+/// How long a run of a container's own PROGRAM waits for one of this process's interpreter
+/// places, and how often it looks again while it does.
+///
+/// THESE NUMBERS ARE THE EMULATOR'S: the places are this process's own
+/// ([`MAX_CONCURRENT_GUEST_PROGRAMS`]), so what a start waits for is this emulator's own
+/// capacity rather than anything AWS states. It is well under the lifetime a container's run
+/// has ([`GUEST_HOST_CEILING`] clamps it besides), so a start that waits this long and still
+/// finds none claims nothing about its container.
+const GUEST_PLACE_WAIT: Duration = Duration::from_secs(60);
+const GUEST_PLACE_POLL: Duration = Duration::from_millis(25);
 
 impl Drop for GuestPlace {
     fn drop(&mut self) {
@@ -653,6 +689,49 @@ pub enum GuestPythonOutcome {
     /// perform claims nothing about it ([`super::container_shell`]). What the program had
     /// already written is delivered all the same, because the container really wrote it.
     NeededTheUnprovided,
+    /// The program STARTED SERVING: it bound these ports and reached the call that runs its own
+    /// accept loop for the life of the process, which is where a program that serves stops
+    /// ([`::service_common::posix_shell_session::SERVING_LAYER_MODULE`]).
+    ///
+    /// `answered` is what it answered the ONE request this run carried
+    /// ([`GuestPythonRun::request`]), and `None` for the run that STARTED the server — which
+    /// carries no request — and for a request its handler wrote no response to.
+    Serving {
+        /// The ports it bound, in the order it bound them.
+        ports: Vec<i32>,
+        /// What it answered the request this run carried.
+        answered: Option<ServedAnswer>,
+        /// The files it wrote or changed while doing so, by absolute path.
+        wrote: Vec<(String, String)>,
+        /// The paths it removed.
+        removed: Vec<String>,
+    },
+}
+
+/// ONE request made to a server a container's program is listening with, as it is handed to the
+/// run that answers it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServedRequest {
+    /// The method the client wrote.
+    pub method: String,
+    /// The target it wrote — the path and the query after it.
+    pub path: String,
+    /// The PORT it was made to, which is the one of the program's servers it is handed to.
+    pub port: i32,
+    /// The ADDRESS it was made FROM, which is what the program's own server reads as the
+    /// client's address. `None` for a request this emulator can read no source address for.
+    pub from: Option<String>,
+}
+
+/// What such a server ANSWERED one request with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServedAnswer {
+    /// The status the program's own handler set.
+    pub status: u16,
+    /// The media type it declared, and `None` for an answer declaring none.
+    pub content_type: Option<String>,
+    /// The bytes of the body it wrote.
+    pub body: Vec<u8>,
 }
 
 /// One guest program to run, as the session hands it over.
@@ -674,6 +753,10 @@ pub struct GuestPythonRun<'a> {
     /// How much of THIS host's own time this run may take, which the session clamps to what is
     /// left of the container run's own lifetime.
     pub host_ceiling: Duration,
+    /// The ONE request this run is to answer, for a run that is a REQUEST to a server such a
+    /// program started ([`super::container_servers::ContainerPythonServer`]) — `None` for the
+    /// run that performs the container's own command.
+    pub request: Option<&'a ServedRequest>,
 }
 
 /// Run `run`'s program on the one contained Python engine this workspace embeds, with `seam` the
@@ -690,8 +773,15 @@ pub fn perform_guest_python(
     console: &Arc<dyn GuestConsoleLines>,
 ) -> GuestPythonOutcome {
     // Nothing is run at all while this process is already running as many guest programs as it
-    // may: no status is claimed for a program that was never started.
-    let Some(place) = GuestPlace::taken() else {
+    // may and none comes free in time: no status is claimed for a program that was never
+    // started. A run performing the container's own program WAITS for a place, because the
+    // agent starts a container as soon as this process can run it; a run answering a request
+    // waits for none ([`GuestPlace::taken_within`]).
+    let Some(place) = GuestPlace::taken_within(if run.request.is_some() {
+        Duration::ZERO
+    } else {
+        GUEST_PLACE_WAIT.min(run.host_ceiling)
+    }) else {
         return GuestPythonOutcome::NotStarted;
     };
     let event = ::serde_json::to_string(&event_of(run)).unwrap_or_default();
@@ -712,10 +802,23 @@ pub fn perform_guest_python(
             // Held for as long as the run lasts, whoever is still waiting for it: a run this
             // caller has given up on keeps its place until its thread really ends.
             let _place = place;
-            let modules = vec![PackageModule {
-                path: format!("{KERNEL_MODULE}.py"),
-                source: KERNEL_SOURCE.to_string(),
-            }];
+            let modules = vec![
+                PackageModule {
+                    path: format!("{KERNEL_MODULE}.py"),
+                    source: KERNEL_SOURCE.to_string(),
+                },
+                // The SERVING LAYER under a program that binds a port: the ONE copy this
+                // workspace has of the bind that reaches no operating system, the accept loop a
+                // serving program is stopped at and the connection one request is handed to the
+                // program's own server on
+                // ([`::service_common::posix_shell_session::SERVING_LAYER_MODULE`]).
+                PackageModule {
+                    path: ::service_common::posix_shell_session::SERVING_LAYER_MODULE_PATH
+                        .to_string(),
+                    source: ::service_common::posix_shell_session::SERVING_LAYER_MODULE
+                        .to_string(),
+                },
+            ];
             let finished = python::run_against_rooted_within(
                 &python::Run {
                     modules: &modules,
@@ -785,6 +888,54 @@ pub fn perform_guest_python(
 /// ([`super::container_filesystem`]).
 const CONTAINER_STORAGE_ROOT: &str = "/";
 
+/// The files `filesystem` holds, by ABSOLUTE path — what a guest program's own tree is seeded
+/// with, so a file the commands around it wrote is the file it opens.
+///
+/// Walked from the root rather than from the directory a session stands in, because a program
+/// reads the container's whole filesystem by path; bounded by what one server of the same
+/// container reads out of that same tree ([`super::container_servers::MAX_SERVED_FILES`],
+/// [`super::container_servers::MAX_SERVED_DIRECTORIES`],
+/// [`super::container_servers::MAX_SERVED_DEPTH`]) — the layer holds no more than that anyway
+/// ([`super::container_filesystem::CONTAINER_LAYER_LIMITS`]), so no tree a program writes makes
+/// this walk unbounded.
+///
+/// ONE reading for both callers: the session performing a container's command
+/// ([`super::container_shell`]) and the server a program of it is listening with
+/// ([`super::container_servers::ServedPythonProgram`]) hand the run the same tree.
+#[must_use]
+pub fn guest_files(
+    filesystem: &super::container_filesystem::ContainerFilesystem,
+) -> BTreeMap<String, String> {
+    use ::service_common::posix_shell_files::ShellFiles as _;
+    use super::container_servers::{MAX_SERVED_DEPTH, MAX_SERVED_DIRECTORIES, MAX_SERVED_FILES};
+
+    let mut held: BTreeMap<String, String> = BTreeMap::new();
+    let mut directories: Vec<(String, usize)> = vec![(CONTAINER_STORAGE_ROOT.to_string(), 0)];
+    let mut walked: usize = 0;
+    while let Some((directory, depth)) = directories.pop() {
+        walked = walked.saturating_add(1);
+        if walked > MAX_SERVED_DIRECTORIES {
+            return held;
+        }
+        for name in filesystem.entry_names(&directory) {
+            if held.len() >= MAX_SERVED_FILES {
+                return held;
+            }
+            let path = format!("{}/{name}", directory.trim_end_matches('/'));
+            if filesystem.is_directory(&path) {
+                if depth < MAX_SERVED_DEPTH && directories.len() < MAX_SERVED_DIRECTORIES {
+                    directories.push((path, depth.saturating_add(1)));
+                }
+                continue;
+            }
+            if let Ok(contents) = filesystem.read(&path) {
+                held.insert(path, contents);
+            }
+        }
+    }
+    held
+}
+
 /// What one guest program may spend ([`MAX_GUEST_STEPS`] and the bounds beside it).
 fn guest_budget() -> Budget {
     Budget {
@@ -831,6 +982,20 @@ fn event_of(run: &GuestPythonRun<'_>) -> ::serde_json::Value {
                 "maxDepth": MAX_GUEST_WALK_DEPTH,
             }),
         );
+        // The ONE request this run is to answer, for a run that is a request to a server the
+        // program started: the kernel hands it to that server through the server's own accept
+        // path once the program has started serving ([`KERNEL_SOURCE`]).
+        if let Some(request) = run.request {
+            members.insert(
+                "request".to_string(),
+                ::serde_json::json!({
+                    "method": request.method,
+                    "path": request.path,
+                    "port": request.port,
+                    "from": request.from,
+                }),
+            );
+        }
     }
     event
 }
@@ -914,11 +1079,63 @@ fn read_answer(answered: &str) -> GuestPythonOutcome {
                 .collect()
         })
         .unwrap_or_default();
+    // A program that reached the call which runs its own accept loop is SERVING rather than
+    // over: the ports it bound are ports the container is listening on from here on, and the
+    // answer it wrote for the request this run carried is what that server answered
+    // ([`KERNEL_SOURCE`]).
+    if let Some(ports) = document
+        .get("serving")
+        .and_then(::serde_json::Value::as_array)
+    {
+        return GuestPythonOutcome::Serving {
+            ports: ports
+                .iter()
+                .filter_map(::serde_json::Value::as_i64)
+                .filter_map(|port| i32::try_from(port).ok())
+                .collect(),
+            answered: document.get("answer").and_then(read_served_answer),
+            wrote,
+            removed,
+        };
+    }
     GuestPythonOutcome::Ended {
         status,
         wrote,
         removed,
     }
+}
+
+/// The header a response naming the media type of what it served carries, as the serving layer
+/// reports the headers the program's own server wrote.
+const SERVED_CONTENT_TYPE_HEADER: &str = "content-type";
+
+/// What the program's own server answered one request with, read out of the document the kernel
+/// reported it in — `None` for a request its handler wrote no response to.
+fn read_served_answer(answered: &::serde_json::Value) -> Option<ServedAnswer> {
+    let status = u16::try_from(answered.get("status")?.as_u64()?).ok()?;
+    let content_type = answered
+        .get("headers")
+        .and_then(::serde_json::Value::as_array)
+        .and_then(|headers| {
+            headers.iter().find_map(|header| {
+                let pair = header.as_array()?;
+                let name = pair.first()?.as_str()?;
+                name.eq_ignore_ascii_case(SERVED_CONTENT_TYPE_HEADER)
+                    .then(|| pair.get(1)?.as_str().map(str::to_string))
+                    .flatten()
+            })
+        });
+    // The body travels BASE64-encoded, because a server answers BYTES.
+    let body = answered
+        .get("body")
+        .and_then(::serde_json::Value::as_str)
+        .and_then(|encoded| ::aws_smithy_types::base64::decode(encoded).ok())
+        .unwrap_or_default();
+    Some(ServedAnswer {
+        status,
+        content_type,
+        body,
+    })
 }
 
 /// The PROGRAMS of one container, as a guest program of it starts them.
@@ -1059,6 +1276,7 @@ import sys
 import traceback
 
 import _lambda_host
+import _served_program
 
 # The error an operation the environment this program runs in DOES NOT PROVIDE answers with:
 # the interpreter's own socket module answers it for a port to LISTEN on and for a connection
@@ -1069,13 +1287,25 @@ _OPERATION_NOT_SUPPORTED = errno.EOPNOTSUPP
 # than the program's own doing: the socket interface the runtime supplies.
 _ENVIRONMENT_MODULES = ("socket.py",)
 
+# The address the program's own server reads as the client's where this emulator can read none
+# for the request: a request whose source cannot be read reaches no server of a container at
+# all (`super::task_reachability`), so this stands only for a run made with no request.
+_UNKNOWN_CLIENT_ADDRESS = "127.0.0.1"
+
 
 class _Stream(io.TextIOBase):
     """One console stream of the program, delivered to the host AS IT IS WRITTEN.
 
     A container's program is a process: what it writes is in its log stream while it is still
     running, so every write crosses to the host here instead of being kept for the end of the
-    run."""
+    run.
+
+    `delivering` is false while a run that is ANSWERING A REQUEST replays the program that
+    started the server: those lines were written — and delivered — when the server started, and
+    the container wrote them once. What the handler writes WHILE answering is delivered, because
+    that is what the running server is writing now."""
+
+    delivering = True
 
     def __init__(self, errors):
         self._errors = errors
@@ -1086,7 +1316,7 @@ class _Stream(io.TextIOBase):
     def write(self, text):
         if not isinstance(text, str):
             text = str(text)
-        if text:
+        if text and _Stream.delivering:
             _lambda_host.console(self._errors, text)
         return len(text)
 
@@ -1268,6 +1498,16 @@ def main(event, context):
     sys.argv = list(event.get("argv") or [""])
     status = 0
     unprovided = False
+    serving = None
+    answer = None
+    # The layer under a program that BINDS A PORT, in place before a line of the program is
+    # read: the bind reaches no operating system, and the call that would run the program's own
+    # accept loop for the life of the process is where the program stops.
+    _served_program.install()
+    requested = event.get("request") or None
+    # A run that is ANSWERING a request replays the program that started the server, whose own
+    # lines the container wrote once already (see `_Stream`).
+    _Stream.delivering = requested is None
     try:
         try:
             _ran(event, namespace)
@@ -1282,20 +1522,45 @@ def main(event, context):
                 # in an exit code of 1."
                 err.write(str(code) + "\n")
                 status = 1
+        except _served_program.Serving:
+            # The program is SERVING: it bound its ports and reached its own accept loop, which
+            # a program that serves does not return from.
+            serving = _served_program.bound_ports()
+            if requested is not None:
+                _Stream.delivering = True
+                # WHO the request came from, as the program's own server reads a client's
+                # address off its connection.
+                _served_program.CLIENT_ADDRESS = (
+                    str(requested.get("from") or _UNKNOWN_CLIENT_ADDRESS),
+                    0,
+                )
+                port = requested.get("port")
+                try:
+                    port = int(port)
+                except (TypeError, ValueError):
+                    port = 0
+                answer = _served_program.answer(
+                    _served_program.server_on(port), requested
+                )
         except BaseException as failure:
             _reported(err)
             unprovided = _unprovided(failure)
             status = 1
     finally:
+        _Stream.delivering = True
         sys.stdout, sys.stderr, sys.argv = held_out, held_err, held_argv
         sys.stdin = held_in
     written, removed = _left(storage, sent)
-    return {
+    reported = {
         "exitCode": status,
         "unprovided": unprovided,
         "files": written,
         "removed": removed,
     }
+    if serving is not None:
+        reported["serving"] = serving
+        reported["answer"] = answer
+    return reported
 "#;
 
 #[cfg(test)]
@@ -1374,6 +1639,7 @@ mod tests {
                     standard_input: row.standard_input.as_deref(),
                     files: &files,
                     host_ceiling: GUEST_HOST_CEILING,
+                    request: None,
                 },
                 &ContainerGuestPython::default(),
                 &console,

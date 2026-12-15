@@ -174,6 +174,11 @@ impl DialablePlane for TaskServerPlane {
     ) -> Pin<Box<dyn Future<Output = ::std::io::Result<ListenerConn>> + Send>> {
         let (client, served) = ::tokio::io::duplex(max_request_bytes().min(64 * 1024));
         let admitted = self.admits(from);
+        // WHERE the connection came from, which is what the server answering it reads as the
+        // client's own address ([`::service_common::served_http_addresses::ServesHttp`]): a
+        // server that IS the container's own program reads it off its connection, so a program
+        // written to answer or to log by source sees the workload that really reached it.
+        let source = from.map(|from| from.ip().to_string());
         let addresses = self.addresses.clone();
         let address = self.address.clone();
         let port = self.port;
@@ -191,7 +196,7 @@ impl DialablePlane for TaskServerPlane {
                     drop(served);
                     return;
                 }
-                serve_container_server(served, &addresses, &address, port).await;
+                serve_container_server(served, &addresses, &address, port, source.as_deref()).await;
             });
             Ok(Box::new(client) as ListenerConn)
         })
@@ -225,13 +230,16 @@ async fn serve_container_server(
     addresses: &ServedAddresses,
     address: &str,
     port: i32,
+    from: Option<&str>,
 ) {
     let io = ::hyper_util::rt::TokioIo::new(served);
     let addresses = addresses.clone();
     let address = address.to_string();
+    let from = from.map(str::to_string);
     let service = ::hyper::service::service_fn(move |request: ::http::Request<_>| {
         let addresses = addresses.clone();
         let address = address.clone();
+        let from = from.clone();
         async move {
             let method = request.method().as_str().to_string();
             // The request TARGET as the client wrote it, which is what the server reads a path
@@ -241,9 +249,13 @@ async fn serve_container_server(
                 .uri()
                 .path_and_query()
                 .map_or_else(|| request.uri().path().to_string(), ToString::to_string);
-            Ok::<_, ::std::convert::Infallible>(answered(
-                addresses.serve(&address, port, &method, &path),
-            ))
+            Ok::<_, ::std::convert::Infallible>(answered(addresses.serve_from(
+                &address,
+                port,
+                &method,
+                &path,
+                from.as_deref(),
+            )))
         }
     });
     if let Err(error) = ::hyper::server::conn::http1::Builder::new()

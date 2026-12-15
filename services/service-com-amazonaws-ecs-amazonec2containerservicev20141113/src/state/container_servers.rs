@@ -108,6 +108,11 @@ use ::service_common::served_http_addresses::{
 mod node_program;
 pub use node_program::*;
 
+/// And the same for a PYTHON program of the container that binds a port: the server it started,
+/// answering out of what that program's own handler computes.
+mod python_program;
+pub use python_program::*;
+
 /// The ENGINE such a program runs on, and the bounds one run of it is held to.
 mod node_runtime;
 

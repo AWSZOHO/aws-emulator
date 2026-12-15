@@ -650,7 +650,16 @@ impl ContainerHttpClient {
             Destination::OwnTask => self.published_ports.get(&port).copied().unwrap_or(port),
             _ => port,
         };
-        let answered = self.addresses.serve(&served_at, port, method, &path);
+        let answered = self.addresses.serve_from(
+            &served_at,
+            port,
+            method,
+            &path,
+            // WHERE the request came from, which is what the server answering it reads as the
+            // client's own address: this container's own task address, for a request that left
+            // this task at all.
+            self.address.as_deref(),
+        );
         Some((path, RequestOutcome::of(answered)))
     }
 

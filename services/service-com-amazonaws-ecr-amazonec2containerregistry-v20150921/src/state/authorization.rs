@@ -61,6 +61,17 @@
 //! decision never depends on whether that repository exists, which is what keeps a refused
 //! caller from learning what this registry holds.
 //!
+//! A REGISTRY-LEVEL action addresses no repository at all: "A client can use the returned
+//! token to access any Amazon ECR registry that the IAM principal has access to"
+//! (`GetAuthorizationToken`), so such a call is decided on the wildcard an IAM statement
+//! names it on ([`ANY_RESOURCE`]) and on the identity-based documents alone — there is no
+//! repository whose own policy could share it ([`registry_refusal_for`]). That is the same
+//! question the in-process pull gate asks of a compute service's role before it fetches a
+//! manifest ([`crate::state::registry_pull::withheld_registry_authorization`]), asked here
+//! of the principal that signed the call, so one role is told the same thing whether it asks
+//! this service for a token or an agent asks on its behalf.
+
+//!
 //! ## A call addressed to ANOTHER account's registry
 //!
 //! `registryId` is how a request names the registry it addresses, and an Amazon ECR registry
@@ -273,6 +284,73 @@ pub fn denied_on_repository<Eng: Send + Sync + 'static, E>(
     repository_name: &str,
 ) -> Option<crate::scaffolded::Scaffolded<E>> {
     refusal(engine, ctx, operation, repository_name)
+        .map(crate::scaffolded::Scaffolded::access_denied)
+}
+
+/// `Some(message)` when nothing in force lets the caller perform `ecr:<operation>` on the
+/// REGISTRY ITSELF — the message the refusal carries — and `None` when something does.
+///
+/// The counterpart of [`refusal`] for a call that addresses no repository. Such a call is
+/// decided on [`ANY_RESOURCE`], the wildcard an IAM statement names a registry-level action
+/// on — "A client can use the returned token to access any Amazon ECR registry that the IAM
+/// principal has access to" (`GetAuthorizationToken`) — and on the IDENTITY-based documents
+/// alone, because the only resource-based policy this registry carries is a repository's own
+/// (`SetRepositoryPolicy`) and this call names no repository for one to be read from. It is
+/// the same question the in-process pull gate asks before an agent fetches a manifest
+/// ([`super::registry_pull::withheld_registry_authorization`]), asked here of the principal
+/// that signed the call.
+///
+/// A READ: the stores are only consulted, so deciding a call changes nothing a later caller
+/// sees.
+pub fn registry_refusal_for<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+) -> Option<String> {
+    let action = action_for(operation);
+    let caller = caller(engine, ctx);
+    let request = iam::Request::new(&action, ANY_RESOURCE, &caller.principals);
+    let identity = iam::identity_decision(&caller.documents, &request);
+    if iam::is_allowed(identity, Decision::NotStated) {
+        return None;
+    }
+    // Only the default deny is lifted for the two callers the identity decision cannot
+    // refuse, so an explicit deny in a document that CAN be read still refuses them.
+    if identity != Decision::Denied && caller.identity_is_unbounded() {
+        return None;
+    }
+    // The refusal is the security-relevant event of this call, so it is attributable in the
+    // emulator's audit log the way every other refusal of this gate is.
+    ::tracing::info!(
+        target: "emulator::audit",
+        audit = true,
+        operation,
+        outcome = "refused_access_denied",
+        principal = %caller.arn,
+        action = %action,
+        resource = ANY_RESOURCE,
+        explicit_deny = identity == Decision::Denied,
+        "no policy in force permits this caller to perform this registry-level action"
+    );
+    Some(not_authorized(
+        &caller.arn,
+        &action,
+        ANY_RESOURCE,
+        &withheld_because(identity, Decision::NotStated, &action),
+    ))
+}
+
+/// The refusal an operation addressing the REGISTRY itself returns for a request no policy in
+/// force permits, or `None` when it is permitted ([`registry_refusal_for`]).
+///
+/// Generic over the operation's own modelled error enum for the same reason
+/// [`denied_on_repository`] is: the refusal is NOT one of them.
+pub fn denied_on_registry<Eng: Send + Sync + 'static, E>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+) -> Option<crate::scaffolded::Scaffolded<E>> {
+    registry_refusal_for(engine, ctx, operation)
         .map(crate::scaffolded::Scaffolded::access_denied)
 }
 
