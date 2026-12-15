@@ -21,9 +21,18 @@ pub struct CreateLicenseEndpointInput {
     pub tags: Option<std::collections::HashMap<String, String>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.deadline#CreateLicenseEndpointResponse")]
+// Declared from this crate's overlay model rather than from the snapshot: the recorded 200
+// of this operation names the license endpoint's own `arn`, which the snapshot's
+// `CreateLicenseEndpointResponse` does not declare (see `smithy-model/LOCAL-ADDITIONS.md`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.deadline#CreateLicenseEndpointResponse",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreateLicenseEndpointOutput {
     pub license_endpoint_id: String,
+    /// The created license endpoint's own Amazon Resource Name
+    /// (`crate::state::LicenseEndpoint::arn` builds it).
+    pub arn: String,
 }
 

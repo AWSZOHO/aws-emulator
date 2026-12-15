@@ -30,7 +30,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime};
 
-use sha2::{Digest, Sha256};
+use ::service_common::data_plane_addressing as addressing;
 
 use super::ComAmazonawsDeadlineDeadlineState;
 
@@ -68,38 +68,15 @@ pub const LICENSE_ENDPOINT_REMOVED_AFTER: Duration = Duration::from_secs(3);
 /// each level of this store carries a maximum.
 pub const MAX_LICENSE_ENDPOINTS: usize = 500;
 
-/// The DNS zone AWS answers an interface VPC endpoint's own names in: the `vpce` label under
-/// the commercial partition's endpoint suffix
-/// (`::service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES`' first entry, the
-/// partition every ARN this emulator mints names), with the Region ahead of it.
-const VPC_ENDPOINT_DNS_ZONE: &str = "vpce.amazonaws.com";
-
-/// How many hexadecimal digits the id of a VPC endpoint and of a VPC endpoint service carry
-/// in the names AWS publishes for them (`vpce-<17 hex>`, `vpce-svc-<17 hex>`), which is the
-/// long resource-id form EC2 issues.
-const VPC_ENDPOINT_ID_DIGITS: usize = 17;
-
-/// How many characters the per-endpoint label of a regional VPC endpoint DNS name carries —
-/// the suffix AWS appends to the endpoint's own id in that name
-/// (`vpce-<id>-<suffix>.vpce-svc-<id>.<region>.vpce.amazonaws.com`).
-const VPC_ENDPOINT_NAME_SUFFIX_DIGITS: usize = 8;
-
-/// `width` hexadecimal digits derived from `parts`, as a stable identifier label.
+/// The status message a license endpoint with no condition to report carries.
 ///
-/// One value derived from the same parts is the same value on every read, which is what lets
-/// a name be reported rather than stored: the digest is of the parts themselves, not of the
-/// clock or of anything per-call.
-fn derived_label(parts: &[&str], width: usize) -> String {
-    let mut hasher = Sha256::new();
-    for part in parts {
-        hasher.update(part.as_bytes());
-        hasher.update(b"/");
-    }
-    hex::encode(hasher.finalize())
-        .chars()
-        .take(width)
-        .collect()
-}
+/// `statusMessage` reports a CONDITION qualifying the endpoint's status, not the status
+/// itself — the status travels in its own member — so a service that has nothing to qualify
+/// states that it has nothing: AWS answers this one sentence, fixed text with no variable
+/// part, for such an endpoint. Every endpoint this emulator stores is one: its statuses
+/// describe the stand-up, the ready state and the removal, and nothing here puts an endpoint
+/// into a condition beyond them.
+pub const LICENSE_ENDPOINT_NO_STATUS_MESSAGE: &str = "No status message provided.";
 
 /// A persisted license endpoint, as `CreateLicenseEndpoint` stored it.
 #[derive(Debug, Clone)]
@@ -185,67 +162,60 @@ impl LicenseEndpoint {
     /// The message a read reports beside the status.
     ///
     /// `GetLicenseEndpointResponse$statusMessage` is "the status message of the license
-    /// endpoint" and the model REQUIRES it, so every read states the stage the endpoint is
-    /// at. It is derived from the status in this one place, so no reader can report a
-    /// message that contradicts the status beside it; a status this emulator never puts an
-    /// endpoint in has nothing to state, and the modelled `@length` admits the empty string
-    /// (`len 0..1024`).
+    /// endpoint" and the model REQUIRES it (`StatusMessage`, `@length 0..1024`), so a reply
+    /// carries it whether or not the service has a condition to report about the endpoint —
+    /// and which stage the endpoint is at is already reported in `status` beside it. An
+    /// endpoint with no condition to report carries
+    /// [`LICENSE_ENDPOINT_NO_STATUS_MESSAGE`], which is every endpoint this emulator stores:
+    /// nothing here puts an endpoint into a condition beyond the stand-up, the ready state
+    /// and the removal its own status names.
+    ///
+    /// The ONE source of the member for both readers — the single read and the listing's
+    /// summary — so the two views cannot report different text for one endpoint.
     pub fn status_message(&self) -> String {
-        let message = match self.status.as_str() {
-            LICENSE_ENDPOINT_STATUS_CREATE_IN_PROGRESS => "License endpoint is being created",
-            LICENSE_ENDPOINT_STATUS_READY => "License endpoint is ready",
-            LICENSE_ENDPOINT_STATUS_DELETE_IN_PROGRESS => "License endpoint is being deleted",
-            _ => "",
-        };
-        message.to_string()
+        LICENSE_ENDPOINT_NO_STATUS_MESSAGE.to_string()
     }
 
-    /// The DNS name a read reports for the VPC endpoint this license endpoint is served
-    /// through, in `region`.
-    ///
-    /// `GetLicenseEndpointResponse$dnsName` is the name an application's own licence client
-    /// resolves to reach the licences this endpoint meters, and the endpoint the service
-    /// creates for it is an INTERFACE VPC ENDPOINT: its regional name is
-    /// `vpce-<endpoint>-<suffix>.vpce-svc-<service>.<region>.vpce.amazonaws.com`, which is
-    /// the form this composes — the fixed labels and the Region the request was signed for,
-    /// with the variable parts derived from the ids they name.
-    ///
-    /// Each part is DERIVED rather than invented per call, so every read of one endpoint
-    /// reports one name: the endpoint's own two labels from its `licenseEndpointId`, and the
-    /// endpoint-service label from this service's own namespace and the Region, which is what
-    /// an AWS-managed endpoint service is — one service per Region, fronted by one endpoint
-    /// per caller's VPC.
-    ///
-    /// Nothing in this emulator ANSWERS at that name: the licensed applications' licence
-    /// daemons are not emulated, and a socket that accepted a connection and spoke no licence
-    /// protocol would be worse than a name. What the member reports is what the service
-    /// states about the VPC endpoint it created, which is why it is composed in the zone AWS
-    /// publishes those names in rather than over an address of this emulator's own.
-    pub fn dns_name(&self, region: &str) -> String {
-        let endpoint = derived_label(&[&self.license_endpoint_id], VPC_ENDPOINT_ID_DIGITS);
-        let suffix = derived_label(
-            &[&self.license_endpoint_id, "name"],
-            VPC_ENDPOINT_NAME_SUFFIX_DIGITS,
-        );
-        let service = derived_label(&[super::ARN_NAMESPACE, region], VPC_ENDPOINT_ID_DIGITS);
-        format!(
-            "vpce-{endpoint}-{suffix}.vpce-svc-{service}.{region}.{VPC_ENDPOINT_DNS_ZONE}"
-        )
-    }
-
-    /// This endpoint as the summary `ListLicenseEndpoints` pages.
+    /// This endpoint as the summary `ListLicenseEndpoints` pages, for a call signed for
+    /// `region`.
     ///
     /// The ONE place a stored endpoint becomes a `LicenseEndpointSummary`, so the listing
-    /// and the single read report the same four values for it
-    /// (`smithy_query(query="shape", shape="LicenseEndpointSummary")` declares all four).
-    pub fn summary(&self) -> crate::ops::types::LicenseEndpointSummary {
+    /// and the single read report the same values for it
+    /// (`smithy_query(query="shape", shape="LicenseEndpointSummary")` declares all four
+    /// members; the recorded listing carries the endpoint's `arn` beside them, which
+    /// `smithy-model/LOCAL-ADDITIONS.md` states).
+    pub fn summary(&self, region: &str) -> crate::ops::types::LicenseEndpointSummary {
         crate::ops::types::LicenseEndpointSummary {
             license_endpoint_id: Some(self.license_endpoint_id.clone()),
             status: Some(self.status.clone()),
             status_message: Some(self.status_message()),
             vpc_id: Some(self.vpc_id.clone()),
+            arn: self.arn(region),
         }
     }
+}
+
+/// The DNS name a read reports for the VPC endpoint a license endpoint is served through,
+/// for an emulator served at `served_base`.
+///
+/// `GetLicenseEndpointResponse$dnsName` is "the DNS name" an application's own licence client
+/// RESOLVES and then dials to reach the licences the endpoint meters, so it has to name the
+/// host this emulator is reached at and nothing else: a name in a zone AWS publishes its own
+/// endpoints in resolves nowhere near this process or, worse, at genuine infrastructure, and a
+/// client handed one leaves the emulated environment carrying the credentials it holds.
+///
+/// It is the workspace's one reading of that question
+/// ([`addressing::announced_dns_host`]) — the host of the endpoint this process answers on,
+/// with no port, because the member carries a NAME a client dials on the licence protocol's
+/// own port rather than an authority carrying one, and the loopback interface the core binds
+/// its listeners on for an emulator served on no endpoint at all.
+///
+/// Nothing of the REQUEST moves it: where this emulator answers is a property of the PROCESS
+/// and not of the host a request happened to carry, so every read of every endpoint reports
+/// one name.
+#[must_use]
+pub fn announced_dns_name(served_base: &str) -> String {
+    addressing::announced_dns_host(served_base)
 }
 
 impl ComAmazonawsDeadlineDeadlineState {
@@ -396,135 +366,133 @@ mod tests {
         );
     }
 
-    /// Every status an endpoint of this emulator carries states its stage, within the
-    /// modelled length of the member, and the summary carries the same pair the read does.
+    /// RULE: the status message states that there is no condition to report, whatever status
+    /// the endpoint carries, and the summary reports the very same text the single read does.
+    ///
+    /// The rows are every status this emulator puts an endpoint in, because the rule
+    /// generalises over the status: the member qualifies a status, it does not restate one.
     #[test]
-    fn the_status_message_states_the_status_it_is_reported_beside() {
+    fn the_status_message_states_that_there_is_no_condition_to_report() {
         let cases = [
             LICENSE_ENDPOINT_STATUS_CREATE_IN_PROGRESS,
             LICENSE_ENDPOINT_STATUS_READY,
             LICENSE_ENDPOINT_STATUS_DELETE_IN_PROGRESS,
         ];
+        let region = "us-east-1";
         for case in cases {
             let mut stored = endpoint("le-0123456789abcdef0123456789abcdef");
             stored.status = case.to_string();
             let message = stored.status_message();
+            assert_eq!(
+                message, LICENSE_ENDPOINT_NO_STATUS_MESSAGE,
+                "case {case:?}: expected {LICENSE_ENDPOINT_NO_STATUS_MESSAGE:?}, got \
+                 {message:?}"
+            );
             assert!(
-                !message.is_empty() && message.len() <= MAX_STATUS_MESSAGE,
+                message.len() <= MAX_STATUS_MESSAGE,
                 "case {case:?}: expected a message within 0..{MAX_STATUS_MESSAGE} \
                  characters, got {message:?}"
             );
-            let summary = stored.summary();
+            let summary = stored.summary(region);
             assert_eq!(
                 (summary.status, summary.status_message),
                 (Some(case.to_string()), Some(message.clone())),
                 "case {case:?}: expected the summary to carry the status and the message \
                  the read reports, got {:?}",
-                stored.summary()
+                stored.summary(region)
             );
         }
-
-        // Two statuses never state the same thing, so a client switching on the message
-        // can tell the stages apart.
-        let mut seen: Vec<String> = Vec::new();
-        for case in cases {
-            let mut stored = endpoint("le-0123456789abcdef0123456789abcdef");
-            stored.status = case.to_string();
-            let message = stored.status_message();
-            assert!(
-                !seen.contains(&message),
-                "case {case:?}: expected a message of its own, got {message:?} twice"
-            );
-            seen.push(message);
-        }
     }
 
-    /// Whether `value` is `width` lowercase hexadecimal digits, which is what every derived
-    /// label of a VPC endpoint DNS name is.
-    fn is_hex(value: &str, width: usize) -> bool {
-        value.len() == width && value.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
-    }
-
-    /// Whether `name` is the regional DNS name of an interface VPC endpoint in `region`:
-    /// `vpce-<17 hex>-<8 hex>.vpce-svc-<17 hex>.<region>.vpce.amazonaws.com`, the form AWS
-    /// publishes such a name in.
-    fn is_regional_vpc_endpoint_name(name: &str, region: &str) -> bool {
-        let Some(rest) = name.strip_suffix(&format!(".{region}.{VPC_ENDPOINT_DNS_ZONE}")) else {
-            return false;
-        };
-        let Some((endpoint, service)) = rest.split_once('.') else {
-            return false;
-        };
-        let Some(service_id) = service.strip_prefix("vpce-svc-") else {
-            return false;
-        };
-        let Some(endpoint_labels) = endpoint.strip_prefix("vpce-") else {
-            return false;
-        };
-        let Some((endpoint_id, suffix)) = endpoint_labels.split_once('-') else {
-            return false;
-        };
-        is_hex(endpoint_id, VPC_ENDPOINT_ID_DIGITS)
-            && is_hex(suffix, VPC_ENDPOINT_NAME_SUFFIX_DIGITS)
-            && is_hex(service_id, VPC_ENDPOINT_ID_DIGITS)
-    }
-
-    /// The name an endpoint publishes is the regional name of a VPC endpoint in the Region
-    /// the read was signed for, it is the same on every read, and two endpoints never
-    /// publish one name.
+    /// RULE: the DNS name a read reports is the HOST this emulator answers on, with no port
+    /// and no labels of its own — never a host AWS publishes its own endpoints at, and never
+    /// an address naming no one interface.
     ///
-    /// The rows are Regions this emulator may be signed for, differing in length and in the
-    /// digit their name ends with, because the Region is a label of the name.
+    /// The rows span what the rule generalises over: every form the endpoint this process is
+    /// served at takes — a loopback literal with a port, a name with another port, a name with
+    /// no port at all, a routable address, a wildcard address (which names no one interface),
+    /// a bracketed IPv6 literal (which no hostname member can carry), the base of an emulator
+    /// served on no port, and a base in a zone AWS serves.
     #[test]
-    fn the_dns_name_is_the_regional_name_of_a_vpc_endpoint_in_that_region() {
-        let regions = ["us-east-1", "eu-west-2", "ap-southeast-2"];
-        let ids = [
-            "le-0123456789abcdef0123456789abcdef",
-            "le-ffffffffffffffffffffffffffffffff",
+    fn the_dns_name_is_the_host_this_emulator_answers_on() {
+        let loopback = addressing::LOOPBACK_ZONE;
+        // (case, the base this emulator is served at, the name it publishes)
+        let rows: &[(&str, &str, &str)] = &[
+            ("a loopback literal", "https://127.0.0.1:9297", "127.0.0.1"),
+            ("a name with a port", "https://localhost:39355", "localhost"),
+            (
+                "a name an operator serves it under",
+                "https://emulator.test:39355",
+                "emulator.test",
+            ),
+            (
+                "a name with no port",
+                "https://emulator-host",
+                "emulator-host",
+            ),
+            (
+                "a routable address",
+                "https://198.51.100.7:8443",
+                "198.51.100.7",
+            ),
+            ("a wildcard address", "https://0.0.0.0:9297", loopback),
+            ("a bracketed IPv6 literal", "https://[::1]:8443", loopback),
+            (
+                "an emulator served on no port",
+                ::smithy_server_runtime::UNSERVED_URL_BASE,
+                loopback,
+            ),
+            (
+                "a base in a zone AWS serves",
+                "https://deadline.us-west-2.amazonaws.com",
+                loopback,
+            ),
         ];
-        let mut seen: Vec<String> = Vec::new();
-        for region in regions {
-            for id in ids {
-                let case = format!("{id} in {region}");
-                let stored = endpoint(id);
-                let name = stored.dns_name(region);
-                assert!(
-                    is_regional_vpc_endpoint_name(&name, region),
-                    "case {case:?}: expected a regional VPC endpoint DNS name in {region}, \
-                     got {name:?}"
-                );
-                assert_eq!(
-                    stored.dns_name(region),
-                    name,
-                    "case {case:?}: expected the same name on a second read, got {:?}",
-                    stored.dns_name(region)
-                );
-                assert!(
-                    !seen.contains(&name),
-                    "case {case:?}: expected a name of its own, got {name:?} twice"
-                );
-                seen.push(name);
-            }
+        for (case, base, want) in rows {
+            let name = announced_dns_name(base);
+            assert_eq!(
+                name, *want,
+                "case {case:?}: expected {want:?}, got {name:?}"
+            );
+            assert!(
+                addressing::is_announceable_host(&name),
+                "case {case:?}: expected an address a client can resolve and dial, got {name:?}"
+            );
+            assert!(
+                !addressing::addresses_an_aws_endpoint(&name),
+                "case {case:?}: expected a name no AWS endpoint is published at, got {name:?}"
+            );
         }
+    }
 
-        // The endpoint-service label is the Region's, not the endpoint's: two endpoints of
-        // one Region are fronted by one endpoint service, as an AWS-managed service is.
-        let region = "us-east-1";
-        let service_of = |id: &str| {
-            endpoint(id)
-                .dns_name(region)
-                .split('.')
-                .nth(1)
-                .unwrap_or_default()
-                .to_string()
-        };
-        assert_eq!(
-            service_of(ids[0]),
-            service_of(ids[1]),
-            "expected one endpoint service per Region, got {:?} and {:?}",
-            service_of(ids[0]),
-            service_of(ids[1])
-        );
+    /// RULE: an address this emulator may announce is a hostname or address literal naming
+    /// neither an endpoint of AWS's own nor every interface at once.
+    #[test]
+    fn only_an_address_a_client_can_dial_is_announced() {
+        // (case, the value, whether it may be announced)
+        let rows: &[(&str, &str, bool)] = &[
+            ("a loopback literal", "127.0.0.1", true),
+            ("the loopback zone", "localhost", true),
+            ("a routable address", "198.51.100.7", true),
+            ("a name an operator serves it under", "emulator.test", true),
+            ("the IPv4 wildcard bind", "0.0.0.0", false),
+            ("the IPv6 wildcard bind", "::", false),
+            ("a bracketed IPv6 literal", "[::1]", false),
+            ("a host carrying a port", "127.0.0.1:9297", false),
+            (
+                "an endpoint of AWS's own",
+                "deadline.us-west-2.amazonaws.com",
+                false,
+            ),
+            ("nothing at all", "", false),
+        ];
+        for (case, value, want) in rows {
+            let announceable = addressing::is_announceable_host(value);
+            assert_eq!(
+                announceable, *want,
+                "case {case:?}: expected {want:?} for {value:?}, got {announceable:?}"
+            );
+        }
     }
 
     /// A delete takes hold of the endpoint once: the status moves, a removal comes due, and

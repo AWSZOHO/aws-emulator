@@ -145,9 +145,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // A read: the page it reports is read out of the store, and the request carries
-        // nothing else this answer needs.
-        let _ = ctx;
+        // A read: the page it reports is read out of the store. The Region the request was
+        // signed for is what each summary's own ARN names
+        // (`crate::state::request_region`), and is the only thing of the request this
+        // answer needs beside the page it asks for.
+        let region = crate::state::request_region(ctx.parts());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
                 ListLicenseEndpointsErrorModeled::InternalServerErrorException(
@@ -185,7 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .iter()
                     .find(|endpoint| &endpoint.license_endpoint_id == license_endpoint_id)
             })
-            .map(crate::state::LicenseEndpoint::summary)
+            .map(|endpoint| endpoint.summary(&region))
             .collect();
 
         Ok(ListLicenseEndpointsOutput {

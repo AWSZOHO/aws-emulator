@@ -74,24 +74,19 @@ pub fn cluster_endpoint(ctx: &::smithy_server_runtime::OperationContext<'_>) -> 
 }
 
 /// The host a cluster is announced at for an emulator whose own endpoint is `served_base`:
-/// the authority that base names ([`addressing::served_endpoint_authority`]) without its
-/// port ([`addressing::host_only`]), because the member carries a name a client dials on the
-/// database's own port rather than an address carrying one.
+/// the host of the endpoint this process answers on, with no port, because the member carries
+/// a name a client dials on the database's own port rather than an address carrying one.
 ///
-/// An emulator that is served on no endpoint at all (one embedded in another process, whose
-/// base names a host RFC 6761 reserves against resolution), and one reached at an address no
-/// client can dial a cluster at ([`is_dialable_host`] — a bracketed IPv6 literal, which no
-/// hostname member can carry, or a wildcard address naming no one interface), announce the
-/// loopback zone instead ([`addressing::LOOPBACK_ZONE`]) — the interface the core binds its
+/// The workspace's one reading of that question
+/// ([`addressing::announced_dns_host`]): an emulator that is served on no endpoint at all (one
+/// embedded in another process, whose base names a host RFC 6761 reserves against resolution),
+/// and one reached at an address no client can dial a cluster at (a bracketed IPv6 literal,
+/// which no hostname member can carry, or a wildcard address naming no one interface), announce
+/// the loopback zone instead ([`addressing::LOOPBACK_ZONE`]) — the interface the core binds its
 /// listeners on, and the only name left that leads back here.
 #[must_use]
 pub fn announced_host(served_base: &str) -> String {
-    let served = addressing::served_endpoint_authority(served_base).unwrap_or_default();
-    let host = addressing::host_only(&served);
-    if is_dialable_host(host) {
-        return host.to_string();
-    }
-    addressing::LOOPBACK_ZONE.to_string()
+    addressing::announced_dns_host(served_base)
 }
 
 /// Whether `value` is a host `Endpoint`'s `^[a-zA-Z0-9.-]+$` admits
@@ -193,18 +188,15 @@ const SERVICE_LABEL: &str = "dsql";
 
 /// Whether `host` is an address this emulator can ANNOUNCE for a client to dial: a host
 /// `ClusterVpcEndpoint`'s and `Endpoint`'s pattern admits ([`is_endpoint_host`]), naming
-/// neither an endpoint of Amazon Web Services' own
-/// ([`addressing::addresses_an_aws_endpoint`]) nor every interface at once.
+/// neither an endpoint of Amazon Web Services' own nor every interface at once.
 ///
-/// A wildcard bind (`0.0.0.0`, `::`) is the address of no single interface, so it is the one
+/// The workspace's one reading of that question
+/// ([`addressing::is_announceable_host`]), which admits exactly the hosts those patterns do: a
+/// wildcard bind (`0.0.0.0`, `::`) is the address of no single interface, so it is the one
 /// address literal a listener reports that names nowhere to connect to.
 #[must_use]
 pub fn is_dialable_host(host: &str) -> bool {
-    is_endpoint_host(host)
-        && !addressing::addresses_an_aws_endpoint(host)
-        && !host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_unspecified())
+    addressing::is_announceable_host(host)
 }
 
 #[cfg(test)]

@@ -645,11 +645,71 @@
       }
     },
 
+    "com.amazonaws.deadline#CreateLicenseEndpointResponse": {
+      "type": "structure",
+      "members": {
+        "licenseEndpointId": {
+          "target": "com.amazonaws.deadline#LicenseEndpointId",
+          "traits": { "smithy.api#required": {} }
+        },
+        "arn": {
+          "target": "com.amazonaws.deadline#String",
+          "traits": { "smithy.api#required": {} }
+        }
+      }
+    },
+    "com.amazonaws.deadline#GetLicenseEndpointResponse": {
+      "type": "structure",
+      "members": {
+        "licenseEndpointId": {
+          "target": "com.amazonaws.deadline#LicenseEndpointId",
+          "traits": { "smithy.api#required": {} }
+        },
+        "status": {
+          "target": "com.amazonaws.deadline#LicenseEndpointStatus",
+          "traits": { "smithy.api#required": {} }
+        },
+        "statusMessage": {
+          "target": "com.amazonaws.deadline#StatusMessage",
+          "traits": { "smithy.api#required": {} }
+        },
+        "vpcId": { "target": "com.amazonaws.deadline#VpcId" },
+        "dnsName": { "target": "com.amazonaws.deadline#DnsName" },
+        "subnetIds": { "target": "com.amazonaws.deadline#SubnetIdList" },
+        "securityGroupIds": {
+          "target": "com.amazonaws.deadline#SecurityGroupIdList"
+        },
+        "arn": {
+          "target": "com.amazonaws.deadline#String",
+          "traits": { "smithy.api#required": {} }
+        }
+      }
+    },
+    "com.amazonaws.deadline#LicenseEndpointSummary": {
+      "type": "structure",
+      "members": {
+        "licenseEndpointId": { "target": "com.amazonaws.deadline#LicenseEndpointId" },
+        "status": { "target": "com.amazonaws.deadline#LicenseEndpointStatus" },
+        "statusMessage": { "target": "com.amazonaws.deadline#StatusMessage" },
+        "vpcId": { "target": "com.amazonaws.deadline#VpcId" },
+        "arn": {
+          "target": "com.amazonaws.deadline#String",
+          "traits": { "smithy.api#required": {} }
+        }
+      }
+    },
+
     "com.amazonaws.deadline#String": { "type": "string" },
     "com.amazonaws.deadline#FarmId": { "type": "string" },
     "com.amazonaws.deadline#FleetId": { "type": "string" },
     "com.amazonaws.deadline#QueueId": { "type": "string" },
     "com.amazonaws.deadline#JobId": { "type": "string" },
+    "com.amazonaws.deadline#LicenseEndpointId": { "type": "string" },
+    "com.amazonaws.deadline#VpcId": { "type": "string" },
+    "com.amazonaws.deadline#DnsName": { "type": "string" },
+    "com.amazonaws.deadline#StatusMessage": { "type": "string" },
+    "com.amazonaws.deadline#SubnetId": { "type": "string" },
+    "com.amazonaws.deadline#SecurityGroupId": { "type": "string" },
     "com.amazonaws.deadline#BudgetId": { "type": "string" },
     "com.amazonaws.deadline#StorageProfileId": { "type": "string" },
     "com.amazonaws.deadline#ResourceName": { "type": "string" },
@@ -687,6 +747,7 @@
       "type": "enum",
       "members": {}
     },
+    "com.amazonaws.deadline#LicenseEndpointStatus": { "type": "enum", "members": {} },
     "com.amazonaws.deadline#FleetConfiguration": { "type": "union", "members": {} },
     "com.amazonaws.deadline#SchedulingConfiguration": {
       "type": "union",
@@ -724,6 +785,14 @@
     "com.amazonaws.deadline#AllowedStorageProfileIds": {
       "type": "list",
       "member": { "target": "com.amazonaws.deadline#StorageProfileId" }
+    },
+    "com.amazonaws.deadline#SubnetIdList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.deadline#SubnetId" }
+    },
+    "com.amazonaws.deadline#SecurityGroupIdList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.deadline#SecurityGroupId" }
     }
   }
 }

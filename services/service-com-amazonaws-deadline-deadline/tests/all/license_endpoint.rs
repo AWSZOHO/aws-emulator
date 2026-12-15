@@ -12,8 +12,8 @@
 //!   groups and tags it carried under a minted `^le-[0-9a-f]{32}$` id, which every later
 //!   read reports;
 //! * the create answers with an endpoint the service is still standing up
-//!   (`CREATE_IN_PROGRESS`), which reaches `READY` when the clock makes that move due, with
-//!   a status message stating the stage it is at;
+//!   (`CREATE_IN_PROGRESS`), which reaches `READY` when the clock makes that move due, and
+//!   states that there is no condition to report beside whichever status it carries;
 //! * a delete takes the endpoint away rather than answering with it gone: it reports
 //!   `DELETE_IN_PROGRESS` until the removal comes due, and afterwards the endpoint is in no
 //!   listing and every call naming it is a 404;
@@ -75,14 +75,16 @@ const CREATE_IN_PROGRESS: &str = "CREATE_IN_PROGRESS";
 const READY: &str = "READY";
 const DELETE_IN_PROGRESS: &str = "DELETE_IN_PROGRESS";
 
-/// The Region every call of this harness is signed for, which is the Region the name an
-/// endpoint publishes is answered in.
-const REGION: &str = "us-east-1";
+/// The DNS name every license endpoint of this emulator is reported at: the HOST this
+/// emulator answers on, which for an in-process harness served on no endpoint of its own is
+/// the zone RFC 6761 reserves for the loopback interface — the interface the core binds its
+/// listeners on.
+pub(crate) const ANNOUNCED_HOST: &str =
+    ::service_common::data_plane_addressing::LOOPBACK_ZONE;
 
-/// The zone AWS answers an interface VPC endpoint's own names in, which the name an endpoint
-/// publishes is composed in: the `vpce` label under the commercial partition's endpoint
-/// suffix, with the Region ahead of it.
-const VPC_ENDPOINT_DNS_ZONE: &str = "vpce.amazonaws.com";
+/// The status message AWS states for a license endpoint it has no condition to report
+/// about: one fixed sentence, with no variable part.
+pub(crate) const NO_STATUS_MESSAGE: &str = "No status message provided.";
 
 /// `n` subnet ids of the modelled form, each naming a different subnet.
 fn subnet_ids(n: usize) -> Vec<String> {
@@ -284,18 +286,17 @@ async fn a_created_license_endpoint_reports_what_it_was_created_with() {
             ),
             "case {case:?}: expected the created values to be reported, got {read}"
         );
-        assert!(
-            !string_at(&read, "statusMessage").is_empty(),
-            "case {case:?}: expected a status message stating the stage, got {read}"
+        assert_eq!(
+            string_at(&read, "statusMessage"),
+            NO_STATUS_MESSAGE,
+            "case {case:?}: expected {NO_STATUS_MESSAGE:?} beside the status, got {read}"
         );
-        // The endpoint publishes the DNS name of the VPC endpoint it is served through, in
-        // the Region the read was signed for.
+        // The endpoint reports the host this emulator answers on, which is where a licence
+        // client that resolves the name it was handed arrives.
         let dns_name = string_at(&read, "dnsName");
-        assert!(
-            dns_name.starts_with("vpce-")
-                && dns_name.ends_with(&format!(".{REGION}.{VPC_ENDPOINT_DNS_ZONE}")),
-            "case {case:?}: expected a regional VPC endpoint DNS name in {REGION}, got \
-             {dns_name:?}"
+        assert_eq!(
+            dns_name, ANNOUNCED_HOST,
+            "case {case:?}: expected the host this emulator answers on, got {dns_name:?}"
         );
 
         // A read does not change what the next reader sees.
@@ -308,7 +309,6 @@ async fn a_created_license_endpoint_reports_what_it_was_created_with() {
 
     // The move to READY is owed by the clock, not by any call: each endpoint reaches it, and
     // reports the same networking there as it did while it was being created.
-    let mut published: Vec<String> = Vec::new();
     for (index, (case, request)) in cases.iter().enumerate() {
         let license_endpoint_id = &minted[index];
         let ready = poll_until_status(&emulator, case, license_endpoint_id, READY).await;
@@ -326,23 +326,17 @@ async fn a_created_license_endpoint_reports_what_it_was_created_with() {
             "case {case:?}: expected the ready endpoint to report what it was created with, \
              got {ready}"
         );
-        assert!(
-            !string_at(&ready, "statusMessage").is_empty(),
-            "case {case:?}: expected a status message beside the READY status, got {ready}"
+        assert_eq!(
+            string_at(&ready, "statusMessage"),
+            NO_STATUS_MESSAGE,
+            "case {case:?}: expected {NO_STATUS_MESSAGE:?} beside the READY status, got {ready}"
         );
         let dns_name = string_at(&ready, "dnsName");
-        assert!(
-            dns_name.starts_with("vpce-")
-                && dns_name.ends_with(&format!(".{REGION}.{VPC_ENDPOINT_DNS_ZONE}")),
-            "case {case:?}: expected a regional VPC endpoint DNS name in {REGION}, got \
-             {dns_name:?}"
+        assert_eq!(
+            dns_name, ANNOUNCED_HOST,
+            "case {case:?}: expected the ready endpoint to report the host this emulator \
+             answers on, got {dns_name:?}"
         );
-        assert!(
-            !published.contains(&dns_name),
-            "case {case:?}: expected each endpoint to publish a name of its own, got \
-             {dns_name:?} twice"
-        );
-        published.push(dns_name);
     }
 
     // The listing reports every endpoint of the account, oldest first, with the same status
@@ -430,9 +424,11 @@ async fn a_deleted_license_endpoint_is_reported_deleting_and_then_is_gone() {
         "case {case:?}: expected the endpoint to report its removal underway, got {status} \
          with {deleting}"
     );
-    assert!(
-        !string_at(&deleting, "statusMessage").is_empty(),
-        "case {case:?}: expected a status message beside the deleting status, got {deleting}"
+    assert_eq!(
+        string_at(&deleting, "statusMessage"),
+        NO_STATUS_MESSAGE,
+        "case {case:?}: expected {NO_STATUS_MESSAGE:?} beside the deleting status, got \
+         {deleting}"
     );
 
     // A repeated delete while the removal is underway is the same empty success: the
@@ -751,4 +747,129 @@ async fn the_tags_a_create_stored_are_reachable_by_the_tagging_plane() {
         ),
         "case {case:?}: expected the 404 to name the missing endpoint, got {body}"
     );
+}
+
+/// RULE: every answer that reports a license endpoint names that endpoint's own ARN, states
+/// that there is no condition to report about it, and publishes a DNS name that leads back to
+/// the emulator serving it — and the listing's summary states each of the three exactly as
+/// the single read of the same endpoint does.
+///
+/// The rows differ along what the rule generalises over: the STATUS the endpoint is reported
+/// in — the stand-up the create leaves it in, the ready state the clock owes it, and the
+/// removal a delete starts — and the VIEW it is reported through: the create's own answer,
+/// the single read and the listing's summary.
+#[tokio::test]
+async fn every_answer_about_an_endpoint_reports_its_arn_dns_name_and_status_message() {
+    let emulator = Emulator::new();
+
+    // Two endpoints, so no row rests on one draw and the listing has more than one summary
+    // to tell apart.
+    let mut minted: Vec<(String, String)> = Vec::new();
+    for vpc_id in ["vpc-0123456789abcdef0", "vpc-0123456789abcdef1"] {
+        let (status, body) = emulator
+            .post(
+                ENDPOINTS_PATH,
+                create_body(vpc_id, &subnet_ids(MIN_IDS), &security_group_ids(MIN_IDS)),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {vpc_id:?}: expected CreateLicenseEndpoint to answer 200, got {status} with \
+             {body}"
+        );
+        let license_endpoint_id = string_at(&body, "licenseEndpointId");
+        let arn = deadline_arn(&format!("license-endpoint/{license_endpoint_id}"));
+        assert_eq!(
+            body.get("arn").and_then(Value::as_str),
+            Some(arn.as_str()),
+            "case {vpc_id:?}: expected the create to name the endpoint's own ARN, got {body}"
+        );
+        minted.push((license_endpoint_id, arn));
+    }
+    let (watched, watched_arn) = minted[0].clone();
+
+    for (case, wanted) in [
+        ("the stand-up the create leaves it in", CREATE_IN_PROGRESS),
+        ("the ready state the clock owes it", READY),
+        ("the removal a delete starts", DELETE_IN_PROGRESS),
+    ] {
+        if wanted == DELETE_IN_PROGRESS {
+            let (status, body) = emulator
+                .call("DELETE", &endpoint_path(&watched), None, None)
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected DeleteLicenseEndpoint to answer 200, got {status} \
+                 with {body}"
+            );
+        }
+        let read = poll_until_status(&emulator, case, &watched, wanted).await;
+        assert_eq!(
+            (
+                read.get("arn").and_then(Value::as_str),
+                string_at(&read, "statusMessage"),
+            ),
+            (Some(watched_arn.as_str()), NO_STATUS_MESSAGE.to_string()),
+            "case {case:?}: expected the read to name the endpoint's own ARN and \
+             {NO_STATUS_MESSAGE:?}, got {read}"
+        );
+        let dns_name = string_at(&read, "dnsName");
+        assert_eq!(
+            dns_name, ANNOUNCED_HOST,
+            "case {case:?}: expected the host this emulator answers on, got {dns_name:?}"
+        );
+        assert!(
+            !dns_name.ends_with(".amazonaws.com"),
+            "case {case:?}: expected a name this emulator answers on rather than one AWS \
+             publishes its own endpoints at, got {dns_name:?}"
+        );
+
+        // Every summary the listing reports states what that endpoint's own read states.
+        let (status, listed) = list_endpoints(&emulator, "").await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected ListLicenseEndpoints to answer 200, got {status} with \
+             {listed}"
+        );
+        let summaries = listed
+            .get("licenseEndpoints")
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| panic!("case {case:?}: expected a licenseEndpoints list in {listed}"))
+            .clone();
+        assert!(
+            !summaries.is_empty(),
+            "case {case:?}: expected the account's endpoints to be listed, got {listed}"
+        );
+        for summary in &summaries {
+            let id = string_at(summary, "licenseEndpointId");
+            let want = deadline_arn(&format!("license-endpoint/{id}"));
+            assert_eq!(
+                (
+                    summary.get("arn").and_then(Value::as_str),
+                    string_at(summary, "statusMessage"),
+                ),
+                (Some(want.as_str()), NO_STATUS_MESSAGE.to_string()),
+                "case {case:?}: expected the summary of {id} to name its own ARN and \
+                 {NO_STATUS_MESSAGE:?}, got {summary}"
+            );
+            let (status, read_again) = emulator.get(&endpoint_path(&id)).await;
+            if status == 404 {
+                // The removal a delete started came due between the listing and this read,
+                // so there is no longer an endpoint to compare the summary against.
+                continue;
+            }
+            assert_eq!(
+                (
+                    summary.get("arn").and_then(Value::as_str),
+                    string_at(summary, "statusMessage"),
+                ),
+                (
+                    read_again.get("arn").and_then(Value::as_str),
+                    string_at(&read_again, "statusMessage"),
+                ),
+                "case {case:?}: expected the summary of {id} and its read to agree, got \
+                 {summary} against {read_again}"
+            );
+        }
+    }
 }

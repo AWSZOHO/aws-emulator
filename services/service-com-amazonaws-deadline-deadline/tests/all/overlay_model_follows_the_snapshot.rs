@@ -44,7 +44,7 @@ const ARN_MEMBER: &str = "arn";
 
 /// The shapes the overlay shadows to ADD [`ARN_MEMBER`], which is the only member any of them
 /// may state that the snapshot does not.
-const SHAPES_CARRYING_THE_ARN: [&str; 13] = [
+const SHAPES_CARRYING_THE_ARN: [&str; 16] = [
     "com.amazonaws.deadline#CreateFarmResponse",
     "com.amazonaws.deadline#GetFarmResponse",
     "com.amazonaws.deadline#FarmSummary",
@@ -58,6 +58,9 @@ const SHAPES_CARRYING_THE_ARN: [&str; 13] = [
     "com.amazonaws.deadline#JobSummary",
     "com.amazonaws.deadline#BatchGetJobItem",
     "com.amazonaws.deadline#CreateBudgetResponse",
+    "com.amazonaws.deadline#CreateLicenseEndpointResponse",
+    "com.amazonaws.deadline#GetLicenseEndpointResponse",
+    "com.amazonaws.deadline#LicenseEndpointSummary",
 ];
 
 /// The one map whose VALUE the overlay states differently from the snapshot, and the value it

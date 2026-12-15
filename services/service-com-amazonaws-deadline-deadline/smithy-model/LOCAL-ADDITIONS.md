@@ -37,10 +37,13 @@ no hand-written schema, serializer or validator. The same mechanism is used by
 ## Every answer that reports a resource names that resource's `arn`
 
 - **What AWS does**: the recorded 200 of every create, read and listing of a farm, fleet,
-  queue, job, worker or budget carries an `arn` member beside the resource's ids — the
+  queue, job, worker, budget or license endpoint carries an `arn` member beside the
+  resource's ids — the
   resource's own Amazon Resource Name, whose resource field is the hierarchical path the
   model's own URIs nest the resource under (`farm/<farmId>`,
-  `farm/<farmId>/fleet/<fleetId>`, `farm/<farmId>/queue/<queueId>/job/<jobId>`, and so on).
+  `farm/<farmId>/fleet/<fleetId>`, `farm/<farmId>/queue/<queueId>/job/<jobId>`,
+  `license-endpoint/<licenseEndpointId>` for the one resource that hangs off nothing, and so
+  on).
   A client that tags a resource, shares it or names it in a policy takes that value straight
   from the create or the read.
 - **What the snapshot declares**: no `arn` member on any of those shapes, so a schema-driven

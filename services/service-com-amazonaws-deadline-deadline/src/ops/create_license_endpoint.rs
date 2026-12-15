@@ -151,10 +151,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Nothing about a license endpoint is Region-stamped and the model gives it no
-        // audit members, so the request itself tells this create nothing beyond its own
-        // body: every member it stores comes from `input`.
-        let _ = ctx;
+        // The Region the request was signed for, which is the Region the endpoint's own ARN
+        // names (`crate::state::request_region`, the reading every Region-stamped answer of
+        // this service makes). Nothing else of the request reaches the stored endpoint: the
+        // model gives it no audit members, so every member stored comes from `input`.
+        let region = crate::state::request_region(ctx.parts());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
                 CreateLicenseEndpointErrorModeled::InternalServerErrorException(
@@ -176,8 +177,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(key) = token.as_deref() {
             if let Some(license_endpoint_id) = store.remembered_resource(key) {
                 if store.license_endpoints.contains_key(license_endpoint_id) {
+                    let license_endpoint_id = license_endpoint_id.to_string();
                     return Ok(CreateLicenseEndpointOutput {
-                        license_endpoint_id: license_endpoint_id.to_string(),
+                        arn: crate::state::license_endpoint_arn(&region, &license_endpoint_id),
+                        license_endpoint_id,
                     });
                 }
             }
@@ -216,7 +219,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.remember_resource(key, &license_endpoint_id);
         }
 
+        // The answer names the endpoint that was created and the ARN that addresses it,
+        // built from the id it was stored under
+        // (`crate::state::license_endpoint_arn`), so a caller can tag it or name it in a
+        // policy without re-deriving the ARN itself.
         Ok(CreateLicenseEndpointOutput {
+            arn: crate::state::license_endpoint_arn(&region, &license_endpoint_id),
             license_endpoint_id,
         })
     }

@@ -4,8 +4,9 @@
 //! AWS Deadline Cloud names.
 //!
 //! The rule under test: every create, read and listing that reports a farm, fleet, queue,
-//! job, worker or budget names that resource's own ARN — the fixed `arn:aws:deadline:`
-//! prefix and the `farm/`, `fleet/`, `queue/`, `job/`, `worker/` and `budget/` segments,
+//! job, worker, budget or license endpoint names that resource's own ARN — the fixed
+//! `arn:aws:deadline:` prefix and the `farm/`, `fleet/`, `queue/`, `job/`, `worker/`,
+//! `budget/` and `license-endpoint/` segments,
 //! with the Region the call was signed for, the one account this emulator presents and the
 //! ids the resource's own path names, nested exactly as the model's URIs nest it. The three
 //! answers about one resource name the SAME ARN, and that ARN ADDRESSES the resource: the
@@ -13,9 +14,10 @@
 //! through it and reaches no other.
 //!
 //! The rows of each table differ along what the rule generalises over: the KIND of resource
-//! reported (all six), its DEPTH in the hierarchy (a farm, a fleet or queue or budget of a
-//! farm, a job of a queue and a worker of a fleet), the PARENT it hangs under (two farms,
-//! each with children of its own) and, in its own test, the REGION the call is signed for.
+//! reported (all seven), its DEPTH in the hierarchy (a license endpoint that hangs off
+//! nothing, a farm, a fleet or queue or budget of a farm, a job of a queue and a worker of a
+//! fleet), the PARENT it hangs under (two farms, each with children of its own) and, in its
+//! own test, the REGION the call is signed for.
 //!
 //! The harness (`Emulator`), the fleet helpers and the tagging calls are the ones the other
 //! suites drive the service with, so every call goes through routing, deserialization,
@@ -64,6 +66,17 @@ fn budget_path(farm_id: &str, budget_id: &str) -> String {
     format!("{}/{budget_id}", budgets_path(farm_id))
 }
 
+/// The collection path of the license-endpoint resource (`smithy_query(query="operation",
+/// operation="CreateLicenseEndpoint")`: `/2023-10-12/license-endpoints`), which hangs off no
+/// parent at all.
+fn license_endpoints_path() -> String {
+    "/2023-10-12/license-endpoints".to_string()
+}
+
+fn license_endpoint_path(license_endpoint_id: &str) -> String {
+    format!("{}/{license_endpoint_id}", license_endpoints_path())
+}
+
 /// `POST /2023-10-12/batch-get-job`, from `smithy_query(query="operation",
 /// operation="BatchGetJob")`.
 fn batch_get_job_path() -> String {
@@ -107,10 +120,38 @@ async fn created(emulator: &Emulator, what: &str, path: &str, body: Value) -> Va
 }
 
 /// A farm with a fleet, a queue, a job of that queue, a worker of that fleet and a budget
-/// tracking that queue — and a second farm with a fleet and a queue of its own, so every row
-/// nests under its OWN parent.
+/// tracking that queue — a second farm with a fleet and a queue of its own, so every row
+/// nests under its OWN parent — and, beside them, a license endpoint, which hangs off nothing
+/// and belongs to the account.
 async fn reported_resources(emulator: &Emulator) -> Vec<Reported> {
     let mut reported = Vec::new();
+    for (case, vpc_id) in [
+        ("a license endpoint of the account", "vpc-0123456789abcdef0"),
+        ("a second license endpoint", "vpc-0123456789abcdef1"),
+    ] {
+        let license_endpoint = created(
+            emulator,
+            "a license endpoint",
+            &license_endpoints_path(),
+            json!({
+                "vpcId": vpc_id,
+                "subnetIds": ["subnet-0123456789abcdef0"],
+                "securityGroupIds": ["sg-0123456789abcdef0"],
+            }),
+        )
+        .await;
+        let license_endpoint_id = string_at(&license_endpoint, "licenseEndpointId");
+        reported.push(Reported {
+            case,
+            id_member: "licenseEndpointId",
+            id: license_endpoint_id.clone(),
+            resource_path: format!("license-endpoint/{license_endpoint_id}"),
+            read_path: license_endpoint_path(&license_endpoint_id),
+            list_path: license_endpoints_path(),
+            list_member: "licenseEndpoints",
+            created: license_endpoint,
+        });
+    }
     for (farm_case, label, with_children) in [
         ("a farm", "arn-reported", true),
         ("a second farm", "arn-reported-sibling", false),

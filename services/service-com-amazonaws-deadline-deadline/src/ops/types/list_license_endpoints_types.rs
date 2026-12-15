@@ -25,12 +25,21 @@ pub struct ListLicenseEndpointsOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.deadline#LicenseEndpointSummary")]
+// Declared from this crate's overlay model rather than from the snapshot: the recorded 200
+// of this operation names each endpoint's own `arn`, which the snapshot's
+// `LicenseEndpointSummary` does not declare (see `smithy-model/LOCAL-ADDITIONS.md`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.deadline#LicenseEndpointSummary",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct LicenseEndpointSummary {
     pub license_endpoint_id: Option<String>,
     pub status: Option<String>,
     pub status_message: Option<String>,
     pub vpc_id: Option<String>,
+    /// The endpoint's own Amazon Resource Name (`crate::state::LicenseEndpoint::arn` builds
+    /// it).
+    pub arn: String,
 }
 

@@ -582,6 +582,57 @@ pub fn served_endpoint_authority(served_base: &str) -> Option<String> {
     is_host_shaped(authority).then(|| authority.to_string())
 }
 
+/// The HOST this emulator announces as a NAME of its own, read off the endpoint it is served
+/// at: the host of that endpoint with no port ([`host_only`]), or the zone RFC 6761 reserves
+/// for the loopback interface ([`LOOPBACK_ZONE`]) for a process served on no endpoint at all
+/// or reached at an address no client can dial a name at ([`is_announceable_host`]).
+///
+/// The reading for a MODELLED member that carries a bare hostname a client resolves and then
+/// dials — a resource's DNS name, a database or licence endpoint's host — where the port is
+/// the protocol's own and no member of the reply can carry one. The host has to be one this
+/// process answers on: a name in a zone AWS publishes its own endpoints in resolves nowhere
+/// near this process or, worse, at genuine infrastructure, and a name MINTED under the
+/// loopback zone is no better, because a resolver answers the single label that zone reserves
+/// and not labels prepended to it — so the host itself is what is published.
+///
+/// Read off the SERVED base and not off the host a request STATED, because where this emulator
+/// answers is a property of the PROCESS: a caller-written host would otherwise decide the
+/// address this service publishes. [`announced_emulator_authority`] is the reading for a value
+/// that carries the authority WHOLE, port included, which is what a URL a client fetches
+/// needs; [`announced_zone_of_authority`] is the reading for the ZONE a service composes a
+/// name of its own in, for a plane that is served under such a name.
+///
+/// Nothing inlines it again — call this module.
+#[must_use]
+pub fn announced_dns_host(served_base: &str) -> String {
+    let served = served_endpoint_authority(served_base).unwrap_or_default();
+    let host = host_only(&served);
+    match is_announceable_host(host) {
+        true => host.to_string(),
+        false => LOOPBACK_ZONE.to_string(),
+    }
+}
+
+/// Whether `host` is an address this emulator can ANNOUNCE as a bare hostname for a client to
+/// resolve and dial: a name or address literal and nothing else — no port, no brackets, no
+/// userinfo — naming neither an endpoint of AWS's own ([`addresses_an_aws_endpoint`]) nor
+/// every interface at once.
+///
+/// A wildcard bind (`0.0.0.0`, `::`) is the address of no single interface, so it is the one
+/// address a listener reports that names nowhere to connect to; a bracketed IPv6 literal is no
+/// hostname at all, and no modelled hostname member can carry one.
+#[must_use]
+pub fn is_announceable_host(host: &str) -> bool {
+    !host.is_empty()
+        && host
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-'))
+        && !addresses_an_aws_endpoint(host)
+        && !host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_unspecified())
+}
+
 /// The authority of `url`: what follows its `scheme://`, or the whole value when it names
 /// no scheme — which is an authority already.
 ///
@@ -1155,6 +1206,53 @@ pub fn announced_emulator_base(parts: &::http::request::Parts, served_base: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: the host announced as a name of this emulator's own is the host of the endpoint
+    /// it is served at, with no port — and the loopback zone for a process served on no
+    /// endpoint at all or reached at an address no client can dial a name at.
+    ///
+    /// The rows span the forms a served base takes: a loopback literal with a port, a name
+    /// with another port, a name with no port, a routable address, both wildcard binds (which
+    /// name no one interface), a bracketed IPv6 literal (which no hostname member can carry),
+    /// the base of an emulator served on no port, and a base in a zone AWS serves.
+    #[test]
+    fn the_announced_dns_host_is_the_host_this_emulator_is_served_at() {
+        let rows: &[(&str, &str, &str)] = &[
+            ("a loopback literal", "https://127.0.0.1:9297", "127.0.0.1"),
+            ("a name with a port", "https://localhost:39355", "localhost"),
+            ("a name with no port", "https://emulator-host", "emulator-host"),
+            (
+                "a routable address",
+                "https://198.51.100.7:8443",
+                "198.51.100.7",
+            ),
+            ("the IPv4 wildcard bind", "https://0.0.0.0:9297", LOOPBACK_ZONE),
+            ("the IPv6 wildcard bind", "https://[::]:9297", LOOPBACK_ZONE),
+            ("a bracketed IPv6 literal", "https://[::1]:8443", LOOPBACK_ZONE),
+            (
+                "an emulator served on no port",
+                ::smithy_server_runtime::UNSERVED_URL_BASE,
+                LOOPBACK_ZONE,
+            ),
+            (
+                "a base in a zone AWS serves",
+                "https://dsql.us-west-2.on.aws",
+                LOOPBACK_ZONE,
+            ),
+        ];
+        for (case, base, want) in rows {
+            let announced = announced_dns_host(base);
+            assert_eq!(
+                announced, *want,
+                "case {case:?}: expected {want:?}, got {announced:?}"
+            );
+            assert!(
+                is_announceable_host(&announced),
+                "case {case:?}: expected a host a client can resolve and dial, got \
+                 {announced:?}"
+            );
+        }
+    }
 
     /// RULE: a value folded into one DNS label carries only the letters, digits and hyphens
     /// a label is written with, no hyphen at either end, at most the octets a label may

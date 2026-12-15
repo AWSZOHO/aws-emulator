@@ -68,6 +68,39 @@ impl super::Farm {
     }
 }
 
+/// The resource path of the license endpoint `license_endpoint_id`, as the resource field of
+/// its ARN spells it.
+///
+/// A license endpoint hangs off nothing — its paths carry no parent id
+/// (`/2023-10-12/license-endpoints/{licenseEndpointId}`) — so its path is the
+/// license-endpoint segment and its own id, which is the one `<type>/<id>` pair the tagging
+/// side resolves back to a stored endpoint (`super::tags`).
+pub fn license_endpoint_resource_path(license_endpoint_id: &str) -> String {
+    format!(
+        "{}/{license_endpoint_id}",
+        super::RESOURCE_TYPE_LICENSE_ENDPOINT
+    )
+}
+
+/// The ARN of the license endpoint `license_endpoint_id`, in `region`.
+///
+/// What [`super::LicenseEndpoint::arn`] answers for a STORED endpoint, reachable from the id
+/// alone so that an answer about an endpoint it does not hold a record in hand for — the
+/// create's own reply — names the same ARN every later read of that endpoint will.
+pub fn license_endpoint_arn(region: &str, license_endpoint_id: &str) -> String {
+    resource_arn(region, &license_endpoint_resource_path(license_endpoint_id))
+}
+
+impl super::LicenseEndpoint {
+    /// This license endpoint's own ARN, as an answer that reports the endpoint reports it.
+    ///
+    /// Built from the id the endpoint is stored under and the Region the request naming it
+    /// was signed for, so every reader of one endpoint reports one ARN for it.
+    pub fn arn(&self, region: &str) -> String {
+        license_endpoint_arn(region, &self.license_endpoint_id)
+    }
+}
+
 /// The resource path of the fleet `fleet_id` of the farm `farm_id`, as the resource field of
 /// its ARN spells it.
 ///
