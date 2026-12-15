@@ -152,6 +152,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // `Action`, which no modelled route can match (the three modelled operations are
         // bound under `/v2/`) and no routing key can name.
         //
+        // Only such a request is named here. A request addressed to a route this
+        // service's model binds is that operation's — this seam answers `None` for it, so
+        // the generated routing table resolves it — because the route a request was sent
+        // to is where it is addressed, and no `Action` among its parameters moves it off
+        // that route (see `sdb_query_api::addresses_query_api`).
+        //
         // It is ALSO what decides between this service and a peer when a request names no
         // service at all and both claimed its shared wire form (see `can_handle`): this
         // seam sees the `Action` and `Version` fields, which are where such a request

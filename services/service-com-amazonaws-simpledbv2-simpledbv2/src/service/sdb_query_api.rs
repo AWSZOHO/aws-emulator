@@ -117,16 +117,22 @@ pub const UNSERVED_ACTIONS: &[&str] = &["BatchDeleteAttributes", "BatchPutAttrib
 /// verified — by [`signature_version_2::SignatureVersion2Surface`] instead.
 const QUERY_API_AUTH_SCHEMES: &[&str] = &[::emulator_server::aws_credentials::SIGV4_SCHEME];
 
-/// Whether `req` addresses this API: a form-encoded request naming an `Action` of this
-/// API, either on the endpoint's root path or naming this API's own `Version`.
+/// Whether `req` addresses this API: a request on the endpoint's ROOT PATH naming an
+/// `Action` of this API.
 ///
-/// Two signals for WHERE, because this endpoint carries two APIs and a client of either
-/// may address it in more than one way. The ROOT PATH is where the AWS Query API lives,
-/// and the modelled operations are bound under `/v2/`, so an `Action` on `"/"` is this
-/// API's. `Version=2009-04-15` is the API's own identifier, which its requests carry
-/// whatever path they reach the endpoint on, so a request stating it is this API's too. A
-/// modelled request can match neither: its body is a JSON document, which carries no form
-/// field at all.
+/// One signal for WHERE, and it is the PATH. The AWS Query API is addressed on the
+/// endpoint's root path — that path is part of the wire form every request of this
+/// protocol arrives in, which is what [`::service_common::query_wire_form`] claims one by
+/// — while every modelled operation of this service is addressed on a route of its own,
+/// bound by its own `@http` trait. So a
+/// request addressed to any other path is NOT this API's, whatever its parameters go on to
+/// name: the route is the modelled operation's, the operation bound to it is the one that
+/// answers it, and nothing a caller puts in the request's body or query string moves a
+/// request off the route it was sent to. The parameters are read for WHICH API, never for
+/// where: a client chooses the body a modelled route receives, and a request carrying no
+/// body at all has its parameters read from its query string
+/// ([`parameters::QueryParameters::of`]), so a parameter was never evidence that a request
+/// on a modelled route was meant for this surface.
 ///
 /// One signal for WHOSE, and only where it is needed. A request whose routing key NAMES
 /// this endpoint is this endpoint's however it spells its action: this endpoint carries this
@@ -142,16 +148,28 @@ pub fn addresses_query_api(req: &RtRequest) -> bool {
     let Some(action) = named_action(&parameters) else {
         return false;
     };
-    let version = parameters.value(VERSION_PARAMETER);
-    let path = ::service_common::uri_path(req.uri());
-    let addressed_here = path.is_empty() || path == "/" || version == Some(API_VERSION);
-    if !addressed_here {
+    if !addresses_the_root_path(req) {
         return false;
     }
     if !::service_common::query_wire_form::names_no_service(req) {
         return true;
     }
+    let version = parameters.value(VERSION_PARAMETER);
     version == Some(API_VERSION) || published_action(action).is_some()
+}
+
+/// Whether `req` is addressed to the endpoint's ROOT PATH, the path this API is served on.
+///
+/// "The root path" is read exactly as the shared query wire form reads it
+/// ([`::service_common::query_wire_form`]): a path made of separators alone is the root, so
+/// a client that writes it with a redundant separator addresses the root too, and the two
+/// claims this surface is reached through cannot disagree about where it lives. The URI a
+/// request reaches this seam as may be absolute and may carry a query string, so the path
+/// is taken off it with the shared reader rather than compared whole.
+fn addresses_the_root_path(req: &RtRequest) -> bool {
+    ::service_common::uri_path(req.uri())
+        .trim_matches('/')
+        .is_empty()
 }
 
 /// The `Action` the request names, trimmed, or `None` when it names none.
