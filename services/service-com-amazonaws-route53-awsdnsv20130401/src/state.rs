@@ -1111,8 +1111,7 @@ pub struct StoredZone {
     /// no operation that turns it on, so every zone this store holds reports it
     /// off; it is held on the zone rather than answered as a constant by the
     /// read, so the day an operation can set it, every hosted-zone read already
-    /// reports what was set. Every projection of a zone reports it
-    /// ([`StoredZone::public_dns_fallback_posture`]).
+    /// reports what was set ([`StoredZone::public_dns_fallback_posture`]).
     pub public_dns_fallback_enabled: bool,
     /// Whether deletion protection is turned on for this zone — the state the
     /// single-zone read reports beside the zone itself (see
@@ -1137,8 +1136,8 @@ pub struct StoredZone {
     /// The change guardrails turned ON for this zone, by name — the state a hosted-zone
     /// projection reports as each guardrail's `Status` inside `Features`.
     ///
-    /// A zone is created with NO guardrail on
-    /// ([`change_guardrails::ENABLED_BY_DEFAULT`]), over which the create's own
+    /// A zone is created with the guardrails Route 53 turns on for a zone of its KIND
+    /// ([`change_guardrails::on_a_new_zone`]), over which the create's own
     /// `ChangeGuardrails` list is applied; `UpdateHostedZoneFeatures` is what changes the
     /// set afterwards. Held ON the zone, like the signing flag and the tags beside it, so
     /// deleting the zone takes its guardrail state with it and no second record can
@@ -1189,10 +1188,8 @@ impl StoredZone {
     ///   which every zone is in and every projection reports
     ///   ([`StoredZone::hosted_zone_tier`]).
     /// * `Features` is ALWAYS present too, carrying the status THIS ZONE is in for every
-    ///   feature of the container that applies to it
-    ///   ([`StoredZone::to_hosted_zone_features`]) — and carrying nothing, for a private
-    ///   hosted zone, which is outside every feature the container is about
-    ///   ([`StoredZone::single_zone_features`]).
+    ///   feature of the container that applies to a zone of its kind
+    ///   ([`StoredZone::to_hosted_zone_features`]).
     pub fn to_hosted_zone(&self) -> HostedZone {
         HostedZone {
             id: format!("{HOSTED_ZONE_PREFIX}{}", self.id),
@@ -1296,57 +1293,59 @@ impl StoredZone {
     }
 
     /// The `Features` container a single-zone projection of this zone reports: the status
-    /// this zone is in for every feature of the container that applies to it
+    /// this zone is in for every feature of the container that applies to a zone of its kind
     /// ([`StoredZone::to_hosted_zone_features`]).
     ///
     /// The container itself is reported for EVERY zone — it is "the features configuration
-    /// for the hosted zone", which every zone has — so a zone with no feature status to
-    /// report carries it EMPTY rather than not at all: a private hosted zone, whose features
-    /// are all features of the public namespace, is projected with an empty container.
+    /// for the hosted zone", which every zone has.
     pub fn single_zone_features(&self) -> Option<HostedZoneFeatures> {
         Some(self.to_hosted_zone_features())
     }
 
     /// The `Features` container's CONTENTS for a single-zone projection of this zone: the
-    /// status THIS ZONE is in for every feature of the container that applies to it.
+    /// status THIS ZONE is in for every feature of the container that applies to a zone of
+    /// its kind.
     ///
     /// `HostedZone$Features` carries "the features configuration for the hosted zone,
     /// including accelerated recovery settings and status information", and the configuration
     /// of a feature a zone HAS is a status it is in wherever the zone has one: the
     /// accelerated-recovery status of the setting an accepted update left, and NOTHING
     /// while no update has configured the feature
-    /// ([`StoredZone::accelerated_recovery_setting_status`]), the status of Change History,
-    /// which the zone's tier decides ([`change_history::feature`]), and the status of each
-    /// change guardrail of the service's catalog on this zone
+    /// ([`StoredZone::accelerated_recovery_setting_status`]), the public-DNS fallback posture
+    /// the zone is in ([`StoredZone::public_dns_fallback_posture`]), the status of Change
+    /// History, which the zone's tier decides ([`change_history::feature`]), and the status
+    /// of each change guardrail that applies to the zone
     /// ([`StoredZone::to_change_guardrails`]).
     ///
-    /// A PRIVATE zone reports NONE of them. Every feature of this container is a feature of
-    /// the PUBLIC namespace: accelerated recovery lets a caller "update DNS records in your
-    /// public hosted zone even when the us-east-1 region is unavailable"
-    /// (`UpdateHostedZoneFeatures`, which refuses to configure it on a private zone at all),
-    /// Change History records the changes to a zone whose tier offers it, and the change
-    /// guardrails check what a zone publishes into that namespace — one of them "applies only
-    /// to public hosted zones" by its own documentation. A private hosted zone is "visible
-    /// only in the VPCs that you specify" (`HostedZoneConfig$PrivateZone`), so it is outside
-    /// all of it and its container is empty.
+    /// WHICH of them a zone reports follows from what the zone IS, because the features
+    /// themselves are documented per kind of zone: accelerated recovery lets a caller
+    /// "update DNS records in your public hosted zone even when the us-east-1 region is
+    /// unavailable" (`UpdateHostedZoneFeatures`, which refuses to configure it on a private
+    /// zone at all), so only a public zone can hold a setting of it to report; public DNS
+    /// fallback retries a name the zone does not answer against public DNS and is "supported
+    /// only for private hosted zones" (`CreateHostedZone$EnablePublicDNSFallback`), so only a
+    /// private zone has a posture for it; Change History records the changes to a zone whose
+    /// tier offers it, and a guardrail checks what a change does to the zone's own name tree,
+    /// which every zone has — bar the one that "applies only to public hosted zones"
+    /// ([`change_guardrails::applies_to_zone`]).
     ///
-    /// Two members are reported for NO zone here: the public-DNS fallback status, whose
-    /// posture a row of the account-wide listing reports
-    /// ([`StoredZone::listed_features`]), and `FailureReasons`, because no features change
-    /// this store accepts fails.
+    /// `FailureReasons` is reported for NO zone: no features change this store accepts
+    /// fails.
     pub fn to_hosted_zone_features(&self) -> HostedZoneFeatures {
-        if self.private_zone {
-            return HostedZoneFeatures::default();
-        }
         HostedZoneFeatures {
             // Read off the SETTING the zone holds, so the member is reported exactly where
             // an accepted features update left a status to report and left out while the
             // zone has none — the same rule, and the same accessor, a listing's row uses.
+            // Only a PUBLIC zone can hold such a setting: the update refuses to configure the
+            // feature on a private zone at all.
             accelerated_recovery_status: self
                 .accelerated_recovery_setting_status()
                 .map(str::to_string),
             failure_reasons: None,
-            public_dns_fallback_status: None,
+            // The feature of a PRIVATE hosted zone: the posture that zone is in.
+            public_dns_fallback_status: self
+                .private_zone
+                .then(|| self.public_dns_fallback_posture().to_string()),
             // The status of Change History, which the zone's TIER decides, and for a zone it
             // is on for the instant its history can be read from.
             change_history: Some(change_history::feature(self)),
@@ -1382,19 +1381,20 @@ impl StoredZone {
     }
 
     /// The change-guardrail statuses a single-zone projection reports for this zone: one
-    /// entry per guardrail of the SERVICE's catalog, in the order Route 53 publishes it
-    /// ([`CHANGE_GUARDRAILS`]), each carrying that guardrail's status ON THIS ZONE.
+    /// entry per guardrail of the SERVICE's catalog that applies to a zone of this kind, in
+    /// the order Route 53 publishes it ([`CHANGE_GUARDRAILS`],
+    /// [`change_guardrails::applies_to_zone`]), each carrying that guardrail's status ON
+    /// THIS ZONE.
     ///
     /// Which guardrails EXIST is the service's catalog rather than the zone's configuration,
-    /// so a zone that reports the container reports a status for each of them. Whether one is
+    /// so a zone reports a status for each of the catalog's guardrails it has. Whether one is
     /// ON is read off the zone ([`StoredZone::change_guardrail_status`]), so a zone in no tier
-    /// to turn a guardrail on in still reports the status of each guardrail it has. Which
-    /// zones report the container at all is
-    /// [`StoredZone::to_hosted_zone_features`]'s decision.
+    /// to turn a guardrail on in still reports the status of each guardrail it has.
     pub fn to_change_guardrails(&self) -> Option<Vec<ChangeGuardrail>> {
         Some(
             CHANGE_GUARDRAILS
                 .iter()
+                .filter(|guardrail| change_guardrails::applies_to_zone(guardrail, self.private_zone))
                 .map(|guardrail| ChangeGuardrail {
                     name: (*guardrail).to_string(),
                     status: self.change_guardrail_status(guardrail).to_string(),

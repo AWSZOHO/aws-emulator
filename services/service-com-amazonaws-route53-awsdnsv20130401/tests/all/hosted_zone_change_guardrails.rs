@@ -18,7 +18,8 @@
 //! one a request can turn on or off, a guardrail the zone's TIER does not carry cannot be
 //! asked for either ("the tier of the hosted zone determines which guardrails it includes
 //! and which ones you can turn on", `ChangeGuardrail$Name`), and a guardrail documented as
-//! applying only to public hosted zones is reported for no private one.
+//! applying only to public hosted zones is reported for no private one and may not be named
+//! by a request against one.
 //!
 //! One guardrail named by one request is ONE row of that class, so the tables below span
 //! it: the subsets a request can name (one entry, several, every guardrail the zone's tier
@@ -40,7 +41,7 @@ use service_com_amazonaws_route53_awsdnsv20130401::state::{
 
 use crate::hosted_zone_change_history::update_tier_ok;
 use crate::hosted_zone_features_envelope::{
-    expected_guardrail_set, update_comment, GUARDRAILS_ON_A_NEW_ZONE,
+    expected_guardrail_set, guardrails_on_a_new_zone, update_comment,
 };
 use crate::hosted_zone_records::{call, create_zone_body, router, Reply};
 use crate::vpc_associations::{bare_zone_id, get_zone, vpc_block, HOME_REGION};
@@ -62,8 +63,13 @@ const ADVANCED_TIER_GUARDRAIL: &str = "ALIAS_TARGET_CHECK";
 /// A guardrail the entry tier carries, so a zone created in it may turn it on.
 const ENTRY_TIER_GUARDRAIL: &str = "NS_OCCLUSION_CHECK";
 
-/// A guardrail a new zone is created with ON, so a request may turn it OFF.
-const GUARDRAIL_ON_A_NEW_ZONE: &str = "NS_DELEGATION_AUTHORITY_CHECK";
+/// A guardrail that applies only to PUBLIC hosted zones: a request against a public zone may
+/// name it, a request against a private one may not, and no projection of a private zone
+/// reports it.
+///
+/// Source: `ChangeGuardrail$Name`, whose text for it closes with "This guardrail applies only
+/// to public hosted zones".
+const PUBLIC_ZONE_ONLY_GUARDRAIL: &str = "NS_DELEGATION_AUTHORITY_CHECK";
 
 /// How the service words the refusal of a request naming a guardrail it manages itself:
 /// fixed text with the hosted zone the request addressed and the guardrail it named.
@@ -71,6 +77,16 @@ fn managed_refusal(zone_id: &str, guardrail: &str) -> String {
     format!(
         "Invalid features for hosted zone {zone_id}: {guardrail} is managed by Route 53 and \
          cannot be enabled or disabled for a hosted zone"
+    )
+}
+
+/// How the service words the refusal of a request naming, for a private hosted zone, a
+/// guardrail that applies only to public ones: fixed text with the hosted zone the request
+/// addressed and the guardrail it named.
+fn public_zone_only_refusal(zone_id: &str, guardrail: &str) -> String {
+    format!(
+        "Invalid features for hosted zone {zone_id}: {guardrail} applies only to public hosted \
+         zones"
     )
 }
 
@@ -114,7 +130,7 @@ pub(crate) async fn create_zone_with_guardrails(
 }
 
 /// `CreateHostedZone` with no guardrail list at all, which is the zone Route 53 creates
-/// with every guardrail off.
+/// with the set it turns on for a new zone of that kind.
 async fn create_plain_zone(
     router: &MultiServiceRouter,
     name: &str,
@@ -216,7 +232,7 @@ fn entry_tier_rows() -> [SetRow; 4] {
             case: "a guardrail that is already off turned off",
             name: "guardrail-off.example.net",
             advanced: false,
-            requested: &[(GUARDRAIL_ON_A_NEW_ZONE, CHANGE_GUARDRAIL_DISABLED)],
+            requested: &[(PUBLIC_ZONE_ONLY_GUARDRAIL, CHANGE_GUARDRAIL_DISABLED)],
             on: &[],
         },
         SetRow {
@@ -225,7 +241,7 @@ fn entry_tier_rows() -> [SetRow; 4] {
             advanced: false,
             requested: &[
                 (ENTRY_TIER_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED),
-                (GUARDRAIL_ON_A_NEW_ZONE, CHANGE_GUARDRAIL_DISABLED),
+                (PUBLIC_ZONE_ONLY_GUARDRAIL, CHANGE_GUARDRAIL_DISABLED),
             ],
             on: &["NS_OCCLUSION_CHECK"],
         },
@@ -234,7 +250,7 @@ fn entry_tier_rows() -> [SetRow; 4] {
             name: "guardrail-reversed.example.com",
             advanced: false,
             requested: &[
-                (GUARDRAIL_ON_A_NEW_ZONE, CHANGE_GUARDRAIL_ENABLED),
+                (PUBLIC_ZONE_ONLY_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED),
                 (ENTRY_TIER_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED),
             ],
             on: &["NS_DELEGATION_AUTHORITY_CHECK", "NS_OCCLUSION_CHECK"],
@@ -278,7 +294,7 @@ fn advanced_tier_rows() -> [SetRow; 3] {
             advanced: true,
             requested: &[
                 ("ACTIVE_RECORD_CHECK", CHANGE_GUARDRAIL_ENABLED),
-                (GUARDRAIL_ON_A_NEW_ZONE, CHANGE_GUARDRAIL_DISABLED),
+                (PUBLIC_ZONE_ONLY_GUARDRAIL, CHANGE_GUARDRAIL_DISABLED),
             ],
             on: &["ACTIVE_RECORD_CHECK"],
         },
@@ -291,10 +307,10 @@ fn advanced_tier_rows() -> [SetRow; 3] {
 
 #[tokio::test]
 async fn a_new_zone_reports_every_guardrail_off() {
-    // The rule's starting point: a guardrail is an opt-in check, so a create that names no
-    // guardrail at all answers with every published guardrail off, and every later
-    // projection of the zone reports the same set — a client reads the posture it was
-    // created with rather than one the service turned on for it.
+    // The rule's starting point: a guardrail is an opt-in check for a public zone, so a
+    // create that names no guardrail at all answers with every published guardrail off, and
+    // every later projection of the zone reports the same set — a client reads the posture it
+    // was created with rather than one the service turned on for it.
     let router = router();
     let created = create_plain_zone(&router, "guardrail-new.example.com", "guardrail-new").await;
     assert_eq!(
@@ -308,7 +324,7 @@ async fn a_new_zone_reports_every_guardrail_off() {
         "CreateHostedZone",
         &created,
         false,
-        &GUARDRAILS_ON_A_NEW_ZONE,
+        guardrails_on_a_new_zone(false),
     );
     for (reader, reply) in [
         ("GetHostedZone", get_zone(&router, &zone_id).await),
@@ -323,7 +339,7 @@ async fn a_new_zone_reports_every_guardrail_off() {
             reader,
             &reply,
             false,
-            &GUARDRAILS_ON_A_NEW_ZONE,
+            guardrails_on_a_new_zone(false),
         );
     }
 }
@@ -406,7 +422,7 @@ async fn a_features_update_applies_its_list_and_leaves_the_guardrails_it_does_no
             "CreateHostedZone",
             &created,
             false,
-            &GUARDRAILS_ON_A_NEW_ZONE,
+            guardrails_on_a_new_zone(false),
         );
         if row.advanced {
             // The guardrails a request may name are the ones the zone's tier carries, so a
@@ -519,7 +535,7 @@ async fn a_list_naming_an_unusable_entry_is_refused_and_leaves_the_set_as_it_was
             created.status, created.body
         );
         let zone_id = bare_zone_id(&created);
-        let mut held: Vec<&str> = GUARDRAILS_ON_A_NEW_ZONE.to_vec();
+        let mut held: Vec<&str> = guardrails_on_a_new_zone(false).to_vec();
         held.push(ENTRY_TIER_GUARDRAIL);
 
         let refusal = update_guardrails(&router, &zone_id, entries).await;
@@ -575,16 +591,17 @@ async fn a_list_naming_an_unusable_entry_is_refused_and_leaves_the_set_as_it_was
 }
 
 // ---------------------------------------------------------------------------
-// The guardrails are a PUBLIC-namespace feature, so a private zone reports none
+// A private zone reports the guardrails that apply to it
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_private_zone_reports_no_change_guardrail_at_all() {
-    // The same rule where the catalog stops: a change guardrail checks what a zone publishes
-    // into the public namespace — one of them "applies only to public hosted zones" by its
-    // own documentation — and a private hosted zone is "visible only in the VPCs that you
-    // specify", outside that namespace, so no projection of one reports a guardrail entry:
-    // its whole `Features` container is empty.
+async fn a_private_zone_reports_the_guardrails_that_apply_to_it() {
+    // The same rule where the catalog's own boundary runs: a guardrail checks what a change
+    // does to the zone's name tree, which a private hosted zone has as a public one does, so
+    // every projection of a private zone reports an entry per published guardrail — except
+    // the one that "applies only to public hosted zones" by its own documentation, which has
+    // no subject there, is reported for no private zone and may not be named by a request
+    // against one. The set a new private zone starts in is Route 53's own.
     let router = router();
     let created = call(
         &router,
@@ -610,13 +627,66 @@ async fn a_private_zone_reports_no_change_guardrail_at_all() {
     for (reader, reply) in [
         ("CreateHostedZone", created),
         ("GetHostedZone", get_zone(&router, &zone_id).await),
+        (
+            "UpdateHostedZoneComment",
+            update_comment(&router, &zone_id, "a later comment").await,
+        ),
     ] {
-        let reported = reported_set(&reply);
-        assert!(
-            reported.is_empty(),
-            "read by {reader}: a private zone reports no change guardrail at all, got \
-             {reported:?} with body {}",
+        let reported: Vec<(String, String)> = reported_set(&reply)
+            .into_iter()
+            .map(|(name, status)| (name.to_string(), status.to_string()))
+            .collect();
+        assert_eq!(
+            reported,
+            expected_guardrail_set(true, guardrails_on_a_new_zone(true)),
+            "case {:?} read by {reader}: expected the guardrails that apply to a private zone, \
+             got {reported:?} with body {}",
+            "a private zone created with no guardrail list",
             reply.body
         );
+        assert!(
+            !reported
+                .iter()
+                .any(|(name, _)| name == PUBLIC_ZONE_ONLY_GUARDRAIL),
+            "case {:?} read by {reader}: {PUBLIC_ZONE_ONLY_GUARDRAIL} applies only to public \
+             hosted zones, so no projection of a private one reports it, got {reported:?}",
+            "a private zone created with no guardrail list"
+        );
     }
+
+    // ... and a request naming it for that zone is refused as invalid input, in the
+    // service's own wording, leaving the set the zone held.
+    let refusal = update_guardrails(
+        &router,
+        &zone_id,
+        &[(PUBLIC_ZONE_ONLY_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED)],
+    )
+    .await;
+    assert_eq!(
+        refusal.status, 400,
+        "expected HTTP 400 from UpdateHostedZoneFeatures, got {} with body {}",
+        refusal.status, refusal.body
+    );
+    assert_eq!(
+        refusal.error_code(),
+        "InvalidInput",
+        "expected error code InvalidInput, got {:?} with body {}",
+        refusal.error_code(),
+        refusal.body
+    );
+    let expected = public_zone_only_refusal(&zone_id, PUBLIC_ZONE_ONLY_GUARDRAIL);
+    assert_eq!(
+        refusal.first("Error/Message"),
+        Some(expected.as_str()),
+        "expected the message {expected:?}, got {:?} with body {}",
+        refusal.first("Error/Message"),
+        refusal.body
+    );
+    assert_set(
+        "a private zone whose request was refused",
+        "GetHostedZone after the refusal",
+        &get_zone(&router, &zone_id).await,
+        true,
+        guardrails_on_a_new_zone(true),
+    );
 }

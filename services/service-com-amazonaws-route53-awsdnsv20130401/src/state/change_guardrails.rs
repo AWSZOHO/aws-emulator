@@ -21,8 +21,10 @@
 //! Three properties of the catalog are the service's rather than the caller's, and every
 //! projection and every write reads them from here:
 //!
-//! * which guardrails a NEW zone has on ([`ENABLED_BY_DEFAULT`]) — a zone is created with
-//!   every guardrail OFF, and the create's own list is applied OVER that set;
+//! * which guardrails a NEW zone has on ([`on_a_new_zone`]) — the set Route 53 turns on
+//!   itself for a zone of that KIND, over which the create's own list is applied;
+//! * which guardrails apply to a zone of that kind at all ([`applies_to_zone`]) — a check
+//!   documented as applying only to public hosted zones is no guardrail of a private one;
 //! * which guardrails the SERVICE manages itself ([`MANAGED_BY_ROUTE53`]) — a check Route 53
 //!   applies for its own sake is not one a request can turn on or off for a zone;
 //! * which guardrails the zone's TIER lets a request turn on or off ([`available_in_tier`]) —
@@ -62,6 +64,34 @@ pub const NS_FORMAT_CHECK: &str = "NS_FORMAT_CHECK";
 /// hosted zones".
 pub const NS_DELEGATION_AUTHORITY_CHECK: &str = "NS_DELEGATION_AUTHORITY_CHECK";
 
+/// The guardrails that apply only to PUBLIC hosted zones.
+///
+/// `ChangeGuardrail$Name`'s own documentation closes the delegation-authority check with
+/// "This guardrail applies only to public hosted zones", and a private hosted zone is
+/// "visible only in the VPCs that you specify" (`HostedZoneConfig$PrivateZone`), so the
+/// check has no subject there: no projection of a private zone reports an entry for it
+/// ([`applies_to_zone`]) and no request may name it for one
+/// ([`public_zone_only_message`]). Every other guardrail judges what a change does to the
+/// zone's OWN name tree, which a private zone has exactly as a public one does.
+pub const PUBLIC_ZONE_ONLY: &[&str] = &[NS_DELEGATION_AUTHORITY_CHECK];
+
+/// Whether the guardrail `name` applies to a hosted zone at all: every guardrail applies to
+/// a public zone, and a private zone carries every guardrail but the public-only ones
+/// ([`PUBLIC_ZONE_ONLY`]).
+pub fn applies_to_zone(name: &str, private_zone: bool) -> bool {
+    !private_zone || !PUBLIC_ZONE_ONLY.contains(&name)
+}
+
+/// How the service words the refusal of a request naming, for a private hosted zone, a
+/// guardrail that applies only to public ones: the zone the request addressed and the
+/// guardrail it named are the variable parts, read from the request.
+pub fn public_zone_only_message(zone_id: &str, guardrail: &str) -> String {
+    format!(
+        "Invalid features for hosted zone {zone_id}: {guardrail} applies only to public hosted \
+         zones"
+    )
+}
+
 /// The guardrails ROUTE 53 manages itself, which no request can turn on or off for a hosted
 /// zone.
 ///
@@ -72,24 +102,43 @@ pub const NS_DELEGATION_AUTHORITY_CHECK: &str = "NS_DELEGATION_AUTHORITY_CHECK";
 /// to configure, and is refused ([`managed_guardrail_message`]).
 pub const MANAGED_BY_ROUTE53: &[&str] = &[NS_FORMAT_CHECK];
 
-/// The guardrails a hosted zone is CREATED with turned on: NONE of them.
+/// The guardrails a new PUBLIC hosted zone is created with turned on: NONE of them.
 ///
-/// A Change Guardrail is an OPT-IN check: `CreateHostedZone$ChangeGuardrails` is "the
-/// optional Change Guardrails to turn on for the hosted zone" and
-/// `UpdateHostedZoneFeatures$ChangeGuardrails` is what turns one on afterwards, so a zone
-/// nothing has configured a guardrail for reports every one of the service's catalog
-/// DISABLED — the status a newly created zone's projection carries for all six — and the
-/// create's own list is applied over that empty set.
-pub const ENABLED_BY_DEFAULT: &[&str] = &[];
+/// A Change Guardrail is an OPT-IN check for the zones whose namespace the caller publishes
+/// into: `CreateHostedZone$ChangeGuardrails` is "the optional Change Guardrails to turn on
+/// for the hosted zone" and `UpdateHostedZoneFeatures$ChangeGuardrails` is what turns one on
+/// afterwards, so a public zone nothing has configured a guardrail for reports every one of
+/// the service's catalog DISABLED, and the create's own list is applied over that empty set.
+pub const ENABLED_BY_DEFAULT_PUBLIC: &[&str] = &[];
+
+/// The guardrails a new PRIVATE hosted zone is created with turned on: the one Route 53
+/// manages itself.
+///
+/// Which guardrails Route 53 turns on for a zone it creates is not in the model —
+/// `CreateHostedZone$ChangeGuardrails` says only that "Route 53 turns on the guardrails that
+/// the tier of the hosted zone includes, so you don't need to specify them" — so the set is
+/// read off what Route 53 answers a newly created zone's projection with. A private zone
+/// created with no list of its own reports the FORMAT check on, which is also the one
+/// guardrail no request may turn on or off ([`MANAGED_BY_ROUTE53`]): inside a private
+/// namespace every name is answered by Route 53's own resolvers, so an NS value that merely
+/// looks like a Route 53 name server can delegate to nothing, and the service applies that
+/// check itself rather than leaving it to the caller.
+pub const ENABLED_BY_DEFAULT_PRIVATE: &[&str] = &[NS_FORMAT_CHECK];
 
 /// Whether `guardrail` is one Route 53 manages itself ([`MANAGED_BY_ROUTE53`]).
 pub fn is_managed(guardrail: &str) -> bool {
     MANAGED_BY_ROUTE53.contains(&guardrail)
 }
 
-/// The set of guardrails a NEW hosted zone has turned on ([`ENABLED_BY_DEFAULT`]).
-pub fn on_a_new_zone() -> BTreeSet<String> {
-    ENABLED_BY_DEFAULT
+/// The set of guardrails a NEW hosted zone of this kind has turned on
+/// ([`ENABLED_BY_DEFAULT_PUBLIC`], [`ENABLED_BY_DEFAULT_PRIVATE`]).
+pub fn on_a_new_zone(private_zone: bool) -> BTreeSet<String> {
+    let turned_on = if private_zone {
+        ENABLED_BY_DEFAULT_PRIVATE
+    } else {
+        ENABLED_BY_DEFAULT_PUBLIC
+    };
+    turned_on
         .iter()
         .map(|guardrail| (*guardrail).to_string())
         .collect()
@@ -161,17 +210,23 @@ pub fn retain_available_in_tier(enabled: &mut BTreeSet<String>, tier: &str) {
 /// zone has — "Route 53 always returns this value" (`HostedZoneConfig$HostedZoneTier`) — and
 /// which decides the guardrails a request may name at all.
 ///
+/// `private_zone` is whether the zone is a PRIVATE one, which decides whether a guardrail
+/// documented as applying only to public hosted zones is a guardrail of this zone at all
+/// ([`applies_to_zone`]).
+///
 /// `Err` carries the refusal text for the caller's `InvalidInput`: a name outside the
 /// service's catalog names no guardrail, a guardrail outside the zone's tier is no feature
-/// of that zone ([`feature_not_available_message`]), a guardrail Route 53 manages itself is
-/// not the zone's to configure ([`managed_guardrail_message`]), a status outside the
-/// modelled pair is no status for one, and naming the same guardrail twice asks for two
-/// statuses at once.
+/// of that zone ([`feature_not_available_message`]), a guardrail that applies only to public
+/// hosted zones is no guardrail of a private one ([`public_zone_only_message`]), a guardrail
+/// Route 53 manages itself is not the zone's to configure ([`managed_guardrail_message`]), a
+/// status outside the modelled pair is no status for one, and naming the same guardrail
+/// twice asks for two statuses at once.
 pub fn apply(
     enabled: &mut BTreeSet<String>,
     requested: &[ChangeGuardrail],
     tier: &str,
     zone_id: &str,
+    private_zone: bool,
 ) -> Result<(), String> {
     let mut updated = enabled.clone();
     let mut named: Vec<&str> = Vec::with_capacity(requested.len());
@@ -187,6 +242,11 @@ pub fn apply(
         // asks for.
         if !available_in_tier(&guardrail.name, tier) {
             return Err(feature_not_available_message(&guardrail.name, tier));
+        }
+        // A guardrail that applies only to public hosted zones checks nothing on a private
+        // one, which no projection of that zone reports an entry for either.
+        if !applies_to_zone(&guardrail.name, private_zone) {
+            return Err(public_zone_only_message(zone_id, &guardrail.name));
         }
         if named.contains(&guardrail.name.as_str()) {
             return Err(format!(

@@ -2,21 +2,21 @@
 
 //! End-to-end coverage of ONE rule: a single-zone projection reports the TIER the zone is
 //! in and the status that zone is in for every feature of the `Features` container that
-//! applies to it — which, for a PRIVATE hosted zone, is none of them.
+//! applies to a zone of its KIND.
 //!
 //! `HostedZoneConfig$HostedZoneTier`: "If you don't specify a tier when you create a hosted
 //! zone, Route 53 uses `STANDARD`. Route 53 always returns this value" — so the tier is a
 //! member every projection carries, and being answered only inside its VPCs is no reason
 //! for a zone to report none.
 //!
-//! `HostedZone$Features` is the other half of the rule, and it goes the other way: "the
+//! `HostedZone$Features` is the other half of the rule, and it runs the same way: "the
 //! features configuration for the hosted zone, including accelerated recovery settings and
-//! status information" is a configuration of features of the PUBLIC namespace — accelerated
-//! recovery, which "cannot be configured" on a private zone, Change History, and the change
-//! guardrails that check what a zone publishes into that namespace. A private hosted zone is
-//! outside all of them, so its container is reported EMPTY, while a public zone of the same
-//! account reports a status for each feature it HOLDS one for — which, for the
-//! accelerated-recovery status, means none until an accepted update has configured it.
+//! status information" is reported for every zone, carrying the features that zone HAS.
+//! Which ones those are the service documents per kind of zone: accelerated recovery, which
+//! "cannot be configured" on a private zone, is a public zone's — and is reported only once
+//! an accepted update has configured it; public DNS fallback is "supported only for private
+//! hosted zones"; Change History and the change guardrails are every zone's, bar the one
+//! guardrail that "applies only to public hosted zones".
 //!
 //! One zone read by one operation is ONE row of that class, so the table below spans it:
 //! private zones differing in label count, in the Region their VPC was created in and in
@@ -32,7 +32,9 @@
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_route53_awsdnsv20130401::state::change_history::CHANGE_HISTORY_DISABLED;
-use service_com_amazonaws_route53_awsdnsv20130401::state::HOSTED_ZONE_TIER_STANDARD;
+use service_com_amazonaws_route53_awsdnsv20130401::state::{
+    HOSTED_ZONE_TIER_STANDARD, PUBLIC_DNS_FALLBACK_DISABLED,
+};
 
 use crate::hosted_zone_features_envelope::{expected_guardrail_set, update_comment};
 use crate::hosted_zone_records::{call, create_zone_body, router, Reply};
@@ -42,8 +44,9 @@ use crate::vpc_associations::{bare_zone_id, get_zone};
 /// below reports the statuses of.
 ///
 /// Source: the sibling envelope suite, which pins the published set and the set a new zone
-/// starts with in one place rather than agreeing with whatever the service holds.
-use crate::hosted_zone_features_envelope::GUARDRAILS_ON_A_NEW_ZONE;
+/// of each kind starts with in one place rather than agreeing with whatever the service
+/// holds.
+use crate::hosted_zone_features_envelope::guardrails_on_a_new_zone;
 
 /// One zone of the table: how it is created, and whether it is private.
 struct ZoneRow {
@@ -131,30 +134,28 @@ fn assert_projection(case: &str, reader: &str, reply: &Reply, row: &ZoneRow) {
         reply.first("Config/HostedZoneTier"),
         reply.body
     );
-    // The container itself is reported for every zone — `<Features/>` and
-    // `<Features></Features>` are the same empty container.
+    // The container itself is reported for every zone, carrying the statuses that zone has.
     assert!(
         reply.body.contains("<Features"),
         "case {label:?}: every projected zone carries its Features container; body {}",
         reply.body
     );
-    // The public-DNS fallback feature's status is reported by no single-zone projection: the
-    // account-wide listing is where a zone's posture is read.
+    // Public DNS fallback is "supported only for private hosted zones", so a private zone
+    // reports the posture it is in and a public one reports no such member.
+    let fallback = reply.first("Features/PublicDNSFallbackStatus");
+    let expected_fallback = row.private.then_some(PUBLIC_DNS_FALLBACK_DISABLED);
     assert_eq!(
-        reply.first("Features/PublicDNSFallbackStatus"),
-        None,
-        "case {label:?}: no single-zone projection reports a fallback status, got {:?} with \
-         body {}",
-        reply.first("Features/PublicDNSFallbackStatus"),
+        fallback, expected_fallback,
+        "case {label:?}: expected the public-DNS fallback status {expected_fallback:?}, got \
+         {fallback:?} with body {}",
         reply.body
     );
-    // Every status inside the container is a status of a PUBLIC-namespace feature, so a
-    // private zone reports none of them and a public zone reports each.
-    let expected_change_history = (!row.private).then_some(CHANGE_HISTORY_DISABLED);
+    // Change History is every zone's feature, and its status is the one the zone's TIER
+    // decides.
     assert_eq!(
         reply.first("ChangeHistory/Status"),
-        expected_change_history,
-        "case {label:?}: expected the Change History status {expected_change_history:?}, got \
+        Some(CHANGE_HISTORY_DISABLED),
+        "case {label:?}: expected the Change History status {CHANGE_HISTORY_DISABLED:?}, got \
          {:?} with body {}",
         reply.first("ChangeHistory/Status"),
         reply.body
@@ -170,11 +171,8 @@ fn assert_projection(case: &str, reader: &str, reply: &Reply, row: &ZoneRow) {
         reply.body
     );
     let reported = reported_guardrails(reply);
-    let expected_guardrails = if row.private {
-        Vec::new()
-    } else {
-        expected_guardrail_set(row.private, &GUARDRAILS_ON_A_NEW_ZONE)
-    };
+    let expected_guardrails =
+        expected_guardrail_set(row.private, guardrails_on_a_new_zone(row.private));
     assert_eq!(
         reported, expected_guardrails,
         "case {label:?}: expected one entry per guardrail a zone of this kind reports, each \

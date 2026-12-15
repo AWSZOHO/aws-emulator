@@ -5,18 +5,18 @@
 //!
 //! THE RULE: `HostedZone$Features` is "the features configuration for the hosted zone", so
 //! every projected zone carries the container, and what is INSIDE it is the status of each
-//! feature that applies to THAT zone:
+//! feature that applies to a zone of THAT KIND:
 //!
 //! * a PUBLIC zone carries the Change History status its tier decides and one entry per
 //!   change guardrail of the service's catalog, plus the accelerated-recovery status of the
 //!   setting an accepted `UpdateHostedZoneFeatures` left — which a zone no features request
 //!   has touched holds none of, so the member is left out of its container;
-//! * a PRIVATE zone — "visible only in the VPCs that you specify"
-//!   (`HostedZoneConfig$PrivateZone`), outside the public namespace every feature of the
-//!   container is about — carries the container EMPTY;
-//! * no single-zone projection carries the public-DNS fallback status, whose posture is what
-//!   a row of the ACCOUNT-WIDE listing reports, and none carries `FailureReasons`, because
-//!   no features change this store accepts fails.
+//! * a PRIVATE zone carries the public-DNS fallback status, the feature "supported only for
+//!   private hosted zones" (`CreateHostedZone$EnablePublicDNSFallback`), the same Change
+//!   History status, and one entry per guardrail that applies to it — all but the one that
+//!   "applies only to public hosted zones" (`ChangeGuardrail$Name`);
+//! * no single-zone projection carries `FailureReasons`, because no features change this
+//!   store accepts fails, and none carries the member its kind of zone has no feature for.
 //!
 //! The member names are written out here from
 //! `smithy_query(query="shape", shape="com.amazonaws.route53#HostedZoneFeatures")` rather
@@ -33,19 +33,24 @@ use crate::hosted_zone_features_envelope::{features_blocks, features_of, update_
 use crate::hosted_zone_records::{call, create_zone_body, router, Reply};
 use crate::vpc_associations::{bare_zone_id, get_zone};
 
-/// The members of `HostedZoneFeatures` a PUBLIC zone's container carries whatever its
-/// features state, in the order the model declares them.
-const PUBLIC_ZONE_MEMBERS: [&str; 2] = ["ChangeHistory", "ChangeGuardrails"];
-
 /// The member of `HostedZoneFeatures` a container carries only once an accepted
 /// `UpdateHostedZoneFeatures` has configured that feature: every status it can carry is a
-/// state such an update puts the zone into, so a zone nothing configured reports none.
+/// state such an update puts the zone into, so a zone nothing configured reports none. The
+/// feature is a PUBLIC zone's, which the update refuses to configure on a private zone at
+/// all.
 const MEMBER_ONLY_A_CONFIGURED_ZONE_CARRIES: &str = "AcceleratedRecoveryStatus";
 
-/// The members of `HostedZoneFeatures` no single-zone projection carries: the fallback
-/// status the account-wide listing reports, and the failure reasons of a features change
-/// that failed.
-const MEMBERS_NO_READER_CARRIES: [&str; 2] = ["PublicDNSFallbackStatus", "FailureReasons"];
+/// The members of `HostedZoneFeatures` a PRIVATE zone's container carries and a public
+/// one's does not.
+const PRIVATE_ZONE_MEMBERS: [&str; 1] = ["PublicDNSFallbackStatus"];
+
+/// The members of `HostedZoneFeatures` EVERY single-zone projection carries, whatever kind
+/// of zone it projects.
+const MEMBERS_EVERY_ZONE_CARRIES: [&str; 2] = ["ChangeHistory", "ChangeGuardrails"];
+
+/// The member of `HostedZoneFeatures` no single-zone projection carries: the failure
+/// reasons of a features change that failed.
+const MEMBERS_NO_READER_CARRIES: [&str; 1] = ["FailureReasons"];
 
 /// One zone of the table: how it is created, and whether it is private.
 struct ZoneRow {
@@ -116,23 +121,23 @@ fn assert_member_set(case: &str, container: &str, private: bool) {
             "case {case:?}: no single-zone projection reports {member}, got {container:?}"
         );
     }
+    for member in MEMBERS_EVERY_ZONE_CARRIES {
+        assert!(
+            container.contains(&format!("<{member}>")),
+            "case {case:?}: {member} is reported for every zone, got {container:?}"
+        );
+    }
     assert!(
         !container.contains(&format!("<{MEMBER_ONLY_A_CONFIGURED_ZONE_CARRIES}>")),
         "case {case:?}: nothing configured accelerated recovery on this zone, so its \
          container reports no {MEMBER_ONLY_A_CONFIGURED_ZONE_CARRIES}, got {container:?}"
     );
-    for member in PUBLIC_ZONE_MEMBERS {
+    for member in PRIVATE_ZONE_MEMBERS {
         let carried = container.contains(&format!("<{member}>"));
         assert_eq!(
-            carried, !private,
-            "case {case:?}: {member} is reported for a public zone and for no private one, \
+            carried, private,
+            "case {case:?}: {member} is reported for a private zone and for no public one, \
              got {container:?}"
-        );
-    }
-    if private {
-        assert!(
-            container.trim().is_empty(),
-            "case {case:?}: a private zone's container is empty, got {container:?}"
         );
     }
 }
@@ -169,7 +174,8 @@ async fn every_single_zone_projection_carries_the_member_set_of_its_kind_of_zone
             ("UpdateHostedZoneComment", &updated),
         ] {
             let case = format!("{} projected by {reader}", row.case);
-            // The container itself is reported for every zone, empty or not.
+            // The container itself is reported for every zone, carrying that zone's own
+            // statuses.
             assert!(
                 reply.body.contains("<Features"),
                 "case {case:?}: every projected zone opens its Features container; body {}",
@@ -180,9 +186,9 @@ async fn every_single_zone_projection_carries_the_member_set_of_its_kind_of_zone
         }
     }
 
-    // The CONTRAST: the account-wide listing is the projection that reports the public-DNS
-    // fallback posture, for every zone of the account — which is why no single-zone
-    // projection above carries it.
+    // The CONTRAST: the account-wide listing reports the public-DNS fallback posture for
+    // every zone of the account, public ones included — a summary row reports the posture a
+    // zone's state holds rather than the features of its kind.
     let listed = call(&router, "GET", "/2013-04-01/hostedzone", "").await;
     assert_eq!(
         listed.status, 200,

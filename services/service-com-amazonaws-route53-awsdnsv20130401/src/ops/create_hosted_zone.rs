@@ -575,19 +575,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
         let id = store.mint_zone_id();
-        // The guardrail statuses the create asks for, applied to the set a new zone starts
-        // with: no guardrail at all (`change_guardrails::ENABLED_BY_DEFAULT`), since a
-        // guardrail is an opt-in check. Held against the tier every new zone
-        // is created in and named by the id the zone would carry, through the ONE helper
-        // the features update applies a list with — so what a create may ask for and what
-        // an update may ask for cannot drift apart.
-        let mut enabled_change_guardrails = change_guardrails::on_a_new_zone();
+        // The guardrail statuses the create asks for, applied to the set Route 53 turns on
+        // for a NEW zone of this kind (`change_guardrails::on_a_new_zone`). Held against the
+        // tier every new zone is created in, the kind of zone it is and the id the zone would
+        // carry, through the ONE helper the features update applies a list with — so what a
+        // create may ask for and what an update may ask for cannot drift apart.
+        let mut enabled_change_guardrails = change_guardrails::on_a_new_zone(private_zone);
         if let Some(requested) = input.change_guardrails.as_deref() {
             change_guardrails::apply(
                 &mut enabled_change_guardrails,
                 requested,
                 HOSTED_ZONE_TIER_STANDARD,
                 &id,
+                private_zone,
             )
             .map_err(|problem| {
                 CreateHostedZoneErrorModeled::InvalidInput(InvalidInput {
@@ -647,8 +647,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `UpdateHostedZoneTier` is what moves it afterwards.
             tier: HOSTED_ZONE_TIER_STANDARD.to_string(),
             created_at_millis: now_millis(),
-            // The guardrail statuses the create asks for, over the set a new zone starts
-            // with: the guardrails Route 53 turns on for every hosted zone it creates.
+            // The guardrail statuses the create asks for, over the set Route 53 turns on for
+            // a new zone of this kind.
             enabled_change_guardrails,
             // `CreateHostedZone` carries no protection input; a record set is protected
             // afterwards, through `CreateResourceRecordSetProtections`.
