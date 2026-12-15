@@ -115,6 +115,17 @@ pub const MATCH_LOST_A_MEMBER_STATUS_MESSAGE: &str =
 /// value the request carried.
 pub const GAME_SESSION_ARN_NOT_VALID_MESSAGE: &str = "GameSessionArn is not valid.";
 
+/// What `StartMatchBackfill` answers when the request carries a `GameSessionArn` for a
+/// matchmaker that places no match in a game session: the operation's doc — "when using
+/// FlexMatch as a standalone component, request a backfill match by calling this operation
+/// without a game session identifier" — so a standalone matchmaker has no session for the
+/// identifier to name and the combination is refused.
+///
+/// The whole sentence is this refusal's fixed text: `GameSessionArn` is the modelled input
+/// member, and nothing else in it comes from the request.
+pub const GAME_SESSION_ARN_NOT_ALLOWED_MESSAGE: &str =
+    "GameSessionArn is not allowed for standalone matchmaker configurations";
+
 /// The `StatusMessage` of a backfill request a later one for the same game session took
 /// over from: `StartMatchBackfill`'s doc — "each game session can have only one active
 /// backfill request at a time; a subsequent request automatically replaces the earlier

@@ -14,7 +14,9 @@
 //! team membership for every player". "When using FlexMatch as a standalone matchmaking
 //! solution, [the game session] parameter is not needed" — so it is required of every other
 //! matchmaker, whose matches ARE placed in a game session; the identifier it carries is
-//! taken as the session being filled rather than resolved here.
+//! taken as the session being filled rather than resolved here. A standalone matchmaker
+//! starts no game session for its matches, so a backfill that names one for it is refused
+//! rather than tracked.
 //!
 //! ## Shape of an operation
 //!
@@ -200,8 +202,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            FLEX_MATCH_MODE_STANDALONE, GAME_SESSION_ARN_NOT_VALID_MESSAGE,
-            MAX_MATCHMAKING_TICKETS_PER_ACCOUNT, MAX_PLAYERS_PER_BACKFILL_REQUEST,
+            FLEX_MATCH_MODE_STANDALONE, GAME_SESSION_ARN_NOT_ALLOWED_MESSAGE,
+            GAME_SESSION_ARN_NOT_VALID_MESSAGE, MAX_MATCHMAKING_TICKETS_PER_ACCOUNT,
+            MAX_PLAYERS_PER_BACKFILL_REQUEST,
         };
 
         let invalid = |message: String| -> Self::Error {
@@ -298,10 +301,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // "When using FlexMatch as a standalone matchmaking solution, this parameter is not
-        // needed": every other matchmaker places its match in a game session, so the
-        // session whose open slots are being filled is what the request must name — and a
-        // request that names none for such a matchmaker carries no usable value for it.
+        // Whether the matchmaker places its matches in a game session decides whether the
+        // request may — and must — name one. "When using FlexMatch as a standalone
+        // matchmaking solution, this parameter is not needed": every other matchmaker
+        // places its match in a game session, so the session whose open slots are being
+        // filled is what the request must name — and a request that names none for such a
+        // matchmaker carries no usable value for it. The converse holds too: "when using
+        // FlexMatch as a standalone component, request a backfill match by calling this
+        // operation without a game session identifier", and "only game sessions created by
+        // FlexMatch are supported for match backfill" — a standalone matchmaker starts no
+        // game session at all, so there is no session its backfill could fill and the
+        // combination is refused before a ticket exists.
         let standalone = flex_match_mode.as_deref() == Some(FLEX_MATCH_MODE_STANDALONE);
         let game_session_arn = input
             .game_session_arn
@@ -309,13 +319,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|game_session_arn| !game_session_arn.is_empty());
         let game_session_id = match (&game_session_arn, standalone) {
             (None, false) => return Err(invalid(GAME_SESSION_ARN_NOT_VALID_MESSAGE.to_string())),
+            (Some(_), true) => {
+                return Err(invalid(GAME_SESSION_ARN_NOT_ALLOWED_MESSAGE.to_string()))
+            }
             // The identifier the request supplied is the session the backfilled match runs
             // in, and it is taken as given: the request only has to say WHICH session is
-            // being filled — "only game sessions created by FlexMatch are supported for
-            // match backfill" is decided when the match for it is built, not here, so a
-            // request is accepted and tracked by a ticket whatever this service is hosting
-            // at the time.
-            (Some(game_session_arn), _) => Some(game_session_arn.clone()),
+            // being filled — whether that session is one FlexMatch created is decided when
+            // the match for it is built, not here, so a request is accepted and tracked by a
+            // ticket whatever this service is hosting at the time.
+            (Some(game_session_arn), false) => Some(game_session_arn.clone()),
             (None, true) => None,
         };
 
