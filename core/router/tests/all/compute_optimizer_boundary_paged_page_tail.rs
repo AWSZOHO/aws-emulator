@@ -16,15 +16,16 @@
 //! reader whose page reports only some of the items it reaches), so what this suite pins is
 //! that every reader that used to spell the tail out for itself answers by it.
 //!
-//! Only a cross-service suite can drive all of them at once: four of the seven readers below
+//! Only a cross-service suite can drive all of them at once: five of the eight readers below
 //! report an analysis computed over ANOTHER service's resources — the Amazon EBS volumes
 //! Amazon EC2 holds and the `AWS/EBS` utilization published for them, the functions AWS Lambda
-//! holds, the Amazon ECS services ECS holds with the `AWS/ECS` utilization published for them
+//! holds, the Amazon ECS services ECS holds with the `AWS/ECS` utilization published for them,
+//! the licensed Amazon EC2 instances a CloudWatch Application Insights application watches
 //! — so every service is mounted on ONE engine, exactly as `core/router/src/lib.rs` mounts
 //! them, and each resource is created in the service that OWNS it before Compute Optimizer is
 //! asked about it.
 //!
-//! The rows span what the rule generalises over: the seven readers, each walked at the page
+//! The rows span what the rule generalises over: the eight readers, each walked at the page
 //! sizes that split its sequence differently (one item at a time, two at a time, and the whole
 //! sequence in one page), and the token forms a reader cannot resume (another reader's token,
 //! and values no walk of this service minted).
@@ -36,6 +37,7 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use service_com_amazonaws_applicationinsights_ec2windowsbarleyservice::state as application_insights;
 use service_com_amazonaws_cloudwatch_graniteserviceversion20100801::state as cloudwatch;
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state as compute_optimizer;
 use service_com_amazonaws_ec2_amazonec2 as ec2;
@@ -63,6 +65,21 @@ const SUBNET: &str = "subnet-0123456789abcdef0";
 /// The Availability Zone the analysed volumes are in, and so the Region they are reported at.
 const VOLUME_ZONE: &str = "us-east-1a";
 
+/// The `PlatformDetails`/`UsageOperation` billing pair of the AMI the licensed instances below
+/// were launched from, from Amazon's own billing-code table ("Understand AMI billing
+/// information"): the hour that includes a SQL Server Enterprise license, which is what the
+/// license analysis reads the license in force off.
+const SQL_SERVER_ENTERPRISE_BILLING: (&str, &str) =
+    ("Windows with SQL Server Enterprise", "RunInstances:0102");
+
+/// The `Tier` the Application Insights components below are configured with: the plain SQL Server
+/// workload, which is the metric source's own statement that those instances run that licensed
+/// product.
+const SQL_SERVER_TIER: &str = "SQL_SERVER";
+
+/// The resource group of the application that watches both licensed instances below.
+const LICENSE_RESOURCE_GROUP: &str = "page-tail-sql";
+
 /// The values a `LambdaFunctionRecommendationFilter` of name `Finding` takes
 /// (`smithy_query(query="shape",shape="LambdaFunctionRecommendationFinding")`): a function the
 /// analysis holds no observation for is found `Unavailable`, which that reader reports only
@@ -82,7 +99,7 @@ struct Reader {
     identity: &'static [&'static str],
 }
 
-/// Every reader of this service whose page resumes at a BOUNDARY identifier: the six that
+/// Every reader of this service whose page resumes at a BOUNDARY identifier: the seven that
 /// report one recommendation per analysed resource, and the preference reader, whose boundary
 /// is a stored record's key instead of a resource ARN.
 fn readers() -> Vec<Reader> {
@@ -131,6 +148,12 @@ fn readers() -> Vec<Reader> {
             operation: "GetRDSDatabaseRecommendations",
             request: json!({}),
             items: "rdsDBRecommendations",
+            identity: &["resourceArn"],
+        },
+        Reader {
+            operation: "GetLicenseRecommendations",
+            request: json!({}),
+            items: "licenseRecommendations",
             identity: &["resourceArn"],
         },
     ]
@@ -353,7 +376,8 @@ async fn read(
 /// utilization published for them, two Amazon EBS volumes held with the utilization published
 /// for them, two Lambda functions held, and two Amazon ECS services held with the `AWS/ECS`
 /// utilization published for them, beside two analysed databases recorded in the findings
-/// catalog.
+/// catalog, and two licensed Amazon EC2 instances a CloudWatch Application Insights application
+/// watches as a SQL Server workload.
 async fn analysed_emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
@@ -385,6 +409,7 @@ async fn analysed_emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>
     register_network(&engine);
     register_volumes(&engine);
     register_instances(&engine);
+    register_licensed_instances(&engine);
     opt_in(&router).await;
     // The analysis an enrollment starts is the gate every recommendation reader applies, so
     // the fixture moves the stored enrollment instant back instead of waiting for the clock to
@@ -656,6 +681,144 @@ fn register_instances(engine: &Arc<engine::InMemoryEngine>) {
             &[25.0],
         );
     }
+}
+
+/// Two licensed Amazon EC2 instances of the account's own inventory: each instance (and the AMI
+/// whose billing pair says what its hour licenses) in Amazon EC2's own store, and the CloudWatch
+/// Application Insights application that watches both workloads in that service's own store.
+///
+/// A license recommendation exists for an instance the account RUNS that an Application Insights
+/// component groups under a tier of the licensed product, so both stores hold what they own. The
+/// records are those services' own (`ec2::state::InstanceRecord`,
+/// `application_insights::Application`), written straight into their stores: what this fixture
+/// needs is the resources the owning services hold, and the paths that mint them are driven by
+/// the suites of those services.
+fn register_licensed_instances(engine: &Arc<engine::InMemoryEngine>) {
+    let instances = [
+        ("i-0a1b2c3d4e5f7c001", "m5.2xlarge"),
+        ("i-0a1b2c3d4e5f7c002", "r5.4xlarge"),
+    ];
+    {
+        let state =
+            ec2::state::service_state(&**engine).expect("the engine bears Amazon EC2's state");
+        let mut store = state.lock();
+        let image_id = store.insert_image(ec2::state::ImageSpec {
+            name: "page-tail-sql-server".to_string(),
+            platform: Some(ec2::state::IMAGE_PLATFORM_WINDOWS.to_string()),
+            platform_details: SQL_SERVER_ENTERPRISE_BILLING.0.to_string(),
+            usage_operation: SQL_SERVER_ENTERPRISE_BILLING.1.to_string(),
+            ..ec2::state::ImageSpec::default()
+        });
+        for (index, (instance_id, instance_type)) in instances.into_iter().enumerate() {
+            store.instances.insert(
+                instance_id.to_string(),
+                ec2::state::InstanceRecord {
+                    instance_id: instance_id.to_string(),
+                    reservation_id: format!("r-{:017x}", index + 101),
+                    image_id: Some(image_id.clone()),
+                    instance_type: instance_type.to_string(),
+                    key_name: None,
+                    subnet_id: None,
+                    security_groups: Vec::new(),
+                    private_dns_name: format!("ip-10-0-1-{}.ec2.internal", index + 10),
+                    private_ip: format!("10.0.1.{}", index + 10),
+                    public_ip: None,
+                    mapped_public_ipv4: false,
+                    state: ec2::state::InstanceStateName::Running,
+                    pending_transition: None,
+                    state_transition_reason: None,
+                    state_reason: None,
+                    queued_reboots: 0,
+                    last_reboot_queued_at: None,
+                    boots: Vec::new(),
+                    guest_files: std::collections::BTreeMap::new(),
+                    instance_store_data: std::collections::BTreeMap::new(),
+                    guest_runtime: ec2::state::GuestRuntime::default(),
+                    managed_ssh_keys: Vec::new(),
+                    boot_due: None,
+                    // ... so no boot of it has been waited for either.
+                    guest_program_waits: 0,
+                    diagnostic_interrupts: 0,
+                    last_diagnostic_interrupt_at: None,
+                    launch_time: std::time::SystemTime::now(),
+                    ami_launch_index: 0,
+                    user_data: None,
+                    placement_az: VOLUME_ZONE.to_string(),
+                    monitoring_state: "disabled".to_string(),
+                    monitoring_transition: None,
+                    detail: ec2::state::InstanceDetail::default(),
+                    architecture: ec2::state::architecture_for(instance_type),
+                    kernel_id: None,
+                    ramdisk_id: None,
+                    source_dest_check: true,
+                    ebs_optimized: false,
+                    sriov_net_support: None,
+                    ena_support: None,
+                    hibernation_configured: false,
+                    hibernated: false,
+                    root_block_device: None,
+                    data_block_devices: Vec::new(),
+                    disable_api_termination: false,
+                    tags: std::collections::BTreeMap::new(),
+                    launched_volume_tags: Vec::new(),
+                    launched_interface_tags: Vec::new(),
+                    client_token: None,
+                    spot_instance_request_id: None,
+                    cpu_credits: None,
+                },
+            );
+        }
+    }
+
+    let state = application_insights::service_state(&**engine)
+        .expect("the engine bears Application Insights' state");
+    let mut store = state.lock();
+    let components = instances
+        .into_iter()
+        .map(|(instance_id, _)| {
+            let resource_arn = format!("arn:aws:ec2:{REGION}:{ACCOUNT}:instance/{instance_id}");
+            (
+                resource_arn.clone(),
+                application_insights::Component {
+                    component_name: resource_arn.clone(),
+                    resource_list: vec![resource_arn],
+                    resource_type: Some(
+                        application_insights::RESOURCE_TYPE_EC2_INSTANCE.to_string(),
+                    ),
+                    os_type: None,
+                    tier: SQL_SERVER_TIER.to_string(),
+                    // Monitored: a component is monitored once its configuration says so, which
+                    // is what makes the metric source one the analysis can read.
+                    monitor: true,
+                    component_remarks: None,
+                    component_configuration: None,
+                    origin: application_insights::ComponentOrigin::Discovered,
+                },
+            )
+        })
+        .collect();
+    store.applications.insert(
+        LICENSE_RESOURCE_GROUP.to_string(),
+        application_insights::Application {
+            resource_group_name: LICENSE_RESOURCE_GROUP.to_string(),
+            account_id: ACCOUNT.to_string(),
+            ops_center_enabled: None,
+            cwe_monitor_enabled: None,
+            auto_config_enabled: None,
+            ops_item_sns_topic_arn: None,
+            sns_notification_arn: None,
+            attach_missing_permission: None,
+            discovery_type: Some(
+                application_insights::DISCOVERY_TYPE_RESOURCE_GROUP_BASED.to_string(),
+            ),
+            remarks: None,
+            tags: Vec::new(),
+            components,
+            // Onboarded: the span the create owes has already passed, so the application is as
+            // configured as its components are.
+            onboarded_at: std::time::SystemTime::now() - application_insights::ONBOARDING_SPAN,
+        },
+    );
 }
 
 /// Two AWS Lambda functions in that service's own inventory, created over its own wire and read

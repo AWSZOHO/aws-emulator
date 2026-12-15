@@ -272,12 +272,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &filters,
             &region,
         ));
-        let Some(offset) =
-            crate::state::resume_offset(input.next_token.as_deref(), &selection_fingerprint)
-        else {
-            return Err(invalid_parameter(
-                crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
-            ));
+        // WHERE a resumed walk starts: the INSTANCE the token names, not a position in the
+        // sequence. The selection below is re-derived from the account's live Amazon EC2
+        // inventory and the metric source that watches its licensed workloads on every call, so
+        // the positions of its members shift whenever either changes between two pages of one
+        // walk — and a position would then name a different license, skipping one the walk never
+        // reported or reporting one twice. Naming the boundary resource itself is what makes a
+        // page of this walk resume at exactly the license it stopped before, which is how this
+        // service's other readers over a live inventory — EC2 instances, EBS volumes, Lambda
+        // function versions, Amazon ECS services, Amazon Aurora and RDS databases — resume
+        // theirs ([`crate::state::decode_resource_page_token`]).
+        let resume_at = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => {
+                match crate::state::decode_resource_page_token(&selection_fingerprint, token) {
+                    Some(resource_arn) => Some(resource_arn),
+                    None => {
+                        return Err(invalid_parameter(
+                            crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+                        ))
+                    }
+                }
+            }
         };
 
         // `maxResults` is modelled 0..1000 (the request boundary refuses anything outside
@@ -343,39 +359,56 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // The recommendation is computed first and filtered second: `Finding`,
         // `FindingReasonCode` and `LicenseName` filter on what this service DERIVED, not on
-        // anything the request supplied.
-        let selected: Vec<LicenseRecommendation> = observed
+        // anything the request supplied. Each selected license is paired with the ARN this
+        // endpoint reports it under, which is also the BOUNDARY the walk below resumes by: the
+        // ARN is derived from the observed instance itself
+        // ([`crate::state::ObservedLicensedInstance::instance_arn`]), so every item of this
+        // sequence carries one and no two items can name the same boundary — the same pairing
+        // the instance and database readers of this service page by.
+        let selected: Vec<(String, LicenseRecommendation)> = observed
             .iter()
             .filter(|(_, resource_arn)| {
                 selected_resources
                     .as_ref()
                     .is_none_or(|selected| selected.contains(resource_arn))
             })
-            .map(|(license, _)| {
-                license.to_recommendation(&region, &look_back_period, last_refresh_timestamp)
+            .map(|(license, resource_arn)| {
+                (
+                    resource_arn.clone(),
+                    license.to_recommendation(&region, &look_back_period, last_refresh_timestamp),
+                )
             })
-            .filter(|recommendation| {
+            .filter(|(_, recommendation)| {
                 crate::state::license_recommendation_matches_filters(recommendation, &filters)
             })
             .collect();
 
-        // One page of the selected sequence. A next token is handed out only when the
-        // sequence continues past this page, and it resumes exactly where this page stopped.
-        // A position the selected sequence does not reach names no boundary of THIS result
-        // set, so it is refused rather than answered with an empty final page a caller would
-        // read as "no more recommendations" — the rule this service's boundary-paged readers
-        // apply to a token naming a resource their selection no longer holds.
-        let Some((page, next_token)) =
-            crate::state::offset_page(selected, offset, page_size, selection_fingerprint)
-        else {
+        // One page, resuming at the licensed instance a `nextToken` named, plus the instance the
+        // next page starts at when recommendations remain — the tail every boundary-paged reader
+        // of this service shares ([`crate::state::boundary_page`]). A token whose instance the
+        // selected sequence no longer holds — it left the inventory, or its metric source stopped
+        // watching the licensed workload — names no boundary of THIS result set, so it is refused
+        // rather than answered with an empty final page a caller would read as "no more
+        // recommendations".
+        let Some((page, next_token)) = crate::state::boundary_page(
+            selected,
+            resume_at.as_deref(),
+            page_size,
+            |(resource_arn, _)| resource_arn.as_str(),
+            |arn| crate::state::encode_resource_page_token(&selection_fingerprint, arn),
+        ) else {
             return Err(invalid_parameter(
                 crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
             ));
         };
+        let license_recommendations: Vec<LicenseRecommendation> = page
+            .into_iter()
+            .map(|(_, recommendation)| recommendation)
+            .collect();
 
         Ok(GetLicenseRecommendationsOutput {
             next_token,
-            license_recommendations: Some(page),
+            license_recommendations: Some(license_recommendations),
             // `errors` describes "errors of the request": the resources whose licenses an
             // analysis REJECTED, not the ones it has not reached. An ARN this service holds
             // no license recommendation for is one Compute Optimizer has not analysed yet,
