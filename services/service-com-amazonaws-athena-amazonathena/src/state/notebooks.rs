@@ -385,6 +385,75 @@ pub fn notebook_name_matches(name: &str, filter: Option<&str>) -> bool {
     filter.is_none_or(|searched| name.contains(searched))
 }
 
+/// The modelled `@pattern` every `NotebookName` member of this model carries, as the model
+/// wrote it (`smithy_query(query="shape",shape="NotebookName")`).
+///
+/// Quoted in the clause a value outside it is refused with, so the requirement a client is
+/// told to satisfy is the model's own text.
+pub const NOTEBOOK_NAME_PATTERN: &str =
+    r"^(?!.*[/:\\])[\u0020-\uD7FF\uE000-\uFFFD\uD800\uDC00-\uDBFF\uDFFF\t]+$";
+
+/// The characters [`NOTEBOOK_NAME_PATTERN`]'s leading negative lookahead keeps out of the
+/// value ANYWHERE in it: `(?!.*[/:\\])` is asserted at the start of an anchored expression,
+/// so a value holding one of these three at any position fails it, while the class behind
+/// the lookahead admits all three.
+const NOTEBOOK_NAME_SEPARATORS: [char; 3] = ['/', ':', '\\'];
+
+/// Whether `name` satisfies [`NOTEBOOK_NAME_PATTERN`], read off that expression's own text:
+/// at least one character (its `+`), every character inside the class it states
+/// ([`printable_text_character`]), and none of the separators its lookahead excludes.
+///
+/// The two halves do not interact: every separator sits inside the class, and the one
+/// character the lookahead's `.` could not run across — the line feed — the class excludes
+/// anyway, so a value satisfies the expression exactly when both halves hold of it.
+fn notebook_name_satisfies_pattern(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().all(printable_text_character)
+        && !name.contains(NOTEBOOK_NAME_SEPARATORS)
+}
+
+/// The refusal a request whose `NotebookName` member at `member` carries a value outside
+/// [`NOTEBOOK_NAME_PATTERN`] is answered with, and `None` for a value that expression admits.
+///
+/// The framework's boundary DECLARES that expression and cannot APPLY it: its walk compiles a
+/// `@pattern` with the `regex` crate, which parses no look-around, and treats one it cannot
+/// compile as satisfied (`vendor/smithy-schema-server/src/constraints.rs`, read-only from
+/// here). So the requirement reaches no request there and is measured here instead, which is
+/// also why the whole expression is applied and not only its lookahead: nothing measured
+/// either half.
+///
+/// A rule about the REQUEST rather than about this account, so a handler applies it BEFORE
+/// resolving anything the account holds, and it is stated in the constraint envelope every
+/// other broken input requirement of this service is stated in
+/// ([`crate::service::input_validation::pattern_refusal`]) under the class a refusal the
+/// caller's own input caused carries ([`ERROR_CODE_INVALID_INPUT`]): a client is told to
+/// repair the argument it built. A WELL-FORMED name a notebook of the workgroup already
+/// carries is a different class and keeps [`notebook_name_taken`].
+///
+/// The class and the sentence are paired HERE, in the one place both are named, so every
+/// operation that takes a `NotebookName` refuses the same values the same way. Generic over
+/// the operation's modeled error, so each handler returns it through its own error channel.
+/// `member` is the member path a clause names, which is the lowerCamel of the member's own
+/// name — `name` for the member a create, an import and a rename carry, `filters.name` for
+/// the search a listing narrows by.
+pub fn notebook_name_pattern_refusal<E>(
+    member: &str,
+    name: &str,
+) -> Option<crate::scaffolded::Scaffolded<E>> {
+    if notebook_name_satisfies_pattern(name) {
+        return None;
+    }
+    let message = crate::service::input_validation::pattern_refusal(
+        member,
+        NOTEBOOK_NAME_PATTERN,
+        name,
+    )?;
+    Some(crate::scaffolded::Scaffolded::invalid_request(
+        ERROR_CODE_INVALID_INPUT,
+        message,
+    ))
+}
+
 /// A fresh `NotebookId`: a version-4 UUID in its hyphenated, lower-case form, which is
 /// exactly what the modelled `NotebookId` accepts
 /// (`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`). Minted from the

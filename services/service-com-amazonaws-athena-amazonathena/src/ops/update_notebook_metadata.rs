@@ -148,6 +148,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The modelled `@pattern` on `NotebookName`, which the framework's boundary declares
+        // and cannot apply: the name a rename would store is measured against it before any
+        // lock is taken and before the id is resolved, so a name the MODEL excludes is never
+        // written and never read back out of this service
+        // (`crate::state::notebook_name_pattern_refusal`).
+        if let Some(refused) = crate::state::notebook_name_pattern_refusal(NAME_MEMBER, &input.name)
+        {
+            return Err(refused);
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal("Athena state is not reachable on this engine"));
         };
@@ -208,6 +218,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(UpdateNotebookMetadataOutput {})
     }
 }
+
+/// The member path a clause about this operation's `Name` names: the lowerCamel of that
+/// member, which is how a violation's path spells it
+/// (`aws_smithy_schema_server::constraints::path::member`).
+const NAME_MEMBER: &str = "name";
 
 /// The operation's own client error (HTTP 400), carrying `message`.
 ///

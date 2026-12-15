@@ -176,6 +176,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(CreateNotebookError::AccessDenied)?;
 
+        // The modelled `@pattern` on `NotebookName`, which the framework's boundary declares
+        // and cannot apply: the name the file would be created under is measured against it
+        // before any lock is taken, so a name the MODEL excludes names no notebook of this
+        // account (`crate::state::notebook_name_pattern_refusal`).
+        if let Some(refused) = crate::state::notebook_name_pattern_refusal(NAME_MEMBER, &input.name)
+        {
+            return Err(refused);
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CreateNotebookErrorModeled::InternalServerException(
                 InternalServerException {
@@ -263,6 +272,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// The member path a clause about this operation's `Name` names: the lowerCamel of that
+/// member, which is how a violation's path spells it
+/// (`aws_smithy_schema_server::constraints::path::member`).
+const NAME_MEMBER: &str = "name";
 
 /// The operation's own client error (HTTP 400), carrying `message`.
 ///

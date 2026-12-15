@@ -161,6 +161,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(ListNotebookMetadataError::AccessDenied)?;
 
+        // The modelled `@pattern` on `NotebookName`, which `FilterDefinition$Name` carries
+        // too and which the framework's boundary declares and cannot apply: the name a
+        // listing searches for is measured against it before any lock is taken, so the search
+        // string is held to the same requirement as a stored name
+        // (`crate::state::notebook_name_pattern_refusal`).
+        if let Some(searched) = input
+            .filters
+            .as_ref()
+            .and_then(|filters| filters.name.as_deref())
+        {
+            if let Some(refused) =
+                crate::state::notebook_name_pattern_refusal(FILTER_NAME_MEMBER, searched)
+            {
+                return Err(refused);
+            }
+        }
+
         // "Specifies the maximum number of results to return", bounded by the modelled
         // maximum of `MaxNotebooksCount`, which is also the page a request naming none gets.
         let page_size = usize::try_from(input.max_results.unwrap_or(MAX_PAGE_NOTEBOOKS))
@@ -245,6 +262,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// maximum gets: the modelled maximum of `MaxNotebooksCount` (range 1..50), since
 /// `NotebookMetadataArray` carries no length of its own.
 const MAX_PAGE_NOTEBOOKS: i32 = 50;
+
+/// The member path a clause about the search's `Name` names: the lowerCamel of each member
+/// on the way down to it, which is how a violation's path spells a nested member
+/// (`aws_smithy_schema_server::constraints::path::member`).
+const FILTER_NAME_MEMBER: &str = "filters.name";
 
 /// The operation's own client error (HTTP 400), carrying `message`.
 ///

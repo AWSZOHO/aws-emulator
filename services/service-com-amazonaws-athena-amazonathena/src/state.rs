@@ -1388,14 +1388,19 @@ pub fn create_complete_at(catalog_type: &str, now: SystemTime) -> SystemTime {
 pub const CATALOG_NAME_PATTERN: &str =
     r"^[\u0020-\uD7FF\uE000-\uFFFD\uD800\uDC00-\uDBFF\uDFFF\t]*$";
 
-/// Whether `ch` is a character the expression on [`CATALOG_NAME_PATTERN`] admits.
+/// Whether `ch` is a character the class [`CATALOG_NAME_PATTERN`] and
+/// [`NOTEBOOK_NAME_PATTERN`] both write admits.
 ///
-/// The three ranges it states, plus the tab it names: `U+0020` to `U+D7FF`, `U+E000` to
-/// `U+FFFD`, and the astral planes, which the expression writes as the surrogate PAIR range
-/// `\uD800\uDC00-\uDBFF\uDFFF` — the characters `U+10000` to `U+10FFFF`. So what it excludes
-/// is a control character below `U+0020` other than the tab, and the two non-characters at
-/// the end of the basic plane.
-fn catalog_name_character(ch: char) -> bool {
+/// Read off that text ONCE, because the two expressions state the same class character for
+/// character and differ only in the quantifier on it and in the lookahead a notebook name
+/// opens with — so a character one of them admits is one the other admits too.
+///
+/// The three ranges the class states, plus the tab it names: `U+0020` to `U+D7FF`, `U+E000`
+/// to `U+FFFD`, and the astral planes, which the expression writes as the surrogate PAIR
+/// range `\uD800\uDC00-\uDBFF\uDFFF` — the characters `U+10000` to `U+10FFFF`. So what it
+/// excludes is a control character below `U+0020` other than the tab, and the two
+/// non-characters at the end of the basic plane.
+pub(crate) fn printable_text_character(ch: char) -> bool {
     ch == '\t'
         || matches!(ch,
             '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}')
@@ -1415,7 +1420,7 @@ fn catalog_name_character(ch: char) -> bool {
 /// name — `name` for the catalog NAME both writes take, `catalogName` for the member a
 /// metadata read addresses a catalog by.
 pub fn catalog_name_pattern_error(member: &str, name: &str) -> Option<String> {
-    if name.chars().all(catalog_name_character) {
+    if name.chars().all(printable_text_character) {
         return None;
     }
     crate::service::input_validation::pattern_refusal(member, CATALOG_NAME_PATTERN, name)
