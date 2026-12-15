@@ -7,10 +7,12 @@
 //! store. `stepStates` pages on `maxResults`/`nextToken`, as the operation's
 //! `@paginated` trait declares.
 //!
-//! The only write this reporting operation makes is to materialise the step progression
-//! the clock already owed the execution (see
-//! [`crate::state::ComAmazonawsArcregionswitchArcregionswitchState::settle`]) — a change
-//! that was due at the same instant whether or not anybody called.
+//! The only writes this reporting operation makes are to materialise what the execution was
+//! already owed: the step progression the clock had reached (see
+//! [`crate::state::ComAmazonawsArcregionswitchArcregionswitchState::settle`]) and the report
+//! the end of an execution owes a plan that configures report generation (see
+//! [`crate::state::execution_reports`]) — each a change that was due at the same instant
+//! whether or not anybody called.
 //!
 //! ## Reaching this service's state
 //!
@@ -245,9 +247,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .plans
                 .get(&input.plan_arn)
                 .map(crate::state::StoredPlan::as_plan),
-            // Nothing ran, so there is no recovery time measured and no report generated.
-            actual_recovery_time: None,
-            generated_report_details: None,
+            // Both are read off the execution record: the recovery time it MEASURED (the
+            // span from its start to its end, which an execution still running has not
+            // measured yet), and the report its plan's `reportConfiguration` had generated
+            // for it when it ended.
+            actual_recovery_time: execution.actual_recovery_time(),
+            generated_report_details: execution.generated_report_details(),
             next_token,
         })
     }

@@ -456,6 +456,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // records.
                 resumes_to: None,
                 owed_on_resume: None,
+                // The report a plan configuring report generation has generated "after each
+                // plan execution" is owed by the END of the execution, which this one has
+                // not reached.
+                generated_report: None,
+                report_requested: false,
             };
 
             let key = (input.plan_arn.clone(), execution_id.clone());

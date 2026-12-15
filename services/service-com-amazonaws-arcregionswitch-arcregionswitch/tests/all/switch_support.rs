@@ -9,10 +9,11 @@
 //! [`crate::plan_execution_event_bus`], [`crate::execution_start_event`],
 //! [`crate::execution_refusal_messages`], [`crate::plan_execution_role_evaluation`]) and
 //! about what the end of an approval window does
-//! ([`crate::approval_window_closure`], [`crate::paused_step_operator_exits`]) drive
-//! the emulator through the same `MultiServiceRouter::dispatch` the router serves on a
-//! socket, so what they observe is what an SDK observes: `awsJson1_0`, `POST /`,
-//! `X-Amz-Target: ArcRegionSwitch.<Operation>`.
+//! ([`crate::approval_window_closure`], [`crate::paused_step_operator_exits`]) and about
+//! what an execution's end measures and generates ([`crate::execution_recovery_time`],
+//! [`crate::execution_report_generation`]) drive the emulator through the same
+//! `MultiServiceRouter::dispatch` the router serves on a socket, so what they observe is
+//! what an SDK observes: `awsJson1_0`, `POST /`, `X-Amz-Target: ArcRegionSwitch.<Operation>`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -69,28 +70,34 @@ pub(crate) struct Emulator {
 impl Emulator {
     /// This one service.
     pub(crate) fn new() -> Self {
-        Self::with(false, false, false)
+        Self::with(false, false, false, false)
     }
 
     /// This service beside the IAM and STS services, so the policies and the session a
     /// case seeds are the ones those services hold.
     pub(crate) fn with_identity() -> Self {
-        Self::with(true, false, false)
+        Self::with(true, false, false, false)
     }
 
     /// This service beside EventBridge and Amazon SQS, so a rule's target really receives
     /// what this service publishes.
     pub(crate) fn with_events() -> Self {
-        Self::with(false, true, false)
+        Self::with(false, true, false, false)
     }
 
     /// This service beside AWS Lambda, so the functions a workflow step's custom action
     /// names are real functions this emulator runs.
     pub(crate) fn with_lambda() -> Self {
-        Self::with(false, false, true)
+        Self::with(false, false, true, false)
     }
 
-    fn with(identity: bool, events: bool, lambda: bool) -> Self {
+    /// This service beside Amazon S3, so the bucket a plan's `reportConfiguration` names is
+    /// a bucket the account really holds and the report object really lands in it.
+    pub(crate) fn with_objects() -> Self {
+        Self::with(false, false, false, true)
+    }
+
+    fn with(identity: bool, events: bool, lambda: bool, objects: bool) -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // These suites exercise operation behaviour, not request signing.
@@ -129,7 +136,45 @@ impl Emulator {
                 )),
             );
         }
+        if objects {
+            router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+                Arc::clone(&engine),
+            ));
+        }
         Self { router, engine }
+    }
+
+    /// One request to the object-storage front door, path-style (the emulator serves one
+    /// endpoint per Region, so the bucket travels in the path), answering the status and the
+    /// bytes Amazon S3 served.
+    ///
+    /// The SigV4 credential scope is what routes a request to the `s3` signing name; nothing
+    /// here is verified, since the harness turns request authentication off. Only meaningful
+    /// on an [`Emulator::with_objects`].
+    pub(crate) async fn s3(
+        &self,
+        region: &str,
+        method: &str,
+        path: &str,
+        body: &[u8],
+    ) -> (u16, Vec<u8>) {
+        let host = format!("s3.{region}.amazonaws.com");
+        let request = http::Request::builder()
+            .method(method)
+            .uri(format!("https://{host}{path}"))
+            .header("host", host)
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 \
+                     Credential={ACCOUNT_KEY_ID}/20260101/{region}/s3/aws4_request, \
+                     SignedHeaders=host, Signature=00"
+                ),
+            )
+            .body(bytes::Bytes::copy_from_slice(body))
+            .expect("a well-formed S3 request");
+        let response = self.router.dispatch(request).await;
+        (response.status().as_u16(), response.body().to_vec())
     }
 
     /// Call one operation of this service as the account's own credential.

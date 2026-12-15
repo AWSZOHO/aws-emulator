@@ -34,12 +34,19 @@
 pub mod custom_action_lambda;
 /// The EventBridge event a plan execution publishes when it starts.
 pub mod execution_events;
+/// The report a finished plan execution generates, and its delivery into the bucket the
+/// plan's `reportConfiguration` names.
+pub mod execution_reports;
 /// Whether the role a plan's `executionRole` names is one a plan execution could act as.
 pub mod execution_role;
 /// The RESOLUTION every instant this service records is reported at: the one conversion
 /// from a clock reading to a stored timestamp.
 mod reported_timestamps;
 pub use reported_timestamps::*;
+/// The recovery time a plan execution measured, and the modelled duration it is reported
+/// as.
+mod recovery_time;
+pub use recovery_time::*;
 /// The service quota warnings a plan carries, which `ListServiceQuotaWarnings` reports.
 pub mod service_quota_warnings;
 
@@ -50,7 +57,7 @@ use ::aws_smithy_types::DateTime;
 
 use crate::ops::types::{
     AbbreviatedExecution, AbbreviatedPlan, ExecutionBlockConfiguration, ExecutionEvent,
-    MinimalWorkflow, Plan, ResourceWarning, Route53HealthCheck, Step, StepState,
+    GeneratedReport, MinimalWorkflow, Plan, ResourceWarning, Route53HealthCheck, Step, StepState,
 };
 
 /// How long after the call that starts one the clock owes an execution its NEXT
@@ -1169,6 +1176,17 @@ pub struct StoredExecution {
     /// is called, so a pause costs the execution no progress and takes none away either;
     /// `None` when the clock owed it nothing, or the execution is not paused.
     pub owed_on_resume: Option<Duration>,
+    /// The report the plan's `reportConfiguration` had generated for this execution, as
+    /// `generatedReportDetails` reports it.
+    ///
+    /// `None` while the execution has generated none: it has not ended, its plan configures
+    /// no report generation, or nothing answered the write
+    /// ([`execution_reports::PendingReport::generate`]).
+    pub generated_report: Option<GeneratedReport>,
+    /// Whether the report the END of this execution owed has already been queued for
+    /// generation, so one execution generates ONE report however many times its ending is
+    /// settled.
+    pub report_requested: bool,
 }
 
 impl StoredExecution {
@@ -1210,12 +1228,25 @@ impl StoredExecution {
             .position(|step| step.name.as_deref() == Some(name))
     }
 
+    /// The recovery time this execution has measured, as `actualRecoveryTime` reports it:
+    /// the span from the instant it started to the instant it ended, and none while it has
+    /// not ended (see [`measured_recovery_time`]).
+    pub fn actual_recovery_time(&self) -> Option<String> {
+        measured_recovery_time(self.start_time, self.end_time)
+    }
+
+    /// The report generated for this execution, as `generatedReportDetails` reports it: the
+    /// one report (`GeneratedReportDetails` is `@length(0..1)`), or none while the execution
+    /// has generated none.
+    pub fn generated_report_details(&self) -> Option<Vec<GeneratedReport>> {
+        self.generated_report
+            .clone()
+            .map(|report| ::std::vec![report])
+    }
+
     /// The `AbbreviatedExecution` projection `ListPlanExecutions` reports: the execution
     /// record without the per-step detail, the plan and the report `GetPlanExecution`
     /// adds.
-    ///
-    /// `actualRecoveryTime` is absent for the same reason it is absent from
-    /// `GetPlanExecution`: no execution block ran, so nothing measured a recovery time.
     pub fn as_abbreviated_execution(&self) -> AbbreviatedExecution {
         AbbreviatedExecution {
             plan_arn: self.plan_arn.clone(),
@@ -1230,7 +1261,7 @@ impl StoredExecution {
             execution_action: self.action.clone(),
             execution_region: self.execution_region.clone(),
             recovery_execution_id: self.recovery_execution_id.clone(),
-            actual_recovery_time: None,
+            actual_recovery_time: self.actual_recovery_time(),
         }
     }
 }
@@ -1459,6 +1490,10 @@ pub struct ComAmazonawsArcregionswitchArcregionswitchState {
     /// The execution blocks the clock has reached that are performed outside this lock,
     /// waiting for [`settle_due`] to perform them. Drained by the pass that queued them.
     pending_lambda_steps: Vec<PendingLambdaStep>,
+    /// The reports the executions that ENDED owe, waiting for [`settle_due`] to write them:
+    /// writing one is a call into the account's object store, which this lock cannot be held
+    /// across. Drained by the pass that queued them.
+    pending_reports: Vec<execution_reports::PendingReport>,
     /// Monotonic seed for the ids this service mints and for the token FIFO.
     seed: u64,
 }
@@ -1558,6 +1593,23 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
     /// lock, leaving none behind. [`settle_due`] is what calls it.
     pub fn take_pending_lambda_steps(&mut self) -> Vec<PendingLambdaStep> {
         std::mem::take(&mut self.pending_lambda_steps)
+    }
+
+    /// Take the reports the executions that ended owe, leaving none behind. [`settle_due`]
+    /// is what calls it, for the same reason.
+    pub fn take_pending_reports(&mut self) -> Vec<execution_reports::PendingReport> {
+        std::mem::take(&mut self.pending_reports)
+    }
+
+    /// Record the report one execution generated, so every later read of that execution
+    /// reports the same one.
+    ///
+    /// The execution it belongs to may have been evicted while the report was being written
+    /// ([`Self::room_for_execution`]), in which case there is nothing left to record it on.
+    pub fn record_generated_report(&mut self, key: &(String, String), report: GeneratedReport) {
+        if let Some(execution) = self.executions.get_mut(key) {
+            execution.generated_report = Some(report);
+        }
     }
 
     /// Apply what one `CustomActionLambda` step's functions answered: `Ok` for an
@@ -2299,6 +2351,10 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
 
     /// The execution has reached a state it never leaves: the clock owes it nothing more,
     /// and it no longer holds its plan — which becomes deletable and executable again.
+    ///
+    /// Its ending is also what owes the report a plan configuring report generation has
+    /// generated "after each plan execution", so the report is queued here — one per
+    /// execution, written by [`settle_due`] once this lock is gone.
     fn finish_execution(&mut self, key: &(String, String)) {
         self.schedule(key, None);
         if let Some(plan) = self.plans.get_mut(&key.0) {
@@ -2306,6 +2362,28 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                 plan.active_execution = None;
             }
         }
+        self.queue_execution_report(key);
+    }
+
+    /// Queue the report the END of `key` owes, if its plan configures one and it has not
+    /// been queued already.
+    ///
+    /// The document is built from the FINISHED record, so every caller reaches here with the
+    /// execution's state, timestamps and events already recorded.
+    fn queue_execution_report(&mut self, key: &(String, String)) {
+        let pending = match (self.plans.get(&key.0), self.executions.get(key)) {
+            (Some(plan), Some(execution)) if !execution.report_requested => {
+                execution_reports::PendingReport::of(plan, execution)
+            }
+            _ => None,
+        };
+        let Some(pending) = pending else {
+            return;
+        };
+        if let Some(execution) = self.executions.get_mut(key) {
+            execution.report_requested = true;
+        }
+        self.pending_reports.push(pending);
     }
 
     /// Append one execution-level event to an execution's timeline, chained to the one
@@ -2453,6 +2531,9 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                     .remove(&(due, key.0.clone(), key.1.clone()));
             }
         }
+        // A report of an execution this store no longer holds has nothing left to be a
+        // report OF, so it is dropped rather than written after the record is gone.
+        self.pending_reports.retain(|report| report.key != key);
         if let Some(plan) = self.plans.get_mut(plan_arn) {
             plan.executions.retain(|id| id != execution_id);
             if plan.active_execution.as_deref() == Some(execution_id) {
@@ -2468,6 +2549,7 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
         self.plans.remove(plan_arn);
         self.executions.retain(|(arn, _), _| arn != plan_arn);
         self.due_transitions.retain(|(_, arn, _)| arn != plan_arn);
+        self.pending_reports.retain(|report| report.key.0 != plan_arn);
         self.forget_tokens_for(|record| record.plan_arn == plan_arn);
     }
 
@@ -2567,7 +2649,8 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 const MAX_SETTLE_ROUNDS: usize = 8;
 
 /// Materialise everything the clock owed at `now`, PERFORMING each execution block it
-/// reached that this emulator performs.
+/// reached that this emulator performs and WRITING the report each execution that ended
+/// owes.
 ///
 /// Every handler of this service runs this before it reads the store — the reporting ones
 /// included, which is what keeps them from disagreeing about what the current state is.
@@ -2575,27 +2658,40 @@ const MAX_SETTLE_ROUNDS: usize = 8;
 /// cannot be done under the store lock: a `CustomActionLambda` block's Lambda functions
 /// are invoked with the guard RELEASED (they are in-process calls this emulator serves),
 /// and what they answered is applied through
-/// [`ComAmazonawsArcregionswitchArcregionswitchState::complete_lambda_step`].
+/// [`ComAmazonawsArcregionswitchArcregionswitchState::complete_lambda_step`]; the report a
+/// finished execution owes is written the same way, and what the object store answered is
+/// recorded through
+/// [`ComAmazonawsArcregionswitchArcregionswitchState::record_generated_report`].
 ///
-/// Only clock-owed work: every change it makes was due at `now` whether or not anybody
-/// called.
+/// Only work that was already owed: every change it makes was due at `now` whether or not
+/// anybody called.
 pub async fn settle_due(
     state: &::engine::ServiceState<ComAmazonawsArcregionswitchArcregionswitchState>,
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     now: SystemTime,
 ) {
     for _ in 0..MAX_SETTLE_ROUNDS {
-        let pending = {
+        let (steps, reports) = {
             let mut store = state.lock();
             store.settle(now);
-            store.take_pending_lambda_steps()
+            (
+                store.take_pending_lambda_steps(),
+                store.take_pending_reports(),
+            )
         };
-        if pending.is_empty() {
+        if steps.is_empty() && reports.is_empty() {
             return;
         }
-        for step in pending {
+        for step in steps {
             let outcome = step.action.perform(callback, &step.metadata).await;
             state.lock().complete_lambda_step(&step, outcome, now);
+        }
+        for report in reports {
+            if let Some(generated) = report.generate(callback, now).await {
+                state
+                    .lock()
+                    .record_generated_report(&report.key, generated);
+            }
         }
     }
 }
