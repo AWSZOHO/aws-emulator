@@ -505,6 +505,13 @@ impl StoredBucket {
     /// the caller asked for the connected resources, and `cors` only when it
     /// asked for the CORS configuration ("This field is only included in the
     /// response when CORS configuration is requested", per `Bucket$cors`).
+    ///
+    /// `resourcesReceivingAccess` is "an array of objects that describe
+    /// Lightsail instances that have access to the bucket", so it is reported
+    /// only while there is such an instance to describe: a bucket no resource
+    /// has been granted access to reports the member NOT AT ALL, rather than as
+    /// an empty array, which is how a caller that tests for the member's
+    /// presence learns that nothing has been granted access.
     pub fn view(
         &self,
         endpoint: Option<&str>,
@@ -525,8 +532,9 @@ impl StoredBucket {
             able_to_update_bundle: Some(self.able_to_update_bundle(now_ms())),
             access_rules: Some(self.access_rules.clone()),
             readonly_access_accounts: Some(self.readonly_access_accounts.clone()),
-            resources_receiving_access: include_connected_resources
-                .then(|| self.resources_receiving_access.clone()),
+            resources_receiving_access: (include_connected_resources
+                && !self.resources_receiving_access.is_empty())
+            .then(|| self.resources_receiving_access.clone()),
             state: Some(BucketState {
                 code: Some(self.state_code.clone()),
                 // `BucketState$message` "describes the state of the bucket"; a

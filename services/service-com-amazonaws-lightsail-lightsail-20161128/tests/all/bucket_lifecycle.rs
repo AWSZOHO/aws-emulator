@@ -717,30 +717,27 @@ async fn get_buckets_answers_what_the_request_selects() {
     // `includeCors` selects `cors` — each reported only when it was asked for.
     // (`includeCors` is "only supported when getting a single bucket with
     // bucketName specified", so each row names the bucket.)
-    let rows: &[(&str, Value, bool, bool)] = &[
-        ("no flags", json!({}), false, false),
+    let rows: &[(&str, Value, bool)] = &[
+        ("no flags", json!({}), false),
         (
             "both flags off",
             json!({"includeConnectedResources": false, "includeCors": false}),
-            false,
             false,
         ),
         (
             "connected resources only",
             json!({"includeConnectedResources": true}),
-            true,
             false,
         ),
-        ("cors only", json!({"includeCors": true}), false, true),
+        ("cors only", json!({"includeCors": true}), true),
         (
             "both flags on",
             json!({"includeConnectedResources": true, "includeCors": true}),
             true,
-            true,
         ),
     ];
 
-    for (case, flags, wants_connected, wants_cors) in rows {
+    for (case, flags, wants_cors) in rows {
         let mut request = json!({"bucketName": "selected-bucket"});
         for (member, value) in flags.as_object().expect("the flags are an object") {
             request[member] = value.clone();
@@ -749,19 +746,15 @@ async fn get_buckets_answers_what_the_request_selects() {
             .ok_at(Some(ENDPOINT_HOST), None, "GetBuckets", request)
             .await;
         let bucket = body["buckets"][0].clone();
-        assert_eq!(
+        // Nothing has been granted access to this bucket, so the member that
+        // would describe those resources is left out whether or not the caller
+        // asked for the connected resources; the granted case is the sibling
+        // suite `bucket_resource_access`'s.
+        assert!(
             bucket["resourcesReceivingAccess"].is_null(),
-            !wants_connected,
-            "case {case}: resourcesReceivingAccess must be reported only when asked for, got {bucket:?}"
+            "case {case}: no resource has access to this bucket, so the member is omitted, got \
+             {bucket:?}"
         );
-        if *wants_connected {
-            assert_eq!(
-                bucket["resourcesReceivingAccess"].as_array(),
-                Some(&Vec::new()),
-                "case {case}: no instance has access to this bucket, got {:?}",
-                bucket["resourcesReceivingAccess"]
-            );
-        }
         assert_eq!(
             bucket["cors"].is_null(),
             !wants_cors,

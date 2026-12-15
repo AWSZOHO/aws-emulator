@@ -20,7 +20,7 @@
 //!   that carries one) — names the AWS resource that BACKS the Lightsail
 //!   resource: the account the service holds that resource in, a `/`, and the
 //!   identifier it has there (the volume a disk is, the snapshot a disk snapshot
-//!   is, the machine an instance runs as, the address allocation a static IP
+//!   is, the machine an instance runs as, the public ADDRESS a static IP
 //!   reserves, and the resource's own NAME where the backing service addresses it
 //!   by name). It therefore carries neither the caller's account id nor the
 //!   Lightsail record's own identifier, it is the same on every read of one
@@ -71,13 +71,16 @@ const ZONE_B: &str = "us-west-2b";
 /// what that resource's support code names.
 #[derive(Debug, Clone, Copy)]
 enum Backing {
-    /// A block storage volume, a volume snapshot, a virtual machine or a public
-    /// address allocation: each has an id of its own, built from the Lightsail
-    /// record's id by the state helper that owns that rule.
+    /// A block storage volume, a volume snapshot or a virtual machine: each has
+    /// an id of its own, built from the Lightsail record's id by the state
+    /// helper that owns that rule.
     Volume,
     Snapshot,
     Instance,
-    AddressAllocation,
+    /// A reserved public address, which the service that hands addresses out
+    /// addresses by the ADDRESS itself — the value the record reports as its
+    /// `ipAddress`.
+    ReservedAddress,
     /// The backing service addresses the resource by the NAME the Lightsail
     /// resource carries — an SSH key pair, a DNS zone.
     Name,
@@ -85,13 +88,16 @@ enum Backing {
 
 impl Backing {
     /// The identifier the backing resource of the Lightsail record `name`/`id`
-    /// has in the service that runs it.
-    fn identifier(self, name: &str, id: &str) -> String {
+    /// has in the service that runs it, as that record (`reported`) stands.
+    fn identifier(self, name: &str, id: &str, reported: &Value) -> String {
         match self {
             Self::Volume => state::backing_volume_id(id),
             Self::Snapshot => state::backing_snapshot_id(id),
             Self::Instance => state::backing_instance_id(id),
-            Self::AddressAllocation => state::backing_address_allocation_id(id),
+            Self::ReservedAddress => reported["ipAddress"]
+                .as_str()
+                .unwrap_or_else(|| panic!("expected a reserved address, got {reported:?}"))
+                .to_string(),
             Self::Name => name.to_string(),
         }
     }
@@ -312,7 +318,7 @@ const ROWS: &[Row] = &[
         arn_resource_type: "StaticIp",
         arn_region: REGION,
         call_region: REGION,
-        backing: Backing::AddressAllocation,
+        backing: Backing::ReservedAddress,
     },
     Row {
         case: "a DNS zone",
@@ -372,7 +378,7 @@ async fn every_resource_publishes_the_support_code_of_its_backing_resource() {
         // the service's own.
         assert_eq!(
             support_code,
-            state::support_code(&row.backing.identifier(row.name, id)),
+            state::support_code(&row.backing.identifier(row.name, id, &listed_entry)),
             "case {case}: expected the support code of this resource's backing resource, got \
              {support_code:?}"
         );

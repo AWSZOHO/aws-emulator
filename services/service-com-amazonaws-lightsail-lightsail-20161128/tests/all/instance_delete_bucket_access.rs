@@ -127,12 +127,19 @@ async fn granted(
         )
         .await["buckets"][0]
         .clone();
-    let resources = reported["resourcesReceivingAccess"]
-        .as_array()
-        .unwrap_or_else(|| {
-            panic!("case {case}: expected an array of resources receiving access to {bucket}, got {reported:?}")
-        })
-        .clone();
+    let resources = if reported["resourcesReceivingAccess"].is_null() {
+        // The member "describe[s] Lightsail instances that have access to the
+        // bucket", so a bucket no instance has access to carries no member at
+        // all: that reads as the empty set.
+        Vec::new()
+    } else {
+        reported["resourcesReceivingAccess"]
+            .as_array()
+            .unwrap_or_else(|| {
+                panic!("case {case}: expected an array of resources receiving access to {bucket}, got {reported:?}")
+            })
+            .clone()
+    };
     resources
         .iter()
         .map(|resource| {

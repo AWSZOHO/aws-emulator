@@ -261,7 +261,7 @@ async fn a_static_ip_reads_back_as_it_was_allocated() {
 
         // The ARN carries the Region of the request and the canonical emulator
         // account, and ends in a uuid no other static IP is using; the support
-        // code names the same id.
+        // code names the address the reservation holds instead.
         let arn = static_ip["arn"].as_str().unwrap_or_default().to_string();
         let prefix = format!(
             "arn:aws:lightsail:{}:{ACCOUNT}:StaticIp/",
@@ -280,9 +280,11 @@ async fn a_static_ip_reads_back_as_it_was_allocated() {
         );
         assert_eq!(
             static_ip["supportCode"].as_str(),
-            Some(state::support_code(&state::backing_address_allocation_id(id)).as_str()),
-            "case {case}: expected the support code to name the address allocation this static \
-             IP reserves, got {:?}",
+            Some(
+                state::support_code(static_ip["ipAddress"].as_str().unwrap_or_default()).as_str()
+            ),
+            "case {case}: expected the support code to name the public address this static IP \
+             reserves, got {:?}",
             static_ip["supportCode"]
         );
         assert!(

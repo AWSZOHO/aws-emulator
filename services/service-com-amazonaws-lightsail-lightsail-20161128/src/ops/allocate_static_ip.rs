@@ -194,9 +194,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.insert_static_ip(crate::state::StoredStaticIp {
                 name: name.clone(),
                 arn: crate::state::static_ip_arn(&region, &id),
-                support_code: crate::state::support_code(
-                    &crate::state::backing_address_allocation_id(&id),
-                ),
+                // A static IP IS the reservation of one public address, and the
+                // service that hands those addresses out addresses a reservation
+                // by the address itself — so that address is what this record's
+                // support code names.
+                support_code: crate::state::support_code(&ip_address),
                 created_at_ms: now,
                 location: location.clone(),
                 ip_address,

@@ -4381,11 +4381,14 @@ const BACKING_RESOURCE_ID_HEX: usize = 17;
 ///
 /// `backing` is therefore an AWS resource id for a Lightsail resource whose
 /// backing resource is identified by one ([`backing_volume_id`] and its
-/// siblings), and the resource's own NAME where the backing service addresses it
-/// by name — an EC2 key pair, an S3 bucket, a DNS zone, a managed database. It
-/// is never the Lightsail record's own internal identifier: that one is the
-/// ARN's, and a code a caller quotes to support carries neither it nor the
-/// caller's account.
+/// siblings), the resource's own NAME where the backing service addresses it by
+/// name — an EC2 key pair, an S3 bucket, a DNS zone, a managed database — and
+/// the ADDRESS itself for a reserved public address, which is what the service
+/// that hands addresses out addresses one by: a static IP is a reservation of
+/// one address, so the address is the identifier support looks that reservation
+/// up by. It is never the Lightsail record's own internal identifier: that one
+/// is the ARN's, and a code a caller quotes to support carries neither it nor
+/// the caller's account.
 ///
 /// The ONE owner of that form, so every resource of this service that carries a
 /// support code reports one built the same way.
@@ -4431,11 +4434,6 @@ pub fn backing_instance_id(id: &str) -> String {
 /// is an image rather than a volume snapshot.
 pub fn backing_image_id(id: &str) -> String {
     backing_resource_id("ami", id)
-}
-
-/// The allocation id of the public address a Lightsail static IP RESERVES.
-pub fn backing_address_allocation_id(id: &str) -> String {
-    backing_resource_id("eipalloc", id)
 }
 
 /// How Lightsail words the refusal of a create whose name the account already

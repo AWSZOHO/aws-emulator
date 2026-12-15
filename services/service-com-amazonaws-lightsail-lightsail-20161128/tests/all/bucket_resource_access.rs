@@ -168,8 +168,16 @@ async fn read_bucket(
 
 /// The names of the resources receiving access to `bucket` in `region`, in the
 /// order the read reports them, asserting every entry is an `Instance`.
+///
+/// A read that reports NO `resourcesReceivingAccess` answers the empty list:
+/// the member "describe[s] Lightsail instances that have access to the bucket",
+/// so a bucket with no such instance carries no member rather than an empty
+/// array.
 async fn granted(emulator: &Emulator, region: Option<&str>, bucket: &str) -> Vec<String> {
     let reported = read_bucket(emulator, region, bucket, true).await;
+    if reported["resourcesReceivingAccess"].is_null() {
+        return Vec::new();
+    }
     let resources = reported["resourcesReceivingAccess"]
         .as_array()
         .unwrap_or_else(|| {
@@ -341,13 +349,19 @@ async fn allow_and_deny_move_the_resources_receiving_access_of_one_bucket() {
             create_instance(&emulator, row.zone, instance, row.instance_state).await;
         }
 
-        // A bucket nothing was granted access to reports an empty list rather
-        // than an absent one: the caller asked which resources receive access,
-        // and the answer is "none".
+        // A bucket nothing was granted access to reports NO list: the member
+        // describes the instances that have access, and there is none to
+        // describe.
+        assert!(
+            read_bucket(&emulator, row.region, row.bucket, true).await
+                ["resourcesReceivingAccess"]
+                .is_null(),
+            "case {case}: a bucket no resource was granted access to must not report the member"
+        );
         assert_eq!(
             granted(&emulator, row.region, row.bucket).await,
             Vec::<String>::new(),
-            "case {case}: a bucket no resource was granted access to must report an empty list"
+            "case {case}: a bucket no resource was granted access to receives no access"
         );
 
         // Each `allow` adds exactly its own instance, and the entries stay in
@@ -437,10 +451,16 @@ async fn allow_and_deny_move_the_resources_receiving_access_of_one_bucket() {
                 "case {case}: denying {instance} twice must change nothing"
             );
         }
+        assert!(
+            read_bucket(&emulator, row.region, row.bucket, true).await
+                ["resourcesReceivingAccess"]
+                .is_null(),
+            "case {case}: with every grant denied the bucket must not report the member"
+        );
         assert_eq!(
             granted(&emulator, row.region, row.bucket).await,
             Vec::<String>::new(),
-            "case {case}: with every grant denied the bucket must report an empty list"
+            "case {case}: with every grant denied the bucket receives no access"
         );
 
         // The grants of one bucket are its own: granting access again after the
