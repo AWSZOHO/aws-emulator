@@ -2,7 +2,10 @@
 
 //! @op GetEnrollmentStatus
 //!
-//! IMPLEMENTED: reports the stored enrollment record without changing it, and both what it
+//! IMPLEMENTED: reports the stored enrollment record without changing it — the status the
+//! account's own last call asked for, or the transient `Pending` the clock owes while the
+//! enrollment that call asked for the organization's member accounts is still reaching them —
+//! and both what it
 //! confirms about the organization's member accounts and the count of those opted in over the
 //! member accounts themselves. Before any
 //! `UpdateEnrollmentStatus` call that record is the documented default: `Inactive`, with
@@ -181,7 +184,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = crate::state::now_secs();
         let membership = crate::state::organization_membership(&*self.engine);
         let guard = state.lock();
-        let enrollment = guard.enrollment.clone();
+        let last_updated_timestamp = guard.enrollment.last_updated_timestamp;
+        // "The enrollment status of the account" and "[t]he reason for [it]": the status the
+        // account's own last call asked for, or the transient `Pending` while the enrollment
+        // that call asked for the organization's member accounts is still reaching them — "an
+        // account might show a status of Pending because member accounts of an organization
+        // require more time to be enrolled in the service"
+        // (`GetEnrollmentStatusResponse$statusReason`). Owed by the clock and derived here
+        // rather than written by this read
+        // (`crate::state::ComAmazonawsComputeoptimizerComputeoptimizerserviceState::reported_enrollment`),
+        // the crate's one rule for it — so this read and the `UpdateEnrollmentStatus` answer
+        // that preceded it cannot disagree, and neither can this status and the member rows it
+        // is derived from.
+        let (status, status_reason) = guard.reported_enrollment(&membership, now);
         // "The count of organization member accounts that are opted in to the service":
         // counted over the member accounts themselves, so this count and the rows
         // `GetEnrollmentStatusesForOrganization` reports cannot disagree.
@@ -195,10 +210,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let member_accounts_enrolled = guard.member_accounts_enrolled(&membership);
         drop(guard);
         Ok(GetEnrollmentStatusOutput {
-            status: Some(enrollment.status),
-            status_reason: enrollment.status_reason,
+            status: Some(status),
+            status_reason,
             member_accounts_enrolled,
-            last_updated_timestamp: enrollment.last_updated_timestamp,
+            last_updated_timestamp,
             // A COUNT is reported whatever it is: zero member accounts opted in is `0`,
             // not an absent member, so a client reading the count unconditionally can
             // tell "none are opted in" from "not reported".

@@ -3,8 +3,10 @@
 //! @op UpdateEnrollmentStatus
 //!
 //! IMPLEMENTED: writes the account's enrollment record in this service's store — the
-//! status, the reason, and when it was written — and answers with the status and reason it
-//! stored, which `GetEnrollmentStatus` reports.
+//! status, the reason, and when it was written — and answers with the status that record
+//! REPORTS, which `GetEnrollmentStatus` reports too: the status the call asked for, or the
+//! transient `Pending` while the enrollment it asked for the organization's member accounts
+//! is still reaching them.
 //! A call that includes member accounts writes that same status to every member account the
 //! organization holds, which `GetEnrollmentStatusesForOrganization` reports — and is refused
 //! when the caller manages no organization, because it then asks to enroll member accounts
@@ -238,8 +240,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         enrollment.status = input.status.clone();
         enrollment.status_reason = Some(crate::state::enrollment_status_reason(&input.status));
         enrollment.last_updated_timestamp = Some(::aws_smithy_types::DateTime::from_secs_f64(now));
-        let status = enrollment.status.clone();
-        let status_reason = enrollment.status_reason.clone();
+        let written_status = enrollment.status.clone();
         // `includeMemberAccounts` "Indicates whether to enroll member accounts of the
         // organization", so a call that includes them writes this status to every member
         // account the organization holds as well; a call that does not leaves their
@@ -253,8 +254,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if input.include_member_accounts {
             guard
                 .organization_members
-                .enroll_all(membership.member_account_ids(), &status, now);
+                .enroll_all(membership.member_account_ids(), &written_status, now);
         }
+
+        // What the ACCOUNT reports is not simply what was just written for it: while the
+        // enrollment this call asked for the organization's member accounts is still reaching
+        // them, the account reports the transient `Pending` with the reason the model's own
+        // example gives for it — "an account might show a status of Pending because member
+        // accounts of an organization require more time to be enrolled in the service"
+        // (`UpdateEnrollmentStatusResponse$statusReason`). Derived through the crate's one rule
+        // for the account's reported enrollment (`crate::state::…::reported_enrollment`), so
+        // this answer and the `GetEnrollmentStatus` read that follows it cannot disagree.
+        let (status, status_reason) = guard.reported_enrollment(&membership, now);
 
         Ok(UpdateEnrollmentStatusOutput {
             status: Some(status),

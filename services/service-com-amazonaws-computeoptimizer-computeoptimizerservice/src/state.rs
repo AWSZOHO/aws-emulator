@@ -300,10 +300,17 @@ pub const RESOURCE_TYPE_AURORA_DB_CLUSTER_STORAGE: &str = "AuroraDBClusterStorag
 /// models it (`GetEnrollmentStatus` takes no input and returns exactly one).
 #[derive(Debug, Clone)]
 pub struct Enrollment {
-    /// The persisted `Status`. An account that never called `UpdateEnrollmentStatus` is
-    /// not opted in, so this starts `Inactive`.
+    /// The persisted `Status`, which is the one a client asked for: an account that never
+    /// called `UpdateEnrollmentStatus` is not opted in, so this starts `Inactive`.
+    ///
+    /// Not necessarily the status the account REPORTS: while an enrollment it asked for the
+    /// organization's member accounts is still reaching them the account reports the transient
+    /// `Pending`, which the clock makes due rather than any call
+    /// ([`ComAmazonawsComputeoptimizerComputeoptimizerserviceState::reported_enrollment`]) —
+    /// exactly as a member account's own row reports it ([`MemberAccountEnrollment::status_at`]).
     pub status: String,
-    /// Why the account is in that status.
+    /// Why the account is in that status; reported while nothing it asked for is still in
+    /// flight, as the status above is.
     pub status_reason: Option<String>,
     /// When the enrollment record was last written; `None` until the first write.
     pub last_updated_timestamp: Option<DateTime>,
@@ -431,8 +438,14 @@ pub const STATUS_PENDING: &str = "Pending";
 /// ([`MemberAccountEnrollment::status_at`]).
 pub const MEMBER_ENROLLMENT_DELAY: Duration = Duration::from_millis(500);
 
-/// The reason a member account is `Pending`, in the service's own words: its enrollment is
-/// still reaching it ([`MEMBER_ENROLLMENT_DELAY`]).
+/// The reason an enrollment is `Pending`, in the service's own words: the organization's
+/// member accounts need more time to be enrolled ([`MEMBER_ENROLLMENT_DELAY`]).
+///
+/// Reported BOTH by a member account's own row, whose enrollment is still reaching it, and by
+/// the account that asked for that enrollment — "an account might show a status of `Pending`
+/// because member accounts of an organization require more time to be enrolled in the service"
+/// (`UpdateEnrollmentStatusResponse$statusReason`, `GetEnrollmentStatusResponse$statusReason`,
+/// `AccountEnrollmentStatus$statusReason`) — so the two cannot word one condition differently.
 pub const MEMBER_ENROLLMENT_PENDING_REASON: &str =
     "Member accounts of the organization require more time to be enrolled in the service.";
 
@@ -4592,6 +4605,58 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
             .filter(|account_id| self.member_enrollment(account_id).is_opted_in_at(now))
             .count();
         i32::try_from(opted_in).unwrap_or(i32::MAX)
+    }
+
+    /// Whether an enrollment this account asked for the organization's MEMBER accounts is
+    /// still reaching one of them at `now` ([`MEMBER_ENROLLMENT_DELAY`]).
+    ///
+    /// Read off the member accounts' own records ([`MemberAccountEnrollment::is_pending_at`]),
+    /// the same records their rows and the opted-in count are derived from, so the account's
+    /// own answer cannot disagree with them about where the enrollment it asked for has got to.
+    pub fn member_enrollment_in_flight(
+        &self,
+        membership: &OrganizationMembership,
+        now: f64,
+    ) -> bool {
+        membership
+            .member_account_ids()
+            .iter()
+            .any(|account_id| self.member_enrollment(account_id).is_pending_at(now))
+    }
+
+    /// The `Status` and the `statusReason` the ACCOUNT's own enrollment reports at `now`: what
+    /// `UpdateEnrollmentStatus` answers and `GetEnrollmentStatus` reports.
+    ///
+    /// While an enrollment the account asked for the organization's member accounts is still
+    /// reaching them ([`Self::member_enrollment_in_flight`]) that is [`STATUS_PENDING`] with
+    /// [`MEMBER_ENROLLMENT_PENDING_REASON`] — "an account might show a status of `Pending`
+    /// because member accounts of an organization require more time to be enrolled in the
+    /// service" (`UpdateEnrollmentStatusResponse$statusReason`,
+    /// `GetEnrollmentStatusResponse$statusReason`), which is also why a client cannot SET
+    /// `Pending`: "The `Pending` and `Failed` options cannot be used to update the enrollment
+    /// status of an account. They are returned in the response of a request to update the
+    /// enrollment status of an account" (`UpdateEnrollmentStatusRequest$status`). Otherwise it
+    /// is the record the account's own last call wrote.
+    ///
+    /// Owed by the CLOCK rather than by any call, and derived on every read rather than stored
+    /// ([`MemberAccountEnrollment::status_at`] does the same for a member account's row), so
+    /// nothing waits for the span, no reader writes to the store, and the status a caller is
+    /// answered is the status the next caller reads.
+    pub fn reported_enrollment(
+        &self,
+        membership: &OrganizationMembership,
+        now: f64,
+    ) -> (String, Option<String>) {
+        if self.member_enrollment_in_flight(membership, now) {
+            return (
+                STATUS_PENDING.to_string(),
+                Some(MEMBER_ENROLLMENT_PENDING_REASON.to_string()),
+            );
+        }
+        (
+            self.enrollment.status.clone(),
+            self.enrollment.status_reason.clone(),
+        )
     }
 
     /// The Auto Scaling groups whose analysis a caller can read, in analysis order.
