@@ -304,8 +304,9 @@ const VIRTUAL_MACHINE_ID_DIGITS: usize = 16;
 /// it.
 ///
 /// It is `ResourceNotFoundException$ErrorCode` — "a description of which resource wasn't
-/// found" (`smithy_query(query="shape",shape="ResourceNotFoundException")`) — for EVERY
-/// operation of this service that resolves a hypervisor, including one whose own `errors`
+/// found" (`smithy_query(query="shape",shape="ResourceNotFoundException")`) — for every
+/// operation of this service that resolves a hypervisor IN ORDER TO read, write or act on
+/// the record it names, including one whose own `errors`
 /// list declares that shape nowhere: `AssociateGatewayToServer` models only `ConflictException`
 /// beside this service's common errors
 /// (`smithy_query(query="operation",operation="AssociateGatewayToServer")`) and carries
@@ -313,6 +314,21 @@ const VIRTUAL_MACHINE_ID_DIGITS: usize = 16;
 /// an ARN that resolves to nothing is a missing resource whichever operation resolved it
 /// and not an input-validation failure. So one condition is named one way AND carried by
 /// one shape, rather than re-told per operation.
+///
+/// Read that scope like [`GATEWAY_NOT_FOUND`]'s own: this is the answer of the operations
+/// the record is the SUBJECT of, not of every member that carries a hypervisor ARN. An
+/// operation that resolves such an ARN for something else settles that something else
+/// first and never reaches the lookup, so it answers this nowhere. There are two:
+/// `StartVirtualMachinesMetadataSync` resolves its `HypervisorArn` only to ask the sync's
+/// own precondition, which is decided before any existence lookup, so an ARN this service
+/// holds no property mappings under takes the permission refusal
+/// [`MAPPINGS_NOT_CONFIGURED`] states whether or not it names a record; and
+/// `ListVirtualMachines`'s `HypervisorArn` only NARROWS the page, so an in-scope ARN naming
+/// no record selects no machine and the listing answers an empty page, that operation
+/// declaring `ResourceNotFoundException` nowhere
+/// (`smithy_query(query="operation",operation="ListVirtualMachines")`).
+/// `tests/all/a_resolved_hypervisor_is_not_always_the_subject.rs` pins the census and both
+/// carve-outs against each other.
 pub const HYPERVISOR_NOT_FOUND: &str = "HypervisorNotFound";
 
 /// See [`HYPERVISOR_NOT_FOUND`].
@@ -3740,6 +3756,22 @@ pub enum MissingResource {
     /// [`INVALID_PARAMETER`]) — the same carve-out [`Self::Gateway`] has for an ARN that is
     /// one parameter of something the service was asked to judge — and a record that carries
     /// no property mappings is [`Self::PropertyMappings`] instead.
+    ///
+    /// Nor is an operation that resolves a `hypervisor/<id>` ARN for something OTHER than
+    /// the record it names: that something else is settled first, so the store is never
+    /// asked whether it holds a record and this arm is not reached whether it does or not.
+    /// Two operations of this service resolve one that way. `StartVirtualMachinesMetadataSync`
+    /// resolves it only to ask the sync's own PRECONDITION — the property mappings the
+    /// record would have to carry — which is decided ahead of any existence lookup, so an
+    /// ARN naming no record takes the permission refusal [`MAPPINGS_NOT_CONFIGURED`] states,
+    /// the same one a held record with no mappings takes. `ListVirtualMachines`'s
+    /// `HypervisorArn` only NARROWS the page
+    /// ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::page_of_virtual_machines`]),
+    /// so an in-scope ARN naming no record selects no machine and the listing is empty.
+    /// Together with the gateway-parameter carve-out of [`Self::Gateway`], that is the whole
+    /// of what a member carrying one of this service's ARNs may be for, so this arm is the
+    /// answer of the operations the record is the SUBJECT of and of no other
+    /// ([`HYPERVISOR_NOT_FOUND`]).
     Hypervisor,
     /// A hypervisor the store DOES hold, which carries no property mappings
     /// ([`StoredHypervisor::property_mappings`]) — so the resource that is missing is the
