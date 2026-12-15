@@ -17,11 +17,18 @@
 //!   ([`crate::state::if_match_version`]) — and so is a header carrying a version for an id
 //!   no stored policy could hold, since such an id has no current version for any header to
 //!   carry;
-//! * an `If-Match` that carries a version token which is not THIS policy's current one —
+//! * an `If-Match` that carries a well-formed version token this policy has never STOOD AT —
+//!   `InvalidIfMatchVersion` (HTTP 400) as well: the modelled sentence states the condition
+//!   of the RESOURCE ("missing or not valid for the resource"), and a token no version of
+//!   this policy ever was names nothing for a precondition to be evaluated against
+//!   ([`crate::state::StoredContinuousDeploymentPolicy::check_if_match`]);
+//! * an `If-Match` that carries a version token this policy HAS stood at and moved past —
 //!   `PreconditionFailed` (HTTP 412) under the OPERATION-level sentence this surface words a
 //!   failed precondition with ([`crate::state::precondition_failed_for_this_operation`]):
-//!   the header could name a version, it just does not name the one the policy stands at,
-//!   which is the precondition this delete did not meet;
+//!   the header names a version this policy really held, it just does not name the one it
+//!   stands at, which is the precondition this delete did not meet — so a caller that
+//!   re-reads the current token and retries, the recovery a 412 asks for, is told to do
+//!   exactly that;
 //! * a policy a stored distribution still attaches — `ContinuousDeploymentPolicyInUse`
 //!   (HTTP 409), "The specified continuous deployment policy is currently associated with a
 //!   distribution" ([`crate::state::CONTINUOUS_DEPLOYMENT_POLICY_IN_USE_MESSAGE`] is the wire
@@ -205,15 +212,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The FORM of the `If-Match` header: "missing or not valid" is a property of the
         // request alone, so it is decided before the id is resolved — no version of any
         // policy could make an absent or malformed header valid.
-        let Some(submitted_version) = crate::state::if_match_version(input.if_match.as_deref())
-        else {
+        if crate::state::if_match_version(input.if_match.as_deref()).is_none() {
             return Err(
                 DeleteContinuousDeploymentPolicyErrorModeled::InvalidIfMatchVersion(
                     crate::state::invalid_if_match_version(),
                 )
                 .into(),
             );
-        };
+        }
 
         let mut store = state.lock();
         // Materialise whatever the clock already owes the rest of the store before this
@@ -221,9 +227,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // against the distributions as they stand at this instant.
         store.settle(::std::time::SystemTime::now());
 
-        let Some(current_etag) = store
+        let Some(if_match) = store
             .continuous_deployment_policy(&input.id)
-            .map(|stored| stored.etag.clone())
+            .map(|stored| stored.check_if_match(input.if_match.as_deref()))
         else {
             // The header is evaluated against THE RESOURCE'S current version, so what it
             // has to be is the current version of a policy this id could name. An id that
@@ -248,17 +254,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // The precondition is checked against the STORED version: a delete only lands on
-        // the version its caller actually read. A header that CAN name a version but does
-        // not name this policy's current one is the precondition this request did not meet,
-        // worded as this surface words a failed precondition.
-        if submitted_version != current_etag {
-            return Err(
-                DeleteContinuousDeploymentPolicyErrorModeled::PreconditionFailed(
-                    crate::state::precondition_failed_for_this_operation(),
-                )
-                .into(),
-            );
+        // The precondition is checked against the versions the policy has STOOD AT: a delete
+        // only lands on the version its caller actually read. A header carrying a token this
+        // policy has held and moved past is the precondition this request did not meet,
+        // worded as this surface words a failed precondition; a token no version of this
+        // policy ever was names nothing for a precondition to be evaluated against, which is
+        // the "missing or not valid for the resource" half of the same sentence the form of
+        // the header is answered with.
+        match if_match {
+            crate::state::IfMatch::Current => {}
+            crate::state::IfMatch::Stale => {
+                return Err(
+                    DeleteContinuousDeploymentPolicyErrorModeled::PreconditionFailed(
+                        crate::state::precondition_failed_for_this_operation(),
+                    )
+                    .into(),
+                );
+            }
+            crate::state::IfMatch::Invalid => {
+                return Err(
+                    DeleteContinuousDeploymentPolicyErrorModeled::InvalidIfMatchVersion(
+                        crate::state::invalid_if_match_version(),
+                    )
+                    .into(),
+                );
+            }
         }
 
         // "You cannot delete a continuous deployment policy that's attached to a primary

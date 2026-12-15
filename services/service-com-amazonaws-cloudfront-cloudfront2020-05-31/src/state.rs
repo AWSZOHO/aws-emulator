@@ -64,7 +64,7 @@
 //! later caller sees.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
@@ -2078,6 +2078,14 @@ pub struct StoredContinuousDeploymentPolicy {
     /// The version token the last mutation handed back, and the single source of truth
     /// for every `If-Match` check against this policy.
     pub etag: String,
+    /// The version tokens this policy has STOOD AT, oldest first: the one the create handed
+    /// back, and the one each later update minted — the most recent
+    /// [`MAX_HELD_CONTINUOUS_DEPLOYMENT_POLICY_VERSIONS`] of them.
+    ///
+    /// A version token addresses a version OF THIS POLICY, which is what lets a conditional
+    /// call tell a token that is no version of it apart from one it has held and moved past
+    /// ([`StoredContinuousDeploymentPolicy::check_if_match`]).
+    pub versions: VecDeque<String>,
     /// `ContinuousDeploymentPolicyConfig` as submitted, stored whole: a later read
     /// answers from this record, never from the request that is being served.
     pub config: ContinuousDeploymentPolicyConfig,
@@ -4690,4 +4698,11 @@ pub use response_headers_policy_header_lists::*;
 /// is one; `pub use` keeps every name reachable as `crate::state::<name>`.
 mod wire_timestamps;
 pub use wire_timestamps::*;
+
+/// The version tokens a CONTINUOUS DEPLOYMENT POLICY has stood at, and what an `If-Match`
+/// carrying one of them — or carrying a token the policy never stood at — says about the
+/// policy. A SUBMODULE for the same reason [`functions`] is one; `pub use` keeps every name
+/// reachable as `crate::state::<name>`.
+mod continuous_deployment_policy_versions;
+pub use continuous_deployment_policy_versions::*;
 

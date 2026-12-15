@@ -18,13 +18,16 @@
 //!   is gone is unusable, not merely unreadable, so no version of it can make the write
 //!   land ([`crate::state::no_such_continuous_deployment_policy`]);
 //! * an `If-Match` that is absent or is not a version token at all —
-//!   `InvalidIfMatchVersion` (HTTP 400), "The If-Match version is missing or not valid";
-//!   one that carries a token that is not this policy's current one — `PreconditionFailed`
+//!   `InvalidIfMatchVersion` (HTTP 400), "The If-Match version is missing or not valid" — and
+//!   so is one carrying a well-formed token this policy has never STOOD AT, which names no
+//!   version for a precondition to be evaluated against;
+//!   one that carries a token this policy HAS stood at and moved past — `PreconditionFailed`
 //!   (HTTP 412), worded as the API family this policy belongs to words a failed
 //!   precondition — the same sentence
 //!   [`crate::ops::delete_continuous_deployment_policy`] answers the condition with
 //!   ([`crate::state::precondition_failed_for_this_operation`]) — so an update only lands on
-//!   the configuration its caller actually read ([`crate::state::check_if_match`]);
+//!   the configuration its caller actually read
+//!   ([`crate::state::StoredContinuousDeploymentPolicy::check_if_match`]);
 //! * a list wrapper whose `Quantity` disagrees with the length of its `Items` —
 //!   `InconsistentQuantities` (HTTP 400), the same rule every CloudFront list wrapper
 //!   obeys and the one the create path walks
@@ -238,9 +241,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The policy being updated is looked up FIRST: every refusal below is about the
         // record this id names, so an id the store does not hold is answered "does not
         // exist" before any precondition is evaluated, and nothing is minted for it.
-        let Some(current_etag) = store
+        let Some(if_match) = store
             .continuous_deployment_policy(&input.id)
-            .map(|stored| stored.etag.clone())
+            .map(|stored| stored.check_if_match(input.if_match.as_deref()))
         else {
             return Err(
                 UpdateContinuousDeploymentPolicyErrorModeled::NoSuchContinuousDeploymentPolicy(
@@ -250,9 +253,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // The precondition is checked against the STORED version, so an update only lands
-        // on the configuration its caller actually read.
-        match crate::state::check_if_match(&current_etag, input.if_match.as_deref()) {
+        // The precondition is checked against the versions the policy has STOOD AT, so an
+        // update only lands on the configuration its caller actually read. A header carrying
+        // no version token at all, or one carrying a token no version of this policy ever
+        // was, names nothing a precondition could be evaluated against — "the If-Match
+        // version is missing or not valid for the resource" — while a token this policy HAS
+        // held and moved past is the precondition it stated and the policy has moved beyond
+        // ([`crate::state::StoredContinuousDeploymentPolicy::check_if_match`]).
+        match if_match {
             IfMatch::Current => {}
             IfMatch::Invalid => {
                 return Err(

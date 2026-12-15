@@ -16,17 +16,19 @@
 //!   and the bound are no part of that sentence: the caller sent the value and the API
 //!   publishes the bound. The same sentence answers the create and the update, since both
 //!   weigh one configuration by one walk, and a refused write stores nothing;
-//! * a mutation whose `If-Match` carries a well-formed version token that is not the policy's
-//!   current one is `PreconditionFailed` (HTTP 412) worded as the API FAMILY this resource
+//! * a mutation whose `If-Match` carries a well-formed version token the policy HAS stood at
+//!   and moved past is `PreconditionFailed` (HTTP 412) worded as the API FAMILY this resource
 //!   belongs to words it — the same sentence on the update and on the delete, since the family
-//!   decides the wording rather than the operation.
+//!   decides the wording rather than the operation — while a well-formed token the policy
+//!   never stood at names no version for a precondition to be evaluated against and is
+//!   `InvalidIfMatchVersion` (HTTP 400) instead.
 //!
 //! The rows differ along what those rules generalise over: which member carries the value
 //! (the share of traffic and each of the two session TTLs), which END of its interval the
 //! value passes, how far past it the value sits, which operation carries the configuration
-//! (the create and the update), and — for the precondition — the form the stale token takes
-//! (a superseded token of this policy, another policy's live token, a well-formed token never
-//! minted) and the operation it is carried by.
+//! (the create and the update), and — for the precondition — the form the token takes (a
+//! superseded token of this policy, another policy's live token, a well-formed token never
+//! minted, that token quoted) and the operation it is carried by.
 //!
 //! The expected sentences are LITERALS here rather than the crate's own constants, so a wrong
 //! constant cannot make this suite pass. The wire harness, the configuration writer and the
@@ -57,6 +59,11 @@ fn below_minimum(parameter: &str) -> String {
 /// `PreconditionFailed`'s sentence on the surface a continuous deployment policy belongs to.
 const PRECONDITIONS_FOR_THIS_OPERATION: &str =
     "The request failed because it didn't meet the preconditions for this operation.";
+
+/// `InvalidIfMatchVersion`'s sentence, as this service states it: the condition OF THE
+/// RESOURCE, which a token the policy never stood at reports.
+const INVALID_IF_MATCH_VERSION: &str =
+    "The If-Match version is missing or not valid for the resource.";
 
 /// A version token that is well formed — `E` + 13 characters of the shape this service mints —
 /// but that no policy in a fresh emulator holds.
@@ -356,9 +363,10 @@ async fn a_value_at_either_end_of_a_published_interval_is_accepted() {
     }
 }
 
-/// A well-formed version token the policy does not stand at is the failed precondition, worded
+/// A version token the policy HAS stood at and moved past is the failed precondition, worded
 /// by the API family this resource belongs to — the same sentence whichever mutation of it
-/// carries the token, whichever form the token takes, and the mutation lands with the version
+/// carries the token; a well-formed token the policy never stood at is the version that is not
+/// valid for the resource, whichever form it takes — and the mutation lands with the version
 /// the policy is really at.
 #[tokio::test]
 async fn a_stale_if_match_on_a_policy_is_worded_by_its_api_family() {
@@ -415,21 +423,32 @@ async fn a_stale_if_match_on_a_policy_is_worded_by_its_api_family() {
     );
     let current_etag = updated.header("etag").to_string();
 
-    for (form, token) in [
-        ("the policy's own superseded token", first_etag.clone()),
+    // Each row: the token, and whether it is one THIS policy has stood at — which is what
+    // decides whether the refusal is the failed precondition or the version that is not valid
+    // for the resource.
+    for (form, token, held_by_this_policy) in [
+        ("the policy's own superseded token", first_etag.clone(), true),
         (
             "another policy's live token",
             other_created.header("etag").to_string(),
+            false,
         ),
         (
             "a well-formed token never minted",
             UNHELD_VERSION_TOKEN.to_string(),
+            false,
         ),
         (
             "that token quoted as an entity tag",
             format!("\"{UNHELD_VERSION_TOKEN}\""),
+            false,
         ),
     ] {
+        let (expected_status, expected_code, expected_message) = if held_by_this_policy {
+            (412, "PreconditionFailed", PRECONDITIONS_FOR_THIS_OPERATION)
+        } else {
+            (400, "InvalidIfMatchVersion", INVALID_IF_MATCH_VERSION)
+        };
         for (operation, answer) in [
             (
                 "UpdateContinuousDeploymentPolicy",
@@ -442,21 +461,21 @@ async fn a_stale_if_match_on_a_policy_is_worded_by_its_api_family() {
         ] {
             let case = format!("{operation} with {form}");
             assert_eq!(
-                answer.status, 412,
-                "case {case}: expected HTTP 412, got {} with {}",
+                answer.status, expected_status,
+                "case {case}: expected HTTP {expected_status}, got {} with {}",
                 answer.status, answer.raw
             );
             assert_eq!(
                 answer.error_code(),
-                "PreconditionFailed",
-                "case {case}: expected PreconditionFailed, got {:?} in {}",
+                expected_code,
+                "case {case}: expected {expected_code}, got {:?} in {}",
                 answer.error_code(),
                 answer.raw
             );
             let message = answer.root().find_text("Message").unwrap_or_default();
             assert_eq!(
-                message, PRECONDITIONS_FOR_THIS_OPERATION,
-                "case {case}: expected the family's sentence, got {message:?}"
+                message, expected_message,
+                "case {case}: expected {expected_message:?}, got {message:?}"
             );
             assert!(
                 !message.contains(UNHELD_VERSION_TOKEN),

@@ -303,6 +303,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             id: id.clone(),
             last_modified_time: now,
             etag: etag.clone(),
+            // The first version this policy stands at: the tokens a policy has stood at are
+            // what tell a later conditional call a token it has held and moved past from one
+            // it never stood at (`crate::state::StoredContinuousDeploymentPolicy::check_if_match`).
+            versions: ::std::collections::VecDeque::from([etag.clone()]),
             // Stored whole: every later read of this policy answers from this record,
             // never from the request that was served.
             config,

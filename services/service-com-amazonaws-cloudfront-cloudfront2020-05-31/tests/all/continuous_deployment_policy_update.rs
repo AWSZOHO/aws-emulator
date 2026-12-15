@@ -14,8 +14,9 @@
 //!   left out, under the id the policy was created with, beside the fresh version token and
 //!   the `LastModifiedTime` the update handed back;
 //! * the version token a mutation hands back is the only one an `If-Match` against that
-//!   policy satisfies afterwards: an absent or malformed header is `InvalidIfMatchVersion`
-//!   (HTTP 400), a well-formed token that is not the current one is `PreconditionFailed`
+//!   policy satisfies afterwards: a header that is absent, malformed, or carrying a
+//!   well-formed token the policy has never stood at is `InvalidIfMatchVersion`
+//!   (HTTP 400), a token the policy HAS stood at and moved past is `PreconditionFailed`
 //!   (HTTP 412), and the current one — bare, quoted or weak — is accepted; so of two updates
 //!   that start from ONE token exactly one lands and the other is refused;
 //! * a mutation addressed to an id the store holds no record for is refused "does not exist"
@@ -264,10 +265,11 @@ async fn an_accepted_update_replaces_the_stored_configuration() {
 }
 
 /// The version token the last mutation handed back is the only one an `If-Match` against the
-/// policy satisfies: a header that is absent or is no version token at all is
-/// `InvalidIfMatchVersion` (HTTP 400), a well-formed token that is not the current one —
-/// another policy's, one never minted, or this policy's own superseded token — is
-/// `PreconditionFailed` (HTTP 412), and every refusal writes nothing.
+/// policy satisfies: a header that is absent, is no version token at all, or carries a
+/// well-formed token this policy has never stood at — another policy's, or one never minted —
+/// is `InvalidIfMatchVersion` (HTTP 400); this policy's OWN superseded token is the
+/// precondition it stated and the policy has moved past, `PreconditionFailed` (HTTP 412); and
+/// every refusal writes nothing.
 #[tokio::test]
 async fn an_if_match_that_is_not_the_current_version_is_refused() {
     let router = emulator();
@@ -324,16 +326,16 @@ async fn an_if_match_that_is_not_the_current_version_is_refused() {
         (
             "a version token that is another policy's",
             Some(other_etag.clone()),
-            412,
-            "PreconditionFailed",
-            PRECONDITION_FAILED_FOR_THIS_OPERATION_MESSAGE,
+            400,
+            "InvalidIfMatchVersion",
+            INVALID_IF_MATCH_VERSION_MESSAGE,
         ),
         (
             "a well-formed token this service never minted",
             Some("E1Z2Y3X4W5V6U7".to_string()),
-            412,
-            "PreconditionFailed",
-            PRECONDITION_FAILED_FOR_THIS_OPERATION_MESSAGE,
+            400,
+            "InvalidIfMatchVersion",
+            INVALID_IF_MATCH_VERSION_MESSAGE,
         ),
         (
             "the policy's own superseded token",

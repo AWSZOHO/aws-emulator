@@ -3084,7 +3084,13 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
         let stored = self.continuous_deployment_policies.get_mut(id)?;
         stored.config = config;
         stored.last_modified_time = now;
-        stored.etag = etag;
+        stored.etag = etag.clone();
+        // The token this write hands back is one the policy now STANDS AT, and the one it
+        // replaces stays in the record's window: a later `If-Match` carrying the superseded
+        // token names a version this policy really held, which is a failed precondition rather
+        // than a version it never stood at
+        // ([`StoredContinuousDeploymentPolicy::check_if_match`]).
+        stored.record_version(etag);
         Some(stored)
     }
 
