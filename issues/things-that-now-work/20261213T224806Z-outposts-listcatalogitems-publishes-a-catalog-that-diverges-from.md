@@ -54,6 +54,12 @@ Entries 0 and 1 (CatalogItemId OR-FWTFFXJ, OR-G4Q39QN) match, which is why the d
 
 Code: the served catalog is the CATALOG_ITEMS table in services/service-com-amazonaws-outposts-outpostsolafservice/src/state/catalog.rs (rows at lines 753-1324, 35 entries, sku_code values OR-FWTFFXJ, OR-H4N2TQ8, OR-H7JR3MD, OR-HB5YK2W, ... OR-MD9N3KQ; MAX_PUBLISHED_FAMILIES = 2 at line 633). The handler in src/ops/list_catalog_items.rs (lines 186-209) only filters and pages that table, so the table's contents are the whole divergence. The same sku_code is the label GetCatalogItem resolves by (documented at catalog.rs line 700).
 
+## Resolution
+
+Fixed for every configuration this report's evidence identifies, and for the catalog's published size and order: the catalog now publishes OR-H2X6KJ3, OR-HSZHMMF and OR-HUZEI16 with the facts stated above, holds 37 configurations, and serves them in ascending CatalogItemId order, with GetCatalogItem resolving each published code. The published host quantity and weight are no longer capped below what the catalog publishes, and every SkuCode this service chooses itself now sorts after every code the evidence identifies, so such a row cannot take a published configuration's position.
+
+Declined residue: the published SkuCode and figures of the catalog's remaining configurations ($.CatalogItems[5] onward) are an opaque identity no rule produces and no source available in the checkout names — the Smithy model declares the catalog's contents nowhere, and this report identifies five of the 37 entries and nothing about the others. Those positions keep this service's own configurations, so a replay of ListCatalogItems still reports them as divergent; they cannot be derived, only guessed, and are not fitted to one recording.
+
 ## Steps to Reproduce
 1. Boot the emulator from this checkout.
 2. Replay fixture outposts-catalog-list-catalog-items, step task#1: GET /catalog/items (outposts ListCatalogItems) with no filters and no MaxResults.

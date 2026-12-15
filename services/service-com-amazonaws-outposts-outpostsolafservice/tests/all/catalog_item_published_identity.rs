@@ -56,36 +56,116 @@ const POWER_TOLERANCE: f64 = 1e-4;
 struct PublishedHardware {
     /// The published `SkuCode`.
     sku: &'static str,
-    /// `ItemClass`, `PowerKva` and `WeightLbs` of the hardware the code names.
+    /// Where the catalog's served order puts it, which the ascending order of the
+    /// published codes decides.
+    position: usize,
+    /// `ItemClass`, `ItemStatus`, `PowerKva` and `WeightLbs` of the hardware the code
+    /// names.
     class: &'static str,
+    item_status: &'static str,
     power_kva: f64,
     weight_lbs: i64,
+    /// `SupportedUplinkGbps`, `SupportedStorage` and `RackScalingType` as it publishes
+    /// them.
+    uplink_gbps: &'static [i64],
+    storage: &'static [&'static str],
+    rack_scaling_type: &'static str,
     /// Its EC2 capacity, as `(family, max size, quantity)` triples in the order the
     /// item reports them.
     capacities: &'static [(&'static str, &'static str, &'static str)],
 }
+
+/// How many configurations the catalog publishes altogether.
+///
+/// Published reference data, like the rows below: a client that cross-checks the
+/// catalog against a known SKU list, or pages through it, must find every published
+/// configuration and no more.
+const PUBLISHED_CONFIGURATIONS: usize = 37;
 
 /// Published codes and the hardware each one names, which the catalog must keep
 /// publishing under exactly that code: an identity a caller holds, quotes and orders
 /// by does not move when the hardware's figures are re-measured.
 ///
 /// Service-owned reference data (the model declares no catalog contents), so the rows
-/// are the catalog's own published codes; they are the first two the catalog serves,
-/// because the served order is the ascending order of the published codes.
+/// are the catalog's own published codes and the facts it publishes under each. They
+/// span the published catalog rather than one corner of it: the configurations served
+/// at its head, single-family and two-family hardware, one host and twelve, both
+/// generations, both `RackScalingType`s, EBS-only and EBS+S3 storage, each published
+/// `CatalogItemStatus`, and a row from the middle of the served order (OR-J5QK9WN,
+/// one of the configurations the service publishes under a code of its own choosing,
+/// read here so the rule is pinned past the catalog's head as well).
 const PUBLISHED_HARDWARE: &[PublishedHardware] = &[
     PublishedHardware {
         sku: "OR-FWTFFXJ",
+        position: 0,
         class: "RACK",
+        item_status: "AVAILABLE",
         power_kva: 6.39,
         weight_lbs: 1328,
+        uplink_gbps: &[10, 40, 100],
+        storage: &["EBS", "S3"],
+        rack_scaling_type: "MULTI_RACK",
         capacities: &[("c5", "24xlarge", "1")],
     },
     PublishedHardware {
         sku: "OR-G4Q39QN",
+        position: 1,
         class: "RACK",
+        item_status: "AVAILABLE",
         power_kva: 13.3,
         weight_lbs: 1432,
+        uplink_gbps: &[10, 40, 100],
+        storage: &["EBS"],
+        rack_scaling_type: "MULTI_RACK",
         capacities: &[("m7i", "48xlarge", "2"), ("r7i", "48xlarge", "5")],
+    },
+    PublishedHardware {
+        sku: "OR-H2X6KJ3",
+        position: 2,
+        class: "RACK",
+        item_status: "AVAILABLE",
+        power_kva: 14.162,
+        weight_lbs: 1527,
+        uplink_gbps: &[10, 40, 100],
+        storage: &["EBS"],
+        rack_scaling_type: "MULTI_RACK",
+        capacities: &[("c7i", "48xlarge", "5")],
+    },
+    PublishedHardware {
+        sku: "OR-HSZHMMF",
+        position: 3,
+        class: "RACK",
+        item_status: "AVAILABLE",
+        power_kva: 14.53,
+        weight_lbs: 1677,
+        uplink_gbps: &[10, 40, 100],
+        storage: &["EBS", "S3"],
+        rack_scaling_type: "MULTI_RACK",
+        capacities: &[("r5", "24xlarge", "12")],
+    },
+    PublishedHardware {
+        sku: "OR-HUZEI16",
+        position: 4,
+        class: "RACK",
+        item_status: "AVAILABLE",
+        power_kva: 14.41,
+        weight_lbs: 1662,
+        uplink_gbps: &[10, 40, 100],
+        storage: &["EBS", "S3"],
+        rack_scaling_type: "MULTI_RACK",
+        capacities: &[("m5", "24xlarge", "8"), ("r5", "24xlarge", "4")],
+    },
+    PublishedHardware {
+        sku: "OR-J5QK9WN",
+        position: 6,
+        class: "RACK",
+        item_status: "DISCONTINUED",
+        power_kva: 15.6,
+        weight_lbs: 1468,
+        uplink_gbps: &[10, 40, 100],
+        storage: &["EBS", "S3"],
+        rack_scaling_type: "MULTI_RACK",
+        capacities: &[("r5d", "24xlarge", "8")],
     },
 ];
 
@@ -176,9 +256,12 @@ fn published_families(catalog: &[Value]) -> Vec<String> {
 async fn the_catalog_publishes_one_modelled_sku_code_per_configuration() {
     let outposts = Outposts::new();
     let published = catalog(&outposts).await;
-    assert!(
-        published.len() > 1,
-        "the service publishes a catalog of configurations, got {published:?}"
+    assert_eq!(
+        published.len(),
+        PUBLISHED_CONFIGURATIONS,
+        "the service publishes {PUBLISHED_CONFIGURATIONS} configurations, got {}: {:?}",
+        published.len(),
+        skus(&published)
     );
 
     let reported = skus(&published);
@@ -311,8 +394,9 @@ async fn each_published_code_names_the_hardware_the_catalog_publishes_it_for() {
     let whole = by_sku(&published);
     let order = skus(&published);
 
-    for (position, row) in PUBLISHED_HARDWARE.iter().enumerate() {
+    for row in PUBLISHED_HARDWARE {
         let case = row.sku;
+        let position = row.position;
         let item = whole
             .get(case)
             .cloned()
@@ -327,6 +411,46 @@ async fn each_published_code_names_the_hardware_the_catalog_publishes_it_for() {
             row.class,
             "case {case:?}: expected ItemClass {:?}, got {item:?}",
             row.class
+        );
+        assert_eq!(
+            text(&item, "ItemStatus"),
+            row.item_status,
+            "case {case:?}: expected ItemStatus {:?}, got {item:?}",
+            row.item_status
+        );
+        assert_eq!(
+            text(&item, "RackScalingType"),
+            row.rack_scaling_type,
+            "case {case:?}: expected RackScalingType {:?}, got {item:?}",
+            row.rack_scaling_type
+        );
+        for member in ["SupportedUplinkGbps", "SupportedUplinkGiB"] {
+            let reported: Vec<i64> = item
+                .get(member)
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .filter_map(Value::as_i64)
+                .collect();
+            assert_eq!(
+                reported, row.uplink_gbps,
+                "case {case:?}: expected {member} {:?}, got {item:?}",
+                row.uplink_gbps
+            );
+        }
+        let storage: Vec<String> = item
+            .get("SupportedStorage")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|option| option.as_str().map(str::to_string))
+            .collect();
+        assert_eq!(
+            storage, row.storage,
+            "case {case:?}: expected SupportedStorage {:?}, got {item:?}",
+            row.storage
         );
         let power = item.get("PowerKva").and_then(Value::as_f64).unwrap_or(0.0);
         assert!(
