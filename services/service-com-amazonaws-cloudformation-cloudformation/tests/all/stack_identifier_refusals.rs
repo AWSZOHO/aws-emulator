@@ -21,6 +21,11 @@
 //! 3. A `PhysicalResourceId` names a resource that EXISTS, so the reverse lookup from a
 //!    resource to its stack resolves only while that stack lives: once the stack is gone the
 //!    request is refused, even though the stack itself stays readable by its own id.
+//! 4. WHICH expression a refusal states is the OPERATION's own: an operation addressed by a
+//!    stack name OR a stack ARN states the two-alternative expression and takes an ARN, while
+//!    one that names a stack which does not exist yet states the name alternative alone and
+//!    refuses an ARN — so one malformed value is refused by both, each on its own expression,
+//!    and by neither as a stack that is not there.
 //!
 //! The tables span the class rather than one recorded request: the malformed-identifier side
 //! over fifteen values differing along what the rule generalises over (an empty value,
@@ -61,6 +66,24 @@ const POLICY: &str = r#"{"Statement":[{"Effect":"Allow","Action":"Update:*",
 /// a `@pattern` (`smithy_query(query="shape", shape="StackNameOrId")`), though the value is
 /// held to the whole expression.
 const IDENTIFIER_PATTERN: &str = "[a-zA-Z][-a-zA-Z0-9]*|arn:[-a-zA-Z0-9:/._+]*";
+
+/// The expression CloudFormation states where the member takes a stack NAME and nothing
+/// besides: an operation that names a stack which does not exist yet cannot be addressed by a
+/// stack ARN, so its refusal quotes the name alternative alone.
+///
+/// Source: the documented rule for `CreateStackInput$StackName` — "A stack name can contain
+/// only alphanumeric characters (case sensitive) and hyphens. It must start with an
+/// alphabetical character" (`smithy_query(query="doc", shape="CreateStackInput",
+/// member="StackName")`) — spelled out here because the sentence IS the requirement.
+const NAME_ONLY_PATTERN: &str = "[a-zA-Z][-a-zA-Z0-9]*";
+
+/// The refusal an operation whose member takes a name alone answers a malformed name with.
+fn name_only_refusal(value: &str) -> String {
+    format!(
+        "1 validation error detected: Value '{value}' at 'stackName' failed to satisfy \
+         constraint: Member must satisfy regular expression pattern: {NAME_ONLY_PATTERN}"
+    )
+}
 
 /// The whole refusal a malformed identifier is answered with: one clause per constraint the
 /// value breaks, the expression first, in the framework's envelope.
@@ -378,6 +401,140 @@ async fn a_well_formed_identifier_still_reaches_the_stack_lookup() {
             "case {case:?}: expected the call to be served, got {status} {body}"
         );
     }
+}
+
+#[tokio::test]
+async fn the_expression_a_refusal_states_is_the_one_that_operations_member_takes() {
+    let router = router();
+    let (status, body) = create_stack(&router, "identifier-expression", TEMPLATE, &[]).await;
+    assert_eq!(
+        status, 200,
+        "expected CreateStack to be accepted, got {status} {body}"
+    );
+    wait_for_the_transition().await;
+    let (status, described) = call(
+        &router,
+        "DescribeStacks",
+        &[member("StackName", "identifier-expression")],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "expected the stack to be readable, got {status} {described}"
+    );
+    let stack_id = xml_text(&described, "StackId").expect("the stack's own id");
+
+    // One malformed value, two operations: each is refused on its own member's expression,
+    // and NEITHER is answered as a stack that is not there.
+    for (case, malformed) in MALFORMED {
+        let create = format!("CreateStack naming {case}");
+        let (status, body) = call(
+            &router,
+            "CreateStack",
+            &[
+                member("StackName", malformed),
+                member("TemplateBody", TEMPLATE),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {create:?}: expected HTTP 400, got {status} {body}"
+        );
+        assert_eq!(
+            xml_text(&body, "Code").as_deref(),
+            Some("ValidationError"),
+            "case {create:?}: expected <Code>ValidationError</Code>, got {body}"
+        );
+        let expected = name_only_refusal(malformed);
+        assert_eq!(
+            xml_text(&body, "Message").as_deref(),
+            Some(expected.as_str()),
+            "case {create:?}: expected {expected:?}, got {body}"
+        );
+
+        let read = format!("DescribeStacks naming {case}");
+        let (status, body) =
+            call(&router, "DescribeStacks", &[member("StackName", malformed)]).await;
+        assert_eq!(
+            status, 400,
+            "case {read:?}: expected HTTP 400, got {status} {body}"
+        );
+        assert_eq!(
+            xml_text(&body, "Code").as_deref(),
+            Some("ValidationError"),
+            "case {read:?}: expected <Code>ValidationError</Code>, got {body}"
+        );
+        let expected = constraint_refusal("stackName", malformed);
+        let message = xml_text(&body, "Message");
+        assert_eq!(
+            message.as_deref(),
+            Some(expected.as_str()),
+            "case {read:?}: expected {expected:?}, got {message:?}"
+        );
+        // The refusal is made on the INPUT: a value no stack could carry is never diagnosed
+        // as a stack that is missing, which is the only thing telling a caller the two apart.
+        assert!(
+            !message.clone().unwrap_or_default().contains("does not exist"),
+            "case {read:?}: expected no stack-not-found diagnosis for a malformed name, got \
+             {message:?}"
+        );
+    }
+
+    // The two expressions really do admit different values, and not merely state different
+    // sentences: a stack ARN is one of the forms the READ takes, so it reaches the lookup and
+    // is served, while the create — which can be addressed by a name alone — refuses it on the
+    // name expression.
+    let (status, body) = call(&router, "DescribeStacks", &[member("StackName", &stack_id)]).await;
+    assert_eq!(
+        status, 200,
+        "case \"DescribeStacks naming a stack ARN\": expected the stack to be served, got \
+         {status} {body}"
+    );
+    let (status, body) = call(
+        &router,
+        "CreateStack",
+        &[
+            member("StackName", &stack_id),
+            member("TemplateBody", TEMPLATE),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case \"CreateStack naming a stack ARN\": expected HTTP 400, got {status} {body}"
+    );
+    let expected = name_only_refusal(&stack_id);
+    assert_eq!(
+        xml_text(&body, "Message").as_deref(),
+        Some(expected.as_str()),
+        "case \"CreateStack naming a stack ARN\": expected {expected:?}, got {body}"
+    );
+
+    // ...and a WELL-FORMED name nothing holds still reaches the lookup on the read and is
+    // still creatable, so the check above refuses nothing the service would otherwise answer.
+    let (status, body) = call(
+        &router,
+        "DescribeStacks",
+        &[member("StackName", "identifier-expression-absent")],
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case \"a well-formed name nothing holds\": expected HTTP 400, got {status} {body}"
+    );
+    assert_eq!(
+        xml_text(&body, "Message").as_deref(),
+        Some("Stack with id identifier-expression-absent does not exist"),
+        "case \"a well-formed name nothing holds\": expected the not-found refusal, got {body}"
+    );
+    let (status, body) =
+        create_stack(&router, "identifier-expression-absent", TEMPLATE, &[]).await;
+    assert_eq!(
+        status, 200,
+        "case \"a well-formed name nothing holds\": expected the create to be accepted, got \
+         {status} {body}"
+    );
 }
 
 #[tokio::test]
