@@ -11,8 +11,8 @@
 //! download the system logs for the session" — as an address PRESIGNED against this emulator,
 //! valid for the bounded span this service signs such an address for, which a client then
 //! downloads THAT session's own log from; and an `Id` this endpoint holds no session under is
-//! refused with `EntityNotFoundException` in the sentence this service words a session miss
-//! addressed by `Id` with, rather than handed an address for a log that is not there.
+//! refused with `EntityNotFoundException` in the sentence THIS operation words a session miss
+//! with, rather than handed an address for a log that is not there.
 //!
 //! The rows differ along what the rule generalises over: the runtime the session was created
 //! with (the default one, a named Glue version with a worker configuration, a DPU capacity, the
@@ -406,8 +406,8 @@ async fn the_log_follows_the_sessions_statuses_and_statements() {
 }
 
 /// RULE: an `Id` this endpoint resolves no session from is refused as the modelled entity miss,
-/// in the sentence this service words a session miss addressed by `Id` with — and handed no
-/// address at all.
+/// in the sentence THIS operation words a session miss with — fixed text naming the member that
+/// resolved to nothing, carrying no part of the request — and handed no address at all.
 ///
 /// The rows differ along why the id resolves nothing: nothing ever created it, a delete removed
 /// it, and it names a session of another Region.
@@ -465,14 +465,33 @@ async fn an_id_no_session_resolves_from_is_refused_as_the_entity_miss() {
         );
         assert_eq!(
             error_message(&body),
-            messages::session_not_found(id),
-            "case {case}: the miss must name the id that resolved to nothing, got {body}"
+            messages::SYSTEM_LOGS_SESSION_NOT_FOUND,
+            "case {case}: the miss must carry this operation's own fixed sentence, got {body}"
+        );
+        assert!(
+            !error_message(&body).contains(id),
+            "case {case}: the sentence carries no part of the request, got {body}"
         );
         assert!(
             body["SystemLogsUrl"].is_null(),
             "case {case}: a refused call hands out no address, got {body}"
         );
     }
+
+    // And the session READ words the same miss its own way, so the wording is per operation
+    // rather than one sentence shared across the session surfaces.
+    let (status, read) = call(&router, "GetSession", &json!({ "Id": "no-such-session" })).await;
+    assert_eq!(
+        status, 400,
+        "case \"the session read's own miss\": an unresolvable id must be refused, got {status} \
+         with {read}"
+    );
+    assert_eq!(
+        error_message(&read),
+        messages::session_not_found("no-such-session"),
+        "case \"the session read's own miss\": the read keeps the sentence recorded for it, got \
+         {read}"
+    );
 
     // And the id that DOES resolve is still served, so the refusals are about the id.
     let url = system_logs_url(&router, "the session this endpoint holds", "logs-held").await;

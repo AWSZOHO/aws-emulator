@@ -11,9 +11,10 @@
 //! The session is resolved by the whole of its address — the `Id` the request names, in the
 //! Region the call is served in ([`crate::state::ComAmazonawsGlueAwsglueState::sessions`]) —
 //! so an id this endpoint holds no session under is refused with the modelled
-//! `EntityNotFoundException` in the sentence this service words a session miss addressed by
-//! `Id` with ([`crate::state::messages::session_not_found`], the one `GetSession` answers),
-//! rather than handed the address of a log of a session that is not there.
+//! `EntityNotFoundException` in the sentence THIS operation words a session miss with
+//! ([`crate::state::messages::SYSTEM_LOGS_SESSION_NOT_FOUND`], fixed text naming the member
+//! that resolved to nothing and carrying no part of the request), rather than handed the
+//! address of a log of a session that is not there.
 //!
 //! The address itself is presigned against this emulator's own signer
 //! ([`crate::state::session_system_logs_url`]), so a caller that follows it reaches the
@@ -179,9 +180,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let Some(entry) = store.session_mut(&region, &input.id) else {
                 return Err(GetSystemLogsForSessionErrorModeled::EntityNotFoundException(
                     EntityNotFoundException {
-                        // The refusal names the id that resolved to nothing, which is the
-                        // whole address of a session.
-                        message: Some(crate::state::messages::session_not_found(&input.id)),
+                        // This operation's own fixed refusal: it names the member that
+                        // resolved to nothing and carries no value of the request's, so two
+                        // callers missing on two ids are refused in one sentence.
+                        message: Some(
+                            crate::state::messages::SYSTEM_LOGS_SESSION_NOT_FOUND.to_string(),
+                        ),
                         from_federation_source: None,
                     },
                 )

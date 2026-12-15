@@ -944,6 +944,19 @@ pub fn session_id_not_found(session_id: &str) -> String {
 /// recorded independently, so either may be re-worded without the other.
 pub const RUN_STATEMENT_SESSION_NOT_FOUND: &str = "Entity not found";
 
+/// `GetSystemLogsForSession` for an `Id` this endpoint holds no session under.
+///
+/// RECORDED constant, and the whole message: this operation words the session miss with fixed
+/// text naming the MEMBER that resolved to nothing, in the spelling the service writes it in
+/// here (`id`). It has NO variable part — the id the request sent does not appear in it — and
+/// carries no trailing period.
+///
+/// It is therefore neither the session read's own miss ([`session_not_found`]), which names
+/// the id and ends in a period, nor the statement surfaces' ([`session_id_not_found`],
+/// [`RUN_STATEMENT_SESSION_NOT_FOUND`]): this service words the miss per operation, so each
+/// surface carries the sentence recorded for it and none borrows another's.
+pub const SYSTEM_LOGS_SESSION_NOT_FOUND: &str = "Session id not found";
+
 /// A read of the Glue Identity Center configuration of an account that has none
 /// (`GetGlueIdentityCenterConfiguration`), and the delete or update of the same absent
 /// singleton.

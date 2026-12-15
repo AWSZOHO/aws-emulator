@@ -18,6 +18,11 @@
 //! under its own name, and the catalog holds a display-name row for every type it serves,
 //! which this crate's tests keep true.
 //!
+//! WHICH types the catalog publishes a listing entry of their own for is published data too
+//! ([`connection_type_published_under`]): the modelled enum a create names a type from is the
+//! wider set, so a type whose product the catalog publishes under another type is read like
+//! any other and listed under none.
+//!
 //! The VENDOR of a type and the CATEGORIES it is filed under are recorded with the type's own
 //! catalog row instead ([`ConnectionTypeEntry`](super::ConnectionTypeEntry)), beside the
 //! capabilities published for it: `ConnectionTypeBrief$Vendor` is the vendor id of the
@@ -162,7 +167,58 @@ pub const CONNECTION_TYPE_DESCRIPTIONS: &[(&str, &str)] = &[
     // Recorded: the catalog describes this type in a sentence of its own rather than under its
     // entry line, even though the connector is one this service maintains.
     ("BIGQUERY", "Connect to Google BigQuery."),
+    (
+        "BLACKBAUD",
+        "Blackbaud Raiser's Edge NXT is a comprehensive cloud-based fundraising and donor \
+         management software solution built specifically for nonprofits and the entire social \
+         good community.",
+    ),
+    (
+        "CIRCLECI",
+        "CircleCI is a continuous integration and continuous delivery platform. Your CircleCI \
+         account contains data about your projects, pipelines, workflows, and more.",
+    ),
 ];
+
+/// The connection type the catalog publishes the product of `connection_type` under, where
+/// that is ANOTHER type — and `None` for a type the catalog publishes a listing entry of its
+/// own for, which is nearly every one it serves.
+///
+/// The modelled `ConnectionType` enum is the key space of `ConnectionInput$ConnectionType`
+/// ([`crate::ops::types::CONNECTION_TYPE_VALUES`]) and is WIDER than the published catalog:
+/// it also declares a superseded spelling of a product the catalog publishes under another
+/// type. The listing publishes one entry per connector the catalog ships, so a type whose
+/// product is published under another type is not listed beside it, while a read of that type
+/// still answers — it is a type a create admits.
+///
+/// RECORDED catalog data, keyed by the type: which spellings the catalog publishes an entry of
+/// its own for is published by the catalog and not derivable from the names. Source: the
+/// recorded `ListConnectionTypes` page, which carries `BLACKBAUD` — published as the vendor's
+/// Raiser's Edge product ([`CONNECTION_TYPE_DISPLAY_NAMES`]) — and no entry at all for the
+/// NXT spelling of the same product, the next entry in connection-type order being `CIRCLECI`.
+/// Two spellings of one product are NOT by themselves one entry: the same page carries both
+/// `PIPEDIVE` and `PIPEDRIVE`, so a row belongs here only where a recorded listing shows the
+/// type absent.
+#[must_use]
+pub fn connection_type_published_under(connection_type: &str) -> Option<&'static str> {
+    CONNECTION_TYPES_PUBLISHED_UNDER_ANOTHER_TYPE
+        .iter()
+        .find_map(|(declared, published_as)| (*declared == connection_type).then_some(*published_as))
+}
+
+/// Whether the catalog publishes a listing entry OF ITS OWN for `connection_type`, as against
+/// a type whose product it publishes under another type
+/// ([`connection_type_published_under`]).
+#[must_use]
+pub fn publishes_own_listing_entry(connection_type: &str) -> bool {
+    connection_type_published_under(connection_type).is_none()
+}
+
+/// The modelled connection types the catalog publishes no listing entry of their own for:
+/// the type, then the type its product is published under. See
+/// [`connection_type_published_under`].
+pub const CONNECTION_TYPES_PUBLISHED_UNDER_ANOTHER_TYPE: &[(&str, &str)] =
+    &[("BLACKBAUDRAISEREDGENXT", "BLACKBAUD")];
 
 /// Whether the catalog publishes a logo asset OF ITS OWN for `connection_type`, as against
 /// the shared default one every other type resolves to
@@ -244,6 +300,10 @@ pub const CONNECTION_TYPE_DISPLAY_NAMES: &[(&str, &str)] = &[
         "Microsoft Dynamics 365 Finance and Operations",
     ),
     ("MICROSOFTTEAMS", "Microsoft Teams"),
+    // The NXT spelling of the product `BLACKBAUD` is published as: a type the catalog
+    // publishes no listing entry of its own for
+    // ([`CONNECTION_TYPES_PUBLISHED_UNDER_ANOTHER_TYPE`]), displayed under its own name by the
+    // read of it that a create of the type still admits.
     ("BLACKBAUDRAISEREDGENXT", "Blackbaud Raiser's Edge NXT"),
     ("MAILCHIMP", "Mailchimp"),
     ("GITLAB", "GitLab"),
@@ -257,7 +317,9 @@ pub const CONNECTION_TYPE_DISPLAY_NAMES: &[(&str, &str)] = &[
     ("AZURECOSMOS", "Azure Cosmos"),
     ("AZURESQL", "Azure SQL"),
     ("BIGQUERY", "Google BigQuery"),
-    ("BLACKBAUD", "Blackbaud"),
+    // Recorded: the catalog publishes this connector under the vendor's product name, which is
+    // the Raiser's Edge product rather than the vendor's own name.
+    ("BLACKBAUD", "Blackbaud Raiser's Edge"),
     ("CLOUDERAHIVE", "Cloudera Hive"),
     ("CLOUDERAIMPALA", "Cloudera Impala"),
     ("CLOUDWATCH", "Amazon CloudWatch Logs"),
@@ -321,6 +383,34 @@ mod tests {
                 connection_type_entry(declared).is_some(),
                 "case {declared}: {display_name} is published for a type the catalog does not \
                  serve"
+            );
+        }
+    }
+
+    /// A type whose product the catalog publishes under ANOTHER type names a type the service
+    /// serves, and the type it is published under is itself one the catalog publishes a listing
+    /// entry for — so the product is published exactly once and under a type that is listed.
+    #[test]
+    fn a_product_published_under_another_type_is_published_exactly_once() {
+        for (declared, published_under) in CONNECTION_TYPES_PUBLISHED_UNDER_ANOTHER_TYPE {
+            assert!(
+                connection_type_entry(declared).is_some(),
+                "case {declared}: the catalog serves no such type"
+            );
+            assert!(
+                connection_type_entry(published_under).is_some(),
+                "case {declared}: it is published under {published_under}, which the catalog \
+                 does not serve"
+            );
+            assert!(
+                publishes_own_listing_entry(published_under),
+                "case {declared}: it is published under {published_under}, which carries no \
+                 listing entry of its own either"
+            );
+            assert!(
+                !publishes_own_listing_entry(declared),
+                "case {declared}: a type published under another carries no listing entry of \
+                 its own"
             );
         }
     }

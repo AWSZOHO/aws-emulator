@@ -3,7 +3,10 @@
 //! @op ListConnectionTypes
 //!
 //! Reports the connection types a connection can be created with — the connectors the
-//! service itself ships ([`crate::state::CONNECTION_TYPE_CATALOG`]) beside the custom ones
+//! service itself ships ([`crate::state::CONNECTION_TYPE_CATALOG`], one entry per connector
+//! the catalog publishes one for: a modelled type whose product the catalog publishes under
+//! another type carries no entry of its own,
+//! [`crate::state::connection_type_published_under`]) beside the custom ones
 //! this account registered
 //! ([`crate::state::ComAmazonawsGlueAwsglueState::registered_connection_types`]) — one
 //! `MaxResults`-sized page at a time in connection-type order, with a `NextToken` that
@@ -259,6 +262,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it carries the prefix its registration requires, which no modelled value has.
         let mut listed: Vec<Listed<'_>> = crate::state::CONNECTION_TYPE_CATALOG
             .iter()
+            // One entry per connector the catalog ships: a modelled type whose product the
+            // catalog publishes under ANOTHER type is read and created like any other and
+            // listed under none, so the discovery listing does not publish one product twice
+            // ([`crate::state::connection_type_published_under`]).
+            .filter(|entry| crate::state::publishes_own_listing_entry(entry.connection_type))
             .map(Listed::Shipped)
             .chain(
                 store

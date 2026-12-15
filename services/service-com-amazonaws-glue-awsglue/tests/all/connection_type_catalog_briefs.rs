@@ -31,6 +31,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::ops::types::CONNECTION_TYPE_VALUES;
+use service_com_amazonaws_glue_awsglue::state::publishes_own_listing_entry;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{emulator, ok, string_list};
@@ -403,7 +404,8 @@ fn published_documentation(connection_type: &str, vendor: &str) -> Option<String
         })
 }
 
-/// And the publication rules hold for EVERY type the service serves: each brief publishes a
+/// And the publication rules hold for EVERY type the catalog publishes an entry for: each brief
+/// publishes a
 /// vendor id, names an address in this service's documentation exactly for the types published
 /// under this service's own vendor id, and describes the type without quoting the token the
 /// request addresses it by.
@@ -413,8 +415,11 @@ async fn every_served_type_is_published_under_the_same_rules() {
     let briefs = briefs_of(&router).await;
     assert_eq!(
         briefs.len(),
-        CONNECTION_TYPE_VALUES.len(),
-        "expected one brief per type a connection can be created with, got {:?}",
+        CONNECTION_TYPE_VALUES
+            .iter()
+            .filter(|connection_type| publishes_own_listing_entry(connection_type))
+            .count(),
+        "expected one brief per type the catalog publishes an entry of its own for, got {:?}",
         briefs.keys().collect::<Vec<&String>>()
     );
 

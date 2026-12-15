@@ -31,7 +31,9 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::ops::types::CONNECTION_TYPE_VALUES;
-use service_com_amazonaws_glue_awsglue::state::{encode_page_token, listing_scope, PageTokens};
+use service_com_amazonaws_glue_awsglue::state::{
+    encode_page_token, listing_scope, publishes_own_listing_entry, PageTokens,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{call, emulator, error_code, error_message, ok};
@@ -241,9 +243,11 @@ async fn brief_of(router: &MultiServiceRouter, connection_type: &str) -> Value {
     found.remove(0)
 }
 
-/// EVERY connection type a connection can be created with is listed, each exactly once, and
-/// the listing reports no type the service does not serve. The order is the service's own and
-/// is stable: two walks of the same store report the same sequence.
+/// EVERY connection type the catalog publishes an entry of its own for is listed, each exactly
+/// once, and the listing reports no type the service does not serve. A modelled type whose
+/// product the catalog publishes under another type carries no entry of its own, so the listing
+/// publishes one product once. The order is the service's own and is stable: two walks of the
+/// same store report the same sequence.
 #[tokio::test]
 async fn every_connection_type_the_service_serves_is_listed_exactly_once() {
     let router = emulator();
@@ -260,8 +264,12 @@ async fn every_connection_type_the_service_serves_is_listed_exactly_once() {
             .iter()
             .map(|name| name.as_str())
             .collect::<BTreeSet<&str>>(),
-        CONNECTION_TYPE_VALUES.iter().copied().collect::<BTreeSet<&str>>(),
-        "the listing must report exactly the types a connection can be created with, got \
+        CONNECTION_TYPE_VALUES
+            .iter()
+            .copied()
+            .filter(|connection_type| publishes_own_listing_entry(connection_type))
+            .collect::<BTreeSet<&str>>(),
+        "the listing must report exactly the types the catalog publishes an entry for, got \
          {reported:?}"
     );
     assert_eq!(
