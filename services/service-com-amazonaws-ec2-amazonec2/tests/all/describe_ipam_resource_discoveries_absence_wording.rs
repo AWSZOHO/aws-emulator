@@ -14,8 +14,9 @@
 //!
 //! The rows differ along what the rule generalises over: the id's digit count (the length EC2
 //! mints at, longer, and shorter), its digits (all-zero and mixed), and how many ids one
-//! request names — crossed, for each id, with the sibling operation that words the same absence
-//! its own way.
+//! request names — crossed, for each id, with EVERY sibling operation of this crate that
+//! resolves an `IpamResourceDiscoveryId` ([`siblings`]), each of which words the same absence
+//! its own way, so the two sentences cannot be collapsed into one.
 
 use ec2::state::INVALID_IPAM_RESOURCE_DISCOVERY_ID_NOT_FOUND;
 use service_com_amazonaws_ec2_amazonec2 as ec2;
@@ -44,9 +45,43 @@ fn described(id: &str) -> String {
     format!("The IPAM resource discovery ({id}) does not exist.")
 }
 
-/// The sentence the operations that MUTATE a discovery word the same absence with.
+/// The sentence the operations that MUTATE a discovery, or read THROUGH one, word the same
+/// absence with.
 fn mutated(id: &str) -> String {
     format!("The ipam-resource-discovery ID '{id}' does not exist")
+}
+
+/// Every OTHER operation of this crate that resolves an `IpamResourceDiscoveryId`, with the
+/// further required members each one takes beside it
+/// (`smithy_query(query="operation",operation="AssociateIpamResourceDiscovery,ModifyIpamResourceDiscovery,DeleteIpamResourceDiscovery,GetIpamDiscoveredAccounts,GetIpamDiscoveredPublicAddresses,GetIpamDiscoveredRoutes")`):
+/// the id-type sentence is what each of them words an absent discovery with, whether it
+/// mutates the discovery or only reads through it.
+///
+/// `AssociateIpamResourceDiscovery` is the one of them naming a SECOND resource, and it is
+/// given `held_ipam` — an IPAM the account really holds — so its row asks only how the
+/// discovery's absence is worded rather than which of two absences a request naming two of them
+/// is answered about.
+fn siblings(held_ipam: &str) -> Vec<(&'static str, Vec<(String, String)>)> {
+    vec![
+        ("ModifyIpamResourceDiscovery", Vec::new()),
+        ("DeleteIpamResourceDiscovery", Vec::new()),
+        (
+            "AssociateIpamResourceDiscovery",
+            vec![param("IpamId", held_ipam)],
+        ),
+        (
+            "GetIpamDiscoveredAccounts",
+            vec![param("DiscoveryRegion", REGION)],
+        ),
+        (
+            "GetIpamDiscoveredPublicAddresses",
+            vec![param("AddressRegion", REGION)],
+        ),
+        (
+            "GetIpamDiscoveredRoutes",
+            vec![param("ResourceRegion", REGION)],
+        ),
+    ]
 }
 
 #[tokio::test]
@@ -62,6 +97,17 @@ async fn the_describe_words_an_absent_discovery_in_its_own_sentence() {
     );
     let held = element(&body, "ipamResourceDiscoveryId")
         .unwrap_or_else(|| panic!("the create must report the discovery it minted, got {body}"));
+
+    // An IPAM the account really holds, for the sibling row that names one beside the
+    // discovery.
+    let (status, body) = call(&router, REGION, "CreateIpam", &[]).await;
+    assert_eq!(
+        status, 200,
+        "the IPAM the association names must be served, got {status} with body {body}"
+    );
+    let held_ipam = element(&body, "ipamId")
+        .unwrap_or_else(|| panic!("the create must report the IPAM it minted, got {body}"));
+    let siblings = siblings(&held_ipam);
 
     for absent in ABSENT {
         let case = format!("DescribeIpamResourceDiscoveries over {absent}");
@@ -117,15 +163,11 @@ async fn the_describe_words_an_absent_discovery_in_its_own_sentence() {
 
         // And the sibling operations keep their own wording for the SAME absent id, which is
         // what scopes the rule to the operation rather than to the id kind.
-        for action in ["ModifyIpamResourceDiscovery", "DeleteIpamResourceDiscovery"] {
+        for (action, extra) in &siblings {
             let case = format!("{action} over {absent}");
-            let (status, body) = call(
-                &router,
-                REGION,
-                action,
-                &[param("IpamResourceDiscoveryId", absent)],
-            )
-            .await;
+            let mut params = vec![param("IpamResourceDiscoveryId", absent)];
+            params.extend(extra.iter().cloned());
+            let (status, body) = call(&router, REGION, action, &params).await;
             assert_eq!(
                 status, 400,
                 "case {case:?}: expected HTTP 400, got {status} with body {body}"
