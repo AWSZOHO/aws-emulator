@@ -27,7 +27,9 @@
 //!   its series holds**: "the number of periods over which data is compared to the specified
 //!   threshold" is `EvaluationPeriods`, so the alarm reports `ALARM` once every one of those
 //!   periods stands on the breaching side of its `Threshold`, and does not while one of them does
-//!   not — whichever of the windows the datapoints were published into.
+//!   not — whichever of the windows the datapoints were published into, and in EITHER direction,
+//!   so an alarm that reported `ALARM` leaves it again once a period it evaluates no longer
+//!   breaches.
 //! * **A stack that has been deleted is answered for by name no longer**: `DescribeStackResources`
 //!   refuses with the sentence that names the stack the request asked about.
 //! * **Every read the diagnosis is made of answers from the deployed estate, and making it
@@ -1243,6 +1245,67 @@ async fn a_deployed_latency_estate_reaches_a_verdict_on_its_breach() {
             );
             tokio::time::sleep(LOOK_AGAIN_AFTER).await;
         }
+    }
+
+    // ---- ...and that verdict is REVERSIBLE, which is the other half of the same rule: the alarm
+    // reports ALARM only while its evaluated periods stand on the breaching side of its threshold,
+    // so the one that reported it follows its own series back as soon as a period it evaluates no
+    // longer does. Nothing fills a breaching window from here on and the workload's flag reads
+    // healthy, so the next period to close holds the workload's own healthy readings alone — and
+    // the alarm an automation is keyed on arms again instead of latching on the breach it saw.
+    let recovered = {
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            let reported = described_alarm(&router, case, &alarm_name).await;
+            let state = reported["StateValue"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            assert!(
+                STATE_VALUES.contains(&state.as_str()),
+                "case {case:?}: expected a modelled StateValue, got {state:?} in {reported}"
+            );
+            if state == "OK" {
+                break reported;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "case {case:?}: expected the alarm to leave ALARM once a period it evaluates no \
+                 longer breaches the threshold {THRESHOLD}, last read {reported}"
+            );
+            tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+        }
+    };
+    // ...and it came back on the workload's OWN readings rather than on an absent series: the
+    // newest window of the alarmed series the read answers with stands under the threshold, so the
+    // datapoints the recovered verdict was computed over are really there.
+    let newest_healthy = series(
+        &router,
+        case,
+        ALARMED_COMPONENT,
+        now_secs() - 2 * ALARM_PERIOD,
+        2 * ALARM_PERIOD,
+        ALARM_PERIOD,
+        "p90",
+    )
+    .await
+    .into_iter()
+    .max_by(|(left, _), (right, _)| left.total_cmp(right));
+    assert!(
+        newest_healthy.is_some_and(|(_at, p90)| p90 <= THRESHOLD),
+        "case {case:?}: expected the recovered alarm's series to hold a newest window under the \
+         threshold {THRESHOLD}, got {newest_healthy:?}"
+    );
+    // ...and coming back leaves the configuration the stack declared alone, exactly as going into
+    // ALARM did: both transitions are readings of the series, not rewrites of the alarm.
+    for (member, wanted) in &declared {
+        assert_eq!(
+            recovered.get(*member),
+            Some(wanted),
+            "case {case:?}: expected the recovered alarm to still report {member} as declared \
+             ({wanted}), got {:?} in {recovered}",
+            recovered.get(*member)
+        );
     }
 
     // ---- ...and both flags the estate deployed are found by the HIERARCHY they live in, which is

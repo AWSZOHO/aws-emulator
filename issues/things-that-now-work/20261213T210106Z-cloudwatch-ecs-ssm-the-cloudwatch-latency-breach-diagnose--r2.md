@@ -9,6 +9,32 @@ Issue-Commit: 8adc569ad4617e2ff6201f7761fbec4bb5466b44
 
 # cloudwatch__ecs__ssm: the CloudWatch latency-breach diagnose lifecycle AGAIN reaches no verdict — the deployed p90-alarm / metric / SSM-flag estate never produces the state its bounded waits block on
 
+## Resolution (cause 1 of 1 DECLINED: a per-run budget — the estate converges, and the one leg nothing pinned is now pinned)
+
+Driven end to end against this checkout, the whole six-phase trajectory grades: the stack settles
+CREATE_COMPLETE with every declared output, `DescribeAlarms` reports the declared high-resolution
+p90 alarm member for member, the deployed service reaches 1/1 with the container's first `awslogs`
+stream under the declared prefix, two publishes of one window accumulate at either storage
+resolution and at every read period, the live series stands above the threshold on the `degraded`
+flag and under it on `healthy`, the alarm's own verdict follows its series into `ALARM` and back
+out, the hierarchy read reports both flags, the service drains and the stack deletes. Every read
+the lifecycle blocks on answers from the state its owning service holds, so none of the remedies
+the report proposes is missing.
+
+What is left is clock the alarm's OWN declaration asks for, which is the same on AWS: `Period` 30 x
+`EvaluationPeriods` 3 is 90 s of CLOSED breaching windows before the alarm may report `ALARM`, and
+a further period before it may leave it — longer, on their own, than the whole 60 s the replay is
+given, while the lifecycle's own phase waits are 180 s and 300 s and its round deadline is 600 s.
+The report itself lists that budget among the values that "are per-run values and are not
+themselves requirements", so the cause is declined rather than implemented: compressing a period
+the caller declared would make a correct answer wrong.
+
+What the resolution ADDS is the half of the alarm-verdict rule nothing pinned — the RE-crossing the
+report names. `core/router/tests/all/cloudwatch_latency_breach_diagnose_estate.rs` now also asserts
+that the deployed alarm leaves `ALARM` once a period it evaluates no longer breaches, with the
+configuration the stack declared unchanged by either transition, so an automation keyed on the
+transition arms again instead of latching on the breach it saw.
+
 > _Note: this issue was identified against the code base at commit `8adc569ad4617e2ff6201f7761fbec4bb5466b44`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
