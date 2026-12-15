@@ -150,7 +150,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
         let name = crate::state::resolve_table_name_in(&input.table_name, &region).map_err(lift)?;
-        let source = &input.input_s3_configuration;
+        // The two S3 locations this operation reads and reports into, with the members that
+        // RESOLVE settled: each bucket's owner, resolved to the requester's own account where
+        // the request named none, and the source's compression, resolved to the value its
+        // member defaults to ([`crate::state::resolved_input_s3_configuration`]). They are
+        // resolved HERE, ahead of the token comparison and of the record, so what the task
+        // reads, what two requests are compared on and what every reader reports are one.
+        let source = crate::state::resolved_input_s3_configuration(&input.input_s3_configuration);
+        let destination =
+            crate::state::resolved_output_s3_configuration(&input.output_s3_configuration);
+        let source = &source;
         // The format the source is read in, which every request states
         // (`InputS3Configuration$InputFormat` is `@required`), and the compression it is
         // read with, resolved to what that member defaults to where the request named none —
@@ -178,7 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let signature = crate::state::bulk_put_request_signature(
             &name,
             source,
-            &input.output_s3_configuration,
+            &destination,
             input.max_write_request_units,
             input.performance_tier.as_deref(),
         );
@@ -381,8 +390,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             table_name: name.clone(),
             table_id,
             client_token: input.client_token.clone(),
-            input_s3_configuration: input.input_s3_configuration.clone(),
-            output_s3_configuration: input.output_s3_configuration.clone(),
+            input_s3_configuration: source.clone(),
+            output_s3_configuration: destination.clone(),
             max_write_request_units: input.max_write_request_units,
             performance_tier: input.performance_tier.clone(),
             started_at: crate::state::at_timestamp_precision(now),

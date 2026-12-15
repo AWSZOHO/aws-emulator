@@ -2381,21 +2381,41 @@ fn stated_clause_form(violation: &Violation, forms: ClauseForms, alone: bool) ->
 }
 
 /// `violation` with the one requirement this service states differently from the
-/// framework's renderer: a `@pattern`, whose expression is stated WITHOUT the anchoring
-/// the model spells it with (`crate::state::pattern_requirement` states the rule and is
-/// the other half of it — the clause form that echoes no value already goes through it).
-/// Everything else about the violation, and every other requirement, is the renderer's
-/// own.
+/// framework's renderer: a `@pattern`, whose expression is stated as the service PUBLISHES
+/// it for that member ([`published_pattern`]). Everything else about the violation, and
+/// every other requirement, is the renderer's own.
 fn as_stated(violation: &Violation) -> Violation {
     match &violation.kind {
         ViolationKind::Pattern(pattern) => restoring_the_elided_value(Violation {
-            kind: ViolationKind::Pattern(
-                ::service_common::validation::unanchored(pattern).to_string(),
-            ),
+            kind: ViolationKind::Pattern(published_pattern(&violation.path, pattern)),
             ..violation.clone()
         }),
         _ => restoring_the_elided_value(quoting_the_submitted_collection(violation)),
     }
+}
+
+/// The members whose `@pattern` refusal quotes the expression the model declares VERBATIM,
+/// anchors included, each named by the member the validating walk reports it under (the LAST
+/// segment of the path, so the same member is matched wherever the input nests it \u2014 the S3
+/// location of a bulk operation carries its bucket one level down and the export surface
+/// carries the same member at the top of its input).
+///
+/// Every OTHER member's refusal states the expression without the `^` / `$` the model spells
+/// it with ([`crate::state::pattern_requirement`] states that rule, and the table-naming and
+/// pagination-cursor members this service pins are recorded stating it): what a refusal
+/// quotes is the expression the SERVICE publishes for the member, which for the members below
+/// is the model's own anchored expression. Nothing in the model tells the two groups apart \u2014
+/// one trait, two published expressions \u2014 so this list is the only place the difference is
+/// recorded, and a member later observed to publish its anchors is a row here.
+/// `tests/all/bulk_put_items_pattern_clause.rs` reads both groups back side by side.
+const VERBATIM_PATTERN_MEMBERS: &[&str] = &["clientToken", "s3Bucket", "s3BucketOwner"];
+
+/// The expression a clause about the `@pattern` of the member at `path` quotes.
+fn published_pattern(path: &str, pattern: &str) -> String {
+    if VERBATIM_PATTERN_MEMBERS.contains(&leaf_member(path)) {
+        return pattern.to_string();
+    }
+    ::service_common::validation::unanchored(pattern)
 }
 
 /// `violation` with the value half the validating walk ELIDED restored to the whole value
@@ -2525,6 +2545,9 @@ enum SelfWordedMember {
     ExportArn,
     /// An ARN naming an IMPORT, resolved by `crate::state::check_import_arn`.
     ImportArn,
+    /// An ARN naming a BULK OPERATION — the member the two bulk-operation management calls
+    /// address their work by — resolved by `crate::state::check_bulk_operation_arn`.
+    BulkOperationArn,
     /// An ARN naming a TABLE and nothing else — the member the export surface and the two
     /// control-plane listings of this service address a table by — resolved by
     /// `crate::state::check_table_arn`.
@@ -2603,6 +2626,7 @@ fn self_worded_member(path: &str) -> Option<SelfWordedMember> {
         "backupArn" => Some(SelfWordedMember::BackupArn),
         "exportArn" => Some(SelfWordedMember::ExportArn),
         "importArn" => Some(SelfWordedMember::ImportArn),
+        crate::state::BULK_OPERATION_ARN_MEMBER_PATH => Some(SelfWordedMember::BulkOperationArn),
         "tableArn" => Some(SelfWordedMember::TableArn),
         crate::state::SOURCE_TABLE_ARN_MEMBER_PATH => {
             Some(SelfWordedMember::RestoreSourceTableArn)
@@ -2619,6 +2643,9 @@ impl SelfWordedMember {
             Self::BackupArn => Some(crate::state::INVALID_BACKUP_ARN_MESSAGE.to_string()),
             Self::ExportArn => Some(crate::state::INVALID_EXPORT_ARN_MESSAGE.to_string()),
             Self::ImportArn => Some(crate::state::INVALID_IMPORT_ARN_MESSAGE.to_string()),
+            Self::BulkOperationArn => {
+                Some(crate::state::INVALID_BULK_OPERATION_ARN.to_string())
+            }
             Self::TableArn => Some(crate::state::invalid_table_arn_message()),
             // The rule this member's resolution states is the one every ARN keeps, so it
             // answers for a value that is no ARN at all and for nothing else: a value

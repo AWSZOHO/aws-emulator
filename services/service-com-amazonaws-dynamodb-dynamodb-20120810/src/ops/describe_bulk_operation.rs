@@ -98,10 +98,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
         let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
-        // The selector, held to the form a bulk operation's ARN takes before anything is
-        // looked up: a value that addresses no bulk operation is a fault in the request
-        // rather than a resource that is not there.
-        crate::state::resolve_bulk_operation_arn(&input.bulk_operation_arn).map_err(lift)?;
+        // The selector, held to the form a bulk operation's ARN takes IN THE SCOPE THIS
+        // REQUEST REACHED before anything is looked up: a value that addresses no bulk
+        // operation of this endpoint is a fault in the request rather than a resource that is
+        // not there.
+        crate::state::check_bulk_operation_arn(&input.bulk_operation_arn, &region).map_err(lift)?;
         // WHO this request speaks for, resolved before this service's store is locked: a
         // bulk operation carries no policy of its own, so the call is authorized against the
         // caller's own identity-based documents over the account's table namespace

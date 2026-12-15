@@ -6,17 +6,20 @@
 //! RULE under test: every operation target this endpoint BINDS is routed to its own handler
 //! and answered with that operation's own response — its validation refusal, its
 //! not-found refusal, or the resource it reports — and only a target the endpoint binds
-//! NOTHING for is answered with the front door's unknown-operation class. So a value that is
-//! no bulk-operation ARN is a `ValidationException` naming that fault, an ARN the account
-//! holds no operation under is a `ResourceNotFoundException`, a reader reports the operation
-//! from the catalogue, and a cancel stops it — all four distinguishable from "this API does
-//! not exist".
+//! NOTHING for is answered with the front door's unknown-operation class. So a value that
+//! cannot be READ as a bulk operation's ARN is a `ValidationException` naming that fault, one
+//! that reads and addresses no operation of this endpoint is the surface's own request
+//! refusal, an in-scope ARN the catalogue holds no operation under is a
+//! `ResourceNotFoundException`, a reader reports the operation from the catalogue, and a
+//! cancel stops it — all five distinguishable from "this API does not exist".
 //!
 //! The rows span what the rule generalises over: WHICH of the bound targets was named (both
-//! management calls, each driven through every row), HOW the addressed value fails the ARN
-//! form (no ARN at all, an empty value, too few fields, an empty field, another service's
-//! ARN, another resource type, a mis-spelled resource type, no resource id), and WHICH state
-//! the addressed operation is in (absent, running, cancelling, finished).
+//! management calls, each driven through every row), HOW the addressed value fails (no ARN at
+//! all, a value outside either end of the member's declared length, too few fields, another
+//! service's ARN, another resource type, a mis-spelled resource type, a resource id past the
+//! width a resource id has, a resource id of no form an operation carries, an empty field,
+//! another region, another account, another partition), and WHICH state the addressed
+//! operation is in (absent, running, cancelling, finished).
 //!
 //! What a cancel did is read back through `DescribeBulkOperation` AND `ListBulkOperations` —
 //! the two readers a client observes a bulk operation with — so the assertions are about
@@ -204,9 +207,10 @@ async fn a_value_that_addresses_no_bulk_operation_is_refused_as_that_fault() {
     let (router, _engine) = seeded().await;
 
     // Each row: the case, and the value the request addresses. They span the ways a value
-    // fails the form a bulk operation's ARN takes. Every row is at least as long as the
-    // member's own minimum (the length bound below), so what refuses it is the form and not
-    // that bound.
+    // cannot be READ as a bulk operation's ARN at all — no ARN, another service's, another
+    // resource of this service, or a resource id past the width any resource of this service
+    // is addressed by. Every row is at least as long as the member's own minimum (the length
+    // bound below), so what refuses it is the form and not that bound.
     let rows: Vec<(&str, Value)> = vec![
         (
             "no ARN at all",
@@ -221,14 +225,6 @@ async fn a_value_that_addresses_no_bulk_operation_is_refused_as_that_fault() {
             json!("arn:aws:dynamodb:us-east-1:000000000000"),
         ),
         (
-            "an empty region field",
-            json!("arn:aws:dynamodb::000000000000:bulk-operation/1"),
-        ),
-        (
-            "an empty account field",
-            json!("arn:aws:dynamodb:us-east-1::bulk-operation/1"),
-        ),
-        (
             "another service's ARN",
             json!("arn:aws:s3:us-east-1:000000000000:bulk-operation/1"),
         ),
@@ -241,12 +237,18 @@ async fn a_value_that_addresses_no_bulk_operation_is_refused_as_that_fault() {
             json!("arn:aws:dynamodb:us-east-1:000000000000:bulkoperation/1"),
         ),
         (
-            "no resource id after the type",
-            json!("arn:aws:dynamodb:us-east-1:000000000000:bulk-operation/"),
-        ),
-        (
             "no resource path at all",
             json!("arn:aws:dynamodb:us-east-1:000000000000:bulk-operation"),
+        ),
+        // One character past the width a resource id of this service has (255 characters, the
+        // ceiling `smithy_query(query="shape", shape="com.amazonaws.dynamodb#TableName")` and
+        // `#S3Bucket` both carry), so there is no resource id there to read.
+        (
+            "a resource id one character past the width a resource id has",
+            json!(format!(
+                "arn:aws:dynamodb:{REGION}:000000000000:bulk-operation/{}",
+                "a".repeat(256)
+            )),
         ),
     ];
 
@@ -271,31 +273,93 @@ async fn a_value_that_addresses_no_bulk_operation_is_refused_as_that_fault() {
         }
     }
 
-    // A value outside the LENGTH the member declares is refused by that bound instead, in
-    // the clause the validating walk states for it — the member declares it
-    // (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#BulkOperationArn")` gives
-    // `@length` 37..1024), so no handler reads it: the empty value and one character short of
-    // the minimum are below it, and a value one past 1024 characters is above it.
+    // An ARN this service DOES read field by field and can place no operation under is
+    // refused in the surface's own request sentence instead: the resource id takes a form no
+    // operation of this service carries, or the partition, account or region is one this
+    // endpoint does not serve. The rows span both halves, and the resource id at the width
+    // above — the published bound itself — is served by this half rather than the one above.
+    let names_no_operation = state::bulk_operation_arn_names_no_operation()
+        .message()
+        .to_string();
+    let rows: Vec<(&str, Value)> = vec![
+        (
+            "a resource id of no form an operation carries",
+            json!("arn:aws:dynamodb:us-east-1:000000000000:bulk-operation/1"),
+        ),
+        (
+            "no resource id after the type",
+            json!("arn:aws:dynamodb:us-east-1:000000000000:bulk-operation/"),
+        ),
+        (
+            "a resource id with a further path under it",
+            json!("arn:aws:dynamodb:us-east-1:000000000000:bulk-operation/1/2"),
+        ),
+        (
+            "a resource id at the width a resource id has",
+            json!(format!(
+                "arn:aws:dynamodb:{REGION}:000000000000:bulk-operation/{}",
+                "a".repeat(255)
+            )),
+        ),
+        (
+            "an empty region field",
+            json!("arn:aws:dynamodb::000000000000:bulk-operation/00000000000000-abcdef12"),
+        ),
+        (
+            "an empty account field",
+            json!("arn:aws:dynamodb:us-east-1::bulk-operation/00000000000000-abcdef12"),
+        ),
+        (
+            "another region",
+            json!(state::new_bulk_operation_arn("eu-west-1", SystemTime::now())),
+        ),
+        (
+            "another account",
+            json!("arn:aws:dynamodb:us-east-1:111122223333:bulk-operation/00000000000000-abcdef12"),
+        ),
+        (
+            "another partition",
+            json!(format!(
+                "arn:aws-cn:dynamodb:{REGION}:000000000000:bulk-operation/00000000000000-abcdef12"
+            )),
+        ),
+    ];
+
+    for (case, addressed) in rows {
+        for operation in MANAGEMENT_CALLS {
+            let (status, answered) =
+                call(&router, operation, json!({"BulkOperationArn": addressed})).await;
+            assert_eq!(
+                (status, error_type(&answered)),
+                (400, VALIDATION_TYPE.to_string()),
+                "case {case:?} ({operation}): expected 400 {VALIDATION_TYPE}, got {status} with \
+                 {answered}"
+            );
+            let stated = message(&answered);
+            assert_eq!(
+                stated, names_no_operation,
+                "case {case:?} ({operation}): expected the message {names_no_operation:?}, got \
+                 {stated:?}"
+            );
+        }
+    }
+
+    // A value outside the LENGTH the member declares addresses no bulk operation either, so
+    // it earns that SAME fixed sentence: the member is read through this service's own
+    // resolution of a bulk-operation ARN rather than held to the bound the model declares on
+    // it (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#BulkOperationArn")`
+    // gives `@length` 37..1024), so neither end of that bound is reported as a constraint
+    // clause and no rejected value is echoed back. Each published bound is covered: the empty
+    // value and one character short of the minimum are below it, and a value one past 1024
+    // characters is above it.
     let too_long = format!(
         "arn:aws:dynamodb:{REGION}:000000000000:bulk-operation/{}",
         "a".repeat(1025)
     );
-    for (case, addressed, requirement) in [
-        (
-            "the empty value",
-            String::new(),
-            "Member must have length greater than or equal to 37",
-        ),
-        (
-            "one character short of the minimum",
-            "a".repeat(36),
-            "Member must have length greater than or equal to 37",
-        ),
-        (
-            "one character past the maximum",
-            too_long,
-            "Member must have length less than or equal to 1024",
-        ),
+    for (case, addressed) in [
+        ("the empty value", String::new()),
+        ("one character short of the minimum", "a".repeat(36)),
+        ("one character past the maximum", too_long),
     ] {
         for operation in MANAGEMENT_CALLS {
             let (status, answered) = call(
@@ -311,11 +375,15 @@ async fn a_value_that_addresses_no_bulk_operation_is_refused_as_that_fault() {
                 "case {case:?} ({operation}): expected 400 {VALIDATION_TYPE}, got {status} with \
                  {answered}"
             );
+            assert_eq!(
+                stated,
+                state::INVALID_BULK_OPERATION_ARN,
+                "case {case:?} ({operation}): expected the message {:?}, got {stated:?}",
+                state::INVALID_BULK_OPERATION_ARN
+            );
             assert!(
-                stated.contains(&format!(
-                    "at 'bulkOperationArn' failed to satisfy constraint: {requirement}"
-                )),
-                "case {case:?} ({operation}): expected the clause stating {requirement:?}, got \
+                !stated.contains(&addressed) || addressed.is_empty(),
+                "case {case:?} ({operation}): the refused value is not echoed back, got \
                  {stated:?}"
             );
         }
@@ -379,15 +447,19 @@ async fn an_arn_the_account_holds_no_operation_under_is_not_found() {
     // and not about an empty catalogue.
     let held = seed_running(&engine);
 
-    // Each row: the case and the well-formed ARN it addresses. They span an ARN of this
-    // endpoint's own region, one of another region, and one of another account.
+    // Each row: the case and the IN-SCOPE ARN it addresses — an ARN of the partition, account
+    // and region this request reached, which is the only kind the catalogue could hold an
+    // operation under. An ARN of any other scope is no bulk-operation ARN of this endpoint at
+    // all and is refused as that fault instead (the rows of
+    // `a_value_that_addresses_no_bulk_operation_is_refused_as_that_fault`).
     let minted = state::new_bulk_operation_arn(REGION, SystemTime::now());
-    let elsewhere = state::new_bulk_operation_arn("eu-west-1", SystemTime::now());
-    let other_account = "arn:aws:dynamodb:us-east-1:111122223333:bulk-operation/00000000-abcdef12";
+    let other_id = state::bulk_operation_arn(REGION, "00000000000000-abcdef12");
     let rows: Vec<(&str, String)> = vec![
-        ("an ARN of this region the catalogue holds nothing under", minted),
-        ("an ARN of another region", elsewhere),
-        ("an ARN of another account", other_account.to_string()),
+        (
+            "an ARN of this region the catalogue holds nothing under",
+            minted,
+        ),
+        ("an ARN whose id no operation was minted with", other_id),
     ];
 
     for (case, addressed) in rows {
@@ -400,7 +472,7 @@ async fn an_arn_the_account_holds_no_operation_under_is_not_found() {
                 "case {case:?} ({operation}): expected 400 {NOT_FOUND_TYPE}, got {status} with \
                  {answered}"
             );
-            let expected = format!("Requested resource not found: Bulk operation: {addressed} not found");
+            let expected = format!("Bulk operation with arn: {addressed} does not exist");
             let stated = message(&answered);
             assert_eq!(
                 stated, expected,
@@ -738,22 +810,74 @@ async fn a_listing_cursor_is_held_to_the_form_its_member_models() {
     }
 
     // A value that TAKES that form and is still no cursor of this operation's stands for no
-    // page, and is refused as that rather than quietly taken for the first one.
+    // page, and is refused as that rather than quietly taken for the first one: DynamoDB's own
+    // sentence for a pagination token that stands for no page, naming the token the request
+    // sent — the sentence its sibling listing states for the same class. Every row is at least
+    // as long as the floor the member is held to (the rows below it), so what refuses it is
+    // the cursor and not that bound.
     for (case, cursor) in [
-        ("a group of bytes no cursor is written in", "ffffffffffffffff"),
-        ("a group of empty bytes", "0000000000000000"),
+        (
+            "groups of bytes no cursor is written in",
+            "ff".repeat(56),
+        ),
+        ("groups of empty bytes", "00".repeat(56)),
+        (
+            "a longer run of bytes no cursor is written in",
+            "ff".repeat(64),
+        ),
     ] {
         let (status, answered) = call(
             &router,
             "ListBulkOperations",
-            json!({"NextToken": cursor}),
+            json!({"NextToken": cursor.clone()}),
         )
         .await;
         let stated = message(&answered);
+        let expected = format!(
+            "{}Provided nextToken is invalid: {cursor}",
+            state::INVALID_REQUEST_PREFIX
+        );
         assert_eq!(
             (status, error_code(&answered).as_str(), stated.as_str()),
-            (400, "ValidationException", "Invalid NextToken"),
-            "case {case:?}: expected the cursor refusal, got {status} with {answered}"
+            (400, "ValidationException", expected.as_str()),
+            "case {case:?}: expected the cursor refusal {expected:?}, got {status} with \
+             {answered}"
+        );
+    }
+
+    // A value INSIDE that form and shorter than the floor the member is held to is refused by
+    // that bound instead, naming the member, echoing the value and stating the floor — a
+    // cursor of this listing carries the entry a page stopped on, so nothing that short could
+    // be one. The rows span the whole-group lengths below it, and the floor itself is served
+    // by the row above.
+    for (case, cursor) in [
+        ("one group", "0123456789abcdef".to_string()),
+        ("two groups", "0123456789abcdef".repeat(2)),
+        (
+            "one group short of the floor",
+            "0123456789abcdef".repeat(6),
+        ),
+    ] {
+        let (status, answered) = call(
+            &router,
+            "ListBulkOperations",
+            json!({"NextToken": cursor.clone()}),
+        )
+        .await;
+        let stated = message(&answered);
+        let expected = format!(
+            "{}{}",
+            state::INVALID_REQUEST_PREFIX,
+            validation_envelope(&[format!(
+                "Value '{cursor}' at 'nextToken' failed to satisfy constraint: Member must have \
+                 length greater than or equal to 112"
+            )])
+        );
+        assert_eq!(
+            (status, error_code(&answered).as_str(), stated.as_str()),
+            (400, "ValidationException", expected.as_str()),
+            "case {case:?}: expected the floor refusal {expected:?}, got {status} with \
+             {answered}"
         );
     }
 

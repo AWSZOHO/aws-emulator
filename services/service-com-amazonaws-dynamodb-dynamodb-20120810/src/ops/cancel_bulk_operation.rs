@@ -25,9 +25,9 @@
 //! ([`crate::state::bulk_operation_not_cancellable`]).
 //!
 //! THE ARN IS THE WHOLE SELECTOR, read exactly as the sibling reader reads it
-//! (`super::describe_bulk_operation`): a value that is no bulk-operation ARN at all is
-//! refused as that fault, and a well-formed ARN the account holds no operation under is the
-//! modelled `ResourceNotFoundException`.
+//! (`super::describe_bulk_operation`): a value that is no bulk-operation ARN of the scope
+//! this request reached is refused as that fault, and an in-scope ARN the catalogue holds no
+//! operation under is the modelled `ResourceNotFoundException`.
 //!
 //! ## Reaching this service's state
 //!
@@ -110,7 +110,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
         let addressed = input.bulk_operation_arn;
-        crate::state::resolve_bulk_operation_arn(&addressed).map_err(lift)?;
+        // The selector, held to the form a bulk operation's ARN takes IN THE SCOPE THIS
+        // REQUEST REACHED before anything is looked up: a value that addresses no bulk
+        // operation of this endpoint is a fault in the request rather than a resource that is
+        // not there ([`crate::state::check_bulk_operation_arn`]).
+        crate::state::check_bulk_operation_arn(&addressed, &region).map_err(lift)?;
         // WHO this request speaks for, resolved before this service's store is locked.
         let caller = crate::state::request_caller(&*self.engine, ctx);
         // AUTHORIZATION COMES FIRST, ahead of the lookup and of the change: a caller the

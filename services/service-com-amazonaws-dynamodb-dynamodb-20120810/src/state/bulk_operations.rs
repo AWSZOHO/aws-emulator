@@ -47,7 +47,7 @@ pub const BULK_OPERATION_STATUS_CANCELLED: &str = "CANCELLED";
 
 /// The resource type a bulk operation's ARN names, which is the one type a member that
 /// addresses a bulk operation accepts ([`new_bulk_operation_arn`] mints it, and
-/// [`resolve_bulk_operation_arn`] is what admits it).
+/// [`check_bulk_operation_arn`] is what admits it).
 pub const BULK_OPERATION_RESOURCE_TYPE: &str = "bulk-operation";
 
 /// The service field a bulk operation's ARN carries: a bulk operation is a resource of THIS
@@ -58,64 +58,134 @@ const BULK_OPERATION_ARN_SERVICE: &str = "dynamodb";
 /// its own request validator reports a violation of that member against.
 pub const BULK_OPERATION_ARN_MEMBER_PATH: &str = "bulkOperationArn";
 
-/// How a value that is not the ARN of a bulk operation is refused: FIXED text, naming
+/// How a value that CANNOT BE READ as a bulk operation's ARN is refused: FIXED text, naming
 /// neither the member it arrived in nor the value it held — the whole message is this
 /// sentence, because what is wrong is that the value is no bulk-operation ARN at all and no
 /// one field of it can be pointed at.
 pub const INVALID_BULK_OPERATION_ARN: &str = "Invalid Bulk operation ARN";
 
-/// Admit `arn` as the ARN of a bulk operation, or refuse it with the one sentence above.
+/// How an ARN that READS as a bulk operation's and still addresses none of this endpoint's is
+/// refused: the sentence this surface states its own request refusals with
+/// ([`INVALID_REQUEST_PREFIX`]) and the fault it found, naming neither the member nor the
+/// value either.
 ///
-/// The form: `arn:<partition>:dynamodb:<region>:<account>:bulk-operation/<id>` — every
-/// field stated and non-empty, the service field this service's own, the resource type a
-/// bulk operation's ([`BULK_OPERATION_RESOURCE_TYPE`]) and a resource id after it. Read the
-/// way this service reads every other ARN-shaped member (`super::ARN_PREFIX` and the
-/// five colon-separated fields after it), so a value that is not an ARN, an ARN of another
-/// service, and an ARN naming a resource of another kind are all the same defect: the value
-/// addresses no bulk operation.
-///
-/// The LENGTH the member admits is not read here: the model declares it
-/// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#BulkOperationArn")` gives
-/// `@length` 1..1024), so the framework's own validating walk refuses a value outside it in
-/// the clause that states that bound, before any handler runs.
-///
-/// WHICH bulk operation it addresses is a question for the catalogue
-/// ([`ComAmazonawsDynamodbDynamodb20120810State::bulk_operation_in`]), not for this: a
-/// well-formed ARN the account holds no operation under is a resource that is not there
-/// rather than a request that is malformed.
-pub fn resolve_bulk_operation_arn(arn: &str) -> Result<(), RequestError> {
-    let invalid = || RequestError::Validation(INVALID_BULK_OPERATION_ARN.to_string());
-    let Some(rest) = arn.strip_prefix(ARN_PREFIX) else {
-        return Err(invalid());
-    };
-    let fields: Vec<&str> = rest.splitn(5, ':').collect();
-    let [partition, service, region, account, resource] = fields.as_slice() else {
-        return Err(invalid());
-    };
-    if partition.is_empty() || region.is_empty() || account.is_empty() {
-        return Err(invalid());
-    }
-    if *service != BULK_OPERATION_ARN_SERVICE {
-        return Err(invalid());
-    }
-    match resource.split_once('/') {
-        Some((resource_type, id))
-            if resource_type == BULK_OPERATION_RESOURCE_TYPE && !id.is_empty() =>
-        {
-            Ok(())
-        }
-        _ => Err(invalid()),
-    }
+/// A DIFFERENT sentence from [`INVALID_BULK_OPERATION_ARN`] because a different check found
+/// it: that one is what READING the value answers when there is no bulk-operation ARN there to
+/// read, and this one is what the surface answers for an ARN it did read — every field of it
+/// in hand — and could place no operation under. Which ids an operation can carry and which
+/// scope this endpoint serves are what the request is held to here, so the fault stated is the
+/// request's.
+pub fn bulk_operation_arn_names_no_operation() -> RequestError {
+    RequestError::Validation(format!(
+        "{INVALID_REQUEST_PREFIX}Bulk operation ARN is invalid."
+    ))
 }
 
-/// How a bulk-operation ARN the account holds no operation under is refused: the
-/// `ResourceNotFoundException` sentence this service states for a resource that is not
-/// there, naming the kind of resource and the one the request addressed — the form its
-/// sibling catalogues state it in (`Requested resource not found: Table: <name> not found`).
+/// Hold a bulk-operation-addressed operation's `BulkOperationArn` to the form such an ARN
+/// takes in the scope the request itself was made in.
+///
+/// The same two-part rule the sibling catalogues state for the ARN they are addressed by
+/// ([`check_import_arn`], [`check_export_arn`]), over the form a bulk operation carries
+/// (`arn:<partition>:dynamodb:<region>:<account>:bulk-operation/<id>`): the value must be an
+/// ARN of this service naming a bulk operation, with a resource id of the form such an
+/// operation carries ([`is_bulk_operation_id`]), and it must address the partition, account
+/// and REGION this request reached — which is exactly the prefix [`bulk_operation_arn`]
+/// mints for an operation of this region. Anything else names no bulk operation whose
+/// existence could be looked up, so it is an INPUT failure ([`RequestError::Validation`])
+/// rather than a missing resource, and only a well-formed, in-scope ARN reaches the
+/// catalogue.
+///
+/// The two halves are refused in their OWN words, because two checks find them:
+///
+/// * what cannot be READ as such an ARN at all — a value that is no ARN, an ARN of another
+///   service, one naming another resource of this service, and one whose resource id is
+///   longer than a resource id of this service can be ([`MAX_RESOURCE_ID_LENGTH`]) — earns
+///   the fixed sentence of the member's own resolution ([`INVALID_BULK_OPERATION_ARN`]).
+///   The member's declared `@length` is read the same way (`smithy_query(query="shape",
+///   shape="com.amazonaws.dynamodb#BulkOperationArn")` gives `@length` 37..1024): a value
+///   outside it fails as a bulk-operation ARN however long it is, so `crate::service`
+///   restates the validating walk's clause about that bound as this sentence rather than
+///   letting it stand, exactly as it does for the three ARNs next door;
+/// * an ARN this reads field by field and can still place NO OPERATION under — a resource id
+///   that takes no form an operation of this service carries, or a partition, account or
+///   region this endpoint does not serve — earns the surface's own request-refusal sentence
+///   ([`bulk_operation_arn_names_no_operation`]).
+///
+/// WHICH bulk operation an in-scope ARN addresses is a question for the catalogue
+/// ([`ComAmazonawsDynamodbDynamodb20120810State::bulk_operation_in`]), not for this: an ARN
+/// of this endpoint's own scope that the catalogue holds no operation under is a resource
+/// that is not there rather than a request that is malformed.
+pub fn check_bulk_operation_arn(arn: &str, request_region: &str) -> Result<(), RequestError> {
+    let invalid = || RequestError::Validation(INVALID_BULK_OPERATION_ARN.to_string());
+    // `arn`, partition, service, region, account, resource — the resource field is the
+    // last one and carries `/`, so the split stops at six.
+    let fields: Vec<&str> = arn.splitn(6, ':').collect();
+    let ["arn", _partition, service, _region, _account, resource] = fields.as_slice() else {
+        return Err(invalid());
+    };
+    // WHICH RESOURCE the ARN names: a resource of another service, or another resource of
+    // this one, is no bulk operation's ARN to read.
+    let Some(id) = resource
+        .strip_prefix(BULK_OPERATION_RESOURCE_TYPE)
+        .and_then(|path| path.strip_prefix('/'))
+        .filter(|_| *service == BULK_OPERATION_ARN_SERVICE)
+    else {
+        return Err(invalid());
+    };
+    if id.chars().count() > MAX_RESOURCE_ID_LENGTH {
+        return Err(invalid());
+    }
+    // READ, and still no operation of this endpoint: an id of another form, or a scope this
+    // endpoint does not serve.
+    if !is_bulk_operation_id(id) || arn != bulk_operation_arn(request_region, id) {
+        return Err(bulk_operation_arn_names_no_operation());
+    }
+    Ok(())
+}
+
+/// The longest a RESOURCE ID of this service is: 255 characters, the ceiling every name this
+/// service admits carries (`smithy_query(query="shape",
+/// shape="com.amazonaws.dynamodb#TableName")` and `#S3Bucket` both give `@length` max 255).
+///
+/// A value carrying a longer one is past the width any resource of this service is addressed
+/// by, so there is no resource id there to read and no operation it could be placed against —
+/// which is why such a value is refused as no bulk-operation ARN at all rather than as an ARN
+/// naming nothing.
+const MAX_RESOURCE_ID_LENGTH: usize = 255;
+
+/// Whether `id` takes the form a bulk operation's resource id has: the instant the operation
+/// was requested in zero-padded epoch milliseconds, a hyphen, and the unique suffix that
+/// tells two operations of one millisecond apart ([`new_bulk_operation_arn`] mints it).
+///
+/// Read as the FORM rather than as a lookup, so a value shaped like no id of this service
+/// addresses no bulk operation whatever the catalogue holds: the two fields are fixed-width,
+/// the first all digits and the second hexadecimal, which is what makes ascending ARN order
+/// ascending request-instant order.
+fn is_bulk_operation_id(id: &str) -> bool {
+    let Some((requested_at, unique)) = id.split_once('-') else {
+        return false;
+    };
+    requested_at.len() == BULK_OPERATION_ID_INSTANT_DIGITS
+        && requested_at.bytes().all(|digit| digit.is_ascii_digit())
+        && unique.len() == BULK_OPERATION_ID_UNIQUE_DIGITS
+        && unique.bytes().all(|digit| digit.is_ascii_hexdigit())
+}
+
+/// How many digits the instant inside a bulk operation's resource id carries: epoch
+/// milliseconds, zero-padded to a fixed width so the ids of one region sort by that instant
+/// ([`new_bulk_operation_arn`] pads to it).
+const BULK_OPERATION_ID_INSTANT_DIGITS: usize = 14;
+
+/// How many digits its unique suffix carries.
+const BULK_OPERATION_ID_UNIQUE_DIGITS: usize = 8;
+
+/// How an in-scope bulk-operation ARN the catalogue holds no operation under is refused: the
+/// `ResourceNotFoundException` sentence DynamoDB states for a bulk operation that is not
+/// there, naming the kind of resource and the ARN the request addressed — the form its
+/// sibling catalogue states for the same class (`Import not found: Import with arn: <arn>
+/// doesn't exist`, [`import_not_found`]).
 pub fn bulk_operation_not_found(arn: &str) -> RequestError {
-    RequestError::NotFound(format!(
-        "Requested resource not found: Bulk operation: {arn} not found"
-    ))
+    RequestError::NotFound(format!("Bulk operation with arn: {arn} does not exist"))
 }
 
 /// How a cancel of a bulk operation that has already finished is refused: stopping work
@@ -169,15 +239,92 @@ pub fn new_bulk_operation_arn(region: &str, requested_at: SystemTime) -> String 
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_millis());
     let unique = ::uuid::Uuid::new_v4().simple().to_string();
-    ::engine::emulator_arn(
-        "dynamodb",
+    bulk_operation_arn(
         region,
         &format!(
-            "{BULK_OPERATION_RESOURCE_TYPE}/{millis:014}-{}",
+            "{millis:014}-{}",
             unique.get(..8).unwrap_or(unique.as_str())
         ),
     )
 }
+
+/// `arn:aws:dynamodb:<region>:<account>:bulk-operation/<id>`, built through the core's ARN
+/// helper so the account segment is the canonical emulator account — the one form a bulk
+/// operation of this endpoint is addressed by, which is both what [`new_bulk_operation_arn`]
+/// mints and what [`check_bulk_operation_arn`] admits.
+pub fn bulk_operation_arn(region: &str, id: &str) -> String {
+    ::engine::emulator_arn(
+        "dynamodb",
+        region,
+        &format!("{BULK_OPERATION_RESOURCE_TYPE}/{id}"),
+    )
+}
+
+/// The SOURCE one bulk operation reads, with the members that RESOLVE settled: the bucket
+/// owner, and the compression the objects are staged with.
+///
+/// A request that names no owner is reading a bucket of its OWN account — "if you omit this
+/// value, DynamoDB uses the Amazon Web Services account ID of the requester"
+/// (`InputS3Configuration$S3BucketOwner`) — and one that names no compression is reading
+/// uncompressed objects — "if you don't specify a value, DynamoDB uses `NONE`"
+/// (`$InputCompressionType`). Both members are optional in the REQUEST, not absent from the
+/// resource, so each reader of the operation reports the value the task actually used. One
+/// resolution, applied where the operation is recorded, exactly as the sibling import
+/// resolves its own source ([`resolved_bucket_source`]), so every reader reports the same
+/// source.
+pub fn resolved_input_s3_configuration(requested: &InputS3Configuration) -> InputS3Configuration {
+    InputS3Configuration {
+        s3_bucket_owner: Some(resolved_bucket_owner(requested.s3_bucket_owner.as_deref())),
+        input_compression_type: Some(
+            requested
+                .input_compression_type
+                .clone()
+                .unwrap_or_else(|| DEFAULT_INPUT_COMPRESSION_TYPE.to_string()),
+        ),
+        ..requested.clone()
+    }
+}
+
+/// The DESTINATION it reports its outcomes into, with its bucket owner resolved the same way:
+/// a request that names none is writing into a bucket of its own account
+/// (`OutputS3Configuration$S3BucketOwner`).
+pub fn resolved_output_s3_configuration(
+    requested: &OutputS3Configuration,
+) -> OutputS3Configuration {
+    OutputS3Configuration {
+        s3_bucket_owner: Some(resolved_bucket_owner(requested.s3_bucket_owner.as_deref())),
+        ..requested.clone()
+    }
+}
+
+/// The account a bucket is read from or written to: the one the request named, or the
+/// requester's own where it named none.
+fn resolved_bucket_owner(requested: Option<&str>) -> String {
+    requested.map_or_else(
+        || ::engine::emulator_account_id().to_string(),
+        ToString::to_string,
+    )
+}
+
+/// The `BulkOperationPerformanceTier` a bulk operation RUNS IN: the one the request asked
+/// for, or the tier it defaults to where it asked for none — "if the start request omitted
+/// this value, DynamoDB uses `STANDARD`" (`BulkOperationDescription$PerformanceTier`).
+///
+/// Resolved where the operation is REPORTED ([`BulkOperation::describe`]), so every reader
+/// reports the tier the operation ran in rather than the absence of a request member, while
+/// the record keeps what the request asked for — which is what a replayed `ClientToken` is
+/// compared against ([`bulk_put_request_signature`]).
+pub fn resolved_performance_tier(requested: Option<&str>) -> String {
+    requested
+        .unwrap_or(DEFAULT_BULK_OPERATION_PERFORMANCE_TIER)
+        .to_string()
+}
+
+/// The tier a bulk operation runs in when the request names none
+/// (`smithy_query(query="shape",
+/// shape="com.amazonaws.dynamodb#BulkOperationPerformanceTier")` declares the two values, and
+/// `BulkOperationDescription$PerformanceTier` states which one a request that omits it gets).
+pub const DEFAULT_BULK_OPERATION_PERFORMANCE_TIER: &str = "STANDARD";
 
 /// What two `StartBulkPutItems` requests have to agree on for a replayed `ClientToken` to
 /// answer the operation it already started: EVERY member the request carries except the
@@ -429,7 +576,9 @@ impl BulkOperation {
             failure_code: failed.map(|failure| failure.code.clone()),
             failure_message: failed.map(|failure| failure.message.clone()),
             max_write_request_units: self.max_write_request_units,
-            performance_tier: self.performance_tier.clone(),
+            performance_tier: Some(resolved_performance_tier(
+                self.performance_tier.as_deref(),
+            )),
         }
     }
 

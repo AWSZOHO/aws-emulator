@@ -326,3 +326,130 @@ async fn a_bulk_operation_reports_the_members_the_model_declares_for_it() {
         }
     }
 }
+
+#[tokio::test]
+async fn the_members_a_request_may_omit_are_reported_resolved() {
+    let router = emulator_with_s3();
+    create_bucket(&router, BUCKET).await;
+    create_active_table(&router, TABLE, &[("pk", "HASH", "S")]).await;
+    put_object(
+        &router,
+        BUCKET,
+        "resolved/items.json",
+        dynamodb_json_lines(&[json!({"pk": {"S": "resolved-0"}})]),
+    )
+    .await;
+
+    // RULE: a member of the configuration the request may leave out is reported with the value
+    // the operation RAN with, not as an absence — "if you omit this value, DynamoDB uses the
+    // Amazon Web Services account ID of the requester" (`InputS3Configuration$S3BucketOwner`
+    // and `OutputS3Configuration$S3BucketOwner`), "if you don't specify a value, DynamoDB uses
+    // NONE" (`$InputCompressionType`) and "if the start request omitted this value, DynamoDB
+    // uses STANDARD" (`BulkOperationDescription$PerformanceTier`).
+    //
+    // Each row: the member's path in the description, and the value a request that OMITS it is
+    // reported with. The account is the one this emulator presents, read from the core rather
+    // than transcribed.
+    let account = engine::emulator_account_id();
+    let resolved: Vec<(&str, &str, Value)> = vec![
+        (
+            "the source bucket's owner",
+            "InputS3Configuration/S3BucketOwner",
+            json!(account),
+        ),
+        (
+            "the destination bucket's owner",
+            "OutputS3Configuration/S3BucketOwner",
+            json!(account),
+        ),
+        (
+            "the source's compression",
+            "InputS3Configuration/InputCompressionType",
+            json!("NONE"),
+        ),
+        ("the performance tier", "PerformanceTier", json!("STANDARD")),
+    ];
+
+    // The call that OMITS every one of them, read back through the reader a client watches the
+    // operation with.
+    let started = ok(
+        &router,
+        "StartBulkPutItems",
+        start_body(BUCKET, "resolved/"),
+    )
+    .await;
+    let arn = started["BulkOperationDescription"]["BulkOperationArn"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let read = described(&router, &arn).await;
+    for (case, path, expected) in &resolved {
+        let mut reported = read.clone();
+        for segment in path.split('/') {
+            reported = reported[segment].clone();
+        }
+        assert_eq!(
+            reported, *expected,
+            "case {case:?}: a request that omits it is reported with {expected}, got {read}"
+        );
+        // The call that STARTED the operation answers the same description, so the two cannot
+        // disagree about what the operation ran with.
+        let mut answered = started["BulkOperationDescription"].clone();
+        for segment in path.split('/') {
+            answered = answered[segment].clone();
+        }
+        assert_eq!(
+            answered, *expected,
+            "case {case:?}: the start answers what the reader reports, got {started}"
+        );
+    }
+
+    // And a request that STATES them is reported with what it stated, so the rows above are a
+    // resolution and not a fixed value: the tier the other value of its set
+    // (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#BulkOperationPerformanceTier")`
+    // gives STANDARD and ACCELERATED), the compression one its own set names, and each owner
+    // the account the request named.
+    let mut stated = start_body(BUCKET, "resolved/");
+    stated["ClientToken"] = json!("bulk-operation-reported-members-stated");
+    stated["PerformanceTier"] = json!("ACCELERATED");
+    stated["InputS3Configuration"]["InputCompressionType"] = json!("NONE");
+    stated["InputS3Configuration"]["S3BucketOwner"] = json!("111122223333");
+    stated["OutputS3Configuration"]["S3BucketOwner"] = json!("444455556666");
+    let started = ok(&router, "StartBulkPutItems", stated).await;
+    let arn = started["BulkOperationDescription"]["BulkOperationArn"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let read = described(&router, &arn).await;
+    for (case, path, expected) in [
+        (
+            "the source bucket's owner",
+            "InputS3Configuration/S3BucketOwner",
+            json!("111122223333"),
+        ),
+        (
+            "the destination bucket's owner",
+            "OutputS3Configuration/S3BucketOwner",
+            json!("444455556666"),
+        ),
+        (
+            "the source's compression",
+            "InputS3Configuration/InputCompressionType",
+            json!("NONE"),
+        ),
+        (
+            "the performance tier",
+            "PerformanceTier",
+            json!("ACCELERATED"),
+        ),
+    ] {
+        let mut reported = read.clone();
+        for segment in path.split('/') {
+            reported = reported[segment].clone();
+        }
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: a request that states it is reported with {expected}, got {read}"
+        );
+    }
+}

@@ -191,7 +191,13 @@ fn encode_token(cursor: &str) -> String {
 /// The cursor a `NextToken` stands for, or the refusal for a token this operation did not
 /// mint.
 fn decode_token(token: &str) -> Result<String, ListBulkOperationsError> {
-    let mut bytes = ::hex::decode(token).map_err(|_| invalid_next_token())?;
+    // The FLOOR the member is held to comes first: a cursor shorter than it is refused by
+    // that bound rather than as a token standing for no page
+    // ([`MIN_NEXT_TOKEN_LENGTH`]).
+    if token.chars().count() < MIN_NEXT_TOKEN_LENGTH {
+        return Err(next_token_below_its_floor(token));
+    }
+    let mut bytes = ::hex::decode(token).map_err(|_| invalid_next_token(token))?;
     // Drop the NUL padding [`encode_token`] added, without indexing: the position is
     // derived from the vector itself, so there is no request-derived index at all.
     let unpadded = bytes
@@ -199,17 +205,65 @@ fn decode_token(token: &str) -> Result<String, ListBulkOperationsError> {
         .rposition(|byte| *byte != 0)
         .map_or(0, |last| last + 1);
     bytes.truncate(unpadded);
-    let cursor = String::from_utf8(bytes).map_err(|_| invalid_next_token())?;
+    let cursor = String::from_utf8(bytes).map_err(|_| invalid_next_token(token))?;
     if cursor.is_empty() {
-        return Err(invalid_next_token());
+        return Err(invalid_next_token(token));
     }
     Ok(cursor)
 }
 
-/// How a `NextToken` that is not one of this operation's is refused: the wording this
-/// service states for that case wherever a reader pages by a token.
-fn invalid_next_token() -> ListBulkOperationsError {
-    crate::scaffolded::Scaffolded::validation("Invalid NextToken")
+/// The fewest characters a `NextToken` of this listing may carry: SEVEN of the 16-hex-digit
+/// groups its pattern is built from ([`TOKEN_GROUP_BYTES`]), which is the floor DynamoDB
+/// holds the member to.
+///
+/// It is the member's own bound rather than a fact about this emulator's cursors — every
+/// cursor this operation mints is longer than it, because the ARN a cursor carries is itself
+/// longer ([`encode_token`]) — so a shorter value is refused by the bound and never read as a
+/// cursor at all. The model understates it (`smithy_query(query="shape",
+/// shape="com.amazonaws.dynamodb#BulkOperationNextToken")` gives `@length` 1..1024), so the
+/// validating walk admits such a value and this check is what states the floor.
+const MIN_NEXT_TOKEN_LENGTH: usize = 7 * 2 * TOKEN_GROUP_BYTES;
+
+/// How a `NextToken` below that floor is refused: the constraint clause DynamoDB states for
+/// the member — the value the request sent and the bound it fell below — inside the envelope
+/// that counts it and under the sentence this surface states its own request refusals with
+/// ([`crate::state::INVALID_REQUEST_PREFIX`]), the form its sibling listing states such a
+/// clause in (`super::list_exports`).
+fn next_token_below_its_floor(token: &str) -> ListBulkOperationsError {
+    let clause = crate::state::constraint_clause(
+        NEXT_TOKEN_MEMBER_PATH,
+        Some(&crate::state::echoed_clause_value(token)),
+        &crate::state::min_length_requirement(MIN_NEXT_TOKEN_LENGTH),
+    );
+    let envelope = crate::state::validation_message([clause.clone()]).unwrap_or(clause);
+    crate::scaffolded::Scaffolded::validation(format!(
+        "{}{envelope}",
+        crate::state::INVALID_REQUEST_PREFIX
+    ))
+}
+
+/// How a refusal names the page cursor: the path the request validator reports a violation of
+/// the member against, as the model spells it on the wire (lowerCamel).
+const NEXT_TOKEN_MEMBER_PATH: &str = "nextToken";
+
+/// How a `NextToken` that is not one of this operation's is refused: DynamoDB's own sentence
+/// for a pagination token that stands for no page, under the sentence this surface states its
+/// own request refusals with ([`crate::state::INVALID_REQUEST_PREFIX`]), naming the token the
+/// request sent and nothing else — the sentence its sibling listing states for the same class
+/// (`super::list_imports`).
+///
+/// The token is a value the CALLER is told to copy from a previous page, so the refusal names
+/// the value it refused: that is what tells a paginating client WHICH of its tokens no longer
+/// stands for a page. It is this sentence whatever is wrong with a token the model's own
+/// bounds admit — a value that is no token this operation minted, and one that takes the
+/// token form and stands for no cursor — rather than a constraint clause about the member,
+/// which is what a token below the member's own floor earns
+/// ([`next_token_below_its_floor`]).
+fn invalid_next_token(token: &str) -> ListBulkOperationsError {
+    crate::scaffolded::Scaffolded::validation(format!(
+        "{}Provided nextToken is invalid: {token}",
+        crate::state::INVALID_REQUEST_PREFIX
+    ))
 }
 
 /// The modelled server error for a request that cannot reach this service's store.
