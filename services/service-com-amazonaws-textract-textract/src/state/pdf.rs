@@ -22,9 +22,11 @@
 //!   from the text describe this document;
 //! * the characters of a page that STATES them are read exactly as the document states them,
 //!   nothing being recognised in their place, which is why a block derived from them reports
-//!   [`STATED_TEXT_CONFIDENCE`]; the characters of a page that states none and DRAWS a
-//!   picture of itself instead — a scanned page — are in those pixels, and are recognised off
-//!   them ([`pictures`]) exactly as a submitted raster's are;
+//!   [`STATED_TEXT_CONFIDENCE`] — and WHERE each of them is drawn is stated with them, in the
+//!   matrices of the page's own text objects, so a block of such a page reports the place the
+//!   document gives it ([`stated_geometry`]); the characters of a page that states none and
+//!   DRAWS a picture of itself instead — a scanned page — are in those pixels, and are
+//!   recognised off them ([`pictures`]) exactly as a submitted raster's are;
 //! * a page that neither states text nor draws a picture this reads is a page with no
 //!   words — a page of the document all the same, counted as one;
 //! * a document nothing can be read out of — bytes that only open like a PDF, a broken
@@ -99,6 +101,10 @@ pub mod expansion;
 
 /// The pictures a page DRAWS, read off their own pixels, for a page that states no text.
 pub mod pictures;
+
+/// WHERE the characters a page STATES sit on it, read off the matrices the page states them
+/// with.
+mod stated_geometry;
 
 /// The bytes every PDF document starts with (`%PDF-`, the PDF file header).
 ///
@@ -233,6 +239,13 @@ pub struct Page {
     /// document, carrying the score they were recognised with and where they were measured
     /// ([`pictures`]).
     pub drawn: Option<pictures::Drawn>,
+    /// WHERE the characters the page STATES were drawn on it, one entry per line of
+    /// [`Self::text`] and in the same order ([`stated_geometry`]).
+    ///
+    /// `None` for a page that states no text at all, and for one whose glyph stream does not
+    /// spell the text extracted from it — a page with nothing measured either way, whose
+    /// blocks are laid out as an unmeasured document's are.
+    pub stated: Option<Vec<crate::state::ocr::MeasuredLine>>,
 }
 
 /// The text of each page of the PDF document `bytes` hold, in page order, for a path that
@@ -532,10 +545,14 @@ fn extract(
         // The extractor writes this page's characters into the sink as it reads them, so the
         // sink's refusal — the text ceiling or the deadline — stops the extraction from
         // inside it.
-        let extracted = {
+        let (extracted, glyphs) = {
             let writer: &mut dyn ::std::io::Write = &mut sink;
-            let mut output = ::pdf_extract::PlainTextOutput::new(writer);
-            ::pdf_extract::output_doc_page(&document, &mut output, number)
+            // The plain-text rendering is what the page's TEXT is read from, unchanged; the
+            // wrapper around it records where each glyph of that text was drawn.
+            let mut output =
+                stated_geometry::Measuring::new(::pdf_extract::PlainTextOutput::new(writer));
+            let extracted = ::pdf_extract::output_doc_page(&document, &mut output, number);
+            (extracted, output.take_page())
         };
         // The sink's own reason stands whether or not the writer's refusal reached the
         // caller: either way nothing more of this document was taken in.
@@ -554,6 +571,7 @@ fn extract(
             &document,
             page_id,
             page_text(&sink.take_page()),
+            glyphs.as_deref(),
             deadline,
         )?);
     }
@@ -572,12 +590,24 @@ fn page_of(
     document: &::lopdf::Document,
     page_id: (u32, u16),
     stated: String,
+    glyphs: Option<&[stated_geometry::Glyph]>,
     deadline: Instant,
 ) -> Result<Page, Unreadable> {
     if !stated.is_empty() {
+        // WHERE those characters were drawn, from the glyphs the page stated them with. A page
+        // whose glyph stream does not spell the text extracted from it is reported with no
+        // measurement rather than with boxes that might belong to other characters.
+        let measured = glyphs.and_then(|glyphs| stated_geometry::measured_lines(&stated, glyphs));
+        if measured.is_none() {
+            ::tracing::debug!(
+                "a page's glyph stream does not spell the text extracted from it, so where its \
+                 characters sit was not established"
+            );
+        }
         return Ok(Page {
             text: stated,
             drawn: None,
+            stated: measured,
         });
     }
     let drawn = pictures::read_drawn(document, page_id, deadline)?;
@@ -587,6 +617,7 @@ fn page_of(
             .map(|drawn| drawn.text.clone())
             .unwrap_or_default(),
         drawn,
+        stated: None,
     })
 }
 
@@ -619,22 +650,34 @@ pub fn confidence_of(pages: &[Page]) -> f32 {
 
 /// Where the text of each page was MEASURED, index-aligned with [`texts_of`].
 ///
-/// Empty for a document no page of which was recognised off pixels: nothing was measured on
-/// any of its pages, so its blocks are laid out on the character grid. Where some page WAS
-/// recognised, every page has an entry — the measurements of the ones that were recognised,
-/// and the page that nothing was measured on for the ones whose characters the document
-/// stated — so a page's measurements are the measurements of that page and no other.
+/// Empty for a document no page of which carries a position for its text at all: nothing was
+/// established about where any of its pages puts what it says, so its blocks are laid out on
+/// the character grid. Where some page DOES, every page has an entry — the measurements of the
+/// pages that were recognised off pixels, the places stated by the pages that state their text
+/// ([`stated_geometry`]), and the page that nothing was established on for the rest — so a
+/// page's measurements are the measurements of that page and no other.
 #[must_use]
 pub fn measurements_of(pages: &[Page]) -> Vec<super::MeasuredPage> {
-    if pages.iter().all(|page| page.drawn.is_none()) {
+    if pages
+        .iter()
+        .all(|page| page.drawn.is_none() && page.stated.is_none())
+    {
         return Vec::new();
     }
     pages
         .iter()
-        .map(|page| {
-            page.drawn
-                .as_ref()
-                .map_or_else(super::MeasuredPage::default, |drawn| drawn.measured.clone())
+        .map(|page| match (&page.drawn, &page.stated) {
+            (Some(drawn), _) => drawn.measured.clone(),
+            // A page that STATES its characters states where each of them sits on the page as
+            // well, and the page they sit on is the page the document states — the whole of
+            // its own page box, which is the whole of what a `PAGE` block of it reports —
+            // drawn along that page's own rows, so nothing turned them.
+            (None, Some(lines)) => super::MeasuredPage {
+                lines: lines.clone(),
+                rotation: 0.0,
+                page: crate::state::ocr::Marks::whole_page(),
+            },
+            (None, None) => super::MeasuredPage::default(),
         })
         .collect()
 }

@@ -80,10 +80,12 @@
 //!   columns and lengths place them on ([`bounding_box`]) and report the page's own
 //!   confidence — a per-word spread there would be a measurement nothing made;
 //! * a page whose characters the document STATES rather than draws — a PDF, whose text is
-//!   parsed out of its own content streams ([`pdf`]) — had nothing measured off it at all,
-//!   so its lines and words are laid out on that same character grid and report
-//!   [`pdf::STATED_TEXT_CONFIDENCE`]: those characters are the document's own, read exactly
-//!   as written, rather than ink matched to a glyph;
+//!   parsed out of its own content streams ([`pdf`]) — states WHERE each of those characters
+//!   is drawn along with them, so its lines and words report the place the document gives them
+//!   ([`pdf::measurements_of`]) and [`pdf::STATED_TEXT_CONFIDENCE`]: those characters are the
+//!   document's own, read exactly as written, rather than ink matched to a glyph;
+//! * the character grid is therefore what NOTHING was measured for at all — a page whose glyph
+//!   stream does not spell the text extracted from it — and nothing else;
 //! * every block above a word spans exactly the words it was read from (a `LINE`, a
 //!   `KEY_VALUE_SET`, a `CELL`, an `ExpenseDetection`), while a `PAGE` spans the PAGE those
 //!   blocks were detected on: `BoundingBox` is "the bounding box around the detected page,
@@ -1673,10 +1675,11 @@ pub struct DocumentContent {
     pub confidence: f32,
     /// Where the text of each page sits on it, index-aligned with [`Self::pages`].
     ///
-    /// A page's text is RECOGNISED off its pixels, so this is where each line and word of
-    /// it was measured. A line whose measured words do not line up with the words laid
-    /// out for it is laid out on the character grid [`bounding_box`] computes from the
-    /// line's own columns and word lengths instead.
+    /// A page's text is RECOGNISED off its pixels or STATED by the document, and either way
+    /// this is where each line and word of it sits: the extent measured for its ink, or the
+    /// place the document's own text objects give it. A line whose measured words do not line
+    /// up with the words laid out for it is laid out on the character grid [`bounding_box`]
+    /// computes from the line's own columns and word lengths instead.
     pub measured: Vec<MeasuredPage>,
 }
 
@@ -2216,10 +2219,11 @@ fn block_id(key: &str, kind: &str, path: &[usize]) -> String {
 /// Where a line or a word of a TEXT document sits, on the character grid the document's
 /// own lines, columns and word lengths place it on.
 ///
-/// The fallback layout for a line that carries no measured geometry — one whose measured
-/// words do not line up with the words laid out for it — so its geometry is computed from
-/// the text itself rather than borrowed from another word's rectangle. A line measured on
-/// the page reports instead the rectangle [`ocr`] measured for it.
+/// The fallback layout for a line that carries no position at all — one of a recognised page
+/// whose measured words are not the words laid out for it, or of a stated page whose glyph
+/// stream does not spell the text extracted from it — so its geometry is computed from the
+/// text itself rather than borrowed from another word's rectangle. A line measured on the
+/// page, or placed by the document that states it, reports that place instead.
 fn bounding_box(line_index: usize, column: usize, chars: usize) -> BoundingBox {
     // The two bounds are computed independently and never derived from each other:
     // `f32::clamp` panics when its min exceeds its max, and rounding makes `1.0 - left`

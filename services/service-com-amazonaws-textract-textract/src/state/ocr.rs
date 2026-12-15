@@ -639,6 +639,31 @@ impl Rect {
             height: 1.0,
         }
     }
+
+    /// The rectangle enclosing every one of `rects`, or `None` when there are none.
+    ///
+    /// The one reading of "the box around these" over page-relative rectangles, so a block
+    /// spanning several items — the words of a line, the glyphs of a word — is bounded the one
+    /// way wherever those items were measured or stated.
+    #[must_use]
+    pub fn enclosing(rects: &[Self]) -> Option<Self> {
+        let left = rects.iter().map(|rect| rect.left).fold(f32::MAX, f32::min);
+        let top = rects.iter().map(|rect| rect.top).fold(f32::MAX, f32::min);
+        let right = rects
+            .iter()
+            .map(|rect| rect.left + rect.width)
+            .fold(f32::MIN, f32::max);
+        let bottom = rects
+            .iter()
+            .map(|rect| rect.top + rect.height)
+            .fold(f32::MIN, f32::max);
+        (!rects.is_empty() && right >= left && bottom >= top).then_some(Self {
+            left,
+            top,
+            width: right - left,
+            height: bottom - top,
+        })
+    }
 }
 
 /// One point of a page, in the same page-relative fractions as [`Rect`].
