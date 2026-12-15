@@ -863,6 +863,20 @@ pub enum LookupError {
     NotFound,
 }
 
+/// Which stored record a bare `ResourceARN` names, by index and name — what
+/// [`RegionStore::resource_record`] answers.
+///
+/// The resource TYPE in the ARN is what the modeled `ResourceARN` pattern leaves open
+/// (`…:[a-z]+/[a-zA-Z0-9_.-]+/[0-9]+`), and this service mints exactly two of them, so
+/// an operation keyed on that ARN alone names one of these two records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaggedRecord {
+    /// A stream, by its `StreamName` — the key of the stream index.
+    Stream(String),
+    /// A signaling channel, by its `ChannelName` — the key of the channel index.
+    Channel(String),
+}
+
 /// One Kinesis Video WebRTC signaling channel, as this service persists it.
 #[derive(Debug, Clone)]
 pub struct SignalingChannel {
@@ -1173,6 +1187,23 @@ impl ComAmazonawsKinesisvideoKinesisvideo20170930State {
             channel.version = version;
         }
     }
+
+    /// [`Self::remint_stream_version`] for a record addressed by a bare `ResourceARN`,
+    /// which names whichever of the two indexes that ARN's resource segment belongs to
+    /// ([`RegionStore::resource_record`]): the record's `Version` carries the same rule
+    /// whichever index holds it, so a tagging write keyed on an ARN re-mints it the one
+    /// way the stream- and channel-keyed writers do.
+    ///
+    /// An ARN naming no record of `region` leaves every version as it was, the way the
+    /// two helpers above leave a name they do not find.
+    pub fn remint_resource_version(&mut self, region: &str, resource_arn: &str) {
+        let record = self.region(region).resource_record(resource_arn);
+        match record {
+            Some(TaggedRecord::Stream(name)) => self.remint_stream_version(region, &name),
+            Some(TaggedRecord::Channel(name)) => self.remint_channel_version(region, &name),
+            None => {}
+        }
+    }
 }
 
 impl RegionStore {
@@ -1346,14 +1377,13 @@ impl RegionStore {
     /// (`…:[a-z]+/[a-zA-Z0-9_.-]+/[0-9]+`), and this service mints exactly two of them,
     /// `channel` and `stream`. `None` when the ARN names neither.
     pub fn resource_tags(&self, resource_arn: &str) -> Option<&BTreeMap<String, String>> {
-        if let Some(name) = self.channel_arn_index.get(resource_arn) {
-            return self
+        match self.resource_record(resource_arn)? {
+            TaggedRecord::Channel(name) => self
                 .signaling_channels
-                .get(name)
-                .map(|channel| &channel.tags);
+                .get(&name)
+                .map(|channel| &channel.tags),
+            TaggedRecord::Stream(name) => self.streams.get(&name).map(|stream| &stream.tags),
         }
-        let name = self.stream_arn_index.get(resource_arn)?;
-        self.streams.get(name).map(|stream| &stream.tags)
     }
 
     /// [`Self::resource_tags`] for WRITING, so a tagging mutation reaches the ONE stored
@@ -1362,14 +1392,37 @@ impl RegionStore {
         &mut self,
         resource_arn: &str,
     ) -> Option<&mut BTreeMap<String, String>> {
-        if let Some(name) = self.channel_arn_index.get(resource_arn).cloned() {
-            return self
+        match self.resource_record(resource_arn)? {
+            TaggedRecord::Channel(name) => self
                 .signaling_channels
                 .get_mut(&name)
-                .map(|channel| &mut channel.tags);
+                .map(|channel| &mut channel.tags),
+            TaggedRecord::Stream(name) => {
+                self.streams.get_mut(&name).map(|stream| &mut stream.tags)
+            }
         }
-        let name = self.stream_arn_index.get(resource_arn).cloned()?;
-        self.streams.get_mut(&name).map(|stream| &mut stream.tags)
+    }
+
+    /// WHICH stored record a bare `ResourceARN` names, among the records of THIS region:
+    /// the index it belongs to and its name in that index. `None` when the ARN names
+    /// neither a stream nor a signaling channel this region holds.
+    ///
+    /// Stated once, so the tagging operations keyed on a bare `ResourceARN` read a tag
+    /// map, write it, and re-mint that record's `Version` afterwards
+    /// ([`ComAmazonawsKinesisvideoKinesisvideo20170930State::remint_resource_version`])
+    /// over the one resolution.
+    #[must_use]
+    pub fn resource_record(&self, resource_arn: &str) -> Option<TaggedRecord> {
+        if let Some(name) = self.channel_arn_index.get(resource_arn) {
+            return self
+                .signaling_channels
+                .contains_key(name)
+                .then(|| TaggedRecord::Channel(name.clone()));
+        }
+        let name = self.stream_arn_index.get(resource_arn)?;
+        self.streams
+            .contains_key(name)
+            .then(|| TaggedRecord::Stream(name.clone()))
     }
 
     /// [`Self::resolve`] for an operation that MUTATES the stream it names, so the

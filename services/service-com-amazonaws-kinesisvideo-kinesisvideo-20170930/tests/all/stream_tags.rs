@@ -29,6 +29,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use service_com_amazonaws_kinesisvideo_kinesisvideo_20170930 as kvs;
 use smithy_server_runtime::MultiServiceRouter;
@@ -1799,5 +1800,278 @@ async fn create_stream_holds_its_tags_to_the_modeled_length_bands() {
             .await;
             assert_modeled_failure(case, &reply, 404, "ResourceNotFoundException");
         }
+    }
+}
+
+/// How often a poll looks again while a freshly created record settles. Short enough
+/// that a case does not sit on a settled record; nothing is asserted about it.
+const ACTIVE_POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+/// How long a poll keeps looking before it gives up. Generous on purpose: the activation
+/// span is not what these cases assert, only a bound a hung store trips.
+const ACTIVE_DEADLINE: Duration = Duration::from_secs(60);
+
+/// `Version`'s modelled `@length` bounds, from
+/// `smithy_query(query="shape", shape="Version")`.
+const VERSION_MIN_LENGTH: usize = 1;
+/// See [`VERSION_MIN_LENGTH`].
+const VERSION_MAX_LENGTH: usize = 64;
+
+/// Which index the record a tagging call addresses belongs to, so one row of the table
+/// below reaches either kind through that kind's own reader and its own
+/// `CurrentVersion`-guarded writer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// A Kinesis video stream, read by `DescribeStream` and guarded by `UpdateStream`.
+    Stream,
+    /// A signaling channel, read by `DescribeSignalingChannel` and guarded by
+    /// `UpdateSignalingChannel`.
+    Channel,
+}
+
+/// Which way a tagging call writes the record's tag map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TagWrite {
+    /// A key is added or replaced (`TagStream`, `TagResource`).
+    Add,
+    /// A key is removed (`UntagStream`, `UntagResource`).
+    Remove,
+}
+
+/// The record's own `Describe` projection — `StreamInfo` or `ChannelInfo` — read by the
+/// ARN either kind is addressed by.
+async fn record_info(
+    router: &MultiServiceRouter,
+    kind: Kind,
+    case: &str,
+    arn: &str,
+) -> serde_json::Value {
+    let (path, body, member) = match kind {
+        Kind::Stream => (
+            "/describeStream",
+            serde_json::json!({ "StreamARN": arn }),
+            "StreamInfo",
+        ),
+        Kind::Channel => (
+            "/describeSignalingChannel",
+            serde_json::json!({ "ChannelARN": arn }),
+            "ChannelInfo",
+        ),
+    };
+    let reply = call(router, path, body).await;
+    assert_eq!(
+        reply.status, 200,
+        "case {case:?}: {path} expected HTTP 200, got {} with {:?}",
+        reply.status, reply.body
+    );
+    reply
+        .body
+        .get(member)
+        .cloned()
+        .unwrap_or_else(|| panic!("case {case:?}: {path} returned no {member}: {:?}", reply.body))
+}
+
+/// The `Version` the record's own read reports.
+async fn record_version(
+    router: &MultiServiceRouter,
+    kind: Kind,
+    case: &str,
+    arn: &str,
+) -> String {
+    let info = record_info(router, kind, case, arn).await;
+    info.get("Version")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_else(|| panic!("case {case:?}: no Version in {info:?}"))
+        .to_string()
+}
+
+/// Look at the record's own read until it reports `ACTIVE`, the status a
+/// `CurrentVersion`-guarded write is served in.
+///
+/// The CONDITION is what this waits on rather than a stretch of the clock, so a loaded
+/// host only takes longer; the deadline is a hung-store bound, not a timing assertion.
+async fn poll_until_active(router: &MultiServiceRouter, kind: Kind, case: &str, arn: &str) {
+    let member = match kind {
+        Kind::Stream => "Status",
+        Kind::Channel => "ChannelStatus",
+    };
+    let deadline = Instant::now() + ACTIVE_DEADLINE;
+    loop {
+        let info = record_info(router, kind, case, arn).await;
+        let status = info
+            .get(member)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if status == kvs::state::STATUS_ACTIVE {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: never reached {}, last {member} {status:?} in {info:?}",
+            kvs::state::STATUS_ACTIVE
+        );
+        tokio::time::sleep(ACTIVE_POLL_INTERVAL).await;
+    }
+}
+
+/// Assert a token still satisfies the modelled `Version` shape — `@length` 1..64 over
+/// `@pattern` `^[a-zA-Z0-9]+$` — so a re-mint hands back a token the next caller can
+/// quote.
+fn assert_modeled_version(case: &str, token: &str) {
+    assert!(
+        token.chars().all(|symbol| symbol.is_ascii_alphanumeric()),
+        "case {case:?}: a token must satisfy ^[a-zA-Z0-9]+$, got {token:?}"
+    );
+    let length = token.chars().count();
+    assert!(
+        (VERSION_MIN_LENGTH..=VERSION_MAX_LENGTH).contains(&length),
+        "case {case:?}: expected a length within {VERSION_MIN_LENGTH}..={VERSION_MAX_LENGTH}, \
+         got {length} in {token:?}"
+    );
+}
+
+/// The record's own `CurrentVersion`-guarded mutation, quoting `version`.
+async fn guarded_update(
+    router: &MultiServiceRouter,
+    kind: Kind,
+    arn: &str,
+    version: &str,
+) -> Reply {
+    let (path, body) = match kind {
+        Kind::Stream => (
+            "/updateStream",
+            serde_json::json!({
+                "StreamARN": arn,
+                "CurrentVersion": version,
+                "DeviceName": "cam",
+            }),
+        ),
+        Kind::Channel => (
+            "/updateSignalingChannel",
+            serde_json::json!({
+                "ChannelARN": arn,
+                "CurrentVersion": version,
+                // Inside `MessageTtlSeconds`' modelled `@range` 5..120.
+                "SingleMasterConfiguration": { "MessageTtlSeconds": 45 },
+            }),
+        ),
+    };
+    call(router, path, body).await
+}
+
+/// Create the signaling channel `name` and return its `ChannelARN`.
+async fn create_channel(router: &MultiServiceRouter, name: &str) -> String {
+    let reply = call(
+        router,
+        "/createSignalingChannel",
+        serde_json::json!({ "ChannelName": name }),
+    )
+    .await;
+    assert_eq!(
+        reply.status, 200,
+        "case {name:?}: CreateSignalingChannel failed with {:?}",
+        reply.body
+    );
+    reply
+        .body
+        .get("ChannelARN")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_else(|| {
+            panic!(
+                "case {name:?}: CreateSignalingChannel returned no ChannelARN: {:?}",
+                reply.body
+            )
+        })
+        .to_string()
+}
+
+/// The rows of the tag-map re-mint table: every (tagging surface, write direction,
+/// record kind) combination this service models. The `StreamName`/`StreamARN`-keyed
+/// trio resolves streams only, so it carries no channel row.
+const TAG_WRITES: &[(Surface, TagWrite, Kind)] = &[
+    (Surface::Stream, TagWrite::Add, Kind::Stream),
+    (Surface::Stream, TagWrite::Remove, Kind::Stream),
+    (Surface::ResourceArn, TagWrite::Add, Kind::Stream),
+    (Surface::ResourceArn, TagWrite::Remove, Kind::Stream),
+    (Surface::ResourceArn, TagWrite::Add, Kind::Channel),
+    (Surface::ResourceArn, TagWrite::Remove, Kind::Channel),
+];
+
+/// RULE: an operation that WRITES a stored record re-mints that record's `Version`, the
+/// opaque optimistic-concurrency token every `CurrentVersion`-guarded mutation is
+/// compared against ("When you update a stream, Kinesis Video Streams assigns a new
+/// version number"), so the token a caller read before the write no longer satisfies that
+/// guard — and a tag map is part of the record its tagging operations write.
+///
+/// The rows span what the rule generalises over: which of the two tagging surfaces
+/// carries the write, whether it adds or removes a key, and which of the two record kinds
+/// this service mints holds the map. Each row reads the token back through that record's
+/// own `Describe`, then hands the pre-write token to that record's own guarded writer,
+/// which a write that left the version alone would still serve.
+#[tokio::test]
+async fn a_tag_map_write_remints_the_record_s_version_on_every_tagging_surface() {
+    let router = harness();
+
+    // Every record is created, and every row that REMOVES a key is given the key to
+    // remove, before any record is waited on: the activation spans then overlap instead
+    // of running one after the other.
+    let mut records: Vec<(String, String)> = Vec::new();
+    for (index, (surface, write, kind)) in TAG_WRITES.iter().enumerate() {
+        let case = format!("{write:?} over {surface:?} on a {kind:?}");
+        let name = format!("remint-tags-{index}");
+        let arn = match kind {
+            Kind::Stream => create_stream(&router, &name).await,
+            Kind::Channel => create_channel(&router, &name).await,
+        };
+        if *write == TagWrite::Remove {
+            write_one_tag(&router, *surface, &case, &arn, "owner", "team").await;
+        }
+        records.push((case, arn));
+    }
+    for ((case, arn), (_, _, kind)) in records.iter().zip(TAG_WRITES) {
+        poll_until_active(&router, *kind, case, arn).await;
+    }
+
+    for ((case, arn), (surface, write, kind)) in records.iter().zip(TAG_WRITES) {
+        let quoted = record_version(&router, *kind, case, arn).await;
+
+        match write {
+            TagWrite::Add => write_one_tag(&router, *surface, case, arn, "owner", "team").await,
+            TagWrite::Remove => remove_one_tag(&router, *surface, case, arn, "owner").await,
+        }
+
+        // The write reached the stored map, so what follows is about a record that really
+        // changed.
+        let observed = read_tags_of(&router, *surface, case, arn).await;
+        let expected = match write {
+            TagWrite::Add => one_tag("owner", "team"),
+            TagWrite::Remove => BTreeMap::new(),
+        };
+        assert_eq!(
+            observed, expected,
+            "case {case:?}: expected the tag map {expected:?} after the write, got {observed:?}"
+        );
+
+        let reminted = record_version(&router, *kind, case, arn).await;
+        assert_modeled_version(case, &reminted);
+        assert_ne!(
+            reminted, quoted,
+            "case {case:?}: the write must re-mint the token, still {reminted:?}"
+        );
+
+        // The re-mint reached the ONE record the version guard compares against, so the
+        // token read before the write is now a stale read.
+        let reply = guarded_update(&router, *kind, arn, &quoted).await;
+        assert_modeled_failure(case, &reply, 400, "VersionMismatchException");
+
+        // And the token the write left IS the one that guard accepts, so the re-mint
+        // hands the caller a usable token rather than merely a different one.
+        let reply = guarded_update(&router, *kind, arn, &reminted).await;
+        assert_eq!(
+            reply.status, 200,
+            "case {case:?}: the re-minted token must satisfy the guard, got {} with {:?}",
+            reply.status, reply.body
+        );
     }
 }

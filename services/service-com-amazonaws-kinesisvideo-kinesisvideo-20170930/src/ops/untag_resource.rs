@@ -181,6 +181,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             stored.remove(key);
         }
 
+        // The record changed, so its optimistic-concurrency token is re-minted: a
+        // `CurrentVersion` read before this write is a stale read from here on. The ARN
+        // names whichever of the two indexes holds the record, and the re-mint follows it
+        // there.
+        store.remint_resource_version(&region, input.resource_arn.as_str());
+
         Ok(UntagResourceOutput {})
     }
 }

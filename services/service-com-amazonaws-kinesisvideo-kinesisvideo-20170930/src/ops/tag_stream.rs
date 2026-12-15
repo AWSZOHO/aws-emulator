@@ -213,14 +213,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        let stream_name = stream.stream_name.clone();
         for (key, value) in input.tags {
             stream.tags.insert(key, value);
         }
 
-        // `Version` is the stream's optimistic-concurrency token for the metadata
-        // `UpdateStream`/`UpdateDataRetention` exchange, which is what the model ties
-        // it to (`CurrentVersion`); tags are not part of that metadata, so tagging
-        // leaves the version alone.
+        // The record changed, so its optimistic-concurrency token is re-minted: a
+        // `CurrentVersion` read before this write is a stale read from here on.
+        store.remint_stream_version(&region, &stream_name);
+
         Ok(TagStreamOutput {})
     }
 }

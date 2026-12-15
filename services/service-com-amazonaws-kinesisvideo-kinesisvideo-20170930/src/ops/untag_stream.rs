@@ -181,9 +181,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Removal is by key and is idempotent: the request states the tags the stream
         // must not carry afterwards, so a key it never carried is already in that
         // state and is not an error.
+        let stream_name = stream.stream_name.clone();
         for key in &input.tag_key_list {
             stream.tags.remove(key);
         }
+
+        // The record changed, so its optimistic-concurrency token is re-minted: a
+        // `CurrentVersion` read before this write is a stale read from here on.
+        store.remint_stream_version(&region, &stream_name);
 
         Ok(UntagStreamOutput {})
     }
