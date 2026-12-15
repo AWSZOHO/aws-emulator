@@ -1103,25 +1103,21 @@ pub fn branch_name_exists_message(branch_name: &str) -> String {
     )
 }
 
-/// `BlobIdRequiredException`'s message, built from the blob id member the request
-/// did not send — the one place this crate words that code.
+/// What `BlobIdRequiredException` says: NOTHING. This service answers a request
+/// that sent no blob id member with the error code and the status alone and
+/// serializes no `message` member at all, so the absence of one is as much part of
+/// that refusal as its code is. The shape's DOCUMENTATION sentence states the
+/// refusal for a reader of the model; the member is "any message associated with
+/// the exception", and this refusal associates none with it.
 ///
-/// The template's single slot is that member's name as the model spells it on the
-/// wire, which is the only variable part. It is read for the operation that takes
-/// TWO blob id members, where naming the one at fault is what tells a caller which
-/// value to add; the operation that takes a single one states the code with nothing
-/// beside it (`crate::service::blob_id_refusals`). Nothing else of the request
-/// reaches the text — not the repository, not the other side.
-///
-/// A member the model marks `@required` never reaches a handler, so this is read
-/// where such a request is refused (`crate::service`). A blob id that IS present and
-/// names no git object is a different refusal with a message of its own —
+/// The one place this crate words that code. A member the model marks `@required`
+/// never reaches a handler, so this is read where such a request is refused
+/// (`crate::service::blob_id_refusals`). A blob id that IS present and names no git
+/// object is a different refusal with a message of its own —
 /// `InvalidBlobIdException` naming the rejected value ([`invalid_blob_id_message`]) —
 /// because `ObjectId` carries no length bound, so such a value reaches the handler
 /// that reads it.
-pub fn blob_id_required_message(member: &str) -> String {
-    format!("{member} is required.")
-}
+pub const BLOB_ID_REQUIRED_MESSAGE: Option<String> = None;
 
 /// `InvalidBlobIdException`'s message, built from the id that was rejected — the
 /// one place this crate words that code.

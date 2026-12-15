@@ -46,6 +46,7 @@ use smithy_server_runtime::{
 use std::sync::Arc;
 
 pub mod absent_commit_specifier;
+pub mod absent_required_member;
 pub mod blob_id_refusals;
 pub mod conflict_resolution;
 pub mod git_authorization;
@@ -111,11 +112,13 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// ([`conflict_resolution`]). Held on the service because that seam hands the
     /// router a BORROW of an operation; it carries no state of its own.
     unhonourable_conflict_resolution: conflict_resolution::UnhonourableConflictResolution<Eng>,
-    /// The refusal the same seam hands back for a request that sent no commit
-    /// specifier, which this service answers with the error code and the status alone
-    /// ([`absent_commit_specifier`]). Held for the same reason, and carries no state
+    /// The refusal the same seam hands back for a request that did not send a
+    /// `@required` member this service answers with the error code and the status
+    /// alone — a commit specifier ([`absent_commit_specifier`]) or a blob id
+    /// ([`blob_id_refusals`]), both stated through
+    /// [`absent_required_member`]. Held for the same reason, and carries no state
     /// either.
-    absent_commit_specifier: absent_commit_specifier::AbsentCommitSpecifier<Eng>,
+    absent_required_member: absent_required_member::AbsentRequiredMember<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -128,7 +131,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             engine,
             unhonourable_conflict_resolution:
                 conflict_resolution::UnhonourableConflictResolution::new(),
-            absent_commit_specifier: absent_commit_specifier::AbsentCommitSpecifier::new(),
+            absent_required_member: absent_required_member::AbsentRequiredMember::new(),
         }
     }
 }
@@ -236,12 +239,6 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
     // that the service names an error for, so it is answered by its own table.
     if member == "triggers" {
         return trigger_refusal_for(violation);
-    }
-    // A blob id member the request did not send is the one refusal here whose message
-    // carries a value — the member at fault — so it is worded by its own module,
-    // which is where this crate states that rule ([`blob_id_refusals`]).
-    if let Some(refused) = blob_id_refusals::refusal_for(violation) {
-        return Some(refused);
     }
     let (code, requirement) = match (member, &violation.kind) {
         // A `repositoryName` names a repository wherever it sits: as the top-level
@@ -389,8 +386,9 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
         // `InvalidBlobIdException` naming the rejected id
         // (`crate::state::invalid_blob_id_message`) — which this table cannot do,
         // because it words a refusal with a fixed sentence. And the ABSENCE of one is
-        // `BlobIdRequiredException`, whose message names the absent member, so it is
-        // answered above by [`blob_id_refusals`] for the same reason.
+        // `BlobIdRequiredException`, which this service answers with its code and
+        // status alone, a refusal with NO message that this table cannot state either,
+        // so it is answered by [`blob_id_refusals`] before dispatch.
         ("commitMessage", ViolationKind::MaxLength(_)) => (
             "CommitMessageLengthExceededException",
             "The commit message is too long.",
@@ -764,17 +762,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             if conflict_resolution::refusal_for::<Eng>(key, protocol, req).is_some() {
                 return Some(&self.unhonourable_conflict_resolution);
             }
-            // A request that sent no commit specifier is refused with the error code
-            // and the status ALONE — no `message` member at all — which the refusal
-            // seam below cannot state, because it words a refusal with a sentence.
-            // This seam is the one that runs before the framework renders that
-            // refusal, so the answer is given from here;
-            // [`absent_commit_specifier`] carries the whole argument, decides it from
+            // A request that did not send a `@required` member whose refusal this
+            // service answers with the error code and the status ALONE — no `message`
+            // member at all — which the refusal seam below cannot state, because it
+            // words a refusal with a sentence. This seam is the one that runs before
+            // the framework renders that refusal, so the answer is given from here;
+            // [`absent_required_member`] carries the whole argument, decides it from
             // the framework's own deserializer and constraint walk, and answers
             // `None` for every other request.
-            if absent_commit_specifier::refusal_response_for::<Eng>(key, protocol, req).is_some()
-            {
-                return Some(&self.absent_commit_specifier);
+            if absent_required_member::refusal_response_for::<Eng>(key, protocol, req).is_some() {
+                return Some(&self.absent_required_member);
             }
         }
         // Everything else resolves through the generated routing table.
