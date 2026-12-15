@@ -23,7 +23,10 @@
 //! Nothing here waits a fixed time: every span this suite crosses — Amazon EC2's move to
 //! `running`, the endpoint's move to `available`, the node's registration and the invocation's
 //! move off `Pending` — is a stored due instant, so a case LOOKS AGAIN until the condition
-//! holds or [`DEADLINE`] passes, and no assertion is made about elapsed time.
+//! holds or [`DEADLINE`] passes ([`looked_again`], the one place anything here waits), and no
+//! assertion is made about elapsed time. That bound covers the spans the component a case waits
+//! on may itself take rather than a span chosen for this suite, so a suite running beside every
+//! other suite of a build never gives up on a run this emulator is still performing.
 //!
 //! The rows of the table span what the rule generalises over: WHAT the endpoint's document says
 //! (the full-access default, an explicit deny of the write, a document that allows reads alone,
@@ -129,15 +132,53 @@ const CLI_DIAGNOSTIC_PREFIX: &str = "aws: [ERROR]: ";
 /// ... and when it carried the command out: "0 -- Command was successful" (same reference).
 const CLI_SUCCEEDED: i64 = 0;
 
-/// How long a case is given for a condition another component's clock owes.
+/// How long ONE look-again is given for the condition it waits on.
 ///
-/// Generous on purpose: each span is a stored due instant and nothing sleeps for one, so a
-/// case looks again until the condition holds. All this bound is for is that a move that never
-/// comes fails instead of hanging; nothing asserts on elapsed time.
-const DEADLINE: Duration = Duration::from_secs(120);
+/// Generous ON PURPOSE, and never shorter than the span the component a case waits on may itself
+/// take: the longest such piece of work here is a script delivered into a guest, which Systems
+/// Manager performs under spans of its own
+/// (`services/service-com-amazonaws-ssm-amazonssm/src/state/guest_python.rs`, where
+/// `MAX_HOST_TIME_PER_REQUEST`, `PLACE_WAIT` and `HOST_WAIT` are 600, 250 and 253 seconds). That
+/// process runs a bounded number of guest programs AT ONCE, so a delivered program waits for one
+/// of those places before a line of it is read, is then given its whole span on the thread it
+/// runs on, and the programs of one request may spend the allowance between them: their sum is
+/// under this bound. A bound below it reports a step that never finished for one still queued
+/// behind the programs of other suites — a verdict decided by how loaded the host is rather than
+/// by what the emulator answered, which is how a suite passes alone and fails in a build.
+///
+/// Every span this suite crosses is a stored due instant and nothing sleeps for one, so a case
+/// looks again until its condition holds. All this bound is for is that a move that never comes
+/// fails instead of hanging; nothing asserts on elapsed time.
+const DEADLINE: Duration = Duration::from_secs(20 * 60);
 
 /// How long one look-again cycle pauses before polling again. Not a bound on anything.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// Look again for the condition `waiting_for` names until `look` answers it, or [`DEADLINE`]
+/// passes — the one place this suite waits for anything.
+///
+/// `look` answers `Ok` with what the condition held, or `Err` carrying the last read for the
+/// message a case that never reached it fails with. EACH wait is given the WHOLE deadline: what
+/// one condition spent is never taken out of the bound of the one after it, so a case that
+/// crossed one span slowly is not left with a shorter wait for the next.
+fn looked_again<T>(
+    case: &str,
+    waiting_for: &str,
+    mut look: impl FnMut() -> Result<T, String>,
+) -> T {
+    let until = Instant::now() + DEADLINE;
+    loop {
+        let last_read = match look() {
+            Ok(held) => return held,
+            Err(last_read) => last_read,
+        };
+        assert!(
+            Instant::now() < until,
+            "case {case:?}: expected {waiting_for}, last read {last_read}"
+        );
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
 
 /// A SigV4 `Authorization` header whose credential scope names `signing_name`, which is what
 /// routes the request and where its Region comes from; the signature is never checked.
@@ -477,27 +518,28 @@ fn available_gateway_endpoint(
         &parameters,
     );
     let endpoint = element(&created, "vpcEndpointId");
-    let until = Instant::now() + DEADLINE;
-    loop {
-        let described = ec2_ok(
-            router,
-            runtime,
-            "the endpoint",
-            "DescribeVpcEndpoints",
-            &[("VpcEndpointId.1", &endpoint)],
-        );
-        if elements(&described, "state")
-            .iter()
-            .any(|state| state == ENDPOINT_AVAILABLE)
-        {
-            return endpoint;
-        }
-        assert!(
-            Instant::now() < until,
-            "setup: expected {endpoint} to reach {ENDPOINT_AVAILABLE}, last read {described}"
-        );
-        std::thread::sleep(POLL_INTERVAL);
-    }
+    looked_again(
+        "setup",
+        &format!("{endpoint} to reach {ENDPOINT_AVAILABLE}"),
+        || {
+            let described = ec2_ok(
+                router,
+                runtime,
+                "the endpoint",
+                "DescribeVpcEndpoints",
+                &[("VpcEndpointId.1", &endpoint)],
+            );
+            if elements(&described, "state")
+                .iter()
+                .any(|state| state == ENDPOINT_AVAILABLE)
+            {
+                Ok(())
+            } else {
+                Err(described)
+            }
+        },
+    );
+    endpoint
 }
 
 /// Attach `policy` to the endpoint `endpoint`, the way a client narrows what its network may do
@@ -551,49 +593,52 @@ fn when_managed(
     runtime: &tokio::runtime::Runtime,
     instance_id: &str,
 ) {
-    let until = Instant::now() + DEADLINE;
-    loop {
-        let described = ec2_ok(
-            router,
-            runtime,
-            "the launch",
-            "DescribeInstances",
-            &[("InstanceId.1", instance_id)],
-        );
-        let state = block_of(&described, "instanceState").unwrap_or_default();
-        if elements(state, "name").iter().any(|name| name == RUNNING) {
-            break;
-        }
-        assert!(
-            Instant::now() < until,
-            "setup: expected Amazon EC2 to report {instance_id} {RUNNING}"
-        );
-        std::thread::sleep(POLL_INTERVAL);
-    }
-    loop {
-        let reported = ssm_ok(
-            router,
-            runtime,
-            "the node",
-            "DescribeInstanceInformation",
-            &json!({ "Filters": [{ "Key": "InstanceIds", "Values": [instance_id] }] }),
-        );
-        let online = reported["InstanceInformationList"]
-            .as_array()
-            .is_some_and(|listed| {
-                listed
-                    .iter()
-                    .any(|node| node["PingStatus"].as_str() == Some(ONLINE))
-            });
-        if online {
-            break;
-        }
-        assert!(
-            Instant::now() < until,
-            "setup: expected {instance_id} to become a managed node reporting {ONLINE}"
-        );
-        std::thread::sleep(POLL_INTERVAL);
-    }
+    looked_again(
+        "setup",
+        &format!("Amazon EC2 to report {instance_id} {RUNNING}"),
+        || {
+            let described = ec2_ok(
+                router,
+                runtime,
+                "the launch",
+                "DescribeInstances",
+                &[("InstanceId.1", instance_id)],
+            );
+            let state = block_of(&described, "instanceState")
+                .unwrap_or_default()
+                .to_string();
+            if elements(&state, "name").iter().any(|name| name == RUNNING) {
+                Ok(())
+            } else {
+                Err(described)
+            }
+        },
+    );
+    looked_again(
+        "setup",
+        &format!("{instance_id} to become a managed node reporting {ONLINE}"),
+        || {
+            let reported = ssm_ok(
+                router,
+                runtime,
+                "the node",
+                "DescribeInstanceInformation",
+                &json!({ "Filters": [{ "Key": "InstanceIds", "Values": [instance_id] }] }),
+            );
+            let online = reported["InstanceInformationList"]
+                .as_array()
+                .is_some_and(|listed| {
+                    listed
+                        .iter()
+                        .any(|node| node["PingStatus"].as_str() == Some(ONLINE))
+                });
+            if online {
+                Ok(())
+            } else {
+                Err(reported.to_string())
+            }
+        },
+    );
 }
 
 /// The program the guest runs with the AWS CLI the machine's image ships — the OTHER form the
@@ -660,28 +705,27 @@ fn ran_in_guest(
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: SendCommand must mint a command id, got {sent}"))
         .to_string();
-    let until = Instant::now() + DEADLINE;
-    loop {
-        let reported = ssm_ok(
-            router,
-            runtime,
-            case,
-            "GetCommandInvocation",
-            &json!({ "CommandId": command_id, "InstanceId": instance_id }),
-        );
-        if reported["Status"]
-            .as_str()
-            .is_some_and(|status| TERMINAL_STATUSES.contains(&status))
-        {
-            return reported;
-        }
-        assert!(
-            Instant::now() < until,
-            "case {case:?}: expected the invocation of {command_id} to reach a terminal status, \
-             last read {reported}"
-        );
-        std::thread::sleep(POLL_INTERVAL);
-    }
+    looked_again(
+        case,
+        &format!("the invocation of {command_id} to reach a terminal status"),
+        || {
+            let reported = ssm_ok(
+                router,
+                runtime,
+                case,
+                "GetCommandInvocation",
+                &json!({ "CommandId": command_id, "InstanceId": instance_id }),
+            );
+            if reported["Status"]
+                .as_str()
+                .is_some_and(|status| TERMINAL_STATUSES.contains(&status))
+            {
+                Ok(reported)
+            } else {
+                Err(reported.to_string())
+            }
+        },
+    )
 }
 
 /// The program the guest runs: the universal in-guest idiom — a shell script ending in an
