@@ -74,7 +74,9 @@
 //! * `ResourceNotFoundException` (HTTP 404) — A resource that is required for the action
 //!   wasn't found.
 //! * `ValidationException` (HTTP 400) — the service-common validation refusal: the two tag
-//!   PAIR rules, the per-resource tag ceiling, and — with `ErrorCode`
+//!   PAIR rules and the per-resource tag ceiling ([`crate::state::validate_tags`],
+//!   [`crate::state::merged_tags`]), answered with no `ErrorCode` member at all because the
+//!   sentence names the offending member and value instead, and — with `ErrorCode`
 //!   [`crate::state::INVALID_RESOURCE_ARN`] — a `ResourceARN` that identifies no resource of
 //!   this endpoint at all: one whose region segment is not this endpoint's, or whose
 //!   resource type is none of the three this service names.

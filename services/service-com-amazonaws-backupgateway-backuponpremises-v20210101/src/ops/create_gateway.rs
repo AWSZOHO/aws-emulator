@@ -72,6 +72,24 @@
 //! * `GatewayArn` (GatewayArn, len 50..180, pattern
 //!   ^arn:(aws|aws-cn|aws-us-gov):backup-gateway(:[a-zA-Z-0-9]+){3}\/[a-zA-Z-0-9]+$) — The
 //!   Amazon Resource Name (ARN) of the gateway you create.
+//!
+//! ## Errors
+//!
+//! The OPERATION shape declares none, so what this operation answers are the errors this
+//! SERVICE models for every one of them — the set
+//! `smithy_query(query="operation",operation="CreateGateway")` reports by merging the
+//! service-common errors in, and the set `extra_errors` below widens the generated enum
+//! with.
+//!
+//! * `ValidationException` (HTTP 400) — the refusal for an `ActivationKey` that names no
+//!   activation this service issued for the region the request was addressed to and has not
+//!   yet redeemed, `ErrorCode` [`crate::state::ACTIVATION_KEY_NOT_FOUND`]. The same shape
+//!   with no `ErrorCode` member at all — the sentence names the offending member and value
+//!   instead — answers the rule on the request's own BODY, an AWS tag pair `Tags` carries
+//!   that this service may not persist, a reserved key, a value with a space or more tags
+//!   than a resource may carry ([`crate::state::tag_map`]), and this emulator's own store
+//!   ceiling ([`crate::state::MAX_STORED_GATEWAYS`]) once the store holds that many
+//!   gateways.
 
 #[allow(unused_imports)]
 use super::types::*;

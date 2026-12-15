@@ -75,6 +75,25 @@
 //!   the location pointed to by the next token.
 //! * `VirtualMachines` (VirtualMachines) — A list of your VirtualMachine objects, ordered by
 //!   their Amazon Resource Names (ARNs).
+//!
+//! ## Errors
+//!
+//! The OPERATION shape declares none, so what this operation answers are the errors this
+//! SERVICE models for every one of them — the set
+//! `smithy_query(query="operation",operation="ListVirtualMachines")` reports by merging the
+//! service-common errors in, and the set `extra_errors` below widens the generated enum
+//! with.
+//!
+//! * `ValidationException` (HTTP 400) — answered with `ErrorCode`
+//!   [`crate::state::INVALID_RESOURCE_ARN`] for a `HypervisorArn` filter that identifies no
+//!   hypervisor of this endpoint at all: one whose region segment is not this endpoint's, or
+//!   whose resource type is not a hypervisor. The same shape with no `ErrorCode` member at
+//!   all, and the one fixed sentence [`crate::state::PAGE_TOKEN_INVALID_MESSAGE`], answers a
+//!   `NextToken` this listing did not issue: a token is RESOLVED against the store that
+//!   issued it, under the filter the request carries
+//!   ([`crate::state::ComAmazonawsBackupgatewayBackuponpremisesV20210101State::resume_page_after`]),
+//!   rather than parsed for its shape, so a token of another hypervisor's listing, of
+//!   another region or of no listing at all is refused rather than served as page one.
 
 #[allow(unused_imports)]
 use super::types::*;

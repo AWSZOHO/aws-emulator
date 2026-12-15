@@ -107,7 +107,13 @@
 //!   though the operation shape itself does not — hence `extra_errors` below. The same
 //!   shape, with `ErrorCode` [`crate::state::INVALID_RESOURCE_ARN`], answers a
 //!   `HypervisorArn` that identifies no hypervisor of this endpoint at all: one whose region
-//!   segment is not this endpoint's, or whose resource type is not a hypervisor.
+//!   segment is not this endpoint's, or whose resource type is not a hypervisor. And the
+//!   same shape with no `ErrorCode` member at all answers the rule on the request's own
+//!   BODY — an AWS tag pair in `VmwareToAwsTagMappings` this service may not persist, a
+//!   reserved key or a value with a space ([`crate::state::validate_tag_mappings`]), the
+//!   refusal the module doc above states — whose sentence names the mapping member and the
+//!   value it carried instead of stating a code, as the tag-pair refusal of `TagResource`
+//!   does.
 
 #[allow(unused_imports)]
 use super::types::*;

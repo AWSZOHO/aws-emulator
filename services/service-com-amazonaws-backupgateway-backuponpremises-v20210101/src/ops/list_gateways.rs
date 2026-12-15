@@ -61,6 +61,22 @@
 //!   list of returned resources. For example, if a request is made to return maxResults
 //!   number of resources, NextToken allows you to return more items in your list starting at
 //!   the location pointed to by the next token.
+//!
+//! ## Errors
+//!
+//! The OPERATION shape declares none, so what this operation answers are the errors this
+//! SERVICE models for every one of them — the set
+//! `smithy_query(query="operation",operation="ListGateways")` reports by merging the
+//! service-common errors in, and the set `extra_errors` below widens the generated enum
+//! with.
+//!
+//! * `ValidationException` (HTTP 400) — the refusal for a `NextToken` this listing did not
+//!   issue, answered with no `ErrorCode` member at all and the one fixed sentence
+//!   [`crate::state::PAGE_TOKEN_INVALID_MESSAGE`]: a token is RESOLVED against the store that
+//!   issued it
+//!   ([`crate::state::ComAmazonawsBackupgatewayBackuponpremisesV20210101State::resume_page_after`])
+//!   rather than parsed for its shape, so a token of another listing, of another region or
+//!   of no listing at all is refused rather than served as page one.
 
 #[allow(unused_imports)]
 use super::types::*;

@@ -72,6 +72,15 @@
 //!   insufficient permissions.
 //! * `ConflictException` (HTTP 409) — The operation cannot proceed because it is not
 //!   supported.
+//! * `ValidationException` (HTTP 400) — the service-common validation refusal, which
+//!   `smithy_query(query="operation",operation="ImportHypervisorConfiguration")` lists for
+//!   this operation by merging the errors this SERVICE models for every one of them, and
+//!   which `extra_errors` below therefore widens the generated enum with. Answered with no
+//!   `ErrorCode` member at all — the sentence names the offending member and value instead —
+//!   for the two conditions this import refuses: an AWS tag pair `Tags` carries that this
+//!   service may not persist, a reserved key, a value with a space or more tags than a
+//!   resource may carry ([`crate::state::tag_map`]), and this emulator's own store ceiling
+//!   ([`crate::state::MAX_STORED_HYPERVISORS`]) once the store holds that many hypervisors.
 
 #[allow(unused_imports)]
 use super::types::*;

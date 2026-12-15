@@ -105,6 +105,17 @@
 //!   supported.
 //! * `ResourceNotFoundException` (HTTP 404) — A resource that is required for the action
 //!   wasn't found.
+//! * `ValidationException` (HTTP 400) — the service-common validation refusal, which
+//!   `smithy_query(query="operation",operation="TestHypervisorConfiguration")` lists for this
+//!   operation by merging the errors this SERVICE models for every one of them, and which
+//!   `extra_errors` below therefore widens the generated enum with. Answered with `ErrorCode`
+//!   [`crate::state::INVALID_RESOURCE_ARN`] for a `GatewayArn` that identifies no gateway of
+//!   this endpoint at all — one whose region segment is not this endpoint's, or whose
+//!   resource type is not a gateway — and with `ErrorCode`
+//!   [`crate::state::INVALID_PARAMETER`] for a CONFIGURATION this service will not act on:
+//!   a `GatewayArn` of this region naming no gateway, and credentials none of the
+//!   configurations this endpoint holds for the `Host` accepts
+//!   ([`crate::state::invalid_request_parameters`]).
 
 #[allow(unused_imports)]
 use super::types::*;
