@@ -4392,6 +4392,10 @@ mod enlarged_without_smoothing;
 #[cfg(test)]
 mod dropped_strokes;
 
+/// Reading a page of letters a face draws as a stem and ONE STROKE MORE, drawn small and enlarged.
+#[cfg(test)]
+mod crossbarred_stems;
+
 #[cfg(test)]
 mod tests {
     use super::*;

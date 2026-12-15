@@ -43,6 +43,14 @@
 //! stroke, and one drawn around two counters — an `8`, a `B` — is not read off ink that
 //! closes once.
 //!
+//! The one shape those counts cannot tell apart is a STEM from a stem with ONE STROKE ACROSS
+//! IT — a bare `l` from a `t` whose crossbar the page drew a pixel of its own raster either
+//! side of the stem — since both are one unbroken stroke around no counter, and the crossbar
+//! covers a fraction of a frame the blur spreads over the cells beside it. What separates
+//! those is where the ink WIDENS along its own height ([`profile_of`]): ink carrying a stroke
+//! beside its stem, clear of either end of it, is not the character a face cuts as a bare stem
+//! there ([`drawing_the_marks_spur`]).
+//!
 //! The frame is the line's own, so the capital height it is scaled by is read off the marks
 //! the line carries ([`line_of`]): the height its flat capitals agree on, since the round
 //! letters of a face overshoot them and the few letters that descend through the baseline
@@ -133,6 +141,17 @@ mod notched_counters;
 /// Which of two characters the blurred grids left tied a mark is read as.
 #[cfg(test)]
 mod tied_readings;
+
+/// Which character a mark that is a stem and ONE STROKE MORE is read as.
+#[cfg(test)]
+mod crossbarred_stems;
+
+/// What the ink of each of the bank's own cuts carries BESIDE ITS STEM.
+///
+/// TODO: this file belongs at `src/state/ocr/glyphs/strokes_beside_a_stem.rs`; see the note in it.
+#[cfg(test)]
+#[path = "glyphs/stem_probe.rs"]
+mod strokes_beside_a_stem;
 
 /// What a mark's ink is made of, counted at every SIZE the same letterform is drawn at.
 ///
@@ -552,6 +571,8 @@ struct Mark {
     shape: Shape,
     /// How straight each of its two SIDES runs: see [`sides_of`].
     sides: Sides,
+    /// How WIDE its ink stands band by band of its line's frame: see [`profile_of`].
+    profile: Profile,
 }
 
 /// One measurement of ink on the grid of a frame: the cells, how much ink they hold in all,
@@ -737,6 +758,84 @@ impl Sides {
     }
 }
 
+/// How WIDE a mark's ink stands band by band of its own height: see [`profile_of`].
+#[derive(Debug, Clone, Copy, Default)]
+struct Profile {
+    /// The widest row of each band of the mark's own height, in capital heights, top band
+    /// first; zero for a band the mark inks nothing in.
+    bands: [f32; PROFILE],
+    /// The same over the rows CLEAR OF EITHER END of the ink alone ([`SPUR_ENDS`]).
+    inner: [f32; PROFILE],
+    /// How wide the ink's own UPRIGHT stands, in capital heights: the median of its rows.
+    upright: f32,
+    /// What share of the ink's own rows stand no wider than that upright ([`SPUR`]): one for ink
+    /// that is a bar, and a fraction for ink that is anything else.
+    upright_rows: f32,
+}
+
+impl Profile {
+    /// How far past this ink's own upright the band `at` of `bands` reaches, in capital heights:
+    /// the stroke the ink carries BESIDE its upright there, and zero where it carries none.
+    fn spur(&self, bands: &[f32; PROFILE], at: usize) -> f32 {
+        bands
+            .get(at)
+            .map_or(0.0, |wide| (wide - self.upright).max(0.0))
+    }
+
+    /// Which bands of its own height this ink carries a STROKE OF ITS OWN beside its upright in:
+    /// one bit per band, set where the band stands more than [`SPUR`] of a capital height wider
+    /// than the upright does.
+    fn spur_bands(&self) -> u16 {
+        (0..PROFILE)
+            .filter(|band| self.spur(&self.bands, *band) > SPUR)
+            .fold(0u16, |held, band| held | 1 << band)
+    }
+
+    /// The same over the rows CLEAR OF EITHER END of the ink alone: the rows that reach no band
+    /// within [`SPUR_ENDS`] of either end of it.
+    ///
+    /// Clear of the ends, because the end of a stem is where its own rendering widens it: a
+    /// resampling flares the terminal of a stroke outwards over the row or two either side of it,
+    /// a rasteriser rounds the first row or two of a one-pixel stem out to two pixels or three,
+    /// and the strokes a face really cuts there — the serif of a capital i, the foot of a small l,
+    /// the flag of a figure one, the bar of a `T`, the arm of an `L` — stand in those same rows.
+    /// Ink at the very end of a stem therefore neither says that a mark carries a stroke of its
+    /// own ([`Mark::carries_a_spur`]) nor accounts for one a mark carries along its middle
+    /// ([`Profile::draws_the_strokes_of`]): what such ink is, is what the FACE that drew it says
+    /// and the word the mark stands in settles ([`StemSet`], [`super::settle_stems`]). A crossbar
+    /// stands clear of both ends — the stem of a `t` or an `f` rises above it and runs on below
+    /// it — and that is the stroke this measure is about.
+    fn inner_spur_bands(&self) -> u16 {
+        (0..PROFILE)
+            .filter(|band| self.spur(&self.inner, *band) > SPUR)
+            .fold(0u16, |held, band| held | 1 << band)
+    }
+
+    /// Whether this ink carries a stroke of its own, clear of either end of it, wherever `other`
+    /// does: every band `other` carries one in is a band this ink carries one in, or a band
+    /// within [`SPUR_REACH`] of one.
+    ///
+    /// ONE WAY ROUND, as what a mark's ink is MADE of is charged one way round
+    /// ([`Shape::gained_over`]): a stroke the MARK carries beside its stem and a character is not
+    /// drawn with is ink that character cannot account for, while a stroke the CHARACTER is drawn
+    /// with and the mark does not carry is detail the page's own rendering takes away — a
+    /// crossbar thinner than one pixel of the raster it was drawn at, a foot that fell under the
+    /// floor that tells ink from ground.
+    ///
+    /// Whether a stroke stands there at all rather than HOW FAR it reaches: a face sets the
+    /// crossbar of its `t`, the bar of its `T` and the arm of its `L` at its own proportions, and
+    /// a page's own rendering takes a pixel off either end of each of them, so how far one reaches
+    /// says which FACE cut it — which is what the grids and the widths already measure — while
+    /// whether it is there at all says which CHARACTER was drawn.
+    fn draws_the_strokes_of(&self, other: &Self) -> bool {
+        let mut reach = self.inner_spur_bands();
+        for _ in 0..SPUR_REACH {
+            reach |= reach << 1 | reach >> 1;
+        }
+        other.inner_spur_bands() & !reach == 0
+    }
+}
+
 impl Mark {
     /// Measure the ink `coverage` reports inside the rectangle `x0..=x1` by `y0..=y1`, in
     /// the frame `line` sets around it.
@@ -780,6 +879,7 @@ impl Mark {
             mass: ink * sampled / (line.cap * line.cap),
             shape: shape_of(coverage, (x0, x1, y0, y1)),
             sides: sides_of(coverage, (x0, x1, y0, y1), line.cap),
+            profile: profile_of(coverage, (x0, x1, y0, y1), line.cap),
             fine: Grid::of(fine),
         }
     }
@@ -892,6 +992,68 @@ impl Mark {
             narrowest = narrowest.min(inked);
         }
         narrowest != usize::MAX && widest <= STEM_CELLS && widest <= narrowest + 1
+    }
+
+    /// Whether this mark's ink is STEM INK: one unbroken stroke around no counter, whose own
+    /// upright stands narrow against its height ([`STEM_WIDTH`]) — with or without a stroke of
+    /// its own beside it.
+    ///
+    /// The characters a face cuts that way are the bare stems and the stems it draws with ONE
+    /// STROKE MORE — the crossbar of a `t` or an `f`, the bar of a `T`, the arm of an `L`, the
+    /// hook of a `J`, the flag of a `1`, the shoulder of an `r` — and which of them such ink is,
+    /// is what [`Profile`] separates. Measured off the ink's own UPRIGHT rather than off how wide
+    /// it stands in all, since the stroke beside the stem is exactly what widens it: a `t` whose
+    /// crossbar the page drew clearly is no less a stem and one stroke more than one whose
+    /// crossbar it barely drew at all.
+    fn is_stem_ink(&self) -> bool {
+        self.shape.strokes == 1
+            && self.shape.holes == 0
+            && self.profile.upright > 0.0
+            && self.profile.upright <= STEM_WIDTH * self.height
+    }
+
+    /// Whether this mark's ink is ONE UPRIGHT STROKE: stem ink that is the UPRIGHT itself in the
+    /// greater part of its rows ([`MOSTLY_UPRIGHT`]).
+    ///
+    /// What the share of rows adds to [`Mark::is_stem_ink`]: ink drawn as a bowl, a spine or a
+    /// diagonal — an `S`, a `C`, a `2` — is narrow in any one row as well, and it stands wider
+    /// than its own median row over a good part of its height, so where such ink widens is its
+    /// letterform and not a stroke beside a stem. What is asked of a MARK before its reading is
+    /// taken off where its ink widens is therefore this, the stricter of the two.
+    fn is_upright_stroke(&self) -> bool {
+        self.is_stem_ink() && self.profile.upright_rows >= MOSTLY_UPRIGHT
+    }
+
+    /// Whether this mark's ink draws a stroke of its own beside its stem wherever `other`'s ink
+    /// does ([`Profile::draws_the_strokes_of`]) — true of ink that is not stem ink
+    /// ([`Mark::is_stem_ink`]) either way.
+    ///
+    /// Both have to be stem ink for the question to arise at all, because this is the one reading
+    /// the characters a face draws as a stem are left to: a stem with one stroke beside it shares
+    /// all but that stroke with a bare stem, and the stroke covers a fraction of the frame the
+    /// blur spreads over the cells beside it, so nothing measured over the grids separates the
+    /// two. Everything else about a mark — what it is MADE of, where it STANDS, how its SIDES run,
+    /// and the grids themselves over the whole of either — already separates stem ink from ink of
+    /// any other shape: what ink of another shape carries beside its own median row is the
+    /// letterform itself, the waist of an `S`, the shoulders of an `m`, the bowl of a `b`, and
+    /// reading a character off where ink like that widens takes it from a measure that was never
+    /// about them.
+    fn draws_the_strokes_of(&self, other: &Self) -> bool {
+        !(self.is_stem_ink() && other.is_stem_ink())
+            || self.profile.draws_the_strokes_of(&other.profile)
+    }
+
+    /// Whether this ink carries a STROKE OF ITS OWN beside its upright CLEAR OF EITHER END of it
+    /// ([`Profile::inner_spur_bands`]).
+    fn carries_a_spur(&self) -> bool {
+        self.is_upright_stroke() && self.profile.inner_spur_bands() != 0
+    }
+
+    /// Whether this ink is a BARE STEM: stem ink with no stroke of its own beside it anywhere
+    /// along it — the capital i, the small l, the figure one or the bar of a face that gives none
+    /// of them a serif, a foot or a flag.
+    fn is_bare_of_strokes(&self) -> bool {
+        self.is_stem_ink() && self.profile.spur_bands() == 0
     }
 }
 
@@ -1205,6 +1367,141 @@ fn sides_of(
     Sides {
         left: spread_of(&mut lefts),
         right: spread_of(&mut rights),
+    }
+}
+
+/// How WIDE the ink inside `x0..=x1` by `y0..=y1` stands band by band of ITS OWN HEIGHT: the
+/// widest ROW of each band, in capital heights, and how wide the ink's own UPRIGHT stands.
+///
+/// What it is FOR: the characters a face draws as a STEM AND ONE STROKE MORE — the crossbar of a
+/// `t` or an `f`, the bar of a `T`, the arm of an `L`, the hook of a `J`, the flag of a `1`, the
+/// shoulder of an `r` — are the bare stems plus ink in ONE band of the letter, and that stroke
+/// covers a fraction of the frame the grids are compared on, which the blur that lets a stroke
+/// landing half a cell off its template's still meet it spreads over the cells beside it
+/// ([`TIED`]). Every measure taken over those grids therefore puts such a mark as near the bare
+/// stem its ink is nearly all of as the character it was really drawn as — the nearer the shorter
+/// the page's own rendering left that stroke. Where the ink WIDENS is what separates them, and it
+/// separates them without leaning on how wide the mark stands in all, a measure that reads a stem
+/// a rendering spread into a ramp as the character some face cuts that wide.
+///
+/// Measured off the PIXELS, row by row, against each row's own ink rather than against a fixed
+/// level exactly as the sides are ([`sides_of`]) — and down at the level that tells a stroke from
+/// the halo a resampling leaves beside one ([`HOLE_INK`]) rather than at the middle of a stroke,
+/// because the stroke this is about is the one the page drew THINNEST: a crossbar one pixel tall
+/// at the raster a page is set at arrives carrying a fraction of what the stem beside it carries,
+/// and measured at the stem's own level it is not there at all. A rendering widens every row of a
+/// stem by that same halo, and what each band is held against — the ink's own upright — carries
+/// it too.
+///
+/// Banded over the ink's OWN HEIGHT rather than over the frame of its line, in the one case the
+/// two differ: a line's baseline and capital height are read off the marks it carries
+/// ([`line_of`]), so a mark sits in the frame within about a band of where the face that cut it
+/// lays it, while a template sits in its own font's frame exactly. Over its own height a
+/// crossbar stands a third of the way down the letter whatever either was drawn at, and a bar, an
+/// arm or a hook at the end of it.
+fn profile_of(
+    coverage: &impl Fn(isize, isize) -> f32,
+    (x0, x1, y0, y1): (usize, usize, usize, usize),
+    cap: f32,
+) -> Profile {
+    let (stride_x, stride_y) = (
+        stride_over((x1 + 1 - x0) as f32, MAX_MARK_SAMPLES),
+        stride_over((y1 + 1 - y0) as f32, MAX_MARK_SAMPLES),
+    );
+    let mut peak = 0f32;
+    for y in (y0..=y1).step_by(stride_y) {
+        for x in (x0..=x1).step_by(stride_x) {
+            peak = peak.max(stroke(coverage(x as isize, y as isize)));
+        }
+    }
+    if peak <= 0.0 {
+        return Profile::default();
+    }
+    let floor = HOLE_INK * peak;
+    let deep = (y1 + 1 - y0) as f32;
+    // Every row of the ink in turn: where in its own height it stands, and how wide it is.
+    let mut measured: Vec<(usize, f32)> = Vec::new();
+    for y in (y0..=y1).step_by(stride_y) {
+        let mut first: Option<usize> = None;
+        let mut last: Option<usize> = None;
+        for x in (x0..=x1).step_by(stride_x) {
+            if stroke(coverage(x as isize, y as isize)) >= floor {
+                first = first.or(Some(x));
+                last = Some(x);
+            }
+        }
+        let (Some(first), Some(last)) = (first, last) else {
+            continue;
+        };
+        measured.push((y, (last + 1 - first) as f32 / cap));
+    }
+    // The bands each ROW covers: a mark is measured over as many bands as a template is, whether
+    // it stands sixteen rows tall or six, so one row of a mark drawn at the raster a page of small
+    // text is set at covers two bands or three. Taking only the band a row's own centre falls in
+    // would leave the bands between two rows EMPTY, and a stroke standing in a band the ink it is
+    // compared against left empty is a stroke that meets nothing.
+    // Which bands one ROW of the ink covers: a mark is measured over as many bands as a template
+    // is, whether it stands sixteen rows tall or six, so one row of a mark drawn at the raster a
+    // page of small text is set at covers two bands or three. Taking only the band a row's own
+    // centre falls in would leave the bands between two rows EMPTY, and a stroke standing in a band
+    // the ink it is compared against left empty is a stroke that meets nothing.
+    let band_range = |y: usize| {
+        (
+            ((y - y0) as f32 / deep * PROFILE as f32) as usize,
+            (((y + 1 - y0) as f32 / deep * PROFILE as f32).ceil() as usize)
+                .saturating_sub(1)
+                .min(PROFILE - 1),
+        )
+    };
+    let fill = |held: &mut [f32; PROFILE], rows: &[(usize, f32)]| {
+        for (y, wide) in rows {
+            let (from, to) = band_range(*y);
+            for band in held.iter_mut().take(to + 1).skip(from) {
+                *band = band.max(*wide);
+            }
+        }
+    };
+    let mut bands = [0f32; PROFILE];
+    fill(&mut bands, &measured);
+    // And the same over the rows CLEAR OF EITHER END of the ink: the rows that reach no band
+    // within [`SPUR_ENDS`] of either end of it. That is where a stroke beside a stem is a stroke
+    // of the letterform rather than the end of the stem itself, and it is the ROWS that have to be
+    // left out rather than the bands they fill, since the rows of a letter drawn at any raster
+    // reach further than the band each of them is centred in.
+    let mut inner = [0f32; PROFILE];
+    let clear: Vec<(usize, f32)> = measured
+        .iter()
+        .copied()
+        .filter(|(y, _)| {
+            let (from, to) = band_range(*y);
+            from >= SPUR_ENDS && to < PROFILE - SPUR_ENDS
+        })
+        .collect();
+    fill(&mut inner, &clear);
+    let mut rows: Vec<f32> = measured.iter().map(|(_, wide)| *wide).collect();
+    // How wide the ink's own UPRIGHT stands: the median of its rows. A stem standing the height
+    // of the letter is most of the rows of ink that is a stem and one stroke more, while the
+    // stroke beside it — a crossbar, a bar, an arm, a hook, a flag — covers a few of them, so the
+    // median is the stem whichever of those the mark carries and wherever it carries it. Taken
+    // over the ROWS rather than over the bands, since a band at the end of a mark may hold one
+    // row of a rounded terminal and nothing else.
+    rows.sort_unstable_by(f32::total_cmp);
+    let upright = rows.get(rows.len() / 2).copied().unwrap_or(0.0);
+    // What share of the rows the upright itself accounts for: ink that is a stem and one stroke
+    // more is a stem in all but the few rows that stroke covers, while ink drawn as a bowl, a
+    // spine or a diagonal — an `S`, a `C`, a `2` — stands wider than its own median row over a
+    // good part of its height and is no upright stroke at all ([`Mark::is_upright_stroke`]).
+    let beside = rows.iter().filter(|wide| **wide > upright + SPUR).count();
+    let upright_rows = if rows.is_empty() {
+        0.0
+    } else {
+        1.0 - beside as f32 / rows.len() as f32
+    };
+    Profile {
+        bands,
+        inner,
+        upright,
+        upright_rows,
     }
 }
 
@@ -2280,6 +2577,10 @@ fn named_from(mark: &Mark, found: &[Candidate], in_face: Option<usize>) -> Optio
     if best.score < MIN_MATCH {
         return None;
     }
+    // Where the mark's ink carries a STROKE OF ITS OWN beside its stem and the character it was
+    // named is cut as a bare stem there, the character that draws that stroke
+    // ([`drawing_the_marks_spur`]).
+    let best = drawing_the_marks_spur(mark, named, &best).unwrap_or(best);
     // Which of the [`STEMS`] the face that named this mark draws as the same bare stem its ink
     // is ([`stems_of`]).
     let stems = stems_of(mark, &best);
@@ -2406,6 +2707,89 @@ fn named_from(mark: &Mark, found: &[Candidate], in_face: Option<usize>) -> Optio
         alike,
         face: best.face,
     })
+}
+
+/// Which of `named` a mark that carries a STROKE OF ITS OWN beside its stem is, where the
+/// character it was named does not draw that stroke: the character the ink agrees with best of
+/// those whose own cut DOES draw it. `None` where the reading already accounts for the mark's
+/// ink, or where no character of the bank draws the stroke the mark carries.
+///
+/// What it is FOR: a face draws its capital i, its small l, its figure one and its bar as one
+/// bare stem but for a serif, a foot or a flag at the END of that stem, and it draws its `t` and
+/// its `f` as that same stem with ONE STROKE MORE ACROSS IT. That crossbar covers a fraction of
+/// the frame the grids are compared on, and the blur that lets a stroke landing half a cell off
+/// its template's still meet it spreads that fraction over the cells beside it ([`TIED`]): every
+/// measure taken over the grids therefore puts such a mark as near the bare stem its ink is
+/// nearly all of as the character it was really drawn as — the nearer the shorter the page's own
+/// rendering left the stroke, and nearer still once the mark is held back for standing a hair
+/// shorter or carrying a hair more ink than the cut. So a page that draws a crossbar a pixel of
+/// its own raster either side of a stem comes back with the character the page never drew, and
+/// the word the mark stands in cannot recover it: a bare stem inside a word is read as the letter
+/// its ink is nearest ([`super::settle_stems`]), which is the bare stem again.
+///
+/// Where the mark's ink WIDENS is what separates them ([`profile_of`]), and it separates them
+/// without leaning on how wide the mark stands in all — a measure that reads a stem a rendering
+/// spread into a ramp as whichever character some face cuts that wide. A character whose cut is a
+/// bare stem where the mark carries a stroke of its own does not account for that ink, however
+/// much of the rest of the mark it accounts for, exactly as a character drawn around one counter
+/// does not account for a mark drawn around two ([`Shape::gained_over`]).
+///
+/// What this moves and nothing else. The mark's own ink has to be ONE UPRIGHT STROKE carrying a
+/// stroke clear of either end of it ([`Mark::carries_a_spur`]), which is the one case the grids
+/// cannot settle. The character it was named has to be cut as a BARE STEM
+/// ([`Mark::is_bare_of_strokes`]): a character whose cut draws a stroke beside its own stem
+/// accounts for the mark's, and how far either reaches is the FACE's, which the grids and the
+/// widths already measure. And the character it moves to has to be STEM INK that draws the stroke
+/// where the mark carries it, a LETTER OR FIGURE, and to agree with the ink at all
+/// ([`MIN_MATCH`]). A mark whose rendering left nothing but the bare stem carries no stroke to
+/// account for and is read as it stands — which of the stems it is, is then the face's to say and
+/// the word's ([`StemSet`], [`super::settle_stems`]).
+///
+/// Measured against the cut of each character's OWN closest face, the one whose ink the mark
+/// agreed with ([`agreed_against`]): a stroke beside a stem is a property of the LETTERFORM, so
+/// what the mark is held against is the face that drew it rather than whichever face of the bank
+/// happens to cut that character with a serif.
+fn drawing_the_marks_spur(
+    mark: &Mark,
+    named: &[Candidate],
+    best: &Candidate,
+) -> Option<Candidate> {
+    if !mark.carries_a_spur() {
+        return None;
+    }
+    let cut_of = |candidate: &Candidate| -> Option<&'static Mark> {
+        let face = candidate.face?;
+        bank()[candidate.held]
+            .faces
+            .iter()
+            .find(|cut| cut.face == face)
+            .map(|cut| &cut.ink)
+    };
+    // Whether the character the mark was named is cut as a BARE STEM where the mark carries a
+    // stroke of its own: ink that character's own strokes do not account for. A character cut as
+    // anything but ONE UPRIGHT STROKE is not this case at all — what a mark is against ink of
+    // another shape is the grids' to say — and neither is one whose cut draws a stroke beside its
+    // stem: how far a crossbar, a bar or an arm reaches is the FACE's, and the grids and the
+    // widths already measure it.
+    if cut_of(best).is_none_or(|cut| !cut.is_bare_of_strokes()) {
+        return None;
+    }
+    named
+        .iter()
+        .copied()
+        .filter(|candidate| {
+            candidate.score >= MIN_MATCH
+                // A LETTER OR FIGURE, and never one of the bare STEMS. The words of a page are
+                // set with letters and figures, and which of the bare stems a mark is, is the one
+                // question the ink of a single mark cannot answer at all ([`StemSet`]): reading a
+                // mark that carries a stroke of its own as another of the stems leaves it exactly
+                // where it stood — open, for the word to settle as the bare stem again.
+                && candidate.ch.is_ascii_alphanumeric()
+                && !STEMS.contains(&candidate.ch)
+                && cut_of(candidate)
+                    .is_some_and(|cut| cut.is_stem_ink() && cut.draws_the_strokes_of(mark))
+        })
+        .reduce(|held, found| if found.score > held.score { found } else { held })
 }
 
 /// Which of two characters a mark's own WIDTH says it is, as the face it was read from cuts
@@ -2786,6 +3170,53 @@ const STEM_CELLS: usize = 4;
 /// stroke leaves in the cell beside it, and not so much as to leave out the cells of a thin
 /// stroke.
 const STEM_CELL_INK: f32 = 0.35;
+
+/// How many BANDS of its own height a mark's ROW WIDTHS are measured over ([`profile_of`]).
+///
+/// Sixteen, the side of the grid itself ([`FINE`]): a band is then a sixteenth of the mark's own
+/// height, which at the sizes a page of small text is set at is about one pixel of the raster it
+/// was drawn at, so the one stroke a face draws beside a stem falls in the same band of a mark
+/// and of a template give or take the row either rounded it to — while the band a crossbar stands
+/// in stays well clear of the band a serif, a bar or an arm stands in.
+const PROFILE: usize = 16;
+
+/// How much wider than a mark's own UPRIGHT one row of its ink must stand to carry a STROKE
+/// BESIDE that upright, in capital heights ([`Profile::upright_rows`]).
+///
+/// What this has to stand clear of is the page's own rendering rather than another letterform: a
+/// resampling spreads every stroke into a ramp a pixel or so either side of it and rounds the
+/// terminals of a stem outwards by about as much, so a row a tenth of a capital wider than the
+/// upright is that upright as the page drew it. Past that the ink is wider than any rendering of
+/// a stem leaves it, and what stands there is a stroke of the letterform.
+const SPUR: f32 = 0.12;
+
+/// What share of a mark's own rows must be the UPRIGHT itself for its ink to be one upright
+/// stroke ([`Mark::is_upright_stroke`]): the greater part of them.
+///
+/// A stem with one stroke beside it is a stem in every row but the few that stroke covers — a
+/// crossbar, a bar, an arm or a hook is a pixel or two of the raster a page is set at, against a
+/// stem standing the height of the letter. Ink drawn as a bowl, a spine or a diagonal stands
+/// wider than its own median row over a good part of its height, and where its ink widens is its
+/// letterform rather than a stroke beside a stem.
+const MOSTLY_UPRIGHT: f32 = 0.7;
+
+/// How many BANDS off a mark's own a character's stroke may stand and still be the SAME stroke
+/// of the letterform ([`Profile::draws_the_strokes_of`]): two of the sixteen, an eighth of the
+/// letter's height.
+///
+/// Two faces set their x-height, and a page's own rendering rounds a crossbar's rows, a fraction
+/// of a letter apart, so the crossbar of a `t` stands within about that of where the face the
+/// mark is held against lays it. Further than that and the ink stands where that character draws
+/// nothing: the serif at the very top of a capital i, the bar of a `T`, the arm of an `L` at its
+/// foot are each a stroke of their own letter and no crossbar.
+const SPUR_REACH: usize = 2;
+
+/// How many BANDS at each end of a mark's own height a stroke beside its upright may not reach if
+/// it is to be a stroke of the letterform rather than the end of the stem itself
+/// ([`Profile::inner_spur_bands`]): two of the sixteen, an eighth of the letter's height, which is
+/// the row a resampling flares a terminal over, the row a rasteriser rounds a one-pixel stem out
+/// in, and the serif, foot or flag a face sets at the end of a stem.
+const SPUR_ENDS: usize = 2;
 
 /// How close to the ninth decile of a line's mark heights a mark must stand to count as one
 /// of the line's own CAPITALS when its height is measured ([`line_of`]): within a tenth,
