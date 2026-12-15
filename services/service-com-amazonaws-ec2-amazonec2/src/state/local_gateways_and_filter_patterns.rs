@@ -1748,6 +1748,37 @@ pub fn invalid_pagination_token_quoting<E>(
 /// it for the reads recorded answering it: the request member, as the model declares it.
 pub const NEXT_TOKEN_PARAMETER: &str = "NextToken";
 
+/// EC2's message for a `NextToken` on a read whose pagination layer states the MEMBER is not
+/// valid: the member, as the model declares it, and the fixed ` is not valid.` — no part of
+/// the token the request sent.
+pub const NEXT_TOKEN_NOT_VALID_MESSAGE: &str = "NextToken is not valid.";
+
+/// Refuse a `NextToken` a read cannot resume from, on a read whose pagination layer states
+/// the MEMBER is not valid: HTTP 400 [`INVALID_PARAMETER`] carrying
+/// [`NEXT_TOKEN_NOT_VALID_MESSAGE`].
+///
+/// The sentence names the MEMBER rather than the token, so it is the one answer this read
+/// gives for every token it cannot resume from — a value written in the text a pagination
+/// token is written in ([`crate::state::pagination_token_is_well_formed`]) and a value that is
+/// no token at all alike: the fault it states is that the member's value cannot be honoured,
+/// which is what [`INVALID_PARAMETER`] is this service's code for, and which nothing about the
+/// value's form changes.
+///
+/// WHICH of this module's sentences a read answers is a fact of the OPERATION and not of the
+/// token, the same per-operation fact the page-size refusals are recorded as
+/// ([`crate::state::RECORDED_PAGE_SIZE_WORDINGS`]): the reads recorded quoting the value
+/// answer [`invalid_pagination_token_quoting`], the ones whose parameter layer rejects it
+/// answer [`invalid_pagination_token_parameter_value`], this is the sentence for the reads
+/// recorded naming the member, and a read whose own refusal has not been recorded keeps the
+/// service's default ([`invalid_pagination_token`]).
+pub fn invalid_next_token_member<E>() -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::service_error(
+        INVALID_PARAMETER,
+        400,
+        NEXT_TOKEN_NOT_VALID_MESSAGE,
+    )
+}
+
 /// EC2's message for a `NextToken` an operation's PARAMETER layer rejected: that layer's own
 /// sentence — the fixed text `Value ( `, ` ) for parameter `, the member that carried the
 /// value, and the reason it was rejected — carrying the token the REQUEST sent and nothing

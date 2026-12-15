@@ -13,8 +13,11 @@
 //!   type is `s3`, specify the ARN of an S3 bucket … if the destination type is
 //!   `kinesis-data-firehose`, specify the ARN of a Kinesis Data Firehose delivery stream"
 //!   (`CreateFlowLogsRequest$LogDestination`). A destination that is not of that type is
-//!   refused HTTP 400 `InvalidParameter` with `Invalid <destination type> destination:
-//!   <destination>`, and nothing is stored. The rows differ in the destination type, in
+//!   refused HTTP 400 `InvalidParameter` with the sentence recorded for THAT destination
+//!   type — the Kinesis Data Firehose path naming its service in prose and the modelled
+//!   member (`Invalid Kinesis Data Firehose LogDestination: <destination>`), every other type
+//!   naming the destination-type token (`Invalid <destination type> destination:
+//!   <destination>`) — and nothing is stored. The rows differ in the destination type, in
 //!   which other service's ARN was given for it, and in whether the ARN named a resource of
 //!   its own service that the type cannot publish to.
 //! * A member that destination type does not take AT ALL — a log group name for anything but
@@ -126,9 +129,21 @@ type UnsupportedMemberRow<'row> = (
 /// the resource it monitors.
 type ServedMembersRow<'row> = (&'row str, Vec<(String, String)>);
 
+/// The sentence EC2 refuses a destination that is not of its type with, which is a fact of
+/// the destination TYPE: the delivery path of the service that owns the destination words it,
+/// so the Kinesis Data Firehose path names that service and the modelled member the value
+/// arrived in, while every other type's path names the `LogDestinationType` token the request
+/// asked for.
+fn expected_invalid_destination_message(log_destination_type: &str, log_destination: &str) -> String {
+    if log_destination_type == "kinesis-data-firehose" {
+        return format!("Invalid Kinesis Data Firehose LogDestination: {log_destination}");
+    }
+    format!("Invalid {log_destination_type} destination: {log_destination}")
+}
+
 /// A destination that is not an ARN of the destination its type publishes to is refused
-/// `InvalidParameter`, with the sentence naming the TYPE and the destination the request
-/// sent — and the account is left with no flow log at all.
+/// `InvalidParameter`, with the sentence that destination type is refused under, carrying the
+/// destination the request sent — and the account is left with no flow log at all.
 #[tokio::test]
 async fn a_destination_of_another_kind_than_its_type_is_refused_naming_the_type() {
     let (router, engine) = super::ec2_query::emulator();
@@ -136,7 +151,7 @@ async fn a_destination_of_another_kind_than_its_type_is_refused_naming_the_type(
 
     // Each row: the destination type the request names (or none, for the documented
     // default), and the destination it gives under it.
-    let cases: [(&str, Option<&str>, &str); 10] = [
+    let cases: [(&str, Option<&str>, &str); 13] = [
         ("a bucket for cloud-watch-logs", Some("cloud-watch-logs"), BUCKET_ARN),
         ("a delivery stream for cloud-watch-logs", Some("cloud-watch-logs"), STREAM_ARN),
         // The default destination type, which is cloud-watch-logs: the same refusal, with
@@ -155,6 +170,20 @@ async fn a_destination_of_another_kind_than_its_type_is_refused_naming_the_type(
         ("a bucket name Amazon S3 could not hold", Some("s3"), "arn:aws:s3:::Not_A_Bucket"),
         ("a log group for kinesis-data-firehose", Some("kinesis-data-firehose"), LOG_GROUP_ARN),
         ("a bucket for kinesis-data-firehose", Some("kinesis-data-firehose"), BUCKET_ARN),
+        // A Firehose ARN of the right service naming another of its resources, and one naming
+        // no delivery stream at all: the type publishes to a delivery stream and nothing else.
+        (
+            "a Firehose ARN naming another resource",
+            Some("kinesis-data-firehose"),
+            "arn:aws:firehose:us-east-1:000000000000:destination:flow-logs",
+        ),
+        (
+            "a Firehose ARN naming no delivery stream",
+            Some("kinesis-data-firehose"),
+            "arn:aws:firehose:us-east-1:000000000000:deliverystream:",
+        ),
+        // Not an ARN at all, under each type whose refusal is worded its own way.
+        ("a bare name for kinesis-data-firehose", Some("kinesis-data-firehose"), "flow-logs"),
         // Not an ARN at all, under the type whose other spelling is a bare name.
         ("a bare name for cloud-watch-logs", Some("cloud-watch-logs"), "/aws/vpc/flow-logs"),
     ];
@@ -174,7 +203,7 @@ async fn a_destination_of_another_kind_than_its_type_is_refused_naming_the_type(
         // The type the sentence names is the one in force: the request's, or the documented
         // default for a request that named none.
         let named_type = log_destination_type.unwrap_or("cloud-watch-logs");
-        let expected = format!("Invalid {named_type} destination: {log_destination}");
+        let expected = expected_invalid_destination_message(named_type, log_destination);
         assert_eq!(
             error_message(&body),
             expected,

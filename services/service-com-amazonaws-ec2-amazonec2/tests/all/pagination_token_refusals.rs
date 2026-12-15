@@ -20,6 +20,12 @@
 //! A read whose own wording for stage 1 has not been recorded answers the stage-2 refusal for
 //! both, which is what `DescribeInstances` is here as the control for.
 //!
+//! A read whose recorded sentence names the MEMBER rather than the token draws no line between
+//! the two stages at all: it states that `NextToken` is not valid — HTTP 400
+//! `InvalidParameter`, `NextToken is not valid.` — for every value it cannot resume from,
+//! because what that sentence reports is the member's value, which nothing about the value's
+//! form changes. `DescribeFlowLogs` is the read recorded answering it.
+//!
 //! Every table row is a distinct input along what the rule generalises over — which character
 //! takes a value out of the token text, how long the value is, which operation reads it — and
 //! the last test closes the loop: a token one of these reads MINTED is resumed rather than
@@ -45,6 +51,14 @@ const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 
 /// `DescribeVolumes`' sentence for stage 1: the parse, named of nothing in the request.
 const UNABLE_TO_PARSE: &str = "Unable to parse pagination token";
+
+/// EC2's code for the reads whose refusal names the MEMBER: a member's value that cannot be
+/// honoured.
+const INVALID_PARAMETER: &str = "InvalidParameter";
+
+/// The sentence those reads answer: the member, as the model declares it, and no part of the
+/// value the request sent.
+const NEXT_TOKEN_NOT_VALID: &str = "NextToken is not valid.";
 
 /// The most characters of a caller-chosen value the parameter sentence repeats back.
 const MAX_ECHOED_CHARS: usize = 256;
@@ -233,6 +247,42 @@ async fn a_read_without_a_recorded_parameter_sentence_keeps_the_pagination_token
             &value,
             INVALID_PAGINATION_TOKEN,
             PAGINATION_TOKEN_SENTENCE,
+        )
+        .await;
+    }
+}
+
+/// The read recorded naming the MEMBER answers that one sentence for every token it cannot
+/// resume from, on both sides of the stage line the reads above are split by: a value written
+/// in the token text that names no page, and a value that is no pagination token at all.
+///
+/// It repeats no part of the value, so the rows that are far longer than any token this service
+/// mints show the sentence cannot be grown by the request either. The other side of this rule —
+/// a token this read MINTED resuming its walk — is
+/// `describe_page_truncation::describe_flow_logs_ends_a_walk_on_the_page_max_results_did_not_fill`,
+/// which walks a seeded flow-log store page by page.
+#[tokio::test]
+async fn describe_flow_logs_states_its_member_is_not_valid_for_every_unusable_token() {
+    let (router, _engine) = super::ec2_query::emulator();
+
+    let rows = values_inside_the_token_text()
+        .into_iter()
+        .map(|(label, value)| (format!("token text: {label}"), value))
+        .chain(
+            values_outside_the_token_text()
+                .into_iter()
+                .map(|(label, value)| (format!("outside the token text: {label}"), value)),
+        );
+
+    for (label, value) in rows {
+        let case = format!("DescribeFlowLogs with {label}");
+        assert_refused(
+            &router,
+            &case,
+            "DescribeFlowLogs",
+            &value,
+            INVALID_PARAMETER,
+            NEXT_TOKEN_NOT_VALID,
         )
         .await;
     }

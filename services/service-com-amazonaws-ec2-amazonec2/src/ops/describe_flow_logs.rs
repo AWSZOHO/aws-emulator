@@ -181,12 +181,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The token to request the next page of items"
         // (`DescribeFlowLogsRequest$NextToken`) — anything else is refused rather than read
         // as an id, and it is refused before any other member is looked at, so whether a
-        // bogus token is caught never depends on the rest of the request.
+        // bogus token is caught never depends on the rest of the request. This read's
+        // pagination layer states the MEMBER is not valid
+        // ([`crate::state::invalid_next_token_member`]), so every token it cannot resume from
+        // — a value in the text a token is written in, and a value that is no token at all —
+        // earns that one refusal.
         let start_at = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(
                 crate::state::decode_page_token(token)
-                    .ok_or_else(|| crate::state::invalid_pagination_token_for(token))?,
+                    .ok_or_else(crate::state::invalid_next_token_member)?,
             ),
         };
 

@@ -113,27 +113,60 @@ pub fn firehose_delivery_stream_in_arn(arn: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
-/// Refuse a `LogDestination` that is not an ARN of the destination its `LogDestinationType`
-/// publishes to: HTTP 400 [`INVALID_PARAMETER`], with the sentence a recorded refusal of this
-/// class pins — the fixed `Invalid `, the destination TYPE the request asked for, the fixed
-/// ` destination: `, and the destination the request sent.
+/// How the service NAMES the destination of the type `log_destination_type` when it refuses a
+/// value that is not one, or `None` for a type whose refusal has not been recorded naming it.
 ///
-/// The type is what the sentence names because the type is what decides which ARNs the
-/// member takes: the same ARN is a destination under one type and no destination at all
-/// under another. The echo is bounded the way every refusal of this crate bounds a value the
-/// caller chose the length of ([`echoed_resource_id`]).
+/// Each destination type is validated by the delivery path of the service that OWNS that
+/// destination, and each of those paths words its refusal its own way: the Kinesis Data
+/// Firehose path names the SERVICE as its documentation spells it ("specify the ARN of a
+/// Kinesis Data Firehose delivery stream", `CreateFlowLogsRequest$LogDestination`) and the
+/// modelled member the value arrived in, while the CloudWatch Logs path names the
+/// `LogDestinationType` token the request asked for. So the sentence is looked up per type
+/// ([`invalid_flow_log_destination`]) rather than templated from the enum value for all of
+/// them.
+fn flow_log_destination_service_name(log_destination_type: &str) -> Option<&'static str> {
+    match log_destination_type {
+        LOG_DESTINATION_TYPE_KINESIS_DATA_FIREHOSE => Some("Kinesis Data Firehose"),
+        // Every other type's refusal is recorded naming the destination-type token, which
+        // [`invalid_flow_log_destination`] falls back to.
+        _ => None,
+    }
+}
+
+/// The member a `CreateFlowLogs` names its destination ARN with (`$LogDestination`), as the
+/// refusals that name the member spell it — the model member's own name.
+pub const LOG_DESTINATION_MEMBER: &str = "LogDestination";
+
+/// Refuse a `LogDestination` that is not an ARN of the destination its `LogDestinationType`
+/// publishes to: HTTP 400 [`INVALID_PARAMETER`], with the sentence recorded for THAT
+/// destination type, carrying the destination the request sent.
+///
+/// Two forms, one per recorded destination type, because each type's destination is read by
+/// the delivery path of the service that owns it and each of those paths words the fault its
+/// own way ([`flow_log_destination_service_name`]):
+///
+/// * the type whose refusal names its service in prose — the fixed `Invalid `, that service's
+///   name, a space, the modelled member [`LOG_DESTINATION_MEMBER`], the fixed `: `, and the
+///   value;
+/// * every other type — the fixed `Invalid `, the destination TYPE the request asked for, the
+///   fixed ` destination: `, and the value.
+///
+/// Either way it is the destination TYPE that decides the sentence, because the type is what
+/// decides which ARNs the member takes: the same ARN is a destination under one type and no
+/// destination at all under another. The echo is bounded the way every refusal of this crate
+/// bounds a value the caller chose the length of ([`echoed_resource_id`]).
 pub fn invalid_flow_log_destination<E>(
     log_destination_type: &str,
     log_destination: &str,
 ) -> Scaffolded<E> {
-    Scaffolded::service_error(
-        INVALID_PARAMETER,
-        400,
-        format!(
-            "Invalid {log_destination_type} destination: {destination}",
-            destination = echoed_resource_id(log_destination),
-        ),
-    )
+    let destination = echoed_resource_id(log_destination);
+    let message = match flow_log_destination_service_name(log_destination_type) {
+        Some(service) => {
+            format!("Invalid {service} {LOG_DESTINATION_MEMBER}: {destination}")
+        }
+        None => format!("Invalid {log_destination_type} destination: {destination}"),
+    };
+    Scaffolded::service_error(INVALID_PARAMETER, 400, message)
 }
 
 /// Refuse a `CreateFlowLogs` that named its destination TWICE — a CloudWatch Logs log group by
@@ -278,6 +311,88 @@ mod tests {
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected {expected}, got {actual} for {log_destination:?}"
+            );
+        }
+    }
+
+    /// The refusal of a destination that is not of its type is worded per destination TYPE:
+    /// the recorded Kinesis Data Firehose sentence names that service and the modelled member,
+    /// every other type's names the type token — whatever the value's own form.
+    #[test]
+    fn the_destination_refusal_is_worded_for_the_destination_type_in_force() {
+        // (case, destination type, destination, the sentence that type is refused with)
+        let cases: [(&str, &str, &str, &str); 8] = [
+            (
+                "a bucket under kinesis-data-firehose",
+                LOG_DESTINATION_TYPE_KINESIS_DATA_FIREHOSE,
+                "arn:aws:s3:::flow-logs-bucket",
+                "Invalid Kinesis Data Firehose LogDestination: arn:aws:s3:::flow-logs-bucket",
+            ),
+            (
+                "a log group under kinesis-data-firehose",
+                LOG_DESTINATION_TYPE_KINESIS_DATA_FIREHOSE,
+                "arn:aws:logs:us-west-2:000000000000:log-group:flow-logs",
+                "Invalid Kinesis Data Firehose LogDestination: \
+                 arn:aws:logs:us-west-2:000000000000:log-group:flow-logs",
+            ),
+            (
+                "a Firehose ARN naming no delivery stream",
+                LOG_DESTINATION_TYPE_KINESIS_DATA_FIREHOSE,
+                "arn:aws:firehose:us-west-2:000000000000:destination:flow",
+                "Invalid Kinesis Data Firehose LogDestination: \
+                 arn:aws:firehose:us-west-2:000000000000:destination:flow",
+            ),
+            (
+                "no ARN at all under kinesis-data-firehose",
+                LOG_DESTINATION_TYPE_KINESIS_DATA_FIREHOSE,
+                "flow-logs",
+                "Invalid Kinesis Data Firehose LogDestination: flow-logs",
+            ),
+            (
+                "a bucket under cloud-watch-logs",
+                LOG_DESTINATION_TYPE_CLOUD_WATCH_LOGS,
+                "arn:aws:s3:::flow-logs-bucket",
+                "Invalid cloud-watch-logs destination: arn:aws:s3:::flow-logs-bucket",
+            ),
+            (
+                "no ARN at all under cloud-watch-logs",
+                LOG_DESTINATION_TYPE_CLOUD_WATCH_LOGS,
+                "flow-logs",
+                "Invalid cloud-watch-logs destination: flow-logs",
+            ),
+            (
+                "a log group under s3",
+                LOG_DESTINATION_TYPE_S3,
+                "arn:aws:logs:us-west-2:000000000000:log-group:flow-logs",
+                "Invalid s3 destination: arn:aws:logs:us-west-2:000000000000:log-group:flow-logs",
+            ),
+            (
+                "a bucket name Amazon S3 could not hold, under s3",
+                LOG_DESTINATION_TYPE_S3,
+                "arn:aws:s3:::Not_A_Bucket",
+                "Invalid s3 destination: arn:aws:s3:::Not_A_Bucket",
+            ),
+        ];
+        for (case, log_destination_type, log_destination, expected) in cases {
+            let refusal: Scaffolded<()> =
+                invalid_flow_log_destination(log_destination_type, log_destination);
+            let crate::scaffolded::Scaffolded::ServiceError(error) = refusal else {
+                panic!("case {case:?}: expected a service error refusal");
+            };
+            assert_eq!(
+                error.code, INVALID_PARAMETER,
+                "case {case:?}: expected {INVALID_PARAMETER}, got {:?}",
+                error.code
+            );
+            assert_eq!(
+                error.status, 400,
+                "case {case:?}: expected HTTP 400, got {}",
+                error.status
+            );
+            assert_eq!(
+                error.message, expected,
+                "case {case:?}: expected the message {expected:?}, got {:?}",
+                error.message
             );
         }
     }

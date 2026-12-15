@@ -61,6 +61,25 @@ Replay of trace set simparity-wire-aws-v1. Four mismatch clusters, service=ec2, 
 
 Model grounding (smithy_query, services/service-com-amazonaws-ec2-amazonec2/smithy-model/com-amazonaws-ec2-amazonec2.json): DescribeFlowLogs @paginated on NextToken, errors []; shape FlowLog member DestinationOptions -> DestinationOptionsResponse, xmlName destinationOptions, alongside LogDestinationType -> LogDestinationType enum.
 
+## Resolution
+
+Cause 1 is fixed: `DescribeFlowLogs` answers `InvalidParameter` / `NextToken is not valid.` for
+every `NextToken` it cannot resume from, token-shaped or not — the per-operation pagination
+wording this crate already keeps one writer per (`crate::state::invalid_next_token_member`,
+beside the parameter-value and unparsable-token sentences). Cause 2 is fixed: the refusal of a
+`LogDestination` that is not a destination of the `LogDestinationType` in force is now looked up
+per destination type, so the Kinesis Data Firehose path names that service and the modelled
+member (`Invalid Kinesis Data Firehose LogDestination: <value>`) while the CloudWatch Logs path
+keeps the recorded `Invalid cloud-watch-logs destination: <value>`.
+
+Causes 3 and 4 needed no behaviour change in the current tree and are pinned by tests: the two
+delivery-role members are already read from the request before the store is reached, so half a
+cross-account pair is refused with the `InvalidParameter` sentence naming both members rather
+than with `FlowLogAlreadyExists` (new table in
+`services/service-com-amazonaws-ec2-amazonec2/tests/all/flow_log_cross_account_delivery_roles.rs`
+drives it over a flow log the account already holds), and `destinationOptions` is reported only
+for a flow log whose `LogDestinationType` is `s3`.
+
 ## Steps to Reproduce
 1. git clone the repo and boot the emulator built from it.
 2. Replay the wire fixture corpus (trace set simparity-wire-aws-v1).

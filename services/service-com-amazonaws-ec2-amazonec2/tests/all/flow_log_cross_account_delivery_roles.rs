@@ -19,6 +19,10 @@
 //! The rows differ along what the rule generalises over: which destination type is in force
 //! (each published member of `LogDestinationType`, and the documented default a request that
 //! names none gets), which of the two members the request carries, and which it leaves out.
+//!
+//! The pair is read from the REQUEST alone, so it is settled before the store is consulted: a
+//! re-create of a flow log the account already holds that gives half a pair is told about the
+//! pair rather than about the existing flow log, which is the last test here.
 
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -171,9 +175,138 @@ async fn half_a_cross_account_delivery_role_pair_is_refused_naming_both_members(
     );
 }
 
-/// The other side of the same rule: a request that names BOTH roles is served, and so is one
-/// that names the destination role alone under the one destination type that takes it on its
-/// own — so the refusal above is about the pair and not about either member.
+/// The half-pair refusal is settled BEFORE the store is consulted: a re-create of a flow log
+/// the account already holds, carrying half a cross-account delivery pair, is told to complete
+/// the pair rather than told about the existing flow log — which deleting that flow log would
+/// not fix, the half-given pair still being there to be refused again.
+///
+/// The rows differ in the destination type in force and in which of the two members the request
+/// left out; the control at the end shows the duplicate refusal does still fire for the same
+/// re-create once the pair is complete, so the precedence is about the ORDER of the two rules
+/// and not about one of them having gone missing.
+#[tokio::test]
+async fn half_a_role_pair_is_refused_before_the_flow_log_the_account_already_holds() {
+    let (router, engine) = emulator();
+
+    // (case, destination type, destination, the roles the re-create carries)
+    let rows: Vec<RolePairRow> = vec![
+        (
+            "an Amazon S3 destination, re-created with the cross-account role alone",
+            Some("s3"),
+            BUCKET_ARN,
+            vec![param("DeliverCrossAccountRole", CROSS_ACCOUNT_ROLE_ARN)],
+        ),
+        (
+            "an Amazon S3 destination, re-created with the destination role alone",
+            Some("s3"),
+            BUCKET_ARN,
+            vec![param("DeliverLogsPermissionArn", DELIVERY_ROLE_ARN)],
+        ),
+        (
+            "a Firehose destination, re-created with the cross-account role alone",
+            Some("kinesis-data-firehose"),
+            STREAM_ARN,
+            vec![param("DeliverCrossAccountRole", CROSS_ACCOUNT_ROLE_ARN)],
+        ),
+        (
+            "a CloudWatch Logs destination, re-created with the cross-account role alone",
+            Some("cloud-watch-logs"),
+            LOG_GROUP_ARN,
+            vec![param("DeliverCrossAccountRole", CROSS_ACCOUNT_ROLE_ARN)],
+        ),
+    ];
+
+    for (index, (case, log_destination_type, log_destination, roles)) in
+        rows.into_iter().enumerate()
+    {
+        // One VPC per row, each carrying the flow log the re-create below asks for again.
+        let vpc_id = create_vpc(&router, &format!("10.{}.0.0/16", 150 + index)).await;
+        // The flow log the account already holds. A CloudWatch Logs destination takes the
+        // destination role on its own, and the other types take neither role, so each of these
+        // creates is served.
+        let held_roles: Vec<Param> =
+            if log_destination_type == Some("cloud-watch-logs") || log_destination_type.is_none() {
+                vec![param("DeliverLogsPermissionArn", DELIVERY_ROLE_ARN)]
+            } else {
+                Vec::new()
+            };
+        let (status, body) = create_flow_logs(
+            &router,
+            &vpc_id,
+            log_destination_type,
+            log_destination,
+            &held_roles,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the flow log the account holds must be created, got {status} with \
+             body {body}"
+        );
+
+        // The same monitoring of the same resource to the same destination, with half a pair:
+        // the role fault is what the caller is told about.
+        let (status, body) = create_flow_logs(
+            &router,
+            &vpc_id,
+            log_destination_type,
+            log_destination,
+            &roles,
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with body {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            INVALID_PARAMETER,
+            "case {case:?}: expected {INVALID_PARAMETER}, got {}",
+            error_code(&body)
+        );
+        assert_eq!(
+            error_message(&body),
+            PAIR_REQUIRED_MESSAGE,
+            "case {case:?}: expected the message {PAIR_REQUIRED_MESSAGE:?}, got {}",
+            error_message(&body)
+        );
+
+        // The control: the same re-create with a COMPLETE pair is the duplicate it is.
+        let (status, body) = create_flow_logs(
+            &router,
+            &vpc_id,
+            log_destination_type,
+            log_destination,
+            &[
+                param("DeliverLogsPermissionArn", DELIVERY_ROLE_ARN),
+                param("DeliverCrossAccountRole", CROSS_ACCOUNT_ROLE_ARN),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a complete pair re-creating the same flow log is still refused, got \
+             {status} with body {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "FlowLogAlreadyExists",
+            "case {case:?}: expected the duplicate refusal, got {}",
+            error_code(&body)
+        );
+
+        // One flow log per row, whatever the refusals above: nothing a refused create names is
+        // stored.
+        assert_eq!(
+            engine.state::<Ec2State>().lock().flow_logs.len(),
+            index + 1,
+            "case {case:?}: expected {} stored flow log(s), got {:?}",
+            index + 1,
+            engine.state::<Ec2State>().lock().flow_logs.keys()
+        );
+    }
+}
+
 #[tokio::test]
 async fn both_roles_together_and_the_cloud_watch_logs_role_alone_are_served() {
     let (router, _engine) = emulator();

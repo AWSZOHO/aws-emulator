@@ -351,8 +351,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`state::flow_log_cross_account_role_is_incomplete`] states which combinations those
         // are, for the destination type in force). A fact of the REQUEST, so it is settled
         // with the other member-compatibility rules above, before the store is reached and
-        // before anything is written — after the destination itself has been read, because a
-        // destination the type cannot publish to is the more specific fault.
+        // before anything is written — so a request that gave half a cross-account delivery is
+        // told to complete the pair rather than told about a flow log the account already
+        // holds, which deleting that flow log would not fix.
         if state::flow_log_cross_account_role_is_incomplete(
             &log_destination_type,
             input.deliver_logs_permission_arn.as_deref(),
