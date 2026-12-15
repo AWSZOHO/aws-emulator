@@ -77,6 +77,11 @@ pub use asset_rulesets::*;
 mod tokens;
 pub use tokens::*;
 
+/// The one harness this crate's `#[cfg(test)]` modules drive the emulator through,
+/// shared so there is a single copy of it under `src/`.
+#[cfg(test)]
+pub(crate) mod test_support;
+
 /// The ARN service namespace for this service: the model's `arnNamespace` and sigv4
 /// name, `license-manager`
 /// (`smithy_query(query="service_info")`).

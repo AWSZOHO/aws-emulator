@@ -53,6 +53,11 @@
 use std::collections::HashMap;
 use std::marker::PhantomData;
 
+/// Keeps the table below keyed to the model: which code each operation answers a
+/// pre-handler refusal under, driven through the router.
+#[cfg(test)]
+mod scope_tests;
+
 use smithy_server_runtime::{
     BoxFuture, ErasedOperation, Operation, OperationContext, ServerHttpProtocol, Service,
     Violation, ViolationKind,

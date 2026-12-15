@@ -30,22 +30,13 @@
 //! and reads straight back out of the same response.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 use std::time::SystemTime;
 
 use ::base64::Engine as _;
 use ::serde_json::{json, Value};
 use ::smithy_server_runtime::MultiServiceRouter;
 
-/// The `X-Amz-Target` prefix: the service shape's name,
-/// `com.amazonaws.licensemanager#AWSLicenseManager`.
-const TARGET_PREFIX: &str = "AWSLicenseManager";
-
-/// The region the harness signs for.
-const SIGNING_REGION: &str = "us-east-1";
-
-/// The canonical account id every emulated ARN carries (`engine::EMULATOR_ACCOUNT_ID`).
-const ACCOUNT_ID: &str = "000000000000";
+use crate::state::test_support::{call, emulator, error_code, ACCOUNT_ID, SIGNING_REGION};
 
 /// 2020-01-01T00:00:00Z in whole seconds since the Unix epoch: the floor an instant
 /// this emulator minted from the host clock is after, so a constant or a zero cannot
@@ -54,60 +45,6 @@ const EPOCH_SECONDS_FLOOR: i64 = 1_577_836_800;
 
 /// Seconds in a day, the unit `ExpirationInDays` counts in.
 const SECONDS_PER_DAY: i64 = 86_400;
-
-/// One emulator: a single shared engine behind the router, exactly as `core/router`
-/// assembles it.
-fn emulator() -> MultiServiceRouter {
-    let engine: Arc<::engine::InMemoryEngine> = Arc::new(::engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    // The harness signs nothing, so authentication is off for this router only.
-    router.set_request_authentication(false);
-    router.register_service(crate::EmulatedService::new(engine));
-    router
-}
-
-/// Send one awsJson1_1 request and return its status and body.
-async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
-    let request = ::http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("content-type", "application/x-amz-json-1.1")
-        .header("x-amz-target", format!("{TARGET_PREFIX}.{operation}"))
-        .header(
-            "authorization",
-            format!(
-                "AWS4-HMAC-SHA256 Credential=AKIDTESTHARNESS/20260101/{SIGNING_REGION}/license-manager/\
-                 aws4_request, SignedHeaders=host;x-amz-target, Signature=0"
-            ),
-        )
-        .body(::bytes::Bytes::from(
-            ::serde_json::to_vec(body).expect("the request body serializes"),
-        ))
-        .expect("a well-formed request");
-
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let bytes = response.into_body();
-    let parsed = if bytes.is_empty() {
-        Value::Null
-    } else {
-        ::serde_json::from_slice(&bytes).unwrap_or_else(|e| {
-            panic!(
-                "{operation}: response body is not JSON ({e}): {}",
-                String::from_utf8_lossy(&bytes)
-            )
-        })
-    };
-    (status, parsed)
-}
-
-/// The wire error code of a failure body: the last segment of awsJson's `__type`.
-fn error_code(body: &Value) -> String {
-    body.get("__type")
-        .and_then(Value::as_str)
-        .map(|kind| kind.split('#').next_back().unwrap_or(kind).to_string())
-        .unwrap_or_else(|| format!("<no __type in {body}>"))
-}
 
 /// The `Message` of a failure body.
 fn error_message(body: &Value) -> String {
