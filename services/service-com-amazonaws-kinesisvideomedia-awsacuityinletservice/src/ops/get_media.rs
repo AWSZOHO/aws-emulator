@@ -730,6 +730,10 @@ pub const ID_SIMPLE_TAG: &[u8] = &[0x67, 0xC8];
 pub const ID_TAG_NAME: &[u8] = &[0x45, 0xA3];
 /// Matroska `TagString` (the pair's value, UTF-8).
 pub const ID_TAG_STRING: &[u8] = &[0x44, 0x87];
+/// Matroska `Segment` (level 0): the parent the Matroska element hierarchy places a
+/// level-1 element inside, so the parent a `Tags` element is READ inside
+/// ([`tags_tree`]).
+pub const ID_SEGMENT: &[u8] = &[0x18, 0x53, 0x80, 0x67];
 
 /// How much media one `GetMedia` session carries before it ends and hands back the
 /// continuation token that resumes there.
@@ -829,13 +833,14 @@ fn kvs_error_tags_element(stop: SessionStop) -> Vec<u8> {
     ])
 }
 
-/// One Matroska `Tags` element over `pairs`, written as bytes of its own: a single `Tag`
-/// holding one `SimpleTag` per name/value pair, in the order given.
+/// One Matroska `Tags` element over `pairs`: a single `Tag` holding one `SimpleTag` per
+/// name/value pair, in the order given, in front of an empty `Targets`.
 ///
-/// The element written OUTSIDE any document — for media that is not a Matroska document
-/// this can carry it into, and for the error that stops a session, which belongs to no
-/// chunk. The same element [`tags_tree`] carries into a chunk's Segment, so this service
-/// states its framing one shape wherever it is written.
+/// The ONE statement of this operation's framing, whichever of its two forms a chunk is
+/// served in: written straight as bytes for the element that sits OUTSIDE any document —
+/// media that is not a Matroska document this can carry it into, and the error that stops
+/// a session, which belongs to no chunk — and read back out of those same bytes as the
+/// element tree [`tags_tree`] carries into a chunk's Segment.
 fn tags_element(pairs: &[(&str, String)]) -> Vec<u8> {
     let mut tag_body = Vec::new();
     // What the tag describes, stated as Matroska states "the whole Segment": an empty
@@ -854,26 +859,39 @@ fn tags_element(pairs: &[(&str, String)]) -> Vec<u8> {
     element
 }
 
-/// The same framing as the element TREE it is carried into a chunk's Segment as: one
-/// `Tags` master over a single `Tag` of one `SimpleTag` per name/value pair, in the order
-/// given, in front of empty `Targets` — Matroska's way of saying the tag describes the
-/// whole Segment, which here is the one fragment the chunk carries.
-fn tags_tree(pairs: &[(&str, String)]) -> Vec<MatroskaSpec> {
-    let mut tree = vec![
-        MatroskaSpec::Tags(Master::Start),
-        MatroskaSpec::Tag(Master::Start),
-        MatroskaSpec::Targets(Master::Start),
-        MatroskaSpec::Targets(Master::End),
-    ];
-    for (name, value) in pairs {
-        tree.push(MatroskaSpec::SimpleTag(Master::Start));
-        tree.push(MatroskaSpec::TagName((*name).to_string()));
-        tree.push(MatroskaSpec::TagString(value.clone()));
-        tree.push(MatroskaSpec::SimpleTag(Master::End));
+/// The element [`tags_element`] states, as the element TREE it is carried into a chunk's
+/// Segment as — read back out of that element's own bytes by the maintained Matroska
+/// reader, the inverse of the reading a stored chunk is served by ([`chunk_elements`]).
+///
+/// So the framing is stated once: whatever `tags_element` writes is what a chunk's Segment
+/// carries, element for element, and neither form can drift from the other.
+///
+/// `None` when the element does not read back as a tree, which leaves that chunk served as
+/// it was stored with the element written after it — the framing itself is never dropped
+/// ([`push_framed_chunk_within`]).
+fn tags_tree(pairs: &[(&str, String)]) -> Option<Vec<MatroskaSpec>> {
+    // `Tags` is a level-1 element, which the reader reads as the child of a Segment it is:
+    // the element's own bytes inside a Segment opened for this read alone, whose own two
+    // elements are left out of the tree that comes back.
+    let mut inside_a_segment = Vec::new();
+    push_ebml_element(&mut inside_a_segment, ID_SEGMENT, &tags_element(pairs));
+    let mut tree: Vec<MatroskaSpec> = Vec::new();
+    let mut reached = false;
+    for read in WebmIterator::new(Cursor::new(inside_a_segment.as_slice()), &[]) {
+        let element = read.ok()?;
+        reached |= matches!(element, MatroskaSpec::Tags(Master::Start));
+        let ends = matches!(element, MatroskaSpec::Tags(Master::End));
+        if reached {
+            tree.push(element);
+        }
+        if ends {
+            break;
+        }
     }
-    tree.push(MatroskaSpec::Tag(Master::End));
-    tree.push(MatroskaSpec::Tags(Master::End));
-    tree
+    // A tree that does not open and close the element states no framing to carry.
+    let states_the_element = matches!(tree.first(), Some(MatroskaSpec::Tags(Master::Start)))
+        && matches!(tree.last(), Some(MatroskaSpec::Tags(Master::End)));
+    states_the_element.then_some(tree)
 }
 
 /// Write one emitted chunk into `payload` as this operation frames it: the stored chunk
@@ -923,7 +941,7 @@ fn carried_into_segment(
     budget: usize,
 ) -> Option<Vec<u8>> {
     let elements = chunk_elements(media, budget)?;
-    let tree = tags_tree(pairs);
+    let tree = tags_tree(pairs)?;
     let mut written: Vec<u8> = Vec::with_capacity(media.len().saturating_add(TAGS_ELEMENT_BUDGET));
     {
         let mut writer = WebmWriter::new(&mut written);
@@ -1703,6 +1721,183 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// The run of elements of the one `Tags` element `document` carries, from the master's
+    /// start to its end, as the maintained Matroska reader sees it.
+    fn tags_run(case: &str, document: &[u8]) -> Vec<MatroskaSpec> {
+        let mut run: Vec<MatroskaSpec> = Vec::new();
+        let mut inside = false;
+        for read in WebmIterator::new(Cursor::new(document), &[]) {
+            let element = read.unwrap_or_else(|error| {
+                panic!("case {case:?}: these bytes must read as Matroska, got {error:?}")
+            });
+            let ends = matches!(element, MatroskaSpec::Tags(Master::End));
+            inside |= matches!(element, MatroskaSpec::Tags(Master::Start));
+            if inside {
+                run.push(element);
+            }
+            if ends {
+                break;
+            }
+        }
+        assert!(
+            !run.is_empty(),
+            "case {case:?}: these bytes must carry a Tags element, got {} byte(s)",
+            document.len()
+        );
+        run
+    }
+
+    /// The bytes of a level-1 `element` as a document the reader walks: inside the Segment
+    /// the Matroska element hierarchy places it in, which is where a chunk's own framing is
+    /// read from too.
+    fn inside_a_segment(element: &[u8]) -> Vec<u8> {
+        let mut document = Vec::new();
+        push_ebml_element(&mut document, ID_SEGMENT, element);
+        document
+    }
+
+    /// The name/value pairs a run of elements states, in document order.
+    fn run_pairs(case: &str, run: &[MatroskaSpec]) -> Vec<(String, String)> {
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        let mut name: Option<String> = None;
+        for element in run {
+            match element {
+                MatroskaSpec::TagName(value) => name = Some(value.clone()),
+                MatroskaSpec::TagString(value) => {
+                    let held = name.take().unwrap_or_else(|| {
+                        panic!("case {case:?}: a TagString with no TagName in front of it")
+                    });
+                    pairs.push((held, value.clone()));
+                }
+                _ => {}
+            }
+        }
+        pairs
+    }
+
+    /// RULE: the framing is ONE element shape wherever a session writes it — the element a
+    /// chunk's Segment carries is, element for element, the element written outside a
+    /// document for media that is no Matroska document and for the error that stops a
+    /// session, with the pairs it was given in the order it was given them.
+    ///
+    /// The rows span what the framing generalises over: how many pairs it states (none, one,
+    /// the two of a stopped session, the five a chunk documents) and how long their values
+    /// are, including a value that carries the element's body past the one-byte EBML size.
+    #[test]
+    fn both_forms_of_the_framing_state_one_element() {
+        let long = "c".repeat(300);
+        let rows: Vec<(&str, Vec<(&'static str, String)>)> = vec![
+            ("no pairs", Vec::new()),
+            (
+                "one pair",
+                vec![("AWS_KINESISVIDEO_FRAGMENT_NUMBER", "42".to_string())],
+            ),
+            (
+                "the pair a stopped session reports",
+                vec![
+                    (
+                        "AWS_KINESISVIDEO_ERROR_CODE",
+                        REQUESTED_FRAGMENT_NOT_FOUND.code.to_string(),
+                    ),
+                    (
+                        "AWS_KINESISVIDEO_ERROR_ID",
+                        REQUESTED_FRAGMENT_NOT_FOUND.id.to_string(),
+                    ),
+                ],
+            ),
+            (
+                "the five pairs a chunk documents",
+                kvs_tag_pairs("7", 1_700_000_001_000, 1_700_000_000_000, "cursor-7", 25),
+            ),
+            (
+                "a value past the one-byte EBML size",
+                kvs_tag_pairs("8", 1_700_000_002_000, 1_700_000_000_000, &long, 0),
+            ),
+        ];
+
+        for (case, pairs) in rows {
+            // The element as the session writes it OUTSIDE a document: the media served as
+            // it was stored, with the element after it.
+            let opaque: &[u8] = b"not-a-matroska-document";
+            let mut verbatim = Vec::new();
+            push_framed_chunk(&mut verbatim, opaque, &pairs);
+            assert!(
+                verbatim.starts_with(opaque),
+                "case {case:?}: media that is no document is served as it was stored"
+            );
+            let written = tags_run(case, &inside_a_segment(&verbatim[opaque.len()..]));
+
+            // The same element as the TREE a chunk's Segment carries.
+            let mut document = Vec::new();
+            push_framed_chunk(&mut document, &chunk_of(2), &pairs);
+            let carried = tags_run(case, &document);
+
+            assert_eq!(
+                carried, written,
+                "case {case:?}: a chunk's Segment must carry the element this session \
+                 writes outside a document, element for element, got {carried:?} for \
+                 {written:?}"
+            );
+            let expected: Vec<(String, String)> = pairs
+                .iter()
+                .map(|(name, value)| ((*name).to_string(), value.clone()))
+                .collect();
+            assert_eq!(
+                run_pairs(case, &carried),
+                expected,
+                "case {case:?}: the element states the pairs it was given, in order"
+            );
+        }
+    }
+
+    /// RULE, through the third writer of the framing: the element that ends a session an
+    /// error stopped is that one element shape too, over the catalog's conditions.
+    #[test]
+    fn a_stopped_sessions_element_is_that_one_element() {
+        // Conditions of the catalog `GetMediaOutput$Payload` documents
+        // (`smithy_query(query="doc", shape="GetMediaOutput", member="Payload")`), one of
+        // them a condition this handler does not itself report, so the shape is checked
+        // over the catalog rather than over the one condition it reaches.
+        for stop in [
+            REQUESTED_FRAGMENT_NOT_FOUND,
+            SessionStop {
+                code: "Error writing to the stream",
+                id: 3002,
+            },
+            SessionStop {
+                code: "Access denied for the stream's KMS key",
+                id: 4500,
+            },
+        ] {
+            let case = format!("stop {}", stop.id);
+            let run = tags_run(&case, &inside_a_segment(&kvs_error_tags_element(stop)));
+            assert_eq!(
+                run_pairs(&case, &run),
+                vec![
+                    (
+                        "AWS_KINESISVIDEO_ERROR_CODE".to_string(),
+                        stop.code.to_string()
+                    ),
+                    (
+                        "AWS_KINESISVIDEO_ERROR_ID".to_string(),
+                        stop.id.to_string()
+                    ),
+                ],
+                "case {case:?}: a stopped session reports the condition that stopped it"
+            );
+            let tree = tags_tree(&[
+                ("AWS_KINESISVIDEO_ERROR_CODE", stop.code.to_string()),
+                ("AWS_KINESISVIDEO_ERROR_ID", stop.id.to_string()),
+            ])
+            .unwrap_or_else(|| panic!("case {case:?}: the framing reads back as a tree"));
+            assert_eq!(
+                run, tree,
+                "case {case:?}: the element a stopped session ends with is the element a \
+                 chunk's Segment would carry, got {run:?} for {tree:?}"
+            );
         }
     }
 
