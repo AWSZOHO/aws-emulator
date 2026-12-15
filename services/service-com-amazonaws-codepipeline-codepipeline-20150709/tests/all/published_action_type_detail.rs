@@ -31,6 +31,13 @@ use service_com_amazonaws_codepipeline_codepipeline_20150709::state::{
 /// the provider does not define as a key reports.
 const KEY_DEFAULT: bool = false;
 
+/// The partner's own page for one Alexa skill, written out here rather than read off the
+/// implementation: that skill's page in the Alexa Skills Kit developer console, naming the
+/// skill through the `{Config:SkillId}` reference only a reader of one action can fill in.
+/// A partner's page names no console and no Region, so it is this text in every Region.
+const ALEXA_SKILL_PAGE: &str =
+    "https://developer.amazon.com/alexa/console/ask/build/custom/{Config:SkillId}/development";
+
 /// The AWS console base a deep link into the console of a commercial-partition Region opens
 /// at, written out here rather than read off the implementation: every row below is read in
 /// `us-east-1`.
@@ -485,6 +492,48 @@ fn catalog_detail() -> Vec<Row> {
                 ],
                 "inputArtifactDetails": artifacts(0, 0),
                 "outputArtifactDetails": artifacts(1, 1),
+            }),
+        },
+        Row {
+            case: "a partner deploy action type whose one key addresses the resource it \
+                   updates and whose credentials are not keys",
+            id: ("Deploy", "ThirdParty", "AlexaSkillsKit", "1"),
+            entry: json!({
+                "id": {
+                    "__type": "ActionTypeId",
+                    "category": "Deploy",
+                    "owner": "ThirdParty",
+                    "provider": "AlexaSkillsKit",
+                    "version": "1",
+                },
+                "settings": {
+                    "entityUrlTemplate": ALEXA_SKILL_PAGE,
+                    "executionUrlTemplate": ALEXA_SKILL_PAGE,
+                },
+                "actionConfigurationProperties": [
+                    described("SkillId", "The Alexa skill the deployment updates", true, false),
+                    described_non_key(
+                        "ClientId",
+                        "The client ID of the Login with Amazon security profile the \
+                         deployment uses",
+                        true,
+                        false,
+                    ),
+                    described_non_key(
+                        "ClientSecret",
+                        "The client secret of that security profile",
+                        true,
+                        true,
+                    ),
+                    described_non_key(
+                        "RefreshToken",
+                        "The refresh token the deployment exchanges for an access token",
+                        true,
+                        true,
+                    ),
+                ],
+                "inputArtifactDetails": artifacts(1, 2),
+                "outputArtifactDetails": artifacts(0, 0),
             }),
         },
     ]

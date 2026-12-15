@@ -1040,14 +1040,26 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 29] = [
     // below: the page's order is the catalog's, and GitHub leads these.
     BuiltInActionType {
         // The Alexa Skills Kit deploy action, whose reference page documents the four
-        // parameters below: the skill the deployment updates and the Login with Amazon
-        // credential triple the action calls the Alexa service with, which is why the
-        // secret and the refresh token are secret and are not keys of the configuration.
-        // The action deploys the skill definition the input artifact carries, with a second
-        // input artifact for the skill's own function code, and produces none; the partner
-        // publishes no deep-link template for it, so the entry carries no settings.
+        // parameters below. The SKILL is what the action acts on and what addresses it, so
+        // `SkillId` is the one key of this action's configuration and the parameter the
+        // entry publishes first; the Login with Amazon credential triple the action calls
+        // the Alexa service with follows it, and the client secret and the refresh token
+        // are secrets the caller hands over which address nothing, so neither is a key.
+        //
+        // The action deploys the skill definition the input artifact carries, with a
+        // second input artifact for the skill's own function code, and produces none. The
+        // partner's own page for the resource is that skill's page in the Alexa Skills Kit
+        // developer console ([`ALEXA_SKILL_CONSOLE_TEMPLATE`]), which is also where the
+        // deployment's own run is read — deploying IS a change to the skill, the same way
+        // the Lambda deploy action's resource page and run page are one page — so both
+        // templates name it, with the skill taken from the action's own `SkillId`
+        // configuration. They are the partner's own absolute pages, so neither names a
+        // console or a Region.
+        entity_url_template: Some(ALEXA_SKILL_CONSOLE_TEMPLATE),
+        execution_url_template: Some(ALEXA_SKILL_CONSOLE_TEMPLATE),
         configuration_properties: &[
-            key_property(
+            key_property("SkillId", "The Alexa skill the deployment updates", true, false),
+            non_key_property(
                 "ClientId",
                 "The client ID of the Login with Amazon security profile the deployment \
                  uses",
@@ -1066,7 +1078,6 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 29] = [
                 true,
                 true,
             ),
-            key_property("SkillId", "The Alexa skill the deployment updates", true, false),
         ],
         ..entry("Deploy", "ThirdParty", "AlexaSkillsKit", "1", (1, 2), (0, 0))
     },
@@ -1131,6 +1142,14 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 29] = [
         ..entry("Test", "AWS", "InspectorScan", "1", (1, 1), (0, 1))
     },
 ];
+
+/// The partner's own page for one Alexa skill: that skill's page in the Alexa Skills Kit
+/// developer console, with the skill taken from the action's own `SkillId` configuration
+/// (`CreateCustomActionTypeInput$configurationProperties` documents the `{Config:name}`
+/// reference). Published as both the resource page and the run page of the
+/// `Deploy/ThirdParty/AlexaSkillsKit` entry; see that entry for why those are one page.
+const ALEXA_SKILL_CONSOLE_TEMPLATE: &str =
+    "https://developer.amazon.com/alexa/console/ask/build/custom/{Config:SkillId}/development";
 
 /// The CodeBuild action's configuration parameters, shared by the two categories it is
 /// published in (`Build` and `Test`): one provider, one documented parameter list.

@@ -338,7 +338,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // that started a pipeline execution … the user ARN for a
                     // user-initiated start-pipeline-execution CLI command": this
                     // execution was started by THIS call, so the detail is the ARN of the
-                    // principal that made it.
+                    // principal that made it, read from the request that made it
+                    // ([`crate::state::caller_identity_arn`]) rather than fixed here.
                     trigger_detail: Some(caller),
                 },
                 execution_mode,

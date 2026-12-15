@@ -1555,13 +1555,49 @@ fn record_failure(
     action.last_status_change = now;
 }
 
+/// The characters the unique part of an artifact-store key is drawn from: the upper- and
+/// lower-case letters and the digits, which is the alphabet the CodePipeline artifact
+/// store's own object names carry in that position.
+const ARTIFACT_KEY_UNIQUE_ALPHABET: &[u8] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+/// How many of those characters the unique part of an artifact-store key carries: the
+/// short, fixed-width name the artifact store writes one produced artifact under.
+const ARTIFACT_KEY_UNIQUE_LENGTH: usize = 7;
+
 /// The artifact-store key one produced artifact's bytes are written to.
 ///
 /// CodePipeline's own layout is `<pipeline name>/<artifact name>/<unique id>`, so an
-/// artifact of one execution never overwrites another's.
+/// artifact of one execution never overwrites another's, and the unique id is
+/// [`ARTIFACT_KEY_UNIQUE_LENGTH`] characters of [`ARTIFACT_KEY_UNIQUE_ALPHABET`] — the form
+/// that store names an object in. The whole key stays well inside `S3Location$key`'s
+/// modelled `@length(min: 1, max: 100)`, which is what a reader reports it through.
 fn artifact_key(pipeline_name: &str, artifact_name: &str) -> String {
-    let unique: String = random_uuid_v4().chars().filter(|c| *c != '-').take(11).collect();
-    format!("{pipeline_name}/{artifact_name}/{unique}")
+    format!(
+        "{pipeline_name}/{artifact_name}/{}",
+        artifact_key_unique_part()
+    )
+}
+
+/// The unique part of one artifact-store key: [`ARTIFACT_KEY_UNIQUE_LENGTH`] characters of
+/// [`ARTIFACT_KEY_UNIQUE_ALPHABET`], one per byte of a freshly minted identifier
+/// ([`random_uuid_v4`]), so two artifacts of one pipeline and one artifact name do not
+/// collide.
+fn artifact_key_unique_part() -> String {
+    // The identifier's hexadecimal digits, two of which make one byte and so one
+    // character of the alphabet below.
+    let digits: Vec<usize> = random_uuid_v4()
+        .chars()
+        .filter_map(|digit| digit.to_digit(16))
+        .map(|digit| digit as usize)
+        .collect();
+    let digit_at = |index: usize| digits.get(index).copied().unwrap_or_default();
+    (0..ARTIFACT_KEY_UNIQUE_LENGTH)
+        .map(|position| {
+            let value = digit_at(position * 2) * 16 + digit_at(position * 2 + 1);
+            char::from(ARTIFACT_KEY_UNIQUE_ALPHABET[value % ARTIFACT_KEY_UNIQUE_ALPHABET.len()])
+        })
+        .collect()
 }
 
 /// Settle a graceful stop: nothing is left running, so the execution is `Stopped` and
