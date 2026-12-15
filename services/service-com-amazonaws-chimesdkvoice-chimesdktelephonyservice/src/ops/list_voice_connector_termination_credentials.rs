@@ -165,12 +165,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The credentials are a sub-resource of the connector the path addresses, so the read
         // resolves that connector first: a well-formed id that names no stored connector is
-        // the 404, worded for this path rather than for a top-level connector lookup.
+        // the 404, worded by THIS operation rather than by a top-level connector lookup.
         let store = state.lock();
         let Some(record) = store.voice_connectors.get(&input.voice_connector_id) else {
             return Err(
                 ListVoiceConnectorTerminationCredentialsErrorModeled::NotFoundException(
-                    crate::state::voice_connector_termination_credentials_not_found(
+                    crate::state::list_voice_connector_termination_credentials_not_found(
                         &input.voice_connector_id,
                     ),
                 )

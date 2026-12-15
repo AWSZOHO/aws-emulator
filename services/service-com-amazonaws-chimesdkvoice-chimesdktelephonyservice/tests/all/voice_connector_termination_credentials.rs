@@ -616,17 +616,18 @@ async fn an_id_naming_no_connector_is_a_lookup_failure() {
     let written: Vec<RequestedCredential> = vec![(Some("absent-connector-user"), Some("Pass-Absent"))];
 
     for (label, id) in absent_ids {
-        // The SENTENCE is worded for the lookup each request made: the LIST read states the
-        // sentence this service words for the credentials path, while the write and the delete
-        // state the connector they could not resolve.
+        // The SENTENCE belongs to the OPERATION that answered: the write and the list state
+        // the one this service words for a credentials lookup, and the delete states its own,
+        // which spells the resource as two words and quotes the id.
         // `voice_connector_termination_not_found.rs` is the suite that pins the list read's
-        // sentence across the whole id catalog.
+        // sentence across the whole id catalog, and
+        // `not_found_sentence_per_operation.rs` pins all three side by side.
         let calls: Vec<(&str, String, Option<Value>, String)> = vec![
             (
                 "the write",
                 put_path(id),
                 Some(put_body(Some(&written))),
-                format!("Could not find VoiceConnector with Id '{id}'"),
+                format!("Could not find VoiceConnector for {id}"),
             ),
             (
                 "the list",
@@ -638,7 +639,7 @@ async fn an_id_naming_no_connector_is_a_lookup_failure() {
                 "the delete",
                 delete_path(id),
                 Some(json!({ "Usernames": ["absent-connector-user"] })),
-                format!("Could not find VoiceConnector with Id '{id}'"),
+                format!("Could not find Voice Connector: '{id}'"),
             ),
         ];
         for (which, path, body, expected) in calls {

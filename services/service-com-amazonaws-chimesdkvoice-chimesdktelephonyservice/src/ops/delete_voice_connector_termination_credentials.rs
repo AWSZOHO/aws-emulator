@@ -197,12 +197,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The credentials are a sub-resource of the connector the path addresses, so the
         // delete resolves that connector first: a well-formed id that names no stored
-        // connector is the 404, and nothing is removed for it.
+        // connector is the 404, worded by THIS operation, and nothing is removed for it.
         let mut store = state.lock();
         let Some(record) = store.voice_connectors.get_mut(&input.voice_connector_id) else {
             return Err(
                 DeleteVoiceConnectorTerminationCredentialsErrorModeled::NotFoundException(
-                    crate::state::voice_connector_not_found(&input.voice_connector_id),
+                    crate::state::delete_voice_connector_termination_credentials_not_found(
+                        &input.voice_connector_id,
+                    ),
                 )
                 .into(),
             );

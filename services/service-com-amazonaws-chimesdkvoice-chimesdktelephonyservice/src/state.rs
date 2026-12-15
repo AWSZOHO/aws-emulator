@@ -73,7 +73,9 @@ pub use termination::{
 mod termination_credentials;
 
 pub use termination_credentials::{
-    voice_connector_termination_credentials_not_found, TerminationCredentialRecord,
+    delete_voice_connector_termination_credentials_not_found,
+    list_voice_connector_termination_credentials_not_found,
+    put_voice_connector_termination_credentials_not_found, TerminationCredentialRecord,
     TerminationCredentialSet,
 };
 
@@ -288,8 +290,9 @@ pub fn voice_connector_not_found(voice_connector_id: &str) -> NotFoundException 
 // [`not_found`] so the code they carry still cannot drift apart.
 //
 // The fixed halves are the ones the wire answered each of these three operations with,
-// recorded in the `chime-sdk-voice-voice-connector-group-not-found-and-list` and
-// `chime-sdk-voice-voice-connector-group-validation-and-not-found` traces of the
+// recorded in the `chime-sdk-voice-voice-connector-group-not-found-and-list`,
+// `chime-sdk-voice-voice-connector-group-validation-and-not-found` and
+// `chime-sdk-voice-voice-connector-group-update-membership-then-delete` traces of the
 // `simparity-wire-aws-v1` corpus; the only variable part of each is the id the request's
 // URI label carried.
 

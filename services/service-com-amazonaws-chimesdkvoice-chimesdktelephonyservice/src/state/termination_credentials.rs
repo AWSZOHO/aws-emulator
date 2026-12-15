@@ -26,22 +26,59 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ops::types::{Credential, NotFoundException};
 
+// The three sentences a credential path's not-found refusal is worded with.
+//
+// A connector id that resolves to nothing is refused by each of the three operations under
+// `/voice-connectors/{VoiceConnectorId}/termination/credentials` — the read, the write and the
+// delete — and each of them words the sentence ITSELF on the wire: they agree on the status
+// (404), the class (`NotFoundException`) and the `Code` ([`super::NOT_FOUND_CODE`]), and differ
+// in how they spell the resource that could not be resolved, in the phrase that introduces the
+// id and in whether the id is quoted. So the sentence belongs to the OPERATION rather than to
+// the path: one constructor per operation below, each the one place that operation's wording
+// is written, all three built through [`super::not_found`] so the code they carry still cannot
+// drift apart. Two of them spelling one fixed half today is what the wire answered, not a rule
+// they share: a recording that re-words one of them changes that one constructor alone.
+//
+// The fixed halves are the ones the wire answered each of these three operations with, recorded
+// in the `chime-sdk-voice-voice-connector-not-found-and-list`,
+// `chime-sdk-voice-voice-connector-not-found-errors`,
+// `chime-sdk-voice-termination-credentials-lifecycle` and
+// `chime-sdk-voice-termination-credentials-put-semantics-and-refusals` traces of the
+// `simparity-wire-aws-v1` corpus; the only variable part of each is the id the request's URI
+// label carried.
+
 /// `NotFoundException`'s payload for a READ of a connector's termination credentials whose
-/// connector id names no stored connector.
-///
-/// A not-found refusal of this service is worded for the RESOURCE PATH the request addressed
-/// rather than for the service as a whole, so this path has its own sentence — it names the
-/// connector it could not resolve and carries the id UNQUOTED, which is neither the top-level
-/// connector read's sentence ([`super::voice_connector_not_found`]) nor the termination
-/// settings read's ([`super::voice_connector_termination_not_found`]). The fixed text below is
-/// the one recorded for this path in the `chime-sdk-voice-voice-connector-not-found-and-list`
-/// and `chime-sdk-voice-voice-connector-not-found-errors` traces of the
-/// `simparity-wire-aws-v1` corpus; the only variable part is the id the request's URI label
-/// carried.
-pub fn voice_connector_termination_credentials_not_found(
+/// connector id names no stored connector: `ListVoiceConnectorTerminationCredentials`'s own
+/// sentence, which names the connector as ONE word and carries the id bare, introduced by
+/// `for` — neither the top-level connector read's sentence
+/// ([`super::voice_connector_not_found`]) nor the termination settings read's
+/// ([`super::voice_connector_termination_not_found`]).
+pub fn list_voice_connector_termination_credentials_not_found(
     voice_connector_id: &str,
 ) -> NotFoundException {
     super::not_found(format!("Could not find VoiceConnector for {voice_connector_id}"))
+}
+
+/// `NotFoundException`'s payload for a WRITE of a connector's termination credentials whose
+/// connector id names no stored connector: `PutVoiceConnectorTerminationCredentials`'s own
+/// sentence, which names the connector as ONE word and carries the id bare, introduced by
+/// `for`.
+pub fn put_voice_connector_termination_credentials_not_found(
+    voice_connector_id: &str,
+) -> NotFoundException {
+    super::not_found(format!("Could not find VoiceConnector for {voice_connector_id}"))
+}
+
+/// `NotFoundException`'s payload for a DELETE of a connector's termination credentials whose
+/// connector id names no stored connector: `DeleteVoiceConnectorTerminationCredentials`'s own
+/// sentence, which names the resource as TWO words, introduces the id with a colon and quotes
+/// it.
+pub fn delete_voice_connector_termination_credentials_not_found(
+    voice_connector_id: &str,
+) -> NotFoundException {
+    super::not_found(format!(
+        "Could not find Voice Connector: '{voice_connector_id}'"
+    ))
 }
 
 /// One persisted SIP credential: the user name that identifies it, and the password that
