@@ -74,3 +74,44 @@ Cause 2:
 4. SendMessage another unique body to the source; drain the target for a window and assert that body never appears; GetQueueAttributes(ApproximateNumberOfMessages) on the source must read 1.
 5. UpdatePipe(Name=<name>, RoleArn=<role arn>, DesiredState=RUNNING); poll DescribePipe until CurrentState=RUNNING and poll the target until the withheld body is delivered.
 6. Replay check pipes.update-pipe-desired-state-halts-then-resumes-delivery and observe it is killed at the 60 s cap with no verdict.
+
+## Resolution
+
+Cause 1 is fixed. The tagging surface's constraint-validation refusal rendered its report into a
+one-member `{"message": …}` document and backslash-escaped the apostrophes the report quotes a
+value and a member name with, then put that whole document in the error's `message` member, so a
+client read a JSON object literal where the service states a sentence — and one no parser accepts,
+since JSON defines no apostrophe escape. `one_validation_error`
+(`services/service-com-amazonaws-pipes-pipes/src/state.rs`) no longer branches on the member: every
+report the tagging surface words — the merged map's (`addedTags`), a removed key's
+(`removedTagKeys`) and a create's (`tags`) — is now the refusal's `message` itself, framed once by
+the error document the protocol writes around that member. The sentence, the member names, the
+constraint clauses and both bounds were already right and are unchanged.
+
+Two closed reports (`20261209T054530Z`, `20261207T094636Z`) ask for the opposite framing for the
+sibling check ids, and no property of either request distinguishes the two groundings — both submit
+an over-long key to a pipe that already carries a tag, differing only in the filler's length and the
+value beside it. The escaped document is taken as the stale side: a JSON writer cannot emit `\'`, so
+those bytes are one extra round of quoting over the same sentence rather than anything AWS
+serialized, and `restJson1` carries an error's prose in the body's `message` member, which is what a
+client reads as `Error.Message`.
+
+Cause 2 found no divergence in the emulator. The rule it states — a pipe consumes its source only
+while its own record rests in `RUNNING`, whichever call put it there, so `UpdatePipe(DesiredState)`
+halts and resumes consumption — is implemented and observable end to end, including every leg this
+report lists: the control delivery, the `STOPPED` settle and hold, the record withheld (absent from
+the target, still counted by `ApproximateNumberOfMessages` on the source) and the resumed delivery
+of exactly that record, byte for byte. Pinned in process over a table of batching parameters and
+backlog sizes (`services/service-com-amazonaws-pipes-pipes/tests/all/pipe_desired_state.rs`) and on
+the emulator a client STARTS — the built binary, request authentication on, SigV4 over TLS
+(`core/router/tests/all/pipes_desired_state_toggle_on_a_started_emulator.rs`, which drives this
+report's own sequence and passes in 14.6 s, about 12 s of which is that suite's own fixed hold and
+quiet windows; the emulator's share of the whole sequence is around two seconds).
+
+The replay key stays red: the recorded check is killed by the harness's 60.0 s cap inside its drain
+step, which is the frame the key records. As the earlier filing of this same key
+(`20261130T231051Z`) set out from the check's own protocol, that protocol holds `CurrentState` at
+`STOPPED` for about 40 s and then drains the target for about 45 s — roughly 85 s of waiting that
+proves negatives and that no server answer shortens — so the cap is reached inside the check's own
+waiting whatever the emulator does. A later reader should not take the key as evidence that the
+toggle does not work.

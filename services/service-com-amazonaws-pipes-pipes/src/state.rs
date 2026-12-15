@@ -309,9 +309,8 @@ pub fn tag_violation_from(
 /// tag broke. A report the SERVICE itself words names the member its own model declares
 /// ([`CREATE_TAGS_MEMBER`]).
 ///
-/// Which of them worded a report is also what decides how that report is CARRIED: the layer
-/// hands its own report on inside its own one-member document, while a report the service
-/// worded is the prose itself ([`one_validation_error`]).
+/// Which of them worded a report changes the member it names and nothing else: either way the
+/// report is the prose the refusal's `message` carries ([`one_validation_error`]).
 ///
 /// Source: the recorded refusal of an over-long tag key, which names the merged-tags member.
 pub const ADDED_TAGS_MEMBER: &str = "addedTags";
@@ -337,35 +336,17 @@ fn length_requirements(bound: &std::ops::RangeInclusive<usize>) -> String {
     )
 }
 
-/// Whether a report named at `member` is one the resource-tagging LAYER worded rather than
-/// one the SERVICE worded. That layer reports a refused tag at its OWN name for the member
-/// it arrived on ([`ADDED_TAGS_MEMBER`], [`REMOVED_TAG_KEYS_MEMBER`], neither of them a
-/// member this model declares); the service reports one at the name its own model declares
-/// ([`CREATE_TAGS_MEMBER`]).
-fn worded_by_the_tagging_layer(member: &str) -> bool {
-    [ADDED_TAGS_MEMBER, REMOVED_TAG_KEYS_MEMBER].contains(&member)
-}
-
 /// One refused request as request validation states it — how many clauses, then the clause
-/// (the writes below refuse one tag at a time, so one clause is stated) — carried the way the
-/// layer that worded it passes a report on, which is what `member` tells
-/// ([`worded_by_the_tagging_layer`]).
+/// (the writes below refuse one tag at a time, so one clause is stated).
 ///
-/// The resource-tagging layer in front of the ARN-addressed tagging operations does not hand
-/// its report on bare: it renders it as the one `message` member of its OWN document and that
-/// document is the whole value of the refusal's `message`, with the apostrophes the report
-/// quotes a value and a member name with escaped on top of the JSON encoding — one quoting a
-/// client undoes before it parses the document
-/// ([`::service_common::tagging_refusal::validation_report_document`], which is that layer's
-/// one rendering in front of every service it fronts). A report the SERVICE worded has no such
-/// layer to pass through, so it reaches the caller as the prose it is, framed only by the
-/// error document the wire protocol writes around the `message` member.
-fn one_validation_error(member: &str, clause: String) -> String {
-    let report = format!("1 validation error detected: {clause}");
-    if worded_by_the_tagging_layer(member) {
-        return ::service_common::tagging_refusal::validation_report_document(&report);
-    }
-    report
+/// The report is the refusal's `message` ITSELF, whichever layer worded it and whichever
+/// member it names: a validation report is prose, and the only framing it carries is the one
+/// the wire protocol writes around the `message` member of an error document. It is never
+/// rendered into a document of its own and nested inside that member — a client reading the
+/// message would then get a JSON object literal where the service states a sentence, and the
+/// apostrophes such a nesting escapes make it a document no parser accepts either.
+fn one_validation_error(clause: String) -> String {
+    format!("1 validation error detected: {clause}")
 }
 
 /// The tags a request carried, as a validation message echoes the member's value: every
@@ -390,29 +371,22 @@ pub fn echoed_tags<'a>(tags: impl IntoIterator<Item = (&'a str, &'a str)>) -> St
 ///
 /// A violated published BOUND is stated as request validation states one — the member,
 /// its value, and the bounds that value had to satisfy, all from this request and the
-/// model — worded as the one sentence that report is and carried the way the layer that
-/// worded it passes a report on ([`one_validation_error`]). The
+/// model — worded as the one sentence that report is ([`one_validation_error`]). The
 /// character-set and reserved-prefix rules are not
 /// modelled constraints and no validation sentence states them: each is the documented
-/// rule itself, stated bare, because no report is being passed on.
+/// rule itself, stated bare.
 pub fn tag_refusal(member: &str, violation: TagViolation, tags_shown: &str) -> String {
     match violation {
-        TagViolation::KeyLength => one_validation_error(
-            member,
-            format!(
-                "Value '{tags_shown}' at '{member}' failed to satisfy constraint: \
-                 Map keys must satisfy constraint: [{}]",
-                length_requirements(&TAG_KEY_LENGTH),
-            ),
-        ),
-        TagViolation::ValueLength => one_validation_error(
-            member,
-            format!(
-                "Value '{tags_shown}' at '{member}' failed to satisfy constraint: \
-                 Map value must satisfy constraint: [{}]",
-                length_requirements(&TAG_VALUE_LENGTH),
-            ),
-        ),
+        TagViolation::KeyLength => one_validation_error(format!(
+            "Value '{tags_shown}' at '{member}' failed to satisfy constraint: \
+             Map keys must satisfy constraint: [{}]",
+            length_requirements(&TAG_KEY_LENGTH),
+        )),
+        TagViolation::ValueLength => one_validation_error(format!(
+            "Value '{tags_shown}' at '{member}' failed to satisfy constraint: \
+             Map value must satisfy constraint: [{}]",
+            length_requirements(&TAG_VALUE_LENGTH),
+        )),
         TagViolation::ReservedKeyPrefix => RESERVED_TAG_KEY_PREFIX_MESSAGE.to_string(),
         TagViolation::CharacterSet => TAG_CHARACTER_SET_MESSAGE.to_string(),
     }
@@ -426,14 +400,11 @@ pub fn tag_refusal(member: &str, violation: TagViolation, tags_shown: &str) -> S
 /// which the boundary validator does walk, so it reaches this wording already bounded by
 /// that validator's own rendering.
 pub fn tag_key_refusal(member: &str, key: &str) -> String {
-    one_validation_error(
-        member,
-        format!(
-            "Value '[{key}]' at '{member}' failed to satisfy constraint: \
-             Member must satisfy constraint: [{}]",
-            length_requirements(&TAG_KEY_LENGTH),
-        ),
-    )
+    one_validation_error(format!(
+        "Value '[{key}]' at '{member}' failed to satisfy constraint: \
+         Member must satisfy constraint: [{}]",
+        length_requirements(&TAG_KEY_LENGTH),
+    ))
 }
 
 /// One entry of a [`validation_error`]'s list: the request field that was refused and why.

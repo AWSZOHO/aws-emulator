@@ -87,24 +87,19 @@ enum Broken {
     CharacterSet,
 }
 
-/// The document the resource-tagging layer passes a report of ITS OWN on in: the report as
-/// the one `message` member of that document, JSON-encoded, with the apostrophes it quotes a
-/// value and a member name with escaped on top of that encoding. A report named at the
-/// model's own member is the SERVICE's and passes through no such layer, so it is returned
-/// as it stands. Spelled out here rather than read from the service.
-fn carried_at(member: &str, report: &str) -> String {
-    if member != ADDED_TAGS {
-        return report.to_string();
-    }
-    let encoded = Value::String(report.to_string()).to_string();
-    format!("{{\"message\": {}}}", encoded.replace('\'', "\\'"))
+/// A report the resource-tagging layer worded and one the SERVICE worded are carried the
+/// same way — as the message itself — so this hands the report back as it stands. Kept as a
+/// named step because WHICH layer worded a report still decides the member it names.
+/// Spelled out here rather than read from the service.
+fn carried_at(_member: &str, report: &str) -> String {
+    report.to_string()
 }
 
 impl Broken {
     /// The message this refusal carries for a write whose tags arrived on `member`.
     ///
-    /// A broken `@length` is stated as request validation states one and carried the way the
-    /// layer that worded it passes a report on ([`carried_at`];
+    /// A broken `@length` is stated as request validation states one and carried as the
+    /// prose it is ([`carried_at`];
     /// `tagging_refusal_wording` owns that rule); a
     /// rule the model expresses nowhere is the documented sentence itself, stated bare.
     fn message(&self, member: &str) -> String {
@@ -442,10 +437,10 @@ async fn a_refused_tag_names_the_input_member_it_arrived_on() {
         (400, TAG_RULE_CODE),
         "TagResource must refuse an over-long key with 400 {TAG_RULE_CODE}, got {refused:?}"
     );
-    // The report names that member, in the document the layer that worded it passes a report
-    // on — where the apostrophes it quotes a member name with are escaped.
+    // The report names that member, quoted with the plain apostrophes the sentence states it
+    // with.
     assert!(
-        refused.message().contains(&format!("at \\'{ADDED_TAGS}\\'")),
+        refused.message().contains(&format!("at '{ADDED_TAGS}'")),
         "TagResource's refusal must name its own validation member, got {refused:?}"
     );
     assert_eq!(
