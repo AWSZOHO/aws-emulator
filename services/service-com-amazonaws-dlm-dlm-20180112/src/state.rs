@@ -1128,7 +1128,10 @@ impl LifecyclePolicyRecord {
     /// that class beside the default ones — its `CopyTags` and its `Exclusions`
     /// ([`DefaultPolicyOnlyParameters::MULTI_AVAILABILITY_ZONE_ADMITTED`]) —
     /// which such a request may state at the request-body level
-    /// too, so the one stored copy is reported from the record here as well.
+    /// too, so the one stored copy is reported from the record here as well,
+    /// each with the default its member publishes for the kinds of policy that
+    /// member's own sentence names ([`Self::reported_copy_tags`]), the same
+    /// default the default-policy half below reports.
     /// A policy of the MultiAvailabilityZone class states ALL of its parameters
     /// at that level — `CreateLifecyclePolicyRequest$PolicyDetails` rules the
     /// structure out for it ([`policy_details_structure_violation`]) — so the
@@ -1167,15 +1170,16 @@ impl LifecyclePolicyRecord {
                 reported.policy_type = Some(policy_type);
                 reported.resource_type = resource_type;
             }
+            let copy_tags = self.reported_copy_tags();
             if self.cross_region_copy_configuration.is_some()
                 || self.exclusions.is_some()
-                || self.copy_tags.is_some()
+                || copy_tags.is_some()
             {
                 let reported = details.get_or_insert_with(PolicyDetails::default);
                 reported.cross_region_copy_configuration =
                     self.cross_region_copy_configuration.clone();
                 reported.exclusions = self.exclusions.clone();
-                reported.copy_tags = self.copy_tags;
+                reported.copy_tags = copy_tags;
             }
             return details;
         }
@@ -1192,7 +1196,7 @@ impl LifecyclePolicyRecord {
         details.resource_type = self.resource_type().map(str::to_string);
         details.create_interval = Some(self.create_interval.unwrap_or(DEFAULT_CREATE_INTERVAL));
         details.retain_interval = Some(self.retain_interval.unwrap_or(DEFAULT_RETAIN_INTERVAL));
-        details.copy_tags = Some(self.copy_tags.unwrap_or(DEFAULT_COPY_TAGS));
+        details.copy_tags = self.reported_copy_tags();
         details.extend_deletion = Some(self.extend_deletion.unwrap_or(DEFAULT_EXTEND_DELETION));
         // A destination list is reported only when the policy copies somewhere:
         // `CrossRegionCopyTargetList` is `@length(min: 0)`, so a policy that
@@ -1419,6 +1423,41 @@ impl LifecyclePolicyRecord {
     /// alone by both rather than judged against an absent value.
     pub fn holds_resource_type(&self) -> bool {
         self.default_policy || self.multi_availability_zone()
+    }
+
+    /// The `PolicyDetails$CopyTags` a read of this policy reports: the ONE
+    /// derivation of the member, for every kind of policy.
+    ///
+    /// The member's own documentation names the kinds of policy that hold one and
+    /// publishes ONE default for all of them in the same sentence
+    /// (`smithy_query(query="doc", shape="PolicyDetails", member="CopyTags")`):
+    /// "[Default and MultiAvailabilityZone policies only] Indicates whether the
+    /// policy should copy tags from the source resource to the snapshot or AMI. If
+    /// you do not specify a value, the default is `false`." / "Default: false".
+    /// So a policy of EITHER kind the sentence names reports the value stored for
+    /// it, or [`DEFAULT_COPY_TAGS`] where nothing stated one — the default is the
+    /// member's, not one kind of policy's, and which kinds it reaches is read off
+    /// the admission table built from those same sentences
+    /// ([`DefaultPolicyOnlyParameters::MULTI_AVAILABILITY_ZONE_ADMITTED`]), so the
+    /// set a write accepts the member for and the set a read reports it for cannot
+    /// drift apart.
+    ///
+    /// A custom policy of no class is named by neither half of the sentence: it
+    /// holds no such member (a request stating one for it is refused,
+    /// [`DefaultPolicyOnlyRequest::violation`]) and a read of it reports none.
+    ///
+    /// Reporting the default rather than nothing is also what keeps the read on
+    /// the write boundary this crate holds to: a configuration a read reports is
+    /// one the create and the update accept back, and a caller can tell a policy
+    /// that copies no tags from one whose member was never configured without a
+    /// second source.
+    pub fn reported_copy_tags(&self) -> Option<bool> {
+        let holds_the_member = if self.multi_availability_zone() {
+            DefaultPolicyOnlyParameters::MULTI_AVAILABILITY_ZONE_ADMITTED.copy_tags
+        } else {
+            self.default_policy
+        };
+        holds_the_member.then(|| self.copy_tags.unwrap_or(DEFAULT_COPY_TAGS))
     }
 
     /// The `PolicyLanguage` this policy's configuration is written in, by the
