@@ -190,7 +190,11 @@ pub use calculated_attribute_values::{profile_calculated_attribute, CalculatedVa
 /// holds carry for one attribute of the standard profile.
 pub mod profile_attribute_values;
 
-pub use profile_attribute_values::{profile_attribute_value, profile_attribute_values};
+pub use profile_attribute_values::{
+    profile_attribute_allowed, profile_attribute_domain_not_found, profile_attribute_not_allowed,
+    profile_attribute_value, profile_attribute_values, ADDRESS_ATTRIBUTES,
+    PROFILE_ADDRESS_CONTAINERS, STANDARD_PROFILE_ATTRIBUTES,
+};
 
 /// The segment snapshots a domain holds: the export each `CreateSegmentSnapshot` performed,
 /// the completion the clock owes it, and the sentences the operations addressing one word
@@ -2109,8 +2113,11 @@ const IDENTIFIER_LOOKUP_ONLY: &str = "LOOKUP_ONLY";
 /// ProfileObject model. For example: _profile.Address.PostalCode".
 pub const PROFILE_TARGET_PREFIX: &str = "_profile.";
 
-/// The container a target names to reach one entry of the profile's `Attributes` map.
-const ATTRIBUTES_CONTAINER: &str = "Attributes";
+/// The container a target names to reach one entry of the profile's `Attributes` map. The
+/// one spelling of that container's name: an object type field's `Target` names it here
+/// ([`apply_profile_target`]) and the attribute-value read names the same one
+/// ([`profile_attribute_values::profile_attribute_allowed`]).
+pub const ATTRIBUTES_CONTAINER: &str = "Attributes";
 
 /// What separates the values of a multi-field UNIQUE key in the object identity derived
 /// from it: a character no modelled value of this service carries.

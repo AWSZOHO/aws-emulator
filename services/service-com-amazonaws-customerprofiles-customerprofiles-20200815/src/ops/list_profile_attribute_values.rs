@@ -5,7 +5,8 @@
 //! of the standard profile: the member of that name, or the entry of the profile's own
 //! `Attributes` map. The values are derived from the stored profiles on every call, so they
 //! are the values that domain's profiles really carry and no other domain's; a domain the
-//! store does not hold is `ResourceNotFoundException` (404).
+//! store does not hold is `ResourceNotFoundException` (404), and a name that is an attribute
+//! of no profile of that domain is `BadRequestException` (400).
 //!
 //! ## Shape of an operation
 //!
@@ -156,9 +157,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // built.
         let values = {
             let store = state.lock();
-            let domain = store
-                .domain(&region, &input.domain_name)
-                .ok_or_else(|| not_found(crate::state::domain_not_found(&input.domain_name)))?;
+            let domain = store.domain(&region, &input.domain_name).ok_or_else(|| {
+                not_found(crate::state::profile_attribute_domain_not_found(
+                    &input.domain_name,
+                ))
+            })?;
+            // Only an attribute the profiles of this domain can be aggregated by is read:
+            // one the standard profile declares, or a custom attribute this domain declares
+            // through an object type's mapping or a profile carrying it. Any other name
+            // names no attribute of any profile, so there is nothing to report values of and
+            // the request is refused rather than answered with an empty list.
+            if !crate::state::profile_attribute_allowed(domain, &input.attribute_name) {
+                return Err(not_allowed(crate::state::profile_attribute_not_allowed(
+                    &input.attribute_name,
+                )));
+            }
             crate::state::profile_attribute_values(domain, &input.attribute_name)
         };
 
@@ -183,6 +196,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// A domain the request names is not stored.
 fn not_found(message: String) -> ListProfileAttributeValuesError {
     ListProfileAttributeValuesErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The request names an attribute this operation does not read values of.
+fn not_allowed(message: String) -> ListProfileAttributeValuesError {
+    ListProfileAttributeValuesErrorModeled::BadRequestException(BadRequestException {
         message: Some(message),
     })
     .into()

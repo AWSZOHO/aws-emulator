@@ -18,12 +18,144 @@
 //! carrying it does — and only within the domain holding that profile, because a domain is
 //! "a container for all customer data" and the profiles of another domain are another
 //! container's data.
+//!
+//! WHICH attributes may be read is the declared set ([`profile_attribute_allowed`]): a
+//! scalar attribute the standard profile declares, or a custom attribute the addressed
+//! domain declares — one an object type of that domain maps a field onto, or one a profile of
+//! the domain carries. A name outside it is an attribute of no profile of that domain, and is
+//! refused ([`profile_attribute_not_allowed`]) rather than reported as carrying no values.
 
 use std::collections::BTreeSet;
 
 use crate::ops::types::Profile;
 
 use super::{profile_member_value, Domain};
+
+/// The names the standard profile of a customer declares a SCALAR attribute under, as the
+/// model spells them: every member of `Profile` carrying one value, together with the
+/// members the segmentation shape declares a profile has (`smithy_query(query="shape",
+/// shape="Profile,ProfileAttributes")`). `ProfileId` is not one of them — it identifies a
+/// profile rather than describing it — and neither is a member carrying a structure
+/// ([`PROFILE_ADDRESS_CONTAINERS`]) or a map ([`super::ATTRIBUTES_CONTAINER`]), whose own
+/// members are what carries a value.
+pub const STANDARD_PROFILE_ATTRIBUTES: [&str; 19] = [
+    "AccountNumber",
+    "AdditionalInformation",
+    "BirthDate",
+    "BusinessEmailAddress",
+    "BusinessName",
+    "BusinessPhoneNumber",
+    "EmailAddress",
+    "FirstName",
+    "Gender",
+    "GenderString",
+    "HomePhoneNumber",
+    "LastName",
+    "MiddleName",
+    "MobilePhoneNumber",
+    "PartyType",
+    "PartyTypeString",
+    "PersonalEmailAddress",
+    "PhoneNumber",
+    "ProfileType",
+];
+
+/// The members of `Profile` carrying one of its four addresses, each an `Address`
+/// (`smithy_query(query="shape",shape="Profile")`). An address attribute is named by its
+/// container and the address member it reads, as [`super::profile_member_value`] resolves
+/// one and an object type field's `Target` writes one (`Address.City`).
+pub const PROFILE_ADDRESS_CONTAINERS: [&str; 4] = [
+    "Address",
+    "ShippingAddress",
+    "MailingAddress",
+    "BillingAddress",
+];
+
+/// The members one of a profile's addresses carries a value under
+/// (`smithy_query(query="shape",shape="Address")`).
+pub const ADDRESS_ATTRIBUTES: [&str; 10] = [
+    "Address1",
+    "Address2",
+    "Address3",
+    "Address4",
+    "City",
+    "County",
+    "State",
+    "Province",
+    "Country",
+    "PostalCode",
+];
+
+/// Whether `attribute_name` names an attribute the profiles of `domain` can be aggregated
+/// by: a scalar attribute the standard profile DECLARES, or a custom attribute that domain
+/// declares.
+///
+/// A standard attribute is declared by the API itself ([`STANDARD_PROFILE_ATTRIBUTES`], and
+/// a member of one of the four addresses under its container), so it is an attribute of
+/// every domain's profiles whether or not a profile carries a value for it. A CUSTOM
+/// attribute is declared by the DOMAIN: by an object type of that domain mapping a field
+/// onto it (`Target` "_profile.Attributes.<key>"), or by a profile of the domain carrying it
+/// in its own `Attributes` map — the two places this service learns such a name from. Any
+/// other name is an attribute of no profile of that domain, which is what
+/// [`profile_attribute_not_allowed`] refuses.
+pub fn profile_attribute_allowed(domain: &Domain, attribute_name: &str) -> bool {
+    if let Some((container, member)) = attribute_name.split_once('.') {
+        // "A key value pair of attributes of a customer profile" sits under one container,
+        // which is the name an object type field's `Target` and the handlebar notation spell
+        // a custom attribute with ([`super::ATTRIBUTES_CONTAINER`]).
+        if container == super::ATTRIBUTES_CONTAINER {
+            return domain_declares_custom_attribute(domain, member);
+        }
+        return PROFILE_ADDRESS_CONTAINERS.contains(&container)
+            && ADDRESS_ATTRIBUTES.contains(&member);
+    }
+    STANDARD_PROFILE_ATTRIBUTES.contains(&attribute_name)
+        || domain_declares_custom_attribute(domain, attribute_name)
+}
+
+/// Whether `domain` declares the custom attribute `key`: an object type maps a field onto it,
+/// or a profile carries it in its own `Attributes` map.
+fn domain_declares_custom_attribute(domain: &Domain, key: &str) -> bool {
+    let mapped = format!(
+        "{}{}.{key}",
+        super::PROFILE_TARGET_PREFIX,
+        super::ATTRIBUTES_CONTAINER
+    );
+    let declared_by_a_mapping = domain.object_types.values().any(|object_type| {
+        object_type
+            .fields
+            .iter()
+            .flatten()
+            .any(|(_, field)| field.target.as_deref() == Some(mapped.as_str()))
+    });
+    declared_by_a_mapping
+        || domain.profiles.values().any(|stored| {
+            stored
+                .profile
+                .attributes
+                .as_ref()
+                .is_some_and(|attributes| attributes.contains_key(key))
+        })
+}
+
+/// The `BadRequestException` message for a request naming an attribute the values of a
+/// domain's profiles cannot be read for, as the service words that refusal: one fixed
+/// sentence whose ONLY variable part is the `AttributeName` the request's URI label
+/// carried, reported back verbatim.
+pub fn profile_attribute_not_allowed(attribute_name: &str) -> String {
+    format!("{attribute_name} is not an allowed attribute.")
+}
+
+/// The `ResourceNotFoundException` message this surface words an absent domain with: the
+/// "with name … could not be found" sentence, closed with the full stop this surface ends
+/// its refusals with ([`profile_attribute_not_allowed`]) — the one difference from the
+/// sentence the upload-job and segment-stream surfaces report that absence in
+/// ([`super::domain_with_name_could_not_be_found`]), which carries no stop, so this surface
+/// spells its own rather than punctuating another's. Its ONLY variable part is the
+/// `DomainName` the request's URI label carried.
+pub fn profile_attribute_domain_not_found(domain_name: &str) -> String {
+    format!("Domain with name {domain_name} could not be found.")
+}
 
 /// Every DISTINCT value the profiles of `domain` carry for the attribute `attribute_name`,
 /// in ascending order.
@@ -189,6 +321,129 @@ mod tests {
             assert_eq!(
                 reported, wanted,
                 "case {case:?}: expected {wanted:?}, got {reported:?}"
+            );
+        }
+    }
+
+    /// Every name the catalogs declare is a name a profile really carries a value under: the
+    /// declared attributes and the declared member paths of the four addresses all resolve
+    /// against a profile carrying every one of them ([`super::super::profile_member_value`],
+    /// the walk the values are read by), so the allowed set and the walk cannot drift apart.
+    #[test]
+    fn every_declared_attribute_names_a_member_a_profile_carries() {
+        let address = Address {
+            address1: Some("1 First".to_string()),
+            address2: Some("2 Second".to_string()),
+            address3: Some("3 Third".to_string()),
+            address4: Some("4 Fourth".to_string()),
+            city: Some("Seattle".to_string()),
+            county: Some("King".to_string()),
+            state: Some("WA".to_string()),
+            province: Some("BC".to_string()),
+            country: Some("US".to_string()),
+            postal_code: Some("98101".to_string()),
+        };
+        let carrying_everything = Profile {
+            profile_id: Some("f".repeat(32)),
+            account_number: Some("acct-1".to_string()),
+            additional_information: Some("more".to_string()),
+            party_type: Some("INDIVIDUAL".to_string()),
+            business_name: Some("Analysis Co".to_string()),
+            first_name: Some("Ada".to_string()),
+            middle_name: Some("Augusta".to_string()),
+            last_name: Some("Lovelace".to_string()),
+            birth_date: Some("1815-12-10".to_string()),
+            gender: Some("FEMALE".to_string()),
+            phone_number: Some("+15550100".to_string()),
+            mobile_phone_number: Some("+15550101".to_string()),
+            home_phone_number: Some("+15550102".to_string()),
+            business_phone_number: Some("+15550103".to_string()),
+            email_address: Some("ada@example.com".to_string()),
+            personal_email_address: Some("ada@personal.example.com".to_string()),
+            business_email_address: Some("ada@business.example.com".to_string()),
+            address: Some(address.clone()),
+            shipping_address: Some(address.clone()),
+            mailing_address: Some(address.clone()),
+            billing_address: Some(address),
+            attributes: Some(
+                [("loyaltyTier".to_string(), "gold".to_string())]
+                    .into_iter()
+                    .collect(),
+            ),
+            found_by_items: None,
+            party_type_string: Some("INDIVIDUAL".to_string()),
+            gender_string: Some("FEMALE".to_string()),
+            profile_type: Some("ACCOUNT_PROFILE".to_string()),
+            engagement_preferences: None,
+        };
+
+        let mut declared: Vec<String> = STANDARD_PROFILE_ATTRIBUTES
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        for container in PROFILE_ADDRESS_CONTAINERS {
+            for member in ADDRESS_ATTRIBUTES {
+                declared.push(format!("{container}.{member}"));
+            }
+        }
+        declared.push(format!(
+            "{}.loyaltyTier",
+            crate::state::ATTRIBUTES_CONTAINER
+        ));
+
+        for name in declared {
+            let resolved = profile_attribute_value(&carrying_everything, &name);
+            assert!(
+                resolved.is_some(),
+                "case {name:?}: a declared attribute resolves against a profile carrying \
+                 every member, got {resolved:?}"
+            );
+        }
+    }
+
+    /// Which attributes a domain's profiles may be aggregated by: the names the standard
+    /// profile declares, whether or not a profile carries a value for them, and the custom
+    /// attributes that domain's own profiles carry — over a table spanning a declared member,
+    /// a declared member nothing carries, a declared address member, a custom attribute by
+    /// its key and under its container, a nested member named without its container, a
+    /// container named on its own, the profile identifier, a mis-cased declaration and a name
+    /// nothing carries.
+    #[test]
+    fn the_allowed_attributes_are_the_declared_ones_and_the_domains_own_custom_keys() {
+        let domain = domain_with_profiles();
+        let empty = Domain::new("emptydom".to_string(), 90, SystemTime::now());
+
+        let rows: Vec<(&str, &Domain, &str, bool)> = vec![
+            ("a declared member the profiles carry", &domain, "FirstName", true),
+            ("a declared member nothing carries", &domain, "MiddleName", true),
+            ("a declared member of a domain with no profiles", &empty, "FirstName", true),
+            ("a declared address member", &domain, "BillingAddress.PostalCode", true),
+            ("a custom attribute the profiles carry", &domain, "loyaltyTier", true),
+            (
+                "that custom attribute under its container",
+                &domain,
+                "Attributes.loyaltyTier",
+                true,
+            ),
+            ("an address member without its container", &domain, "City", false),
+            ("an address container on its own", &domain, "Address", false),
+            ("the custom attribute container on its own", &domain, "Attributes", false),
+            ("the identifier of a profile", &domain, "ProfileId", false),
+            ("a declared member whose case differs", &domain, "firstname", false),
+            ("a name no profile carries", &domain, "neverWritten", false),
+            (
+                "a custom attribute of a domain holding no profiles",
+                &empty,
+                "loyaltyTier",
+                false,
+            ),
+        ];
+
+        for (case, domain, attribute, expected) in rows {
+            let allowed = profile_attribute_allowed(domain, attribute);
+            assert_eq!(
+                allowed, expected,
+                "case {case:?}: expected {attribute} to be allowed={expected}, got {allowed}"
             );
         }
     }
