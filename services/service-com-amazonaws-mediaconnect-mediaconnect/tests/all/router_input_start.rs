@@ -761,12 +761,11 @@ async fn an_arn_that_addresses_no_router_input_cannot_be_started() {
             "case {case:?}: an ARN failing the modelled pattern is refused at the boundary, \
              got {body}"
         );
-        assert!(
-            body["message"]
-                .as_str()
-                .unwrap_or_default()
-                .starts_with(mc::VALIDATION_FAILED_PREFIX),
-            "case {case:?}: the refusal carries this service's validation envelope, got {body}"
+        assert_eq!(
+            body["message"].as_str(),
+            Some(format!("Bad request: Invalid ARN: {arn}").as_str()),
+            "case {case:?}: the refusal is this service's ARN validation naming the value the \
+             request carried, got {body}"
         );
     }
 }

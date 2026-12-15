@@ -656,26 +656,6 @@ async fn update_flow_source_refuses_what_it_cannot_apply() {
             code: "BadRequestException",
             not_found_identifier: None,
         },
-        RefusalCase {
-            // `UpdateFlowSourceRequest$EntitlementArn` carries the modelled pattern
-            // `^arn:.+:mediaconnect.+:entitlement:.+$`.
-            case: "an entitlement ARN that is no entitlement ARN at all",
-            flow_arn: flow_arn.clone(),
-            source_arn: source_arn.clone(),
-            body: json!({ "entitlementArn": "not-an-entitlement-arn" }),
-            status: 400,
-            code: "BadRequestException",
-            not_found_identifier: None,
-        },
-        RefusalCase {
-            case: "a source label that is no source ARN at all",
-            flow_arn: flow_arn.clone(),
-            source_arn: "not-a-source-arn".to_string(),
-            body: json!({ "description": "nope" }),
-            status: 400,
-            code: "BadRequestException",
-            not_found_identifier: None,
-        },
     ];
 
     for RefusalCase {
@@ -713,6 +693,45 @@ async fn update_flow_source_refuses_what_it_cannot_apply() {
             ),
         }
 
+        let after = described_sources(&emulator, case, &flow_arn).await;
+        assert_eq!(
+            after, before,
+            "case {case:?}: a refused update writes nothing, got {after:?}"
+        );
+    }
+
+    // A value that is no ARN of the kind its member names is refused by this service's own
+    // ARN validation, which names the value the request carried rather than the member it
+    // failed — wherever that value sits, a body member or the label.
+    let invalid_arns: Vec<(&str, String, Value, &str)> = vec![
+        (
+            // `UpdateFlowSourceRequest$EntitlementArn` carries the modelled pattern
+            // `^arn:.+:mediaconnect.+:entitlement:.+$`.
+            "an entitlement ARN that is no entitlement ARN at all",
+            source_arn.clone(),
+            json!({ "entitlementArn": "not-an-entitlement-arn" }),
+            "not-an-entitlement-arn",
+        ),
+        (
+            "a source label that is no source ARN at all",
+            "not-a-source-arn".to_string(),
+            json!({ "description": "nope" }),
+            "not-a-source-arn",
+        ),
+    ];
+    for (case, target_source, body, arn) in invalid_arns {
+        let (status, code, response) =
+            update_flow_source(&emulator, &flow_arn, &target_source, body).await;
+        assert_eq!(
+            (status, code.as_deref(), response["message"].as_str()),
+            (
+                400,
+                Some("BadRequestException"),
+                Some(format!("Bad request: Invalid ARN: {arn}").as_str()),
+            ),
+            "case {case:?}: the refusal is this service's ARN validation naming the value the \
+             request carried, got {status} {code:?}: {response}"
+        );
         let after = described_sources(&emulator, case, &flow_arn).await;
         assert_eq!(
             after, before,

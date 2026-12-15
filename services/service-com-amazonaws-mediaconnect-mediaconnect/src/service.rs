@@ -128,6 +128,32 @@ fn union_named(path: &str) -> Option<&str> {
     crate::ops::types::wire_unions::union_of_path_segment(segment)
 }
 
+/// The refusal ONE violation the framework's constraint walk found states as MediaConnect's
+/// own ARN validation, or `None` when that violation is about something else.
+///
+/// MediaConnect resolves the ARNs a request carries itself and reports one it cannot resolve
+/// to a resource of the kind the member names as a semantic refusal of the request —
+/// `BadRequestException` (400) whose message is `Bad request: Invalid ARN: <the value as
+/// sent>` ([`crate::state::invalid_arn_message`]) — so a value that failed an ARN-typed
+/// member's `@pattern` ([`crate::state::is_arn_member_pattern`]) is worded that way rather
+/// than with the validation envelope and the pattern itself, which AWS never puts in a
+/// response body. The value comes off the violation, so it is the one the request carried,
+/// wherever in the request the member sat.
+///
+/// A violation carrying NO value is not one of these: the member was absent, and an absent
+/// optional ARN names nothing to report as invalid. Neither is one carrying the EMPTY value —
+/// a member supplied with no value at all names no ARN either, and keeps the sentence stating
+/// the rule it broke.
+fn invalid_arn_detail(violation: &Violation) -> Option<String> {
+    match &violation.kind {
+        ViolationKind::Pattern(pattern) if crate::state::is_arn_member_pattern(pattern) => {
+            let value = violation.value.as_deref().filter(|value| !value.is_empty())?;
+            Some(crate::state::invalid_arn_message(value))
+        }
+        _ => None,
+    }
+}
+
 /// How this service states ONE violation the framework's constraint walk found, as the
 /// detail of its `Validation failed:` envelope.
 ///
@@ -436,10 +462,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             // semantic error. The precise meaning depends on the API, and is documented
             // in the error message" — and every operation of this service lists it. So a
             // request the framework refuses before any handler runs (a required member
-            // absent, a value outside a declared bound, an ARN failing its modelled
-            // pattern, a union-typed member the body selected no member of) is worded with
-            // the code a MediaConnect client branches on, and the message states each
-            // violation the framework found.
+            // absent, a value outside a declared bound, a union-typed member the body
+            // selected no member of) is worded with the code a MediaConnect client branches
+            // on, and the message states each violation the framework found. A value that is
+            // not an ARN of the kind the member it arrived in names is the one exception, and
+            // carries this service's ARN-validation refusal instead ([`invalid_arn_detail`]).
             //
             // The message goes through `crate::state::validation_failed_message`, the one
             // envelope this service words a refused request in: a boundary refusal and a
@@ -448,6 +475,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             // log-based alert tell a validation refusal from a semantic one by. Each
             // violation inside that envelope is stated by `violation_detail`.
             Refusal::Invalid(violations) => {
+                // An ARN this service could not resolve is refused by its OWN ARN validation,
+                // which runs ahead of the judgement on the request's content and answers the
+                // semantic-refusal envelope naming that ARN ([`invalid_arn_detail`]) — so a
+                // request carrying one is answered that way whatever else the walk found.
+                if let Some(message) = violations.iter().find_map(invalid_arn_detail) {
+                    return Some(Refused {
+                        code: "BadRequestException".to_string(),
+                        message,
+                    });
+                }
                 let detail = violations
                     .iter()
                     .map(violation_detail)

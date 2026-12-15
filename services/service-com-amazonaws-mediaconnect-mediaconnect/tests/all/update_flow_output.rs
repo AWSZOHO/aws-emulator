@@ -572,15 +572,6 @@ async fn update_flow_output_refuses_what_it_cannot_apply() {
             code: "BadRequestException",
             not_found_identifier: None,
         },
-        RefusalCase {
-            case: "an output label that is no output ARN at all",
-            flow_arn: flow_arn.clone(),
-            output_arn: "not-an-output-arn".to_string(),
-            body: json!({ "description": "nope" }),
-            status: 400,
-            code: "BadRequestException",
-            not_found_identifier: None,
-        },
     ];
 
     for RefusalCase {
@@ -624,4 +615,27 @@ async fn update_flow_output_refuses_what_it_cannot_apply() {
             "case {case:?}: a refused update writes nothing, got {after:?}"
         );
     }
+
+    // A label that is no output ARN is refused by this service's own ARN validation, which
+    // names the value the request carried rather than the member it failed — and that refusal
+    // writes nothing either.
+    let no_arn = "not-an-output-arn";
+    let (status, code, response) =
+        update_flow_output(&emulator, &flow_arn, no_arn, json!({ "description": "nope" })).await;
+    assert_eq!(
+        (status, code.as_deref(), response["message"].as_str()),
+        (
+            400,
+            Some("BadRequestException"),
+            Some(format!("Bad request: Invalid ARN: {no_arn}").as_str()),
+        ),
+        "a value that is no output ARN is refused by this service's ARN validation, got \
+         {status} {code:?}: {response}"
+    );
+    let after = described_outputs(&emulator, "an output label that is no output ARN at all", &flow_arn)
+        .await;
+    assert_eq!(
+        after, before,
+        "the refused update writes nothing, got {after:?}"
+    );
 }

@@ -319,8 +319,8 @@ async fn remove_flow_output_refuses_what_it_cannot_remove() {
         RefusalCase {
             // `OutputArn` keeps its own modelled pattern `^arn:.+:mediaconnect.+:output:.+$`
             // (`smithy_query(query="operation",operation="RemoveFlowOutput")`), so a label
-            // outside it is refused by the boundary walk in this service's
-            // `BadRequestException` envelope before the handler runs.
+            // that is no output ARN is refused by this service's own ARN validation, in its
+            // `BadRequestException` envelope, before the handler runs.
             case: "an output label that is no output ARN at all",
             flow_arn: flow_arn.clone(),
             output_arn: "not-an-output-arn".to_string(),
@@ -361,13 +361,11 @@ async fn remove_flow_output_refuses_what_it_cannot_remove() {
                 "case {case:?}: the envelope names the identifier that resolved nothing, got \
                  {body}"
             ),
-            None => assert!(
-                body["message"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .starts_with(mc::VALIDATION_FAILED_PREFIX),
-                "case {case:?}: a refused request keeps this service's validation envelope, got \
-                 {body}"
+            None => assert_eq!(
+                body["message"].as_str(),
+                Some(format!("Bad request: Invalid ARN: {target_output}").as_str()),
+                "case {case:?}: a value that is no output ARN is refused by this service's ARN \
+                 validation, naming it, got {body}"
             ),
         }
 

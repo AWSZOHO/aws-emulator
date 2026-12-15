@@ -628,12 +628,11 @@ async fn an_arn_the_store_holds_no_interface_for_is_not_found() {
             "case {case:?}: a label failing the modelled pattern is refused at the boundary, \
              got {status} {code:?}: {body}"
         );
-        assert!(
-            body["message"]
-                .as_str()
-                .unwrap_or_default()
-                .starts_with(mc::VALIDATION_FAILED_PREFIX),
-            "case {case:?}: the refusal carries this service's validation envelope, got {body}"
+        assert_eq!(
+            body["message"].as_str(),
+            Some(format!("Bad request: Invalid ARN: {arn}").as_str()),
+            "case {case:?}: the refusal is this service's ARN validation naming the label the \
+             request carried, got {body}"
         );
     }
 

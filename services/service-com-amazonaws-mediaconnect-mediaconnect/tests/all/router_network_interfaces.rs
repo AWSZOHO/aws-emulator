@@ -1013,14 +1013,6 @@ async fn refusals_name_the_modelled_error() {
             status: 400,
             code: "BadRequestException",
         },
-        RefusalCase {
-            case: "a batch read naming an ARN that is not a network interface ARN",
-            method: "GET",
-            uri: format!("/v1/routerNetworkInterfaces?arns={FLOW_ARN}"),
-            body: None,
-            status: 400,
-            code: "BadRequestException",
-        },
     ];
 
     // The valid shape of the same create is accepted, so each refusal below is about the one
@@ -1063,6 +1055,27 @@ async fn refusals_name_the_modelled_error() {
             "case {case:?}: the refusal carries this service's validation envelope, got {answer}"
         );
     }
+
+    // A batch read naming a value that is no network interface ARN is refused by this
+    // service's own ARN validation instead, which names the value the request carried rather
+    // than the member it failed.
+    let (status, code, answer) = emulator
+        .send(
+            "GET",
+            &format!("/v1/routerNetworkInterfaces?arns={FLOW_ARN}"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (status, code.as_deref(), answer["message"].as_str()),
+        (
+            400,
+            Some("BadRequestException"),
+            Some(format!("Bad request: Invalid ARN: {FLOW_ARN}").as_str()),
+        ),
+        "an ARN of another resource type is refused by this service's ARN validation, got \
+         {status} {code:?}: {answer}"
+    );
 
     // Nothing the refusals asked for was stored: only the control request's interface is.
     assert_eq!(

@@ -396,7 +396,9 @@ async fn refusals_name_the_modelled_error_and_write_nothing() {
             body: json!({ "name": "rni-refuse-flow-arn" }),
             status: 400,
             code: "BadRequestException",
-            prefix: mc::VALIDATION_FAILED_PREFIX,
+            // A value that is no ARN of the kind the member names is refused by this
+            // service's own ARN validation, which carries the semantic-refusal envelope.
+            prefix: mc::BAD_REQUEST_PREFIX,
         },
         RefusalCase {
             case: "a Name outside the modelled pattern",

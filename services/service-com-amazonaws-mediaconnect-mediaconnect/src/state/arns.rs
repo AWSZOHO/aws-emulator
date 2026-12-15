@@ -781,6 +781,42 @@ pub fn flow_not_found_message(flow_arn: &str) -> String {
     }
 }
 
+/// The detail MediaConnect refuses a value that is not an ARN of the kind the member it
+/// arrived in names with: `Invalid ARN: ` and then that value.
+///
+/// MediaConnect resolves every ARN a request carries ITSELF, before the request's content is
+/// judged against the shapes it is carried in, and reports a value it cannot resolve to a
+/// resource of the kind the member names as a SEMANTIC refusal of the request
+/// ([`BAD_REQUEST_PREFIX`]) rather than as a member that failed a constraint: a caller reads
+/// `Bad request: Invalid ARN: <the value as sent>` and never this service's own pattern. The
+/// one variable part is the value, taken from the request, so the sentence is the same
+/// whichever member carried it and whichever operation was addressed.
+pub const INVALID_ARN_DETAIL_PREFIX: &str = "Invalid ARN: ";
+
+/// MediaConnect's `BadRequestException` message for an ARN-typed member whose value names no
+/// such ARN ([`INVALID_ARN_DETAIL_PREFIX`]), inside the semantic-refusal envelope
+/// ([`bad_request_message`]).
+///
+/// TOTAL for every `arn`, for the same reason as [`not_found_message`]: one `format!` of a
+/// borrowed `&str`.
+pub fn invalid_arn_message(arn: &str) -> String {
+    bad_request_message(&format!("{INVALID_ARN_DETAIL_PREFIX}{arn}"))
+}
+
+/// Whether `pattern` — the `@pattern` a member of this model declares, as the framework's
+/// constraint walk reports it on a violation — is the pattern of an ARN-typed member.
+///
+/// Every ARN shape and ARN-typed member of this model anchors its pattern at the literal
+/// `arn:` that starts an Amazon Resource Name (`^arn:` …), and no member that is not an ARN
+/// does, so a value that failed such a pattern is a value that is not an ARN of the kind that
+/// member names — which this service refuses as [`invalid_arn_message`] states rather than by
+/// surfacing the pattern.
+///
+/// TOTAL for every `pattern`: one prefix comparison on a borrowed `&str`.
+pub fn is_arn_member_pattern(pattern: &str) -> bool {
+    pattern.starts_with("^arn:")
+}
+
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
 ///
 /// Answer `None` with a modelled server error, never with a fresh engine.

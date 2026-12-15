@@ -921,9 +921,11 @@ async fn an_unheld_flow_label_is_refused_not_found() {
             "case {case:?}: expected 400 BadRequestException, got {status} {code:?}: {body}"
         );
         let message = body["message"].as_str().unwrap_or_default();
-        assert!(
-            message.contains("flowArn"),
-            "case {case:?}: the refusal names the member it judged, got {message:?}"
+        assert_eq!(
+            message,
+            format!("Bad request: Invalid ARN: {label}"),
+            "case {case:?}: the refusal is this service's ARN validation naming the label the \
+             request carried, got {message:?}"
         );
     }
 }

@@ -352,8 +352,8 @@ async fn revoke_flow_entitlement_refuses_what_it_cannot_revoke() {
             // `EntitlementArn` keeps its own modelled pattern
             // `^arn:.+:mediaconnect.+:entitlement:.+$`
             // (`smithy_query(query="operation",operation="RevokeFlowEntitlement")`), so a
-            // label outside it is refused by the boundary walk in this service's
-            // `BadRequestException` envelope before the handler runs.
+            // label that is no entitlement ARN is refused by this service's own ARN
+            // validation, in its `BadRequestException` envelope, before the handler runs.
             case: "an entitlement label that is no entitlement ARN at all",
             flow_arn: flow_arn.clone(),
             entitlement_arn: "not-an-entitlement-arn".to_string(),
@@ -396,13 +396,11 @@ async fn revoke_flow_entitlement_refuses_what_it_cannot_revoke() {
                 "case {case:?}: the envelope names the identifier that resolved nothing, got \
                  {body}"
             ),
-            None => assert!(
-                body["message"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .starts_with(mc::VALIDATION_FAILED_PREFIX),
-                "case {case:?}: a refused request keeps this service's validation envelope, got \
-                 {body}"
+            None => assert_eq!(
+                body["message"].as_str(),
+                Some(format!("Bad request: Invalid ARN: {addressed_entitlement}").as_str()),
+                "case {case:?}: a value that is no entitlement ARN is refused by this service's \
+                 ARN validation, naming it, got {body}"
             ),
         }
 

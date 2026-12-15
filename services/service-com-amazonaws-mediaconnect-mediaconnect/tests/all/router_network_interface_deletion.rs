@@ -533,10 +533,11 @@ async fn a_delete_whose_label_breaks_the_modelled_pattern_is_refused_as_a_bad_re
              got {status} {code:?}: {body}"
         );
         let message = body["message"].as_str().unwrap_or_default();
-        assert!(
-            message.starts_with(mc::VALIDATION_FAILED_PREFIX),
-            "case {case:?}: the message carries this service's validation envelope, got \
-             {message:?}"
+        assert_eq!(
+            message,
+            format!("Bad request: Invalid ARN: {arn}"),
+            "case {case:?}: the message is this service's ARN validation naming the label the \
+             request carried, got {message:?}"
         );
     }
 

@@ -634,6 +634,15 @@ pub fn default_router_content_quality_analysis_configuration()
 pub trait RouterInputProtocolVariant {
     /// The `RouterInputProtocol` value this protocol configuration configures.
     fn protocol(&self) -> &'static str;
+
+    /// The detail this protocol configuration is refused with when the PORT it names cannot
+    /// be the one its protocol binds, or `None` when it can.
+    ///
+    /// RIST occupies a port pair, so only the even half of one can be configured
+    /// ([`rist_port_rejection`]); no other input-side protocol this model declares puts a
+    /// rule on its port beyond the `@range` of the member that carries it, which the request
+    /// boundary judges, so each of those variants answers `None` here.
+    fn port_parity_rejection(&self) -> Option<String>;
 }
 
 /// The `RouterInputProtocol` enum the model declares
@@ -662,6 +671,13 @@ impl RouterInputProtocolVariant for RouterInputProtocolConfiguration {
             Self::RtmpPush(_) => ROUTER_INPUT_PROTOCOL_RTMP_PUSH,
         }
     }
+
+    fn port_parity_rejection(&self) -> Option<String> {
+        match self {
+            Self::Rist(rist) => rist_port_rejection("Port", rist.port.into()),
+            Self::Rtp(_) | Self::SrtCaller(_) | Self::SrtListener(_) | Self::RtmpPush(_) => None,
+        }
+    }
 }
 
 impl RouterInputProtocolVariant for FailoverRouterInputProtocolConfiguration {
@@ -674,6 +690,13 @@ impl RouterInputProtocolVariant for FailoverRouterInputProtocolConfiguration {
             Self::RtmpPush(_) => ROUTER_INPUT_PROTOCOL_RTMP_PUSH,
         }
     }
+
+    fn port_parity_rejection(&self) -> Option<String> {
+        match self {
+            Self::Rist(rist) => rist_port_rejection("Port", rist.port.into()),
+            Self::Rtp(_) | Self::SrtCaller(_) | Self::SrtListener(_) | Self::RtmpPush(_) => None,
+        }
+    }
 }
 
 impl RouterInputProtocolVariant for MergeRouterInputProtocolConfiguration {
@@ -683,6 +706,13 @@ impl RouterInputProtocolVariant for MergeRouterInputProtocolConfiguration {
             Self::Rist(_) => ROUTER_INPUT_PROTOCOL_RIST,
             Self::SrtCaller(_) => ROUTER_INPUT_PROTOCOL_SRT_CALLER,
             Self::SrtListener(_) => ROUTER_INPUT_PROTOCOL_SRT_LISTENER,
+        }
+    }
+
+    fn port_parity_rejection(&self) -> Option<String> {
+        match self {
+            Self::Rist(rist) => rist_port_rejection("Port", rist.port.into()),
+            Self::Rtp(_) | Self::SrtCaller(_) | Self::SrtListener(_) => None,
         }
     }
 }
@@ -727,6 +757,21 @@ pub fn router_input_source_pair_rejection<Protocol: RouterInputProtocolVariant>(
     ))
 }
 
+/// The detail the FIRST entry of `configurations` whose port its protocol cannot bind is
+/// refused with, or `None` when every entry names a port its protocol admits.
+///
+/// A router input that ingests a PAIR of sources configures each of them separately, so the
+/// port rule each protocol puts on its own configuration
+/// ([`RouterInputProtocolVariant::port_parity_rejection`]) is judged per entry — generic over
+/// the entry union, so the failover and the merge list are judged by the one rule.
+fn source_pair_port_parity_rejection<Protocol: RouterInputProtocolVariant>(
+    configurations: &[Protocol],
+) -> Option<String> {
+    configurations
+        .iter()
+        .find_map(RouterInputProtocolVariant::port_parity_rejection)
+}
+
 /// The `RouterInputConfiguration` a request's configuration is STORED as, or the detail of
 /// why it cannot be stored as one.
 ///
@@ -747,6 +792,9 @@ pub fn normalized_router_input_configuration(
     match configuration {
         RouterInputConfiguration::Standard(standard) => {
             let configured = standard.protocol_configuration.protocol();
+            if let Some(rejection) = standard.protocol_configuration.port_parity_rejection() {
+                return Err(rejection);
+            }
             if let Some(named) = standard
                 .protocol
                 .as_deref()
@@ -770,7 +818,9 @@ pub fn normalized_router_input_configuration(
             match router_input_source_pair_rejection(
                 "Configuration Failover ProtocolConfigurations",
                 &failover.protocol_configurations,
-            ) {
+            )
+            .or_else(|| source_pair_port_parity_rejection(&failover.protocol_configurations))
+            {
                 Some(rejection) => Err(rejection),
                 None => Ok(RouterInputConfiguration::Failover(failover)),
             }
@@ -779,7 +829,9 @@ pub fn normalized_router_input_configuration(
             match router_input_source_pair_rejection(
                 "Configuration Merge ProtocolConfigurations",
                 &merge.protocol_configurations,
-            ) {
+            )
+            .or_else(|| source_pair_port_parity_rejection(&merge.protocol_configurations))
+            {
                 Some(rejection) => Err(rejection),
                 None => Ok(RouterInputConfiguration::Merge(merge)),
             }
@@ -1396,6 +1448,27 @@ pub fn router_output_protocol(configuration: &RouterOutputProtocolConfiguration)
     }
 }
 
+/// The detail a router output's protocol configuration is refused with when the PORT it
+/// names cannot be the one its protocol binds, or `None` when it can.
+///
+/// RIST occupies a port pair, so only the even half of one can be configured
+/// ([`rist_port_rejection`]); no other output-side protocol this model declares puts a rule
+/// on its port beyond the `@range` of the member that carries it, which the request boundary
+/// judges.
+fn router_output_port_parity_rejection(
+    configuration: &RouterOutputProtocolConfiguration,
+) -> Option<String> {
+    match configuration {
+        RouterOutputProtocolConfiguration::Rist(rist) => {
+            rist_port_rejection("DestinationPort", rist.destination_port.into())
+        }
+        RouterOutputProtocolConfiguration::Rtp(_)
+        | RouterOutputProtocolConfiguration::SrtCaller(_)
+        | RouterOutputProtocolConfiguration::SrtListener(_)
+        | RouterOutputProtocolConfiguration::RtmpPush(_) => None,
+    }
+}
+
 /// The `RouterOutputConfiguration` a request's configuration is STORED as, or the detail of
 /// why it cannot be stored as one.
 ///
@@ -1412,6 +1485,11 @@ pub fn normalized_router_output_configuration(
     match configuration {
         RouterOutputConfiguration::Standard(standard) => {
             let configured = router_output_protocol(&standard.protocol_configuration);
+            if let Some(rejection) =
+                router_output_port_parity_rejection(&standard.protocol_configuration)
+            {
+                return Err(rejection);
+            }
             if let Some(named) = standard
                 .protocol
                 .as_deref()

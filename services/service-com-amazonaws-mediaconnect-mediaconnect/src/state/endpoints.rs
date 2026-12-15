@@ -238,6 +238,15 @@ pub trait StandardEndpointProtocolVariant {
     /// The protocol value this protocol configuration configures.
     fn protocol(&self) -> &'static str;
 
+    /// The detail this protocol configuration is refused with when the PORT it names cannot
+    /// be the one its protocol binds, or `None` when it can.
+    ///
+    /// RIST occupies a port pair, so only the even half of one can be configured
+    /// ([`rist_port_rejection`]); no other endpoint-side protocol this model declares puts a
+    /// rule on its port beyond the `@range` of the member that carries it, so each of those
+    /// variants answers `None` here and is judged by [`Self::range_rejection`] alone.
+    fn port_parity_rejection(&self) -> Option<String>;
+
     /// The detail this protocol configuration is refused with when one of its numeric
     /// members carries a value outside the `@range` the model declares for it, or `None`
     /// when every one of them is in range.
@@ -270,6 +279,15 @@ impl StandardEndpointProtocolVariant for StandardSourceEndpointProtocolConfigura
             Self::Rist(_) => ENDPOINT_PROTOCOL_RIST,
             Self::SrtCaller(_) => ENDPOINT_PROTOCOL_SRT_CALLER,
             Self::SrtListener(_) => ENDPOINT_PROTOCOL_SRT_LISTENER,
+        }
+    }
+
+    fn port_parity_rejection(&self) -> Option<String> {
+        match self {
+            Self::Rist(rist) => {
+                rist_port_rejection("DestinationIngestPort", rist.destination_ingest_port.into())
+            }
+            Self::Rtp(_) | Self::SrtCaller(_) | Self::SrtListener(_) => None,
         }
     }
 
@@ -331,6 +349,15 @@ impl StandardEndpointProtocolVariant for StandardDestinationEndpointProtocolConf
             Self::Rist(_) => ENDPOINT_PROTOCOL_RIST,
             Self::SrtCaller(_) => ENDPOINT_PROTOCOL_SRT_CALLER,
             Self::SrtListener(_) => ENDPOINT_PROTOCOL_SRT_LISTENER,
+        }
+    }
+
+    fn port_parity_rejection(&self) -> Option<String> {
+        match self {
+            Self::Rist(rist) => {
+                rist_port_rejection("DestinationIngestPort", rist.destination_ingest_port.into())
+            }
+            Self::Rtp(_) | Self::SrtCaller(_) | Self::SrtListener(_) => None,
         }
     }
 
@@ -429,7 +456,9 @@ fn declared_value_rejection(member: &str, declared: Option<&str>, configured: &s
 /// configuration reports what those configure and a request naming something else is refused
 /// ([`declared_value_rejection`]). The protocol configuration's numeric members are judged
 /// against the `@range` the model declares for each of them first
-/// ([`StandardEndpointProtocolVariant::range_rejection`]). A ROUTER OUTPUT configuration
+/// ([`StandardEndpointProtocolVariant::range_rejection`]), and the port it names against the
+/// parity its protocol requires ([`StandardEndpointProtocolVariant::port_parity_rejection`]).
+/// A ROUTER OUTPUT configuration
 /// carries neither member, so it is stored as it arrived. Every operation that stores a source
 /// endpoint configuration (RegisterSourceEndpoint, UpdateSourceEndpoint) normalises it HERE,
 /// so no second spelling can drift from this one.
@@ -440,7 +469,11 @@ pub fn normalized_source_endpoint_configuration(
         SourceEndpointConfiguration::Standard(standard) => {
             let protocol = standard.protocol_configuration.protocol();
             let networking = source_endpoint_networking_type(&standard.source_networking_configuration);
-            if let Some(rejection) = standard.protocol_configuration.range_rejection() {
+            if let Some(rejection) = standard
+                .protocol_configuration
+                .range_rejection()
+                .or_else(|| standard.protocol_configuration.port_parity_rejection())
+            {
                 return Err(rejection);
             }
             if let Some(rejection) =
@@ -478,7 +511,11 @@ pub fn normalized_destination_endpoint_configuration(
             let protocol = standard.protocol_configuration.protocol();
             let networking =
                 destination_endpoint_networking_type(&standard.destination_networking_configuration);
-            if let Some(rejection) = standard.protocol_configuration.range_rejection() {
+            if let Some(rejection) = standard
+                .protocol_configuration
+                .range_rejection()
+                .or_else(|| standard.protocol_configuration.port_parity_rejection())
+            {
                 return Err(rejection);
             }
             if let Some(rejection) =

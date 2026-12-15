@@ -573,36 +573,54 @@ struct RangeCase {
     json_member: &'static str,
     min: i64,
     max: i64,
+    /// `true` for a member carrying a RIST port, whose admissible values the protocol's own
+    /// port-pair rule narrows to the EVEN ones inside the range (see
+    /// `tests/all/rist_port_pair_rule.rs`), so the bound this suite drives as accepted is the
+    /// nearest even value inside it.
+    even_only: bool,
+}
+
+/// The largest and the smallest value of `case`'s range that `case`'s member admits: the
+/// published bounds, moved inwards to the nearest even value for a member that takes only an
+/// even one.
+fn admitted_bounds(case: &RangeCase) -> (i64, i64) {
+    if !case.even_only {
+        return (case.min, case.max);
+    }
+    (
+        case.min + case.min.rem_euclid(2),
+        case.max - case.max.rem_euclid(2),
+    )
 }
 
 /// Every such member, both sides and all four protocols.
 const RANGE_CASES: &[RangeCase] = &[
     RangeCase { source_side: true, protocol: "rtp", member: "DestinationIngestPort",
-        json_member: "destinationIngestPort", min: 3000, max: 30000 },
+        json_member: "destinationIngestPort", min: 3000, max: 30000, even_only: false },
     RangeCase { source_side: true, protocol: "rist", member: "DestinationIngestPort",
-        json_member: "destinationIngestPort", min: 3000, max: 30000 },
+        json_member: "destinationIngestPort", min: 3000, max: 30000, even_only: true },
     RangeCase { source_side: true, protocol: "rist", member: "RecoveryLatencyMilliseconds",
-        json_member: "recoveryLatencyMilliseconds", min: 10, max: 10000 },
+        json_member: "recoveryLatencyMilliseconds", min: 10, max: 10000, even_only: false },
     RangeCase { source_side: true, protocol: "srtListener", member: "SourceListenerPort",
-        json_member: "sourceListenerPort", min: 1024, max: 65535 },
+        json_member: "sourceListenerPort", min: 1024, max: 65535, even_only: false },
     RangeCase { source_side: true, protocol: "srtListener", member: "MinimumLatencyMilliseconds",
-        json_member: "minimumLatencyMilliseconds", min: 10, max: 10000 },
+        json_member: "minimumLatencyMilliseconds", min: 10, max: 10000, even_only: false },
     RangeCase { source_side: true, protocol: "srtCaller", member: "DestinationIngestPort",
-        json_member: "destinationIngestPort", min: 3000, max: 30000 },
+        json_member: "destinationIngestPort", min: 3000, max: 30000, even_only: false },
     RangeCase { source_side: true, protocol: "srtCaller", member: "MinimumLatencyMilliseconds",
-        json_member: "minimumLatencyMilliseconds", min: 10, max: 10000 },
+        json_member: "minimumLatencyMilliseconds", min: 10, max: 10000, even_only: false },
     RangeCase { source_side: false, protocol: "rtp", member: "DestinationIngestPort",
-        json_member: "destinationIngestPort", min: 1024, max: 65531 },
+        json_member: "destinationIngestPort", min: 1024, max: 65531, even_only: false },
     RangeCase { source_side: false, protocol: "rist", member: "DestinationIngestPort",
-        json_member: "destinationIngestPort", min: 1024, max: 65531 },
+        json_member: "destinationIngestPort", min: 1024, max: 65531, even_only: true },
     RangeCase { source_side: false, protocol: "srtListener", member: "DestinationIngestPort",
-        json_member: "destinationIngestPort", min: 0, max: 65531 },
+        json_member: "destinationIngestPort", min: 0, max: 65531, even_only: false },
     RangeCase { source_side: false, protocol: "srtListener", member: "MinimumLatencyMilliseconds",
-        json_member: "minimumLatencyMilliseconds", min: 10, max: 10000 },
+        json_member: "minimumLatencyMilliseconds", min: 10, max: 10000, even_only: false },
     RangeCase { source_side: false, protocol: "srtCaller", member: "SourceListenerPort",
-        json_member: "sourceListenerPort", min: 3000, max: 30000 },
+        json_member: "sourceListenerPort", min: 3000, max: 30000, even_only: false },
     RangeCase { source_side: false, protocol: "srtCaller", member: "MinimumLatencyMilliseconds",
-        json_member: "minimumLatencyMilliseconds", min: 10, max: 10000 },
+        json_member: "minimumLatencyMilliseconds", min: 10, max: 10000, even_only: false },
 ];
 
 /// The protocol configuration `protocol` takes on `source_side`, with every member inside its
@@ -678,9 +696,17 @@ async fn a_protocol_setting_outside_its_modelled_range_is_refused_naming_both_bo
             case.member
         );
 
-        // Both published bounds are INSIDE the range, so each is accepted.
-        for (bound, value) in [("the published minimum", case.min), ("the published maximum", case.max)] {
-            let name = format!("uwk-range-{index}-{}", if value == case.min { "min" } else { "max" });
+        // Both published bounds are INSIDE the range, so each is accepted — moved to the
+        // nearest value the member itself admits for a RIST port ([`admitted_bounds`]).
+        let (admitted_min, admitted_max) = admitted_bounds(case);
+        for (bound, value) in [
+            ("the published minimum", admitted_min),
+            ("the published maximum", admitted_max),
+        ] {
+            let name = format!(
+                "uwk-range-{index}-{}",
+                if value == admitted_min { "min" } else { "max" }
+            );
             let (status, code, answered) = emulator
                 .send("POST", side, Some(range_body(case, &name, value)))
                 .await;

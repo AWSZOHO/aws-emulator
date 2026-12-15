@@ -744,7 +744,9 @@ async fn update_source_endpoint_replaces_only_what_it_names() {
                 "renamed-endpoint",
                 "Rist",
                 "rist",
-                json!({ "destinationIngestPort": 5007, "recoveryLatencyMilliseconds": 300 }),
+                // RIST occupies a port pair, so the port a configuration names is the even
+                // half of one (`mc::rist_port_rejection`).
+                json!({ "destinationIngestPort": 5008, "recoveryLatencyMilliseconds": 300 }),
             ),
         }),
     )

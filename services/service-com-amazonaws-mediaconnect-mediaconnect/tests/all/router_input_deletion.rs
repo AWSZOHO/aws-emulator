@@ -418,9 +418,10 @@ async fn a_delete_of_an_arn_the_store_holds_nothing_for_is_not_found() {
 /// `^arn:(aws[a-zA-Z-]*):mediaconnect:[a-z0-9-]+:[0-9]{12}:routerInput:[a-z0-9]{12}$`), so a
 /// label outside it is refused by the constraint walk BEFORE the handler — with the code
 /// this service words a refused request in (`BadRequestException`, 400, the only
-/// client-input error DeleteRouterInput models) and the `Validation failed:` envelope — and
-/// never with the stub's 501 or a not-found. The rows break the pattern one way each:
-/// character class, too short, too long, another resource type, no ARN at all.
+/// client-input error DeleteRouterInput models) and the ARN-validation message naming the
+/// value it carried — and never with the stub's 501 or a not-found. The rows break the
+/// pattern one way each: character class, too short, too long, another resource type, no ARN
+/// at all.
 #[tokio::test]
 async fn a_delete_whose_label_breaks_the_modelled_pattern_is_refused_as_a_bad_request() {
     let emulator = Emulator::new();
@@ -455,10 +456,11 @@ async fn a_delete_whose_label_breaks_the_modelled_pattern_is_refused_as_a_bad_re
              got {status} {code:?}: {body}"
         );
         let message = body["message"].as_str().unwrap_or_default();
-        assert!(
-            message.starts_with(mc::VALIDATION_FAILED_PREFIX),
-            "case {case:?}: the message carries this service's validation envelope, got \
-             {message:?}"
+        assert_eq!(
+            message,
+            format!("Bad request: Invalid ARN: {arn}"),
+            "case {case:?}: the message is this service's ARN validation naming the label the \
+             request carried, got {message:?}"
         );
     }
 
