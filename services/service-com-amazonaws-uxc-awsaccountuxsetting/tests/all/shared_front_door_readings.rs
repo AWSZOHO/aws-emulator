@@ -27,8 +27,15 @@
 //! rendering's own table is `pattern_refusal_rendering`'s; this suite asserts that
 //! the one front door makes both readings for both operations, and that the requests
 //! each operation SERVES are answered exactly as before.
+//!
+//! What a `@pattern` refusal must quote — the advertised expression and the clause
+//! marker it is stated after — is `crate::support`'s single statement of that rule,
+//! called rather than re-derived here, so this suite and
+//! `pattern_refusal_rendering` cannot drift into two readings of it.
 
-use crate::support::{answer, prime, reported_owned, Answer, BODY_MEMBERS};
+use crate::support::{
+    advertised_pattern, answer, prime, reported_owned, Answer, BODY_MEMBERS, PATTERN_CLAUSE,
+};
 use crate::wire::{
     build_router, call, catalog_services, encode_query_value, get_customizations, legal_region,
     list_page, list_services_uri, update_customizations,
@@ -44,28 +51,10 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// failure, naming no member.
 const INVALID_REQUEST_BODY: &str = "Invalid request body";
 
-/// The marker a requirement clause states a pattern after.
-const PATTERN_CLAUSE: &str = "Member must satisfy regular expression pattern: ";
-
-/// The `NextToken` `@pattern` as the MODEL writes it, anchors included
-/// (`smithy_query(query="shape", shape="NextToken")`).
-const NEXT_TOKEN_PATTERN: &str = r"^[-A-Za-z0-9+/_]+=*$";
-
 /// `NextToken`'s modelled `@length` bounds, so a row meant to break the pattern can
 /// be checked to break nothing else
 /// (`smithy_query(query="operation", operation="ListServices")`).
 const NEXT_TOKEN_LENGTH: std::ops::RangeInclusive<usize> = 32..=512;
-
-/// The expression a refusal must quote: [`NEXT_TOKEN_PATTERN`] with the whole-value
-/// anchor pair dropped. Derived here rather than written out, so the row states the
-/// rule and not one expected string.
-fn advertised_pattern() -> String {
-    NEXT_TOKEN_PATTERN
-        .strip_prefix('^')
-        .and_then(|body| body.strip_suffix('$'))
-        .expect("the modelled pattern is a whole-value pattern")
-        .to_string()
-}
 
 /// Where the value one row breaks a constraint with travelled, which is what the
 /// front door reads to place the refusal.

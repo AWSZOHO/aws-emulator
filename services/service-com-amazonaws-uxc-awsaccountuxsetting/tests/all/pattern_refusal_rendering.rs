@@ -18,31 +18,22 @@
 //! violates only its `@pattern`, so the refusal carries exactly one clause; the
 //! control rows at the end violate a `@length` or a `@range` instead and must keep
 //! the framework's own requirement wording untouched.
+//!
+//! The expression a refusal must quote, and the clause marker it is stated after,
+//! are `crate::support`'s single statement of that rule (`advertised_pattern` and
+//! `PATTERN_CLAUSE`, beside the crate's other shared expectations), called here
+//! rather than derived again, so this suite and `shared_front_door_readings` cannot
+//! come to read the rendering differently.
 
-use crate::wire::{build_router, call, list_services_uri};
-use serde_json::Value;
-
-/// The `NextToken` `@pattern` as the model writes it
-/// (`smithy_query(query="shape", shape="NextToken")`).
-const MODEL_PATTERN: &str = r"^[-A-Za-z0-9+/_]+=*$";
+use crate::support::{
+    advertised_pattern, answer, reference_answer, NEXT_TOKEN_PATTERN, PATTERN_CLAUSE,
+};
+use crate::wire::{build_router, call, list_services_uri, update_customizations};
+use serde_json::{json, Value};
 
 /// The modelled `@length` bounds of `NextToken`, so a row can be checked to
 /// exercise the pattern rather than the length.
 const NEXT_TOKEN_LENGTH: std::ops::RangeInclusive<usize> = 32..=512;
-
-/// The marker a requirement clause states a pattern after.
-const PATTERN_CLAUSE: &str = "Member must satisfy regular expression pattern: ";
-
-/// The expression a pattern refusal must quote: [`MODEL_PATTERN`] with the
-/// whole-value anchor pair dropped. Derived here rather than written out, so this
-/// states the RULE and not one expected string.
-fn advertised_pattern() -> String {
-    MODEL_PATTERN
-        .strip_prefix('^')
-        .and_then(|body| body.strip_suffix('$'))
-        .expect("the modelled pattern is a whole-value pattern")
-        .to_string()
-}
 
 /// The whole message a one-clause refusal of `member` carrying `value` states.
 fn expected_message(value: &str, member: &str, requirement: &str) -> String {
@@ -238,6 +229,70 @@ async fn a_requirement_that_is_not_a_pattern_keeps_the_frameworks_wording() {
             "case {case:?}: a non-pattern requirement must not state a pattern, got {message:?}"
         );
     }
+}
+
+/// The one shared statement of this rule, driven through an operation on each side
+/// of it: `ListServices`, whose `nextToken` carries the `@pattern` this suite's
+/// table breaks, and `UpdateAccountCustomizations`, whose inputs all travel in the
+/// request body and whose own `@pattern` violations are answered by the front door.
+///
+/// What it pins is that both readings are taken from `crate::support`'s single
+/// statement of the advertised expression and of the clause marker — a URI-bound
+/// violation quotes exactly that expression, a body-bound one quotes no expression
+/// at all — so neither suite can assert a rendering of its own.
+#[tokio::test]
+async fn the_shared_statement_of_the_rule_answers_both_operations() {
+    let advertised = advertised_pattern();
+    assert_eq!(
+        format!("^{advertised}$"),
+        NEXT_TOKEN_PATTERN,
+        "case shared statement: the advertised expression must be the modelled pattern \
+         {NEXT_TOKEN_PATTERN:?} less its whole-value anchor pair, got {advertised:?}"
+    );
+
+    let router = build_router();
+
+    // `ListServices.nextToken` is `@httpQuery`: the refusal keeps the modelled
+    // exception and states the advertised expression after the clause marker.
+    let token = "#".repeat(*NEXT_TOKEN_LENGTH.start());
+    let uri = list_services_uri(None, Some(&token));
+    let (status, error_type, body) = call(&router, "GET", &uri, None).await;
+    assert_eq!(
+        (status, error_type.as_str()),
+        (400, "ValidationException"),
+        "case ListServices: a URI-bound @pattern violation keeps the modelled refusal, \
+         got {status} {error_type:?} ({body})"
+    );
+    let message = body
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("case ListServices: no message in {body}"));
+    let quoted = message
+        .rsplit_once(PATTERN_CLAUSE)
+        .map(|(_, quoted)| quoted)
+        .unwrap_or_else(|| panic!("case ListServices: no pattern clause in {message:?}"));
+    assert_eq!(
+        quoted, advertised,
+        "case ListServices: expected the advertised expression {advertised:?}, got {quoted:?}"
+    );
+
+    // Every `UpdateAccountCustomizations` input travels in the request body, so a
+    // value outside the `Service` member's own `@pattern` earns the front door's
+    // answer — the same one any other modelled constraint earns — and no clause.
+    let (status, error_type, body) =
+        update_customizations(&router, json!({"visibleServices": ["Not_A_Service!"]})).await;
+    let stated = answer(status, &error_type, &body);
+    assert_eq!(
+        stated,
+        reference_answer().await,
+        "case UpdateAccountCustomizations: a body-bound @pattern violation is answered like \
+         any other body refusal, got {stated:?} ({body})"
+    );
+    assert!(
+        !stated.3.contains(PATTERN_CLAUSE),
+        "case UpdateAccountCustomizations: a body refusal states no pattern, got {:?}",
+        stated.3
+    );
 }
 
 /// The value a page request DOES satisfy still pages: the rendering change touches

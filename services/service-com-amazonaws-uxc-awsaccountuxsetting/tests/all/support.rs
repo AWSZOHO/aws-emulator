@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! What a suite EXPECTS, in one place: how a list setting reads back, how a page
-//! token a listing issues is shaped, and how a body this service refuses at its
-//! front door is answered.
+//! token a listing issues is shaped, how a refusal quotes the `@pattern` a value
+//! failed, and how a body this service refuses at its front door is answered.
 //!
 //! The harness that drives requests is `crate::wire`; this module holds only the
 //! expectation helpers the suites share, so none of them re-derives the rule it is
@@ -103,6 +103,34 @@ pub fn assert_well_formed_token(case: &str, token: &str) {
         !body.is_empty() && charset_ok && padding.bytes().all(|b| b == b'='),
         "case {case:?}: a row must satisfy @pattern ^[-A-Za-z0-9+/_]+=*$, got {token:?}"
     );
+}
+
+/// The `NextToken` `@pattern` as the MODEL writes it, whole-value anchors included
+/// (`smithy_query(query="shape", shape="NextToken")`). The one input this service
+/// binds a `@pattern` to that a request can break over the wire, so it is the text
+/// every suite asserting the pattern rendering reads.
+pub const NEXT_TOKEN_PATTERN: &str = r"^[-A-Za-z0-9+/_]+=*$";
+
+/// The marker a requirement clause states a pattern after.
+pub const PATTERN_CLAUSE: &str = "Member must satisfy regular expression pattern: ";
+
+/// The expression a pattern refusal must quote: [`NEXT_TOKEN_PATTERN`] with the
+/// whole-value anchor pair dropped — the `^` and `$` are how Smithy turns a find
+/// into a whole-string match, not part of the expression the service advertises.
+/// Derived here rather than written out, so a suite states the RULE and not one
+/// expected string.
+///
+/// Stated here once, beside the other shared expectations, because the
+/// implementation side states its half of this rule once too (the service's one
+/// call to `service_common::validation::unanchored`): two suites each deriving the
+/// advertised expression in their own words can drift, and the one left behind
+/// would keep passing against a rendering the service no longer applies.
+pub fn advertised_pattern() -> String {
+    NEXT_TOKEN_PATTERN
+        .strip_prefix('^')
+        .and_then(|body| body.strip_suffix('$'))
+        .expect("the modelled pattern is a whole-value pattern")
+        .to_string()
 }
 
 /// The error code this service's front door names for a body it refuses. NOT a
