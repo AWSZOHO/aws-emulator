@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListReferences
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListReferences`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListReferences::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -124,6 +115,66 @@ impl From<ListReferencesErrorModeled> for ListReferencesError {
     }
 }
 
+/// A page token naming the reference the NEXT page starts at. The codec and the page
+/// bound are [`crate::state::encode_page_token`] / [`crate::state::decode_page_token`]
+/// and [`crate::state::MAX_LIST_PAGE_SIZE`], shared with this crate's other listings;
+/// this wrapper only renders an unreadable token as THIS operation's 400 refusal.
+fn decode_page_token(token: &str) -> Result<u64, ListReferencesError> {
+    crate::state::decode_page_token(crate::state::REFERENCE_PAGE_TOKEN_TAG, token).ok_or_else(
+        || {
+            ListReferencesErrorModeled::ValidationException(ValidationException {
+                message: "nextToken is not a pagination token issued by ListReferences"
+                    .to_string(),
+            })
+            .into()
+        },
+    )
+}
+
+/// Whether `reference` satisfies every member `filter` names.
+///
+/// Each member narrows the listing on its own and a member the filter leaves out narrows
+/// nothing, so a filter that names none selects every reference of the store; the two
+/// instant bounds are inclusive.
+fn matches(filter: Option<&ReferenceFilter>, reference: &crate::state::Reference) -> bool {
+    let Some(filter) = filter else {
+        return true;
+    };
+    filter
+        .name
+        .as_deref()
+        .is_none_or(|name| reference.name == name)
+        && filter.md5.as_deref().is_none_or(|md5| reference.md5 == md5)
+        && filter.created_after.as_ref().is_none_or(|after| {
+            after
+                .to_millis()
+                .is_ok_and(|ms| ms <= reference.creation_time_ms)
+        })
+        && filter.created_before.as_ref().is_none_or(|before| {
+            before
+                .to_millis()
+                .is_ok_and(|ms| ms >= reference.creation_time_ms)
+        })
+}
+
+/// One stored reference as this listing's item: every member `ReferenceListItem` models,
+/// read from that record alone, so a listed reference and its own `GetReferenceMetadata`
+/// cannot disagree, and the item carries nothing the shape does not model — neither the
+/// files the reference holds nor how it came to exist.
+fn reported(reference: &crate::state::Reference) -> ReferenceListItem {
+    ReferenceListItem {
+        id: reference.id.clone(),
+        arn: reference.arn.clone(),
+        reference_store_id: reference.reference_store_id.clone(),
+        md5: reference.md5.clone(),
+        status: Some(reference.status.clone()),
+        name: Some(reference.name.clone()),
+        description: reference.description.clone(),
+        creation_time: crate::state::timestamp(reference.creation_time_ms),
+        update_time: crate::state::timestamp(reference.update_time_ms),
+    }
+}
+
 /// The `ListReferences` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -160,18 +211,99 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListReferences` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListReferencesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListReferences"))
+        // Reporting only: every member below is read from a stored reference, and the only
+        // write is the terminal status the clock already owed each import job, which was due
+        // at the same instant whether or not anybody called. Every branch records the call
+        // through `crate::state::audit`; a listing resolves no single resource, so its
+        // records carry `crate::state::AUDIT_NO_RESOURCE` once the store it reads has
+        // resolved.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::StoreUnavailable,
+                None,
+            );
+            ListReferencesErrorModeled::InternalServerException(InternalServerException {
+                message: "the omics reference store registry is unavailable".to_string(),
+            })
+        })?;
+
+        let page_size = input
+            .max_results
+            .map_or(crate::state::MAX_LIST_PAGE_SIZE, |requested| {
+                requested.clamp(1, crate::state::MAX_LIST_PAGE_SIZE as i32) as usize
+            });
+        let start = match input.next_token.as_deref().map(decode_page_token) {
+            Some(Err(refusal)) => {
+                crate::state::audit(
+                    Self::NAME,
+                    ctx,
+                    crate::state::AuditOutcome::ValidationRefused,
+                    None,
+                );
+                return Err(refusal);
+            }
+            Some(Ok(start)) => start,
+            None => 0,
+        };
+
+        let now_ms = crate::state::now_epoch_millis();
+        let mut registry = state.lock();
+        registry.settle(now_ms);
+
+        // A reference is held BY a reference store, so an id no store holds is "not found"
+        // rather than an empty listing. The store's CANONICAL id is what the walk below
+        // narrows on, so the listing is insensitive to the spelling of a `^[0-9]+$` id in
+        // exactly the way every other lookup is.
+        let Some(reference_store_id) = registry
+            .reference_store(&input.reference_store_id)
+            .map(|store| store.id.clone())
+        else {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::NotFound,
+                Some(&input.reference_store_id),
+            );
+            return Err(ListReferencesErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::REFERENCE_STORE_NOT_FOUND_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        };
+
+        let mut references = Vec::new();
+        let mut next_token = None;
+        // The references the store still HOLDS, narrowed by the filter the request carried.
+        // A reference a delete took away is held by nothing — its record is gone from the
+        // store — so it is absent here for the same reason a per-id read of it is not found,
+        // and a source whose import job has not finished has become no reference yet. The
+        // walk is the store's own key order — ascending `ReferenceId`, so creation order —
+        // which makes it stable across calls and lets a token name the reference the next
+        // page resumes at.
+        for (key, reference) in registry.references_for(&reference_store_id) {
+            if *key < start || !matches(input.filter.as_ref(), reference) {
+                continue;
+            }
+            // The first reference that does not fit becomes the next page's start, and only
+            // then is a `nextToken` emitted — the last page carries none.
+            if references.len() == page_size {
+                next_token = Some(crate::state::encode_page_token(
+                    crate::state::REFERENCE_PAGE_TOKEN_TAG,
+                    *key,
+                ));
+                break;
+            }
+            references.push(reported(reference));
+        }
+
+        crate::state::audit(Self::NAME, ctx, crate::state::AuditOutcome::Reported, None);
+
+        Ok(ListReferencesOutput {
+            next_token,
+            references,
+        })
     }
 }

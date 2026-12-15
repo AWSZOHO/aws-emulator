@@ -83,6 +83,15 @@ pub const MAX_REFERENCE_BYTES: usize = 256 * 1024 * 1024;
 /// (1..5368709120) admits it.
 pub const REFERENCE_FILE_PART_SIZE: i64 = READ_SET_UPLOAD_PART_SIZE;
 
+/// The tag a `ListReferences` page token carries, so a token issued by another listing is
+/// refused rather than read as a resume point into the reference collection.
+///
+/// A reference is keyed by its numeric `ReferenceId` inside the reference store that holds
+/// it, so that listing's token names the reference the next page resumes at; the codec is
+/// the one every listing in this crate shares ([`encode_page_token`] /
+/// [`decode_page_token`]).
+pub const REFERENCE_PAGE_TOKEN_TAG: &str = "ref_";
+
 /// The modelled `ReferenceStatus` of a reference that is usable.
 /// Source: `smithy_query(query="shape",shape="ReferenceStatus")` -> ACTIVE | DELETING |
 /// DELETED.
