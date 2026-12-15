@@ -21,6 +21,7 @@ pub struct CreateServiceInput {
     pub certificate_arn: Option<String>,
     pub auth_type: Option<String>,
     pub idle_timeout_seconds: Option<i32>,
+    pub max_request_duration_seconds: Option<i32>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.vpclattice#CreateServiceResponse")]
@@ -34,6 +35,7 @@ pub struct CreateServiceOutput {
     pub status: Option<String>,
     pub auth_type: Option<String>,
     pub idle_timeout_seconds: Option<i32>,
+    pub max_request_duration_seconds: Option<i32>,
     pub dns_entry: Option<DnsEntry>,
 }
 

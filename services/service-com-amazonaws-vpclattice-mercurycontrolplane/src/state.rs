@@ -380,6 +380,12 @@ pub const MAX_PAGE_SIZE: usize = 100;
 /// don't specify a value, the default is 60 seconds."
 pub const DEFAULT_IDLE_TIMEOUT_SECONDS: i32 = 60;
 
+/// The `maxRequestDurationSeconds` a service gets when its create omits the member.
+///
+/// From that member's own documentation: "The valid range is 60 to 1800 seconds (1 to 30
+/// minutes). If you don't specify a value, the default is 900 seconds (15 minutes)."
+pub const DEFAULT_MAX_REQUEST_DURATION_SECONDS: i32 = 900;
+
 /// `sharingConfig.enabled` a service network gets when its create sends no
 /// `sharingConfig` (or sends one that omits `enabled`).
 ///
@@ -627,6 +633,9 @@ pub struct LatticeService {
     /// What the caller sent, or [`DEFAULT_IDLE_TIMEOUT_SECONDS`] — the value the
     /// member's own documentation gives a create that omits it.
     pub idle_timeout_seconds: i32,
+    /// What the caller sent, or [`DEFAULT_MAX_REQUEST_DURATION_SECONDS`] — the value
+    /// the member's own documentation gives a create that omits it.
+    pub max_request_duration_seconds: i32,
     /// The hosted zone of this service's DNS entry, minted once with the service and
     /// kept, so every read reports the same zone. The entry's DOMAIN NAME is not stored:
     /// it is the host this emulator is reached at, built per request by

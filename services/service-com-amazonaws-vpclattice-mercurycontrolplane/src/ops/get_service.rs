@@ -71,6 +71,9 @@
 //!   seconds, that a connection can remain idle before VPC Lattice closes it.
 //! * `lastUpdatedAt` (Timestamp) — The date and time that the service was last updated, in
 //!   ISO-8601 format.
+//! * `maxRequestDurationSeconds` (MaxRequestDurationSeconds, range 60..1800) — The maximum
+//!   amount of time, in seconds, that a request to the service can take before VPC Lattice
+//!   ends it.
 //! * `name` (ServiceName, len 3..40, pattern
 //!   ^(?!svc-)(?![-])(?!.*[-]$)(?!.*[-]{2})[a-z0-9-]+$) — The name of the service.
 //! * `status` (ServiceStatus, one of: ACTIVE | CREATE_FAILED | CREATE_IN_PROGRESS |
@@ -211,6 +214,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status: Some(service.status(now).to_string()),
             auth_type: Some(service.auth_type.clone()),
             idle_timeout_seconds: Some(service.idle_timeout_seconds),
+            max_request_duration_seconds: Some(service.max_request_duration_seconds),
             // `failureCode`/`failureMessage` describe a CREATE_FAILED service; nothing
             // persisted here has failed, so neither member is set.
             failure_code: None,

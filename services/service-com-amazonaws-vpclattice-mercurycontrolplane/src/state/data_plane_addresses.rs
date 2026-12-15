@@ -214,6 +214,7 @@ mod tests {
             certificate_arn: None,
             auth_type: "NONE".to_string(),
             idle_timeout_seconds: 60,
+            max_request_duration_seconds: 900,
             dns_hosted_zone_id: "Z0123456789ABCDEFGHIJ".to_string(),
             tags: std::collections::HashMap::new(),
             created_at: std::time::SystemTime::UNIX_EPOCH,

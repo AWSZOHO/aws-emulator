@@ -105,6 +105,8 @@
 //!
 //! * `AccessDeniedException` (HTTP 403) — The user does not have sufficient access to perform
 //!   this action.
+//! * `ConflictException` (HTTP 409) — The request conflicts with the current state of the
+//!   resource. Updating or deleting a resource can cause an inconsistent state.
 //! * `InternalServerException` (HTTP 500) — An unexpected error occurred while processing the
 //!   request.
 //! * `ResourceNotFoundException` (HTTP 404) — The request references a resource that does not
@@ -134,6 +136,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-vpclattice-mercurycontr
 #[derive(Debug)]
 pub enum UpdateResourceConfigurationErrorModeled {
     AccessDeniedException(AccessDeniedException),
+    ConflictException(ConflictException),
     InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
     ServiceQuotaExceededException(ServiceQuotaExceededException),

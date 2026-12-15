@@ -68,6 +68,12 @@
 //!   The valid range is 60 to 600 seconds. If you don't specify a value, the default is 60
 //!   seconds. This setting does not change the maximum connection duration of 10 minutes;
 //!   connections are still closed when they reach that limit.
+//! * `maxRequestDurationSeconds` (MaxRequestDurationSeconds, range 60..1800) — The maximum
+//!   amount of time, in seconds, that a request to the service can take, including a streamed
+//!   response, before VPC Lattice ends it. The valid range is 60 to 1800 seconds (1 to 30
+//!   minutes). If you don't specify a value, the default is 900 seconds (15 minutes). This
+//!   setting applies to HTTP and HTTPS listeners and has no effect on TLS passthrough
+//!   listeners.
 //! * `name` (ServiceName, len 3..40, pattern
 //!   ^(?!svc-)(?![-])(?!.*[-]$)(?!.*[-]{2})[a-z0-9-]+$) **required** — The name of the
 //!   service. The name must be unique within the account. The valid characters are a-z, 0-9,
@@ -90,6 +96,9 @@
 //! * `id` (ServiceId, len 21..21, pattern ^svc-[0-9a-z]{17}$) — The ID of the service.
 //! * `idleTimeoutSeconds` (IdleTimeoutSeconds, range 60..600) — The amount of time, in
 //!   seconds, that a connection can remain idle before VPC Lattice closes it.
+//! * `maxRequestDurationSeconds` (MaxRequestDurationSeconds, range 60..1800) — The maximum
+//!   amount of time, in seconds, that a request to the service can take before VPC Lattice
+//!   ends it.
 //! * `name` (ServiceName, len 3..40, pattern
 //!   ^(?!svc-)(?![-])(?!.*[-]$)(?!.*[-]{2})[a-z0-9-]+$) — The name of the service.
 //! * `status` (ServiceStatus, one of: ACTIVE | CREATE_FAILED | CREATE_IN_PROGRESS |
@@ -171,6 +180,7 @@ fn output_of(
         status: Some(service.status(now).to_string()),
         auth_type: Some(service.auth_type.clone()),
         idle_timeout_seconds: Some(service.idle_timeout_seconds),
+        max_request_duration_seconds: Some(service.max_request_duration_seconds),
         dns_entry: Some(crate::state::announced_dns_entry(
             ctx,
             &service.dns_hosted_zone_id,
@@ -327,6 +337,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             idle_timeout_seconds: input
                 .idle_timeout_seconds
                 .unwrap_or(crate::state::DEFAULT_IDLE_TIMEOUT_SECONDS),
+            // The member's documentation gives an absent value a default of 900 seconds.
+            max_request_duration_seconds: input
+                .max_request_duration_seconds
+                .unwrap_or(crate::state::DEFAULT_MAX_REQUEST_DURATION_SECONDS),
             tags: input.tags.clone().unwrap_or_default(),
             created_at: now,
             last_updated_at: now,
