@@ -254,6 +254,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
             operation.status = operation_status::STOPPING.to_string();
+            // ...and an operation the stop found QUEUED leaves the stack set's queue: it was
+            // waiting its turn and the caller has cancelled it, so it is never started
+            // ([`crate::state::stack_sets::StoredStackSet::settle`] starts the operation at
+            // the head of that queue) and the STOPPED conclusion this call owes it falls due
+            // the way every other one does.
+            operation.awaiting_its_turn = false;
             operation.action.clone()
         };
 

@@ -374,18 +374,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into(),
                 );
             }
-            // "Only one operation can be performed for a stack set at a given time": the
-            // refusal names the StackSet it is about and the operation that still holds it.
-            if let Some(in_flight) = stack_set.operation_in_flight() {
+            // "When false (default), StackSets performs one operation at a time in request
+            // order": a request arriving while a prior operation runs is refused, naming the
+            // StackSet it is about and the operation that still holds it. A StackSet whose
+            // managed execution is active QUEUES it instead
+            // ([`crate::state::stack_sets::StoredStackSet::conflicting_operation_refusal`]).
+            if let Some(message) = stack_set.conflicting_operation_refusal() {
                 return Err(
                     CreateStackInstancesErrorModeled::OperationInProgressException(
                         OperationInProgressException {
-                            message: Some(
-                                crate::state::stack_sets::operation_in_progress_message(
-                                    &stack_set.stack_set_arn,
-                                    &in_flight.operation_id,
-                                ),
-                            ),
+                            message: Some(message),
                         },
                     )
                     .into(),

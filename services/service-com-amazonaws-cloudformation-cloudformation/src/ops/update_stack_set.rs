@@ -216,6 +216,35 @@ struct Selected {
     overrides: Vec<StoredParameter>,
 }
 
+/// The `OperationInProgressException` message a request that MODIFIES a StackSet's execution
+/// configuration gets while that StackSet still has an operation in flight, or `None` for one
+/// that leaves the configuration where it stands.
+///
+/// "You can't modify your StackSet's execution configuration while there are running or queued
+/// operations for that StackSet": the single-flight rule still holds for such a request —
+/// whose refusal names the StackSet and the operation holding it, exactly as
+/// [`crate::state::stack_sets::StoredStackSet::conflicting_operation_refusal`] words one —
+/// even on a StackSet whose managed execution would otherwise QUEUE it. A request that
+/// restates the setting the StackSet already carries modifies nothing, so it is not one of
+/// these.
+fn modified_managed_execution(
+    input: &UpdateStackSetInput,
+    stack_set: &crate::state::stack_sets::StoredStackSet,
+) -> Option<String> {
+    let active = input
+        .managed_execution
+        .as_ref()
+        .and_then(|managed_execution| managed_execution.active)?;
+    if active == stack_set.managed_execution_active {
+        return None;
+    }
+    let in_flight = stack_set.operation_in_flight()?;
+    Some(crate::state::stack_sets::operation_in_progress_message(
+        &stack_set.stack_set_arn,
+        &in_flight.operation_id,
+    ))
+}
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -517,19 +546,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into(),
                 );
             }
-            // "Only one operation can be performed for a stack set at a given time": the
-            // refusal names the StackSet it is about and the operation that still holds it. A
-            // mutation arriving while a prior operation runs is REFUSED, never queued.
-            if let Some(in_flight) = stack_set.operation_in_flight() {
+            // "When false (default), StackSets performs one operation at a time in request
+            // order": a mutation arriving while a prior operation runs is REFUSED, naming the
+            // StackSet it is about and the operation that still holds it. A StackSet whose
+            // managed execution is active QUEUES it instead — "CloudFormation performs
+            // non-conflicting operations concurrently and queues conflicting operations" —
+            // which [`crate::state::stack_sets::StoredStackSet::record_operation`] is what
+            // does; but "you can't modify your StackSet's execution configuration while there
+            // are running or queued operations for that StackSet", so a request that changes
+            // `ManagedExecution` itself is held to the single-flight rule whichever way that
+            // setting stands.
+            if let Some(message) = stack_set
+                .conflicting_operation_refusal()
+                .or_else(|| modified_managed_execution(&input, stack_set))
+            {
                 return Err(
                     UpdateStackSetErrorModeled::OperationInProgressException(
                         OperationInProgressException {
-                            message: Some(
-                                crate::state::stack_sets::operation_in_progress_message(
-                                    &stack_set.stack_set_arn,
-                                    &in_flight.operation_id,
-                                ),
-                            ),
+                            message: Some(message),
                         },
                     )
                     .into(),
@@ -706,16 +740,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into(),
                 );
             }
-            if let Some(in_flight) = stack_set.operation_in_flight() {
+            if let Some(message) = stack_set
+                .conflicting_operation_refusal()
+                .or_else(|| modified_managed_execution(&input, stack_set))
+            {
                 return Err(
                     UpdateStackSetErrorModeled::OperationInProgressException(
                         OperationInProgressException {
-                            message: Some(
-                                crate::state::stack_sets::operation_in_progress_message(
-                                    &stack_set.stack_set_arn,
-                                    &in_flight.operation_id,
-                                ),
-                            ),
+                            message: Some(message),
                         },
                     )
                     .into(),

@@ -947,6 +947,30 @@ impl StoredStackSet {
         self.operation_in_flight().is_some()
     }
 
+    /// The `OperationInProgressException` message a request asking this stack set to perform
+    /// an operation must be refused with, or `None` for one it serves.
+    ///
+    /// The ONE reading of the single-flight rule, shared by every operation of this service
+    /// that starts a stack-set operation, so none of them can disagree about when a request
+    /// is refused for one already in flight or about how that refusal is worded.
+    ///
+    /// "When false (default), StackSets performs one operation at a time in request order":
+    /// a request arriving while a prior operation has not concluded is REFUSED, naming the
+    /// stack set it is about and the operation that still holds it. A stack set whose
+    /// `ManagedExecution` is ACTIVE serves it instead — "CloudFormation performs
+    /// non-conflicting operations concurrently and queues conflicting operations" — and
+    /// [`Self::record_operation`] is what queues the operation that request starts.
+    pub fn conflicting_operation_refusal(&self) -> Option<String> {
+        if self.managed_execution_active {
+            return None;
+        }
+        let in_flight = self.operation_in_flight()?;
+        Some(operation_in_progress_message(
+            &self.stack_set_arn,
+            &in_flight.operation_id,
+        ))
+    }
+
     /// The instance deployed in `account` and `region`, if this stack set holds one.
     pub fn instance(&self, account: &str, region: &str) -> Option<&StoredStackInstance> {
         self.instances
@@ -1053,14 +1077,42 @@ impl StoredStackSet {
     /// if it already holds one — an account and Region pair carries at most ONE instance of
     /// a stack set, which is why `DescribeStackInstance` addresses one by that pair alone.
     ///
+    /// `ParameterOverrides` are "a list of parameters from the StackSet template whose values
+    /// have been overridden in this stack instance": they belong to the INSTANCE in that
+    /// account and Region, not to the deployment that last wrote its record. So a deployment
+    /// that regenerates the record of a pair this stack set already holds — one that names a
+    /// pair it is already deployed to beside the pairs it is not — keeps the overrides that
+    /// instance carries, unless it STATES overrides of its own, which replace them. Only the
+    /// operations that state an instance's overrides change them; a later `UpdateStackSet`
+    /// then deploys the stack set's own values with each instance's own overrides applied.
+    ///
+    /// A record carrying no overrides is therefore read here as one that states none at all,
+    /// and not as one that states an EMPTY list — which for a stack instance is a different
+    /// request ("to set an overridden parameter back to the value specified in the StackSet,
+    /// specify a parameter list but don't include the parameter in the list" against "to leave
+    /// all parameters set to their present values, don't specify this property at all"). The
+    /// two cannot be confused through this method: the operation that states an instance's
+    /// overrides mutates the held record in place rather than regenerating it
+    /// ([`crate::ops::update_stack_instances`]), so a stated empty list still resets that
+    /// instance's overrides, and both callers that regenerate a record refuse a pair this
+    /// stack set already holds before they reach here
+    /// ([`crate::ops::create_stack_instances`], [`crate::ops::import_stacks_to_stack_set`]).
+    ///
     /// Bounded at [`MAX_INSTANCES_PER_STACK_SET`], oldest reclaimed first.
     pub fn record_instance(&mut self, instance: StoredStackInstance) {
+        let mut instance = instance;
         match self
             .instances
             .iter_mut()
             .find(|held| held.is_in(&instance.account, &instance.region))
         {
-            Some(held) => *held = instance,
+            Some(held) => {
+                if instance.parameter_overrides.is_empty() {
+                    instance.parameter_overrides =
+                        ::std::mem::take(&mut held.parameter_overrides);
+                }
+                *held = instance;
+            }
             None => self.instances.push(instance),
         }
         if self.instances.len() > MAX_INSTANCES_PER_STACK_SET {
@@ -1075,6 +1127,26 @@ impl StoredStackSet {
     ///
     /// Bounded at [`MAX_OPERATIONS_PER_STACK_SET`], oldest reclaimed first.
     pub fn record_operation(&mut self, operation: StoredStackSetOperation) {
+        let mut operation = operation;
+        // "If there are already running or queued operations, CloudFormation queues all
+        // incoming operations even if they are non-conflicting. After conflicting operations
+        // finish, CloudFormation starts queued operations in request order": an operation
+        // recorded while another has not concluded is QUEUED, and [`Self::settle`] starts it
+        // once the operations requested before it have ended.
+        //
+        // Only a stack set whose managed execution is active ever records one: with it
+        // inactive the request is refused before it reaches here
+        // ([`Self::conflicting_operation_refusal`]).
+        if self
+            .operations
+            .iter()
+            .any(|held| {
+                held.operation_id != operation.operation_id
+                    && operation_status::is_in_flight(&held.status)
+            })
+        {
+            operation.queue();
+        }
         // The operation STARTING is a status change of its own, published the way its
         // conclusion is ([`super::stack_set_events`]): recorded as of the instant the
         // operation was initiated, which is before the conclusion the clock owes it.
@@ -1177,10 +1249,28 @@ impl StoredStackSet {
     /// off, so "information about drift operations in-progress isn't included" holds without
     /// a second copy of the aggregate.
     pub fn settle(&mut self, now: SystemTime) {
+        // A conclusion can START the operation queued behind it, whose own conclusion may
+        // already be due by the time a caller settles this store — so the pass is repeated
+        // until nothing more is owed. Each pass concludes or starts at least one operation,
+        // so it runs at most once per operation this stack set holds
+        // ([`MAX_OPERATIONS_PER_STACK_SET`] bounds that).
+        for _ in 0..=self.operations.len() {
+            let concluded = self.conclude_what_is_due(now);
+            let started = self.start_the_queue(now);
+            if !concluded && !started {
+                return;
+            }
+        }
+    }
+
+    /// Materialise the conclusions the clock has made due, and answer whether any fell.
+    fn conclude_what_is_due(&mut self, now: SystemTime) -> bool {
+        let mut any = false;
         for index in 0..self.operations.len() {
             if !self.operations[index].settle(now) {
                 continue;
             }
+            any = true;
             let concluded = self.operations[index].clone();
             // "Deletes stack instances for the specified accounts, in the specified Amazon
             // Web Services Regions": an instance the deletion carried out is no longer one
@@ -1326,6 +1416,52 @@ impl StoredStackSet {
                 self.queue_event(change, at);
             }
         }
+        any
+    }
+
+    /// Start the operation at the head of this stack set's QUEUE, if the operations
+    /// requested before it have all ended, and answer whether this call started one.
+    ///
+    /// "After conflicting operations finish, CloudFormation starts queued operations in
+    /// request order": the queue is the operations this stack set queued for their turn, in
+    /// the order they were requested ([`StoredStackSetOperation::queue`]), so the one at its
+    /// head starts as soon as nothing requested earlier is still in flight — and starting it
+    /// is what holds every operation behind it, which is what keeps the queue in request
+    /// order.
+    ///
+    /// It starts as of the instant the LAST of those operations ENDED, not the instant this
+    /// settle was called, so the span it then takes is one this store owed whether or not
+    /// anybody called — the same reading every other transition of this store is dated by
+    /// ([`StoredStackSetOperation::settle`] stamps `EndTimestamp` with the instant the
+    /// conclusion fell due). What it waits for is therefore those operations really ENDING
+    /// and not an instant predicted for them, which a conclusion held open by the stacks the
+    /// operation deploys moves ([`crate::state::stack_set_instance_outcomes`]).
+    ///
+    /// An operation the caller has STOPPED is no longer in that queue — the stop takes it out
+    /// of it ([`crate::ops::stop_stack_set_operation`]) — and the status is checked here as
+    /// well, so nothing this method starts is an operation that has left the queue by any
+    /// other route either.
+    fn start_the_queue(&mut self, now: SystemTime) -> bool {
+        let Some(head) = self.operations.iter().position(|held| {
+            held.awaiting_its_turn && held.status == operation_status::QUEUED
+        }) else {
+            return false;
+        };
+        let before = &self.operations[..head];
+        if before
+            .iter()
+            .any(|held| operation_status::is_in_flight(&held.status))
+        {
+            return false;
+        }
+        let started_at = before
+            .iter()
+            .filter_map(|held| held.end)
+            .max()
+            .unwrap_or(now)
+            .min(now);
+        self.operations[head].start(started_at);
+        true
     }
 }
 
@@ -1388,6 +1524,15 @@ pub struct StoredStackSetOperation {
     pub action: String,
     /// `Status`: [`operation_status`] — "the overall status of the operation".
     pub status: String,
+    /// Whether this operation is waiting its TURN in the stack set's queue: it was requested
+    /// while another operation had not concluded, on a stack set whose managed execution
+    /// queues such a request rather than refusing it ([`Self::queue`]).
+    ///
+    /// Held beside the status because the status alone does not say WHY an operation is
+    /// QUEUED: the model's `QUEUED` also covers a service-managed deployment queued as part
+    /// of a sequence, which this stack set's queue does not start. Cleared when the operation
+    /// starts ([`Self::start`]).
+    pub awaiting_its_turn: bool,
     /// `CreationTimestamp`: "the time at which the operation was initiated".
     pub creation: SystemTime,
     /// `EndTimestamp`: "the time at which the StackSet operation ended, across all accounts
@@ -1453,6 +1598,7 @@ impl StoredStackSetOperation {
             operation_id: operation_id.into(),
             action: action.into(),
             status: operation_status::RUNNING.to_string(),
+            awaiting_its_turn: false,
             creation: now,
             end: None,
             status_reason: None,
@@ -1473,6 +1619,48 @@ impl StoredStackSetOperation {
         }
     }
 
+    /// Put this operation in its stack set's QUEUE: it has been requested, and is not being
+    /// performed yet.
+    ///
+    /// "QUEUED: [...] the operation is queued to be performed": a stack set whose managed
+    /// execution is active queues an operation that arrives while another has not concluded,
+    /// rather than refusing the request that asked for it
+    /// ([`StoredStackSet::conflicting_operation_refusal`]). It is STARTED by
+    /// [`StoredStackSet::settle`] once every operation requested before it has ended —
+    /// "After conflicting operations finish, CloudFormation starts queued operations in
+    /// request order".
+    ///
+    /// MODELLED SIMPLIFICATION, stated here because a reader of two reads would otherwise
+    /// have to infer it: what the queue orders is each operation's own PROGRESSION — when it
+    /// starts, and when it concludes — and not when the work it asks for is carried out. This
+    /// service performs a stack-set operation's work inside the handler that received the
+    /// request (the stack set's new configuration is written and its instances are
+    /// redeployed before the operation is recorded at all), because those are in-process calls
+    /// to the services that own the resources and only a handler can make them: there is no
+    /// scheduler here that could carry them out later. So a stack set reports the
+    /// configuration a queued update asked for while that update's own operation still reports
+    /// QUEUED, where the real service would report both the previous configuration and the
+    /// queued operation. A client that waits for the operation it was answered — which is what
+    /// `DescribeStackSetOperation` is for — observes the documented order either way.
+    pub fn queue(&mut self) {
+        self.status = operation_status::QUEUED.to_string();
+        self.awaiting_its_turn = true;
+    }
+
+    /// Start this operation, as of `now`: it is being performed from this instant, so the
+    /// conclusion it is owed falls one [`crate::state::STATUS_TRANSITION_DELAY`] from HERE
+    /// rather than from the instant it was requested.
+    ///
+    /// What ends a stack set's queue wait: the operation reports RUNNING, "the operation is
+    /// currently being performed", and is in flight from now until that conclusion.
+    pub fn start(&mut self, now: SystemTime) {
+        self.status = operation_status::RUNNING.to_string();
+        self.awaiting_its_turn = false;
+        if let Some(pending) = self.pending.as_mut() {
+            pending.due_at = now + crate::state::STATUS_TRANSITION_DELAY;
+        }
+    }
+
     /// Materialise the status transition the clock has already made due, if any, and answer
     /// whether this call is the one that applied it.
     ///
@@ -1481,7 +1669,15 @@ impl StoredStackSetOperation {
     /// `EndTimestamp`, so that instant is the one that was due rather than now. The answer
     /// is what lets the stack set apply, exactly once, what the operation's CONCLUSION owes
     /// the instances and the stack set itself.
+    ///
+    /// An operation still QUEUED for its turn is not being performed at all, so there is no
+    /// conclusion of it to fall due: what it is waiting for is that turn
+    /// ([`StoredStackSet::start_the_queue`]), and the span it then takes is counted from the
+    /// instant it starts ([`Self::start`]).
     pub fn settle(&mut self, now: SystemTime) -> bool {
+        if self.awaiting_its_turn {
+            return false;
+        }
         if self.pending.as_ref().is_none_or(|owed| owed.due_at > now) {
             return false;
         }
@@ -1653,5 +1849,153 @@ impl StoredStackInstance {
             filter_name::DRIFT_STATUS => self.drift_status == value,
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The account every case here deploys an instance for.
+    const ACCOUNT: &str = "000000000000";
+
+    /// One override, as an instance carries one.
+    fn override_of(key: &str, value: &str) -> super::super::StoredParameter {
+        super::super::StoredParameter {
+            key: key.to_string(),
+            value: value.to_string(),
+            no_echo: false,
+            resolved_value: None,
+        }
+    }
+
+    /// The overrides a stack set reports for the instance in `region`, as a read of it would.
+    fn overrides_in(stack_set: &StoredStackSet, region: &str) -> Vec<(String, String)> {
+        stack_set
+            .instance(ACCOUNT, region)
+            .map(|instance| {
+                instance
+                    .parameter_overrides
+                    .iter()
+                    .map(|held| (held.key.clone(), held.value.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// A stack set holding one instance in `region` whose overrides are `overrides`.
+    fn holding(region: &str, overrides: &[(&str, &str)]) -> StoredStackSet {
+        let mut stack_set = StoredStackSet::new("pinned", "us-east-1");
+        let mut instance = StoredStackInstance::new(ACCOUNT, region, "first-operation");
+        instance.parameter_overrides = overrides
+            .iter()
+            .map(|(key, value)| override_of(key, value))
+            .collect();
+        stack_set.record_instance(instance);
+        stack_set
+    }
+
+    /// ONE case of the rule: what the instance already carried, what the record written again
+    /// for its pair states, and the overrides the instance must then report.
+    struct Regenerated {
+        /// What the case is, named in every assertion it drives.
+        case: &'static str,
+        /// The overrides the instance carries before the record is written again.
+        carried: &'static [(&'static str, &'static str)],
+        /// The overrides the regenerating record states.
+        regenerated: &'static [(&'static str, &'static str)],
+        /// The overrides the instance must report afterwards.
+        expected: &'static [(&'static str, &'static str)],
+    }
+
+    #[test]
+    fn a_regenerated_instance_record_keeps_the_overrides_that_instance_carries() {
+        // The rule, over what the regenerating record states and what the instance already
+        // carries: the overrides belong to the INSTANCE, so a record written again for a pair
+        // the stack set already holds keeps them — and only a record that STATES overrides of
+        // its own replaces them.
+        let cases: &[Regenerated] = &[
+            Regenerated {
+                case: "the regenerated record states none",
+                carried: &[("Note", "pinned")],
+                regenerated: &[],
+                expected: &[("Note", "pinned")],
+            },
+            Regenerated {
+                case: "the regenerated record states its own",
+                carried: &[("Note", "pinned")],
+                regenerated: &[("Note", "restated")],
+                expected: &[("Note", "restated")],
+            },
+            Regenerated {
+                case: "the regenerated record states another parameter",
+                carried: &[("Note", "pinned")],
+                regenerated: &[("Shown", "stated")],
+                expected: &[("Shown", "stated")],
+            },
+            Regenerated {
+                case: "the instance carried several, the regenerated record states none",
+                carried: &[("Note", "pinned"), ("Shown", "also-pinned")],
+                regenerated: &[],
+                expected: &[("Note", "pinned"), ("Shown", "also-pinned")],
+            },
+            Regenerated {
+                case: "the instance carried none",
+                carried: &[],
+                regenerated: &[],
+                expected: &[],
+            },
+        ];
+        for Regenerated {
+            case,
+            carried,
+            regenerated,
+            expected,
+        } in cases
+        {
+            let mut stack_set = holding("us-east-1", carried);
+            let mut instance =
+                StoredStackInstance::new(ACCOUNT, "us-east-1", "second-operation");
+            instance.parameter_overrides = regenerated
+                .iter()
+                .map(|(key, value)| override_of(key, value))
+                .collect();
+            stack_set.record_instance(instance);
+            let got = overrides_in(&stack_set, "us-east-1");
+            let want: Vec<(String, String)> = expected
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect();
+            assert_eq!(
+                got, want,
+                "case {case:?}: expected the instance's overrides to be {want:?}, got {got:?}"
+            );
+            assert_eq!(
+                stack_set.instances.len(),
+                1,
+                "case {case:?}: expected the pair to still carry exactly one instance, got \
+                 {:?}",
+                stack_set.instances.len()
+            );
+        }
+    }
+
+    #[test]
+    fn an_instance_for_a_pair_the_stack_set_does_not_hold_is_recorded_as_stated() {
+        // The other half of the same rule: nothing is carried into a pair the stack set holds
+        // no instance for, whatever another pair carries.
+        let mut stack_set = holding("us-east-1", &[("Note", "pinned")]);
+        let instance = StoredStackInstance::new(ACCOUNT, "us-west-2", "second-operation");
+        stack_set.record_instance(instance);
+        let got = overrides_in(&stack_set, "us-west-2");
+        assert!(
+            got.is_empty(),
+            "expected the new pair to carry no overrides, got {got:?}"
+        );
+        assert_eq!(
+            overrides_in(&stack_set, "us-east-1"),
+            vec![("Note".to_string(), "pinned".to_string())],
+            "expected the held pair to keep its own overrides"
+        );
     }
 }
