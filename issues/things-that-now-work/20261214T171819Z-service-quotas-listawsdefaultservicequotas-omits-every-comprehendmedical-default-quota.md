@@ -77,3 +77,16 @@ Note: region/account segments of QuotaArn and any request id are per-environment
 2. Replay fixture service-quotas-catalog-list-aws-default-service-quotas-comprehendmedical, step task#1 — i.e. call service-quotas ListAWSDefaultServiceQuotas with {"ServiceCode": "comprehendmedical"} against the emulator's data listener.
 3. Observe HTTP 200 with a Quotas list that contains none of the 27 comprehendmedical QuotaCodes (L-067D6AC2 ... L-FFBD9DE3); the recorded AWS response returns all 27 ServiceQuota rows with ServiceCode "comprehendmedical" and ServiceName "Amazon Comprehend Medical".
 4. Compare any single code, e.g. GetAWSDefaultServiceQuota(ServiceCode="comprehendmedical", QuotaCode="L-CA412BC4"), which cannot resolve because the row is not seeded.
+
+## Resolution and residual gap
+
+The claim that this ServiceCode has "no rows at all" does not hold against the current checkout: fourteen rows were already published under `comprehendmedical` with ServiceName "Amazon Comprehend Medical". What this fix adds is a row for every code of the 27 whose quota this report's own evidence binds — which plane the code publishes, at which limit, in which unit and with which adjustability:
+
+* `L-067D6AC2` — the document the synchronous PHI-detection operation accepts in one call, a hard limit of the twenty thousand UTF-8 characters that operation's own input bound publishes, reported in the Kilobytes this service publishes the plane in (the same plane `L-534E8C6D` publishes for the entity-detection operation).
+* `L-2E4FECDB` — the call rate of the operation that DESCRIBES an entity-detection job, 10 per second, adjustable.
+* `L-CA412BC4` — the call rate of the operation that STARTS an entity-detection job, 5 per second, adjustable.
+* `L-E2695FEA` — the batch-job plane published as a FLOOR: the smallest input one job's files may carry between them, 1 Byte, a hard limit.
+
+The batch class's sentence rule now covers a plane published either way round: a name that already names its bound — a ceiling (`Maximum …`) or a floor (`Minimum …`) — states that word once, so a floor is never described as a maximum, while a name this service publishes as a sentence is still published unchanged and every other measure is still read as a ceiling.
+
+RESIDUAL GAP, still owed: 23 QuotaCodes of this ServiceCode are published under no row — L-0F270C16, L-2FF7DD8B, L-362B6CD2, L-5C7158CA, L-65E555CE, L-697FACA2, L-6D2451A2, L-861CEBF7, L-898A29B5, L-9160F74C, L-92538F24, L-94FD3525, L-A599138D, L-A7A39B63, L-C66FE385, L-D2B25B86, L-D3E9A826, L-DA25DEBE, L-E5CDCBCE, L-ECD06837, L-F142A440, L-FA0DC70B and L-FFBD9DE3. Neither this report nor any other source available in this checkout states which quota those codes publish: not the operation or plane each one bounds, not its limit, not its unit, and not whether this service publishes it as adjustable (this service publishes rows of one class both ways round, so adjustability cannot be carried across the class). A QuotaCode identifies ONE quota, so a guessed binding would serve one quota's name, value and sentence under another AWS-minted code — the fault the catalog's own rule exists to avoid. Each of these codes is published the moment its own facts can be sourced, exactly as the four above were.

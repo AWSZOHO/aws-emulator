@@ -21,16 +21,26 @@ fn per_operation_quota(code: &str, measure: &str, api_name: &str, value: f64) ->
         .describe(&sentence(&name))
 }
 
+/// The words a published quota name OPENS with when it already names the bound it states,
+/// so [`sentence`] reads that word once instead of putting a second one in front of it.
+///
+/// This service publishes a size plane either way round — a ceiling on what a call or a job
+/// may carry, and a floor one must reach — and names the bound in the quota's own name
+/// whichever way round it is.
+const BOUND_NAMING_WORDS: [&str; 2] = ["maximum ", "minimum "];
+
 /// The sentence this service publishes for a quota published under `name`: the name read as
-/// a statement of the maximum it bounds.
+/// a statement of the bound it states.
 ///
 /// The name states the measure mid-sentence, so its leading word is lower case there while
-/// the name itself opens with it capitalised. A measure that already names the maximum — a
-/// size plane, published as `Maximum <plane>` — states that word ONCE: the sentence's own
-/// "maximum" is the measure's leading word rather than a second one in front of it. And a
-/// name this service already publishes AS a sentence, closing it with a full stop, IS that
-/// sentence: it is published unchanged under both members rather than read into a second
-/// wording of itself.
+/// the name itself opens with it capitalised. A measure that already names its bound — a
+/// size plane, published as `Maximum <plane>` or `Minimum <plane>` — states that word ONCE:
+/// the sentence's own bound word is the measure's leading word rather than a second one in
+/// front of it, and a plane that bounds from BELOW is never read as a maximum. Every other
+/// measure is a ceiling, which is the bound the sentence names for it. And a name this
+/// service already publishes AS a sentence, closing it with a full stop, IS that sentence:
+/// it is published unchanged under both members rather than read into a second wording of
+/// itself.
 fn sentence(name: &str) -> String {
     if name.ends_with('.') {
         return name.to_string();
@@ -43,7 +53,7 @@ fn sentence(name: &str) -> String {
             .collect::<String>(),
         None => String::new(),
     };
-    if plane.starts_with("maximum ") {
+    if BOUND_NAMING_WORDS.iter().any(|word| plane.starts_with(word)) {
         format!("The {plane}.")
     } else {
         format!("The maximum {plane}.")
@@ -83,11 +93,11 @@ const CHARACTERS_PER_PUBLISHED_KILOBYTE: f64 = 1_000.0;
 /// Comprehend Medical model — `smithy_query(model_path=
 /// "services/service-com-amazonaws-comprehendmedical-comprehendmedical-20181030/\
 /// smithy-model/com-amazonaws-comprehendmedical-comprehendmedical-20181030.json",
-/// query="operation", operation="DetectEntitiesV2,InferRxNorm")` reports `Text` with
-/// `@length 1..20000` for the entity-detection operation and `1..10000` for each
-/// ontology-linking one. SOURCE for the plane being published in `Kilobytes` of those
+/// query="operation", operation="DetectEntitiesV2,DetectPHI,InferRxNorm")` reports `Text`
+/// with `@length 1..20000` for each entity-and-PHI detection operation and `1..10000` for
+/// each ontology-linking one. SOURCE for the plane being published in `Kilobytes` of those
 /// characters, as a hard limit: the recorded default-quota listing of this service code,
-/// whose entity-detection row publishes twenty of them.
+/// whose entity-detection and PHI-detection rows publish twenty of them.
 fn maximum_document_size(code: &str, api_name: &str, characters: f64) -> QuotaRow {
     per_operation_quota(
         code,
@@ -102,16 +112,17 @@ fn maximum_document_size(code: &str, api_name: &str, characters: f64) -> QuotaRo
 /// One BATCH-JOB-SIZE quota: the input a batch job of this service may carry, as a hard
 /// limit, on the plane and in the size unit the quota is published in.
 ///
-/// This service publishes two such planes — the input summed over every file ONE job
-/// submits, and the size of one individual FILE of a job — so the plane, its unit and its
-/// limit are the row's own; what the class shares is that the bound is a hard one and that
-/// the sentence published for it is the row's own name read as a statement of the maximum
-/// ([`sentence`]), which for a name this service already publishes as a sentence is that
-/// name itself.
+/// This service publishes several such planes — the input summed over every file ONE job
+/// submits, the size of one individual FILE of a job, and the floor that same job-wide
+/// input must reach — so the plane, the bound it states, its unit and its limit are the
+/// row's own; what the class shares is that the bound is a hard one and that the sentence
+/// published for it is the row's own name read as a statement of that bound ([`sentence`]),
+/// which for a name this service already publishes as a sentence is that name itself.
 ///
 /// SOURCE: the recorded default-quota listing of this service code, which publishes the
-/// job-wide plane in `Gigabytes` under a name that is itself the sentence, and the
-/// per-file plane in `Kilobytes` under a name the sentence restates.
+/// job-wide ceiling in `Gigabytes` under a name that is itself the sentence, the per-file
+/// ceiling in `Kilobytes` and the job-wide floor in `Bytes` under names the sentence
+/// restates.
 fn batch_job_size(code: &str, published: &str, unit: &str, size: f64) -> QuotaRow {
     quota(published, size)
         .code(code)
@@ -135,6 +146,10 @@ fn batch_job_size(code: &str, published: &str, unit: &str, size: f64) -> QuotaRo
 /// [`super::access_analyzer_quotas`] leaves the rest of that service's catalog.
 pub(in crate::state) fn comprehendmedical_quotas() -> Vec<QuotaRow> {
     vec![
+        // The document the synchronous PHI-detection operation accepts, published as a hard
+        // limit: twenty thousand UTF-8 characters by that operation's own input bound, the
+        // same plane the entity-detection operation publishes under `L-534E8C6D`.
+        maximum_document_size("L-067D6AC2", "DetectPHI", 20_000.0),
         // The RxNorm linking operation is published in BOTH per-call measures: the calls
         // per second it is served at as a hard limit, and the characters per second it
         // accepts (`L-EBC89551`) as adjustable.
@@ -145,6 +160,9 @@ pub(in crate::state) fn comprehendmedical_quotas() -> Vec<QuotaRow> {
         // The synchronous ICD-10-CM inference operation is published as a TEXT rate
         // instead: characters per second rather than calls per second.
         characters_per_second("L-2D8DD360", "InferICD10CM", 40000.0),
+        // The entity-detection job plane: this service serves the operation that DESCRIBES
+        // a job at twice the rate of the one that starts it (`L-CA412BC4`), both adjustable.
+        transactions_per_second("L-2E4FECDB", "DescribeEntitiesDetectionV2Job", 10.0),
         transactions_per_second("L-3645AB89", "StopSNOMEDCTInferenceJob", 5.0),
         // The document the synchronous ENTITY-DETECTION operation accepts: twenty
         // thousand UTF-8 characters by that operation's own input bound, published in
@@ -181,10 +199,21 @@ pub(in crate::state) fn comprehendmedical_quotas() -> Vec<QuotaRow> {
         // quarter the rate of its synchronous operations, and publishes this one as
         // adjustable.
         transactions_per_second("L-BC0855C2", "ListRxNormInferenceJobs", 10.0),
+        // The rate the operation that STARTS an entity-detection job is served at, the
+        // rate this service serves its job-starting operations at, published as adjustable.
+        transactions_per_second("L-CA412BC4", "StartEntitiesDetectionV2Job", 5.0),
         // The ICD-10-CM plane's CALL rate, beside the TEXT rate published for the same
         // operation under `L-2D8DD360`: one operation carries a row of each measure, so
         // neither borrows the other's figure or adjustability.
         transactions_per_second("L-DCCE7022", "InferICD10CM", 40.0).fixed(),
+        // The third batch plane: the FLOOR a job's input must reach, published in Bytes as
+        // a hard limit — one byte, so an empty job is the only input it refuses.
+        batch_job_size(
+            "L-E2695FEA",
+            "Minimum size of batch jobs (all files)",
+            "Bytes",
+            1.0,
+        ),
         characters_per_second("L-EBC89551", "InferRxNorm", 40000.0),
     ]
 }

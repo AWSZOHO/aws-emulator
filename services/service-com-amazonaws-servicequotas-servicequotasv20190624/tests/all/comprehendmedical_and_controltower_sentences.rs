@@ -324,15 +324,19 @@ const BATCH_JOB_ROWS: &[(&str, &str, &str, f64)] = &[
 /// moment its own facts can be sourced.
 const GAP_CODE: (&str, &str, &str) = (
     "comprehendmedical",
-    "L-067D6AC2",
+    "L-0F270C16",
     "a code this service's listing publishes whose plane, limit and unit are stated nowhere \
      available here",
 );
 
+/// The words a published quota name opens with when it already names the bound it states.
+const BOUND_NAMING_WORDS: [&str; 2] = ["maximum ", "minimum "];
+
 /// The sentence this service publishes for `quota_name`: the name read as a statement of
-/// the maximum it bounds, with the measure's leading word in lower case. A measure that
-/// already names the maximum (a size plane) states that word once, and a name this service
-/// already publishes AS a sentence — one closing with a full stop — is that sentence.
+/// the bound it states, with the measure's leading word in lower case. A measure that
+/// already names its bound (a size plane, a ceiling or a floor) states that word once, and a
+/// name this service already publishes AS a sentence — one closing with a full stop — is
+/// that sentence.
 ///
 /// This is the catalog's own rule rather than a second source for the wording: `ROWS` is
 /// what pins the rule to the sentences AWS publishes.
@@ -348,7 +352,7 @@ fn class_sentence(quota_name: &str) -> String {
             .collect::<String>(),
         None => String::new(),
     };
-    if plane.starts_with("maximum ") {
+    if BOUND_NAMING_WORDS.iter().any(|word| plane.starts_with(word)) {
         format!("The {plane}.")
     } else {
         format!("The maximum {plane}.")
