@@ -345,9 +345,16 @@ async fn a_package_that_cannot_be_addressed_is_refused_as_a_bad_request() {
     for format in ["generic", "maven", "swift"] {
         let answer = get_associated_package_group(&router, domain, format, None, "a-package").await;
         assert_eq!(
-            (answer.status, answer.code()),
-            (400, "ValidationException".to_string()),
-            "case {format} with no namespace: expected a 400 ValidationException, got {answer:?}"
+            (answer.status, answer.code(), answer.message()),
+            (
+                400,
+                "ValidationException".to_string(),
+                // The one sentence every operation taking a package coordinate states for
+                // this requirement, naming the member and the format that requires it.
+                format!("'namespace' is required when 'format' is '{format}'.")
+            ),
+            "case {format} with no namespace: expected a 400 ValidationException naming the \
+             member and the format, got {answer:?}"
         );
     }
 

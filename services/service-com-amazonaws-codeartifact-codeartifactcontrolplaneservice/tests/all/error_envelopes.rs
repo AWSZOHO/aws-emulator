@@ -216,14 +216,21 @@ async fn a_generic_publish_without_a_namespace_is_refused_and_stores_nothing() {
              condition, got {refused:?}"
         );
 
-        // Nothing was stored under the namespace-less identity the request named...
+        // A namespace-less generic coordinate cannot be READ either: the namespace is a
+        // component of a generic package's identity, so addressing one without a namespace is
+        // the same bad request at the read as at the publish.
         let absent = describe(&router, case).await;
         assert_eq!(
-            (absent.status, absent.code()),
-            (404, "ResourceNotFoundException".to_string()),
-            "case {label:?}: a refused publish must store nothing, got {absent:?}"
+            (absent.status, absent.code(), absent.message()),
+            (
+                400,
+                "ValidationException".to_string(),
+                NAMESPACE_REQUIRED.to_string()
+            ),
+            "case {label:?}: a namespace-less coordinate is refused at the read too, got \
+             {absent:?}"
         );
-        // ...and nothing under the namespace a later caller would address it by either.
+        // Nothing was stored under the namespace a later caller would address it by either.
         let under_namespace =
             describe_version(&router, Some(NAMESPACE), &case.package, &case.version).await;
         assert_eq!(

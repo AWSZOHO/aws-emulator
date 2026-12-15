@@ -20,6 +20,10 @@
 //!    component — so the two families stay distinguishable.
 //! 3. Both sentences are built from the REQUEST: the rows differ along the format, along
 //!    whether the coordinate carries a namespace, and along the package and repository names.
+//! 4. A coordinate of a format whose packages carry a namespace COMPONENT cannot be addressed
+//!    without one AT ALL: every operation that resolves a coordinate refuses such a request
+//!    as the bad request it is — `400 ValidationException` naming the member and the format
+//!    that requires it — rather than looking a package up without it.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -330,6 +334,112 @@ async fn the_package_scoped_describe_states_the_format_and_name_sentence() {
             answer.message(),
             coordinate.version_family_message(REPOSITORY),
             "case {case:?}: the package-scoped sentence must not be the version-addressing one"
+        );
+    }
+}
+
+/// RULE 4: every operation that resolves a package coordinate refuses a coordinate whose
+/// format carries a namespace COMPONENT and whose request supplies none.
+///
+/// The formats are the ones the `namespace` member documents as requiring it
+/// (`smithy_query(query="doc", shape="DescribePackageRequest", member="namespace")`: "The
+/// namespace is required when requesting packages of the following formats: Maven, Swift,
+/// generic"); the rows span those three formats and every coordinate-resolving operation,
+/// version-addressing and package-scoped alike.
+#[tokio::test]
+async fn a_format_whose_packages_carry_a_namespace_cannot_be_addressed_without_one() {
+    let router = emulator();
+    given_repositories(&router).await;
+
+    for format in ["generic", "maven", "swift"] {
+        let coordinate = Coordinate {
+            case: "namespace omitted",
+            format,
+            namespace: None,
+            package: "widget",
+        };
+        let expected = format!("'namespace' is required when 'format' is '{format}'.");
+
+        for operation in &VERSION_OPERATIONS {
+            let case = format!("{}/{format}", operation.name);
+            let answer = refused(&router, operation, &coordinate).await;
+            assert_eq!(
+                (answer.status, answer.code(), answer.message()),
+                (400, "ValidationException".to_string(), expected.clone()),
+                "case {case:?}: expected the refusal naming the member and the format, got \
+                 {answer:?}"
+            );
+        }
+
+        // The PACKAGE-scoped operations resolve the same coordinate and refuse it the same
+        // way: the read, the delete, and the origin-configuration write that CREATES a
+        // package record (so nothing is stored under an unaddressable coordinate either).
+        for (name, method, body) in [
+            ("DescribePackage", "GET", None),
+            ("DeletePackage", "DELETE", None),
+            (
+                "PutPackageOriginConfiguration",
+                "POST",
+                Some(json!({ "restrictions": { "publish": "ALLOW", "upstream": "ALLOW" } })),
+            ),
+        ] {
+            let case = format!("{name}/{format}");
+            let answer = call(
+                &router,
+                method,
+                &format!("/v1/package?{}", coordinate.query(REPOSITORY)),
+                body,
+            )
+            .await;
+            assert_eq!(
+                (answer.status, answer.code(), answer.message()),
+                (400, "ValidationException".to_string(), expected.clone()),
+                "case {case:?}: expected the refusal naming the member and the format, got \
+                 {answer:?}"
+            );
+        }
+
+        // The SAME coordinate carrying a namespace reaches the lookup instead, so the
+        // refusals above are about the absent member and nothing else.
+        let addressed = Coordinate {
+            namespace: Some("acme"),
+            ..coordinate
+        };
+        let answer = call(
+            &router,
+            "GET",
+            &format!("/v1/package?{}", addressed.query(REPOSITORY)),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (answer.status, answer.code()),
+            (404, "ResourceNotFoundException".to_string()),
+            "case {format:?}: a namespaced coordinate is looked up, got {answer:?}"
+        );
+    }
+
+    // A format whose packages carry NO namespace component is unaffected: it resolves without
+    // one, which is why the rule is keyed to the format rather than to the member.
+    for format in ["npm", "cargo", "nuget", "pypi", "ruby"] {
+        let coordinate = Coordinate {
+            case: "no namespace component",
+            format,
+            namespace: None,
+            package: "widget",
+        };
+        let answer = call(
+            &router,
+            "GET",
+            &format!("/v1/package?{}", coordinate.query(REPOSITORY)),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (answer.status, answer.code()),
+            (404, "ResourceNotFoundException".to_string()),
+            "case {format:?}: a format with no namespace component resolves without one, got \
+             {answer:?}"
         );
     }
 }

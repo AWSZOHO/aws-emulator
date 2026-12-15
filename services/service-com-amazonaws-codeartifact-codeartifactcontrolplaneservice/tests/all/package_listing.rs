@@ -866,10 +866,6 @@ async fn unknown_resources_and_foreign_cursors_are_refused() {
             format!("format=maven&package={}&namespace=com.nope", held.package),
         ),
         (
-            "right name, no namespace",
-            format!("format=maven&package={}", held.package),
-        ),
-        (
             "name no package carries",
             "format=maven&package=no-such-package&namespace=com.example".to_string(),
         ),
@@ -881,6 +877,22 @@ async fn unknown_resources_and_foreign_cursors_are_refused() {
             "case {label:?}: expected DescribePackage 404, got {described:?}"
         );
     }
+
+    // A maven package's namespace is its groupId, a COMPONENT of its identity, so a request
+    // that omits it addresses no package rather than one that is absent: a refused REQUEST
+    // and not a 404, which is why it is not a row above.
+    let without_namespace = describe_package(
+        &router,
+        "scope-domain",
+        "scope-repo",
+        &format!("format=maven&package={}", held.package),
+    )
+    .await;
+    assert_eq!(
+        (without_namespace.status, without_namespace.code()),
+        (400, "ValidationException".to_string()),
+        "a maven coordinate with no namespace is a refused request, got {without_namespace:?}"
+    );
 
     // A cursor this listing did not mint names no place in its key order.
     let repo_token = list_packages(&router, "domain=scope-domain&repository=scope-repo&max-results=1")

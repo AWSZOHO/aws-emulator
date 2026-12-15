@@ -239,6 +239,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
+        // The namespace is a COMPONENT of a package's identity for the formats whose
+        // versions carry one, so a request that names such a format without a namespace
+        // addresses no package at all — a bad REQUEST rather than a record to create
+        // (`crate::state::package_namespace_refusal`). Checked after the domain and the
+        // repository are resolved, so an unresolvable resource dominates a bad member the
+        // way the sibling handlers order the two, and before anything is stored.
+        if let Some(refusal) =
+            crate::state::package_namespace_refusal(&input.format, input.namespace.as_deref())
+        {
+            return Err(
+                PutPackageOriginConfigurationErrorModeled::ValidationException(refusal).into(),
+            );
+        }
+
         let key = crate::state::package_key(
             &input.format,
             input.namespace.as_deref(),

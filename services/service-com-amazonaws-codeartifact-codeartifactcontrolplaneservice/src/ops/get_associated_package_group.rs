@@ -211,22 +211,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // A package of a format whose versions carry a namespace component cannot be
-        // addressed without one, so the request is refused as the bad request it is.
-        // Checked AFTER the domain is resolved, so an unresolvable resource dominates a
-        // bad member the way the sibling handlers order the two.
-        if crate::state::NAMESPACE_REQUIRED_FORMATS.contains(&input.format.as_str())
-            && input.namespace.is_none()
+        // addressed without one, so the request is refused as the bad request it is,
+        // through the one place every operation taking a coordinate decides it
+        // (`crate::state::package_namespace_refusal`). Checked AFTER the domain is
+        // resolved, so an unresolvable resource dominates a bad member the way the sibling
+        // handlers order the two.
+        if let Some(refusal) =
+            crate::state::package_namespace_refusal(&input.format, input.namespace.as_deref())
         {
-            return Err(GetAssociatedPackageGroupErrorModeled::ValidationException(
-                ValidationException {
-                    message: format!(
-                        "namespace is required for packages of format {}.",
-                        input.format
-                    ),
-                    reason: Some("FIELD_VALIDATION_FAILED".to_string()),
-                },
-            )
-            .into());
+            return Err(GetAssociatedPackageGroupErrorModeled::ValidationException(refusal).into());
         }
 
         // The package itself need not exist in any repository: what is resolved is the

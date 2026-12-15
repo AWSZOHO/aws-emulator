@@ -264,26 +264,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PublishPackageVer
 
         // A generic package version's identity is `<namespace>/<package>/<version>`: the
         // namespace is a COMPONENT of the coordinate, not a label, so a publish that
-        // names none addresses no version this service could ever resolve again. The
-        // model leaves `namespace` optional because other formats derive it (a Maven
-        // groupId, an npm scope) — for `generic` the caller supplies it, so a request
-        // without one is refused here, naming the member and the condition that requires
-        // it, before anything is stored.
-        if input
-            .namespace
-            .as_deref()
-            .is_none_or(|namespace| namespace.is_empty())
+        // names none addresses no version this service could ever resolve again. Refused
+        // through the one place every operation taking a coordinate decides it
+        // (`crate::state::package_namespace_refusal`), so the sentence a publish states is
+        // the sentence a read states, before anything is stored.
+        if let Some(refusal) =
+            crate::state::package_namespace_refusal(&input.format, input.namespace.as_deref())
         {
-            return Err(PublishPackageVersionErrorModeled::ValidationException(
-                ValidationException {
-                    message: format!(
-                        "'namespace' is required when 'format' is '{}'.",
-                        crate::state::PACKAGE_FORMAT_GENERIC
-                    ),
-                    reason: Some(VALIDATION_REASON_FIELD_FAILED.to_string()),
-                },
-            )
-            .into());
+            return Err(PublishPackageVersionErrorModeled::ValidationException(refusal).into());
         }
 
         // The emulator holds asset bytes in process, so an asset past its own ceiling is

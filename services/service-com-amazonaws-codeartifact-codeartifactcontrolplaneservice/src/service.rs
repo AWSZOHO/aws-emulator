@@ -21,11 +21,14 @@
 //!   for anything the model does not express: a signing name shared by several
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
-//!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table. Return `Some(op)` to route one yourself.
+//!   correctly. THIS SERVICE answers a modelled request with the same operation the
+//!   generated table resolves, served behind the shared pre-handler wrapper
+//!   ([`::service_common::quoted_refusals::QuotedRefusals`]) so a constraint refusal quotes
+//!   the value the caller submitted rather than the framework's elision of it, and a
+//!   repository endpoint's own traffic with the operation that serves it.
 //! - `override_refusal` — how this service words a request the framework refused
-//!   before any handler ran. The default returns `None`, keeping the framework's
-//!   wording. See the inline note on that method for how to reword.
+//!   before any handler ran. THIS SERVICE words every boundary input-constraint refusal
+//!   through [`request_validation`]. See the inline note on that method.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -69,6 +72,9 @@
 //!   credential, which `GetAuthorizationToken` takes before anything is minted.
 //! - [`wire`] — the media type every successful answer of this service declares, which the
 //!   generic `restJson1` serializer types off the body's own target shape instead.
+//! - [`request_validation`] — how this service states a request the boundary refused for
+//!   breaking a modelled constraint: the order its clauses are stated in, the name each one
+//!   gives the offending input, and the requirements of its own it states beside them.
 
 pub mod authorization;
 
@@ -80,6 +86,8 @@ pub mod npm_registry;
 
 pub mod pypi_registry;
 
+pub mod request_validation;
+
 pub mod repository_data_plane;
 
 pub mod token_authorization;
@@ -87,96 +95,32 @@ pub mod token_authorization;
 pub mod wire;
 
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service, Violation, ViolationKind,
+    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
-/// The error code this service answers an input-constraint violation with: its own
-/// modelled `ValidationException`, which
-/// `smithy_query(query="service_info")` lists among this service's common errors with
-/// `@httpError 400`. It is also the framework's default code for a refusal, restated here
-/// because `override_refusal` replaces the code and the message together.
-const VALIDATION_EXCEPTION: &str = "ValidationException";
+use ::service_common::quoted_refusals::QuotedRefusals;
 
-/// A `@pattern` expression without the anchors a model spells it with.
+/// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each served behind
+/// [`QuotedRefusals`] and keyed by its operation shape name — the routing key
+/// `ServerHttpProtocol::routing_key` resolves and the generated table is keyed by.
 ///
-/// A model writes `^…$` to demand that the WHOLE value match; the refusal states the
-/// expression a value has to satisfy, which is the expression itself. A `$` preceded by
-/// an odd number of backslashes is an escaped literal dollar inside the expression, not
-/// the end anchor, so it stays.
-///
-/// NOTE: this is one of the ~25 inlined copies of this rule the tree carries
-/// (`grep -rln 'fn unanchored' services/*/src`). `services/common/src/validation.rs`
-/// ("Still to migrate here") is its declared home, and says the migration is a change of
-/// its own rather than a side effect of one service's issue — so this copy is pinned by
-/// THIS service's tests (`tests/all/error_message_composition.rs`) and is to be deleted,
-/// not copied, when that migration lands.
-fn unanchored(pattern: &str) -> &str {
-    let body = pattern.strip_prefix('^').unwrap_or(pattern);
-    match body.strip_suffix('$') {
-        Some(trimmed) => {
-            let backslashes = trimmed.len() - trimmed.trim_end_matches('\\').len();
-            if backslashes % 2 == 0 {
-                trimmed
-            } else {
-                body
-            }
-        }
-        None => body,
-    }
-}
-
-/// The clause one violation contributes to a `ValidationException` message.
-///
-/// Every violation class but `@pattern` is stated in the framework's own words
-/// ([`Violation::message`]) — this service words them identically. A `@pattern` failure
-/// is restated with [`unanchored`] applied to the expression, so the regular expression
-/// quoted back to the caller is one it can compile and compare against the member's
-/// documented constraint.
-fn constraint_clause(violation: &Violation) -> String {
-    let ViolationKind::Pattern(pattern) = &violation.kind else {
-        return violation.message();
+/// [`QuotedRefusals::new`] is the mode whose clause quotes the submitted value at every
+/// position the shared walk can render one for, which is what this service's refusals do:
+/// the only values its model declares a `@length` maximum for are scalars, and the longest
+/// (`PolicyDocument`, 7168) is inside the shared ceiling, so no member of this model needs a
+/// ceiling of its own.
+macro_rules! wrap_operations {
+    ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
+        $(
+            $table.add_operation(
+                stringify!($operation),
+                ::std::boxed::Box::new(QuotedRefusals::new(
+                    crate::ops::$module::$operation::new(::std::sync::Arc::clone(&$engine)),
+                )) as ::std::boxed::Box<dyn ErasedOperation>,
+            );
+        )+
     };
-    let requirement = format!(
-        "Member must satisfy regular expression pattern: {}",
-        unanchored(pattern)
-    );
-    match &violation.value {
-        Some(shown) => format!(
-            "Value '{shown}' at '{}' failed to satisfy constraint: {requirement}",
-            violation.path
-        ),
-        // An absent member has no value to echo; it cannot fail a pattern either, but the
-        // subject is spelled the way the framework spells it rather than left to chance.
-        None => format!(
-            "Value null at '{}' failed to satisfy constraint: {requirement}",
-            violation.path
-        ),
-    }
-}
-
-/// The `ValidationException` message for a refusal: the AWS envelope
-/// (`N validation error(s) detected: `) over one clause per violation, joined with `; `.
-///
-/// `None` declines the refusal, which keeps the framework's own wording: a refusal with
-/// no `@pattern` violation in it is already worded the way this service words it, so
-/// there is nothing to replace.
-fn constraint_envelope(violations: &[Violation]) -> Option<String> {
-    if !violations
-        .iter()
-        .any(|violation| matches!(violation.kind, ViolationKind::Pattern(_)))
-    {
-        return None;
-    }
-    let clauses: Vec<String> = violations.iter().map(constraint_clause).collect();
-    match clauses.len() {
-        0 => None,
-        1 => Some(format!("1 validation error detected: {}", clauses[0])),
-        n => Some(format!(
-            "{n} validation errors detected: {}",
-            clauses.join("; ")
-        )),
-    }
 }
 
 /// The `com-amazonaws-codeartifact-codeartifactcontrolplaneservice` emulated service: the generated [`ServiceDefinition`] plus
@@ -200,6 +144,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// ([`pypi_registry::PypiRegistryEndpoint`]), which speaks the PyPI protocols over the
     /// same records.
     pypi_registry_endpoint: pypi_registry::PypiRegistryEndpoint<Eng>,
+    /// The same modelled operations the generated table holds, each served behind
+    /// [`QuotedRefusals`] so a constraint refusal quotes the value the caller submitted.
+    /// Keyed by the routing key the protocol resolves — the key the generated table uses —
+    /// and built from the SAME shared engine, so a wrapped operation reads and writes the one
+    /// store.
+    submitted_values: OperationRoutingTable,
     /// This service's wire protocol: the model's own `restJson1`, answering with the media
     /// type of [`wire`]. Built once here because
     /// [`override_protocol`](Service::override_protocol) hands back a borrow of it.
@@ -211,11 +161,65 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
+        let mut submitted_values = OperationRoutingTable::new();
+        wrap_operations!(
+            submitted_values,
+            engine,
+            associate_external_connection::AssociateExternalConnection,
+            copy_package_versions::CopyPackageVersions,
+            create_domain::CreateDomain,
+            create_package_group::CreatePackageGroup,
+            create_repository::CreateRepository,
+            delete_domain::DeleteDomain,
+            delete_domain_permissions_policy::DeleteDomainPermissionsPolicy,
+            delete_package::DeletePackage,
+            delete_package_group::DeletePackageGroup,
+            delete_package_versions::DeletePackageVersions,
+            delete_repository::DeleteRepository,
+            delete_repository_permissions_policy::DeleteRepositoryPermissionsPolicy,
+            describe_domain::DescribeDomain,
+            describe_package::DescribePackage,
+            describe_package_group::DescribePackageGroup,
+            describe_package_version::DescribePackageVersion,
+            describe_repository::DescribeRepository,
+            disassociate_external_connection::DisassociateExternalConnection,
+            dispose_package_versions::DisposePackageVersions,
+            get_associated_package_group::GetAssociatedPackageGroup,
+            get_authorization_token::GetAuthorizationToken,
+            get_domain_permissions_policy::GetDomainPermissionsPolicy,
+            get_package_version_asset::GetPackageVersionAsset,
+            get_package_version_readme::GetPackageVersionReadme,
+            get_repository_endpoint::GetRepositoryEndpoint,
+            get_repository_permissions_policy::GetRepositoryPermissionsPolicy,
+            list_allowed_repositories_for_group::ListAllowedRepositoriesForGroup,
+            list_associated_packages::ListAssociatedPackages,
+            list_domains::ListDomains,
+            list_package_groups::ListPackageGroups,
+            list_package_version_assets::ListPackageVersionAssets,
+            list_package_version_dependencies::ListPackageVersionDependencies,
+            list_package_versions::ListPackageVersions,
+            list_packages::ListPackages,
+            list_repositories::ListRepositories,
+            list_repositories_in_domain::ListRepositoriesInDomain,
+            list_sub_package_groups::ListSubPackageGroups,
+            list_tags_for_resource::ListTagsForResource,
+            publish_package_version::PublishPackageVersion,
+            put_domain_permissions_policy::PutDomainPermissionsPolicy,
+            put_package_origin_configuration::PutPackageOriginConfiguration,
+            put_repository_permissions_policy::PutRepositoryPermissionsPolicy,
+            tag_resource::TagResource,
+            untag_resource::UntagResource,
+            update_package_group::UpdatePackageGroup,
+            update_package_group_origin_configuration::UpdatePackageGroupOriginConfiguration,
+            update_package_versions_status::UpdatePackageVersionsStatus,
+            update_repository::UpdateRepository,
+        );
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             npm_registry_endpoint: npm_registry::NpmRegistryEndpoint::new(Arc::clone(&engine)),
             pypi_registry_endpoint: pypi_registry::PypiRegistryEndpoint::new(Arc::clone(&engine)),
             protocol: wire::JsonMediaTypeRestJson::new(),
+            submitted_values,
             engine,
         }
     }
@@ -277,36 +281,32 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         if pypi_registry::claims_request(&*self.engine, req) {
             return Some(&self.pypi_registry_endpoint);
         }
-        None
+        // Every OTHER request is served by the operation the generated table resolves for
+        // it — NOT a re-route: the key is the one that table's own protocol reads, and the
+        // operation it names is the one served, behind [`QuotedRefusals`] so a constraint
+        // refusal quotes the value the caller submitted rather than the framework's elision
+        // of it. A key the model does not name resolves to `None` here exactly as it does in
+        // the generated table, so the router's routing-error path is unchanged.
+        let key = self.entry.protocol().routing_key(req).ok()?;
+        self.submitted_values.get(key)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
-        // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
+        // required member, or a value outside a declared bound) so this service can state
+        // it the way the emulated service does. Both halves travel together: a client
+        // branches on the code, so a message without its matching code is worse than
         // leaving both alone.
         //
-        // This service restates a `@pattern` failure with the expression UNANCHORED —
-        // the `^`/`$` a model writes to demand a whole-string match are not part of the
-        // expression a value has to satisfy, and a caller that compiles or compares the
-        // quoted pattern must see the one the member's constraint publishes. Every other
-        // violation class keeps the framework's wording, and the code stays the modelled
-        // `ValidationException` (HTTP 400) the framework would have answered with.
+        // The words are [`request_validation`]'s, and the shared pre-handler layer that
+        // serves every modelled operation renders through this same seam — it re-reads the
+        // request so a clause can quote the value the caller submitted whole, then asks this
+        // method for the wording — so a refusal reads the same whichever of the two answered
+        // it.
         //
         // An authentication refusal keeps the framework's wording: it is not an
         // input-constraint failure.
-        match refusal {
-            Refusal::Invalid(violations) => Some(Refused {
-                code: VALIDATION_EXCEPTION.to_string(),
-                message: constraint_envelope(violations)?,
-            }),
-            _ => None,
-        }
+        request_validation::stated(refusal)
     }
 
     fn override_routing_error(

@@ -19,11 +19,13 @@
 //!
 //! 1. Over every `PackageFormat` the model declares, namespaced and not, the sentence is
 //!    exactly the format-and-name one, and carries no `namespace=` component.
-//! 2. The invariant, per format: the sentence for a coordinate WITH a namespace is
-//!    character-for-character the one for the same format and name WITHOUT one.
+//! 2. The invariant, per format: two coordinates of one format and name that differ only in
+//!    the namespace they carry are refused with the same sentence — character for character —
+//!    and so are a namespaced and a namespace-less coordinate of a format whose packages
+//!    carry no namespace component.
 //! 3. The namespace still decides WHICH package is addressed: with the coordinate held,
-//!    the same name under another namespace — and under no namespace — is still refused,
-//!    with that same namespace-free sentence, while the held coordinate reads back.
+//!    the same name under another namespace is still refused, with that same namespace-free
+//!    sentence, while the held coordinate reads back.
 
 use serde_json::json;
 use smithy_server_runtime::MultiServiceRouter;
@@ -145,6 +147,14 @@ impl Row {
 /// sentence.
 const PACKAGE_SCOPED: [(&str, &str); 1] = [("DescribePackage", "GET")];
 
+/// The formats whose packages carry a namespace COMPONENT, so a coordinate of one cannot be
+/// addressed without it at all — omitting it is a refused REQUEST rather than another
+/// package. Source: the `namespace` member's own documentation
+/// (`smithy_query(query="doc", shape="DescribePackageRequest", member="namespace")`: "The
+/// namespace is required when requesting packages of the following formats: Maven, Swift,
+/// generic").
+const NAMESPACE_BEARING: [&str; 3] = ["generic", "maven", "swift"];
+
 /// The domain and the repository every case addresses.
 async fn given_repository(router: &MultiServiceRouter) {
     assert_eq!(
@@ -212,18 +222,27 @@ async fn the_package_scoped_sentence_renders_the_format_and_the_name_only() {
     }
 }
 
-/// RULE 2: the sentence does not vary with the namespace — the namespaced coordinate and
-/// the namespace-less one of the same format and name are refused with one wording.
+/// RULE 2: the sentence does not vary with the namespace — two coordinates of the same format
+/// and name that differ only in the namespace they carry are refused with one wording, and so
+/// are a namespaced and a namespace-less coordinate of a format whose packages carry no
+/// namespace component.
 #[tokio::test]
-async fn the_sentence_is_the_same_with_and_without_a_namespace() {
+async fn the_sentence_does_not_vary_with_the_namespace() {
     let router = emulator();
     given_repository(&router).await;
 
     for row in &ROWS {
         let case = row.case;
+        // The second coordinate omits the namespace where the format admits that, and names
+        // another one where the namespace is a component of the identity.
+        let other = if NAMESPACE_BEARING.contains(&row.format) {
+            Some("another-namespace")
+        } else {
+            None
+        };
         let with_namespace =
             package_scoped(&router, "GET", &row.query_with(Some("other-namespace"))).await;
-        let without = package_scoped(&router, "GET", &row.query_with(None)).await;
+        let without = package_scoped(&router, "GET", &row.query_with(other)).await;
         assert_eq!(
             (with_namespace.status, without.status),
             (404, 404),
@@ -233,8 +252,8 @@ async fn the_sentence_is_the_same_with_and_without_a_namespace() {
         assert_eq!(
             with_namespace.message(),
             without.message(),
-            "case {case:?}: the namespaced sentence must equal the namespace-less one, got \
-             {:?} and {:?}",
+            "case {case:?}: the two coordinates must be refused with one sentence, got {:?} \
+             and {:?}",
             with_namespace.message(),
             without.message()
         );
@@ -272,7 +291,13 @@ async fn a_namespace_still_decides_which_package_is_addressed() {
             "case {case:?}: expected the stored namespace, got {held:?}"
         );
 
-        for other in [Some("not-the-namespace"), None] {
+        let mut others: Vec<Option<&str>> = vec![Some("not-the-namespace")];
+        if !NAMESPACE_BEARING.contains(&row.format) {
+            // Only a format whose packages carry no namespace component can be addressed
+            // without one; for the others, omitting it is a refused request.
+            others.push(None);
+        }
+        for other in others {
             let answer = package_scoped(&router, "GET", &row.query_with(other)).await;
             assert_eq!(
                 (answer.status, answer.code()),

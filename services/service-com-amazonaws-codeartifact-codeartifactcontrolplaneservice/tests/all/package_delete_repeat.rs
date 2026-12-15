@@ -38,6 +38,13 @@ use crate::update_operations_persist::put_origin_configuration;
 /// The domain every case lives in.
 const DOMAIN: &str = "delete-repeat";
 
+/// The formats whose packages carry a namespace COMPONENT, so a coordinate of one cannot be
+/// addressed without it. Source: the `namespace` member's own documentation
+/// (`smithy_query(query="doc", shape="DeletePackageRequest", member="namespace")`: "The
+/// namespace is required when deleting packages of the following formats: Maven, Swift,
+/// generic").
+const NAMESPACE_BEARING: [&str; 3] = ["generic", "maven", "swift"];
+
 /// The repository every case addresses.
 const REPOSITORY: &str = "Releases";
 
@@ -408,7 +415,10 @@ async fn deleting_a_coordinate_the_repository_does_not_hold_removes_nothing() {
             format!("{}: the held name under another namespace", row.case),
             row.query_in(REPOSITORY, Some("not-the-namespace")),
         ));
-        if row.namespace.is_some() {
+        if row.namespace.is_some() && !NAMESPACE_BEARING.contains(&row.format) {
+            // Only a format whose packages carry no namespace COMPONENT can be addressed
+            // without one; for the others, omitting it is a refused REQUEST rather than a
+            // target that is already absent (asserted after this loop).
             absent.push((
                 format!("{}: the held name with its namespace omitted", row.case),
                 row.query_in(REPOSITORY, None),
@@ -438,6 +448,23 @@ async fn deleting_a_coordinate_the_repository_does_not_hold_removes_nothing() {
             answer.code(),
             String::new(),
             "case {case:?}: a successful delete carries no error shape, got {answer:?}"
+        );
+    }
+
+    // A coordinate whose format carries its namespace as a COMPONENT of the identity cannot
+    // be addressed without one at all: that is a refused REQUEST and not a target that is
+    // already gone.
+    for row in rows
+        .iter()
+        .filter(|row| NAMESPACE_BEARING.contains(&row.format))
+    {
+        let refused = delete_package(&router, &row.query_in(REPOSITORY, None)).await;
+        assert_eq!(
+            (refused.status, refused.code()),
+            (400, "ValidationException".to_string()),
+            "case {:?}: a coordinate missing the namespace its format requires is refused, got \
+             {refused:?}",
+            row.case
         );
     }
 

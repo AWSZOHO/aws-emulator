@@ -650,11 +650,6 @@ async fn an_unresolvable_target_or_scope_is_refused_and_removes_nothing() {
             namespace: Some("other"),
             ..ROWS[3].clone()
         },
-        Row {
-            case: "a held name with its namespace omitted",
-            namespace: None,
-            ..ROWS[0].clone()
-        },
     ];
     for row in &absent {
         let case = row.case;
@@ -671,6 +666,26 @@ async fn an_unresolvable_target_or_scope_is_refused_and_removes_nothing() {
             "case {case:?}: a successful delete carries no error shape, got {answer:?}"
         );
     }
+
+    // A coordinate whose format carries a namespace COMPONENT cannot be addressed without
+    // one at all, so omitting it is a refused REQUEST rather than a target that is already
+    // absent — which is why it is not one of the rows above.
+    let without_namespace = delete_package(
+        &router,
+        &Row {
+            case: "a held name with its namespace omitted",
+            namespace: None,
+            ..ROWS[0].clone()
+        }
+        .query(REPOSITORY),
+    )
+    .await;
+    assert_eq!(
+        (without_namespace.status, without_namespace.code()),
+        (400, "ValidationException".to_string()),
+        "a coordinate that cannot be addressed without its namespace is a refused request, \
+         got {without_namespace:?}"
+    );
 
     // The SCOPE: an unknown domain, a domain pinned to an account that does not own it, and
     // an unknown repository.

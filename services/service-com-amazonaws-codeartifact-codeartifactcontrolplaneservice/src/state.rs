@@ -2794,6 +2794,39 @@ pub fn package_not_found_message(format: &str, package: &str) -> String {
     format!("Package not found in repository. Package = {{format={format}, name={package}}}")
 }
 
+/// The refusal a caller-supplied package coordinate owes when the `format` it names carries
+/// a namespace component and the request supplied none, or `None` when the coordinate is
+/// addressable.
+///
+/// The namespace is a COMPONENT of a package's identity for the formats of
+/// [`NAMESPACE_REQUIRED_FORMATS`] (a Maven package's is its `groupId`, a Swift package's its
+/// scope, a generic package's its own namespace) — the model documents it as required for
+/// each of them on every operation that takes the coordinate ("The namespace is required when
+/// requesting packages of the following formats", `smithy_query(query="doc",
+/// shape="DescribePackageRequest", member="namespace")`) and leaves the member optional only
+/// because the other formats carry no such component. A request that names one of those
+/// formats without a namespace therefore addresses no package this service could ever
+/// resolve: that is a bad REQUEST, naming the member and the condition that requires it,
+/// rather than a lookup that happens to miss.
+///
+/// Decided here rather than per handler so every operation taking a coordinate refuses the
+/// same request with the same sentence.
+pub fn package_namespace_refusal(
+    format: &str,
+    namespace: Option<&str>,
+) -> Option<ValidationException> {
+    if !NAMESPACE_REQUIRED_FORMATS.contains(&format) {
+        return None;
+    }
+    if namespace.is_some_and(|namespace| !namespace.is_empty()) {
+        return None;
+    }
+    Some(ValidationException {
+        message: format!("'namespace' is required when 'format' is '{format}'."),
+        reason: Some(VALIDATION_REASON_FIELD_FAILED.to_string()),
+    })
+}
+
 /// The `ResourceNotFoundException` message for a version the addressed package does not
 /// hold, and the `errorMessage` of a `NOT_FOUND` entry in a per-version answer map.
 ///
@@ -2981,36 +3014,70 @@ pub const VALIDATION_REASON_FIELD_FAILED: &str = "FIELD_VALIDATION_FAILED";
 /// requirement is composed here instead — in the one place every handler reaches for it,
 /// so the two cannot word the same refusal differently.
 pub fn constraint_violation_message(member: &str, value: &str, requirement: &str) -> String {
-    format!(
-        "1 validation error detected: Value '{value}' at '{member}' failed to satisfy \
-         constraint: {requirement}"
-    )
+    let clause = constraint_clause(member, value, requirement);
+    // The envelope is the tree's own (`service_common::validation_message::envelope_over`) —
+    // the same one the boundary's refusal is counted and joined by — so a requirement this
+    // service enforces is never carried in an envelope of its own. It answers `None` only for
+    // no clause at all, and there is always one here.
+    ::service_common::validation_message::envelope_over(std::slice::from_ref(&clause))
+        .unwrap_or(clause)
+}
+
+/// The CLAUSE one failed requirement contributes to that envelope: the value the caller
+/// submitted, the member it sat at, and what it had to satisfy.
+///
+/// Separate from the envelope because one request can break a requirement this service
+/// enforces AND one the model declares, and both are stated in ONE counted envelope — so this
+/// is also what the boundary layer that joins the two reaches for
+/// (`crate::service::request_validation`).
+pub fn constraint_clause(member: &str, value: &str, requirement: &str) -> String {
+    format!("Value '{value}' at '{member}' failed to satisfy constraint: {requirement}")
 }
 
 /// The requirement a `PackageGroupPattern` that is not a path from the domain root failed.
 ///
-/// `PackageGroupPattern` is modelled with length bounds only (len 2..520), so the boundary
-/// validator admits any string of that length; a package group's identifier is a PATH from
-/// the domain root, which is what makes `/*` the ancestor of `/npm/*`, so the leading `/`
-/// is a constraint this service enforces.
+/// `PackageGroupPattern` is modelled with length bounds and a no-control-character pattern
+/// only (len 2..520), so the boundary validator admits any string of that length; a package
+/// group's identifier is a PATH from the domain root, which is what makes `/*` the ancestor of
+/// `/npm/*`, so the leading `/` is a constraint this service enforces.
 const PACKAGE_GROUP_PATTERN_REQUIREMENT: &str = "Pattern must start with '/'.";
 
-/// The refusal a caller-supplied `packageGroup` owes when it is not a path from the domain
-/// root, or `None` when it is one.
+/// The requirement a `PackageGroupPattern` that names nothing under the domain root failed.
 ///
-/// Decided here rather than per handler: every operation that takes a `packageGroup`
-/// accepts the same identifier, so a value no package group can ever have is the same bad
-/// REQUEST at each of them — never a lookup that happens to miss.
-pub fn package_group_pattern_refusal(pattern: &str) -> Option<ValidationException> {
-    if pattern.starts_with('/') {
-        return None;
+/// The segment after the root names the package FORMAT the group covers, or `*` for every
+/// format, so a pattern that is the root separator alone covers no package and names no group
+/// this service could ever hold.
+const PACKAGE_GROUP_FORMAT_REQUIREMENT: &str =
+    "Pattern must specify a package format or * to match all package formats.";
+
+/// What a caller-supplied `packageGroup` failed, or `None` when it satisfies every requirement
+/// this service enforces on one.
+///
+/// The requirements are about the SHAPE of the identifier — that it is a path from the domain
+/// root, and that the path names something — so they are checked in that order and the first
+/// one broken is the one stated: a value that is not a path cannot be read as naming a format.
+///
+/// Decided here rather than per handler: every operation that takes a `packageGroup` accepts
+/// the same identifier, so a value no package group can ever have is the same bad REQUEST at
+/// each of them — never a lookup that happens to miss.
+pub fn package_group_pattern_requirement(pattern: &str) -> Option<&'static str> {
+    let Some(under_root) = pattern.strip_prefix('/') else {
+        return Some(PACKAGE_GROUP_PATTERN_REQUIREMENT);
+    };
+    let format = under_root.split('/').next().unwrap_or_default();
+    if format.is_empty() {
+        return Some(PACKAGE_GROUP_FORMAT_REQUIREMENT);
     }
+    None
+}
+
+/// The refusal a caller-supplied `packageGroup` owes when it breaks one of those requirements,
+/// or `None` when it breaks none — for a handler reached because the request satisfied every
+/// constraint the MODEL declares, so this requirement is the only one the envelope states.
+pub fn package_group_pattern_refusal(pattern: &str) -> Option<ValidationException> {
+    let requirement = package_group_pattern_requirement(pattern)?;
     Some(ValidationException {
-        message: constraint_violation_message(
-            "packageGroup",
-            pattern,
-            PACKAGE_GROUP_PATTERN_REQUIREMENT,
-        ),
+        message: constraint_violation_message("packageGroup", pattern, requirement),
         reason: Some(VALIDATION_REASON_FIELD_FAILED.to_string()),
     })
 }

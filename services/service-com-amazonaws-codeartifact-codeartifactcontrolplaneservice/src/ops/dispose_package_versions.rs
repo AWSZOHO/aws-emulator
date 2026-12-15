@@ -284,6 +284,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DisposePackageVer
             ));
         };
 
+        // The namespace is a COMPONENT of a package's identity for the formats whose
+        // versions carry one, so a request that names such a format without a namespace
+        // addresses no package at all — a bad REQUEST rather than a lookup that missed
+        // (`crate::state::package_namespace_refusal`). Checked after the domain and the
+        // repository are resolved, so an unresolvable resource dominates a bad member the
+        // way the sibling handlers order the two, and before anything is disposed.
+        if let Some(refusal) =
+            crate::state::package_namespace_refusal(&input.format, input.namespace.as_deref())
+        {
+            return Err(DisposePackageVersionsErrorModeled::ValidationException(refusal).into());
+        }
+
         // A package is addressed by its whole (format, namespace, name) triple, the same
         // key `DescribePackage` resolves — refused in the sentence the VERSION-addressing
         // operations state for a package absent from the addressed repository.

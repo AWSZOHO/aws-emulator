@@ -615,12 +615,6 @@ async fn unresolvable_coordinate_names_the_missing_resource() {
             stored.package.clone(),
         ),
         (
-            "no namespace at all",
-            base.clone().without_namespace(),
-            "package",
-            stored.package.clone(),
-        ),
-        (
             "unknown version",
             base.clone().version("9.9.9"),
             "package-version",
@@ -649,6 +643,16 @@ async fn unresolvable_coordinate_names_the_missing_resource() {
             "case {label:?}: a refusal lists nothing, got {answer:?}"
         );
     }
+
+    // A generic coordinate carries its namespace as a COMPONENT of its identity, so taking
+    // the namespace off addresses no package rather than a package that is absent: that is a
+    // refused REQUEST, which is why it is not a row above.
+    let without_namespace = list(&router, &base.clone().without_namespace()).await;
+    assert_eq!(
+        (without_namespace.status, without_namespace.code()),
+        (400, "ValidationException".to_string()),
+        "a namespace-less generic coordinate is a refused request, got {without_namespace:?}"
+    );
 
     // The coordinate that IS held still lists, so none of the rows above passed by
     // breaking the baseline.
