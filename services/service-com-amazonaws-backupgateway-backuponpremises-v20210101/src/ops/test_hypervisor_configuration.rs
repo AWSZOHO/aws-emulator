@@ -102,9 +102,21 @@
 //! ## Errors
 //!
 //! * `ConflictException` (HTTP 409) — The operation cannot proceed because it is not
-//!   supported.
+//!   supported. No condition this handler decides establishes it: testing a configuration
+//!   this service can resolve is supported whatever the gateway is already doing, which is
+//!   why the gateway's own association is not consulted, so this operation never answers
+//!   it.
 //! * `ResourceNotFoundException` (HTTP 404) — A resource that is required for the action
-//!   wasn't found.
+//!   wasn't found: the refusal for a `Host` this endpoint holds no hypervisor
+//!   configuration for, whether none was ever imported for it or the record has been
+//!   deleted. Answered at HTTP 400 with `ErrorCode`
+//!   [`crate::state::HYPERVISOR_NOT_FOUND`] and the fixed sentence
+//!   [`crate::state::HYPERVISOR_NOT_FOUND_MESSAGE`], which carries no part of the request:
+//!   all three parts of it are read off [`crate::state::MissingResource::Hypervisor`], the
+//!   one place this service chooses how it refuses a hypervisor it holds no record of, so
+//!   this is the same answer — status, `ErrorCode` and sentence alike — every other
+//!   operation of this service that resolves a hypervisor gives (`get_hypervisor`,
+//!   `delete_hypervisor`, `update_hypervisor`).
 //! * `ValidationException` (HTTP 400) — the service-common validation refusal, which
 //!   `smithy_query(query="operation",operation="TestHypervisorConfiguration")` lists for this
 //!   operation by merging the errors this SERVICE models for every one of them, and which

@@ -353,7 +353,7 @@ fn causes(fixture: &Fixture) -> Vec<Cause> {
 }
 
 /// The directory holding one file per operation of this service.
-fn ops_dir() -> PathBuf {
+pub(crate) fn ops_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ops")
 }
 
@@ -364,7 +364,7 @@ fn ops_dir() -> PathBuf {
 /// Each entry is read as one run of words — the comment markers dropped and every run of
 /// whitespace reduced to one space — so that what the entry STATES is what is asserted,
 /// wherever its lines happen to wrap.
-fn error_census(source: &str) -> Vec<String> {
+pub(crate) fn error_census(source: &str) -> Vec<String> {
     let path = ops_dir().join(source);
     let text = fs::read_to_string(&path).unwrap_or_else(|error| {
         panic!(

@@ -74,9 +74,11 @@
 //! ## Errors
 //!
 //! * `AccessDeniedException` (HTTP 403) — The operation cannot proceed because you have
-//!   insufficient permissions.
+//!   insufficient permissions. No condition this handler decides establishes it — no path of
+//!   it constructs the shape — so this operation never answers it.
 //! * `ConflictException` (HTTP 409) — The operation cannot proceed because it is not
-//!   supported.
+//!   supported. No condition this handler decides establishes it — no path of it constructs
+//!   the shape — so this operation never answers it.
 //! * `ResourceNotFoundException` (HTTP 404) — A resource that is required for the action
 //!   wasn't found.
 //! * `ValidationException` (HTTP 400) — the service-common validation refusal, answered for
