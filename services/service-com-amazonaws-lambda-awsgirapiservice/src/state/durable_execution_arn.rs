@@ -11,9 +11,10 @@
 //! first and as a resource second, and the three things that can be wrong with it are three
 //! different answers:
 //!
-//! * the value is not that form — it does not split into the parts the identifier composes, or
-//!   the function ARN inside it names a Region this endpoint does not serve — so no execution
-//!   of this endpoint is addressed at all: a parameter violation
+//! * the value is not that form — it does not split into the parts the identifier composes, the
+//!   function ARN inside it names a Region this endpoint does not serve, or one of the two
+//!   parts the infix leads is wider than the model declares the thing it names to be — so no
+//!   execution of this endpoint is addressed at all: a parameter violation
 //!   ([`invalid_durable_execution_arn_message`]), stated before anything is looked up;
 //! * the FUNCTION the identifier names is not one this account holds at the version it names:
 //!   the missing resource is the function, named with the whole sentence this API date gives
@@ -38,14 +39,17 @@
 //! digits), the execution's name and the execution's own id.
 //!
 //! What is read HERE is only what the model cannot state: the value splits into those parts at
-//! the infix, the function part is a FULL function ARN carrying a version, and the Region that
+//! the infix, the function part is a FULL function ARN carrying a version, the Region that
 //! ARN names is the one this endpoint serves — an ARN of any other Region addresses no
-//! execution this endpoint could resolve.
+//! execution this endpoint could resolve — and each of the two parts the infix leads is no
+//! WIDER than the model declares the thing it names to be
+//! ([`MAX_EXECUTION_NAME_LEN`], [`MAX_EXECUTION_ID_LEN`]).
 //!
 //! Nothing beyond that is a parameter violation. The widths the parts happen to have in the
-//! values this service MINTS are not part of the identifier's grammar, so an ARN the pattern
-//! admits is looked UP — and a function this account does not hold at the version named is the
-//! missing resource, whatever the shape of the execution name and id carried with it.
+//! values this service MINTS are not part of the identifier's grammar, so an ARN whose parts
+//! are within their declared widths is looked UP however those parts are written — and a
+//! function this account does not hold at the version named is the missing resource, whatever
+//! the shape of the execution name and id carried with it.
 //!
 //! Nothing here can panic: the value a caller sends is UNTRUSTED text, and it is only ever
 //! split on `/` and `:` and compared — the ARN form goes through the crate's one shared
@@ -115,6 +119,30 @@ pub fn durable_execution_not_found_message(arn: &str) -> String {
     format!("Durable execution not found: {arn}")
 }
 
+/// The widest the EXECUTION NAME part of a `DurableExecutionArn` may be written: the
+/// `@length` maximum the model gives the member that name is submitted and reported under
+/// (`smithy_query(query="shape",shape="DurableExecutionName")` — 1..64).
+///
+/// The composite identifier carries the execution's own name, so the name inside it is the
+/// same value that member holds: a wider run of the pattern's alphabet is a name no execution
+/// of this endpoint was ever started under, however the pattern spells the part.
+pub const MAX_EXECUTION_NAME_LEN: usize = 64;
+
+/// The widest the EXECUTION ID part of a `DurableExecutionArn` may be written: the `@length`
+/// maximum the model gives the id an operation of an execution is identified by
+/// (`smithy_query(query="shape",shape="Operation")`, `Operation$Id` — 1..64).
+///
+/// The execution's own operation IS the execution
+/// ([`crate::ops::get_durable_execution_state`] reports it under exactly this id), so the id
+/// the identifier ends in is bounded by the member that reports it: a wider run is an id no
+/// execution of this endpoint was ever minted under.
+///
+/// Counted in CHARACTERS, the way `@length` counts a string — which is why this is not the same
+/// constant as `super::durable_callbacks`'s own 64-wide bound on `OperationUpdate$OperationId`:
+/// that one bounds a run of BYTES being split out of an opaque token, a different member read a
+/// different way. Neither is a restatement of the other.
+pub const MAX_EXECUTION_ID_LEN: usize = 64;
+
 /// Resolve a `DurableExecutionArn` to the function record that holds the execution and the
 /// name the execution is keyed by.
 ///
@@ -142,6 +170,19 @@ pub fn resolve_durable_execution<'a>(
     // The value has to SPLIT into the parts the identifier composes; which characters each
     // part may carry is the member's `@pattern`, walked ahead of this handler.
     if name.is_empty() || execution_id.is_empty() {
+        return Err(invalid());
+    }
+    // …and each of those two parts is no WIDER than the model declares the thing it names to
+    // be: the execution's name is the member's own value ([`MAX_EXECUTION_NAME_LEN`]) and the
+    // execution's id is the id its own operation is identified by ([`MAX_EXECUTION_ID_LEN`]).
+    // The member's `@pattern` writes both parts as unbounded runs, so this is the one thing
+    // about their width the model states elsewhere — and a part past its bound names nothing
+    // this endpoint could ever have minted, so the value is read as the identifier it fails to
+    // be rather than looked up. `@length` counts characters, so the parts are measured in
+    // characters too.
+    if name.chars().count() > MAX_EXECUTION_NAME_LEN
+        || execution_id.chars().count() > MAX_EXECUTION_ID_LEN
+    {
         return Err(invalid());
     }
     // The function part of the identifier is a FULL function ARN qualified by the version the

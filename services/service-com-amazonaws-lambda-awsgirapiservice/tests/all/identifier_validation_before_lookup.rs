@@ -14,12 +14,15 @@
 //! * a `DurableExecutionArn` is ONE composite identifier of this endpoint, so an ARN naming a
 //!   Region this endpoint does not serve is refused
 //!   `400 InvalidParameterValueException` / `Invalid durable execution arn: '<value>'` before
-//!   any lookup; a well-formed one whose
+//!   any lookup, and so is one whose execution NAME or execution ID is wider than the model
+//!   declares the thing that part names to be; a well-formed one whose
 //!   FUNCTION this account does not hold at the version it names reports the missing function
 //!   with the whole sentence this API date gives it ([`FUNCTION_NOT_FOUND`]); and only a
 //!   handle whose function resolves reports the missing EXECUTION — whatever WIDTH the
-//!   execution name, function name, version and execution id it carries happen to have, since
-//!   the member's `@pattern` bounds none of them by width;
+//!   function name and version it carries happen to have, and whatever width within their own
+//!   declared bounds the execution name and id carry, since the member's `@pattern` bounds
+//!   none of them by width itself. One character past the MEMBER's own `@length` maximum is
+//!   the framework's constraint envelope instead, naming that bound;
 //! * a `CheckpointToken` is opaque, so a value outside the form this service mints identifies
 //!   no checkpoint state of any execution and is refused as the token it is not — before the
 //!   `DurableExecutionArn` beside it is resolved;
@@ -72,6 +75,15 @@ const TAGS_URI: &str = "/2017-03-31/tags";
 /// The two modelled errors every refusal in this suite carries.
 const INVALID_PARAMETER: &str = "InvalidParameterValueException";
 const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
+
+/// The error shape the framework's own constraint walk answers a value outside a member's
+/// declared form with, ahead of every handler.
+const VALIDATION_EXCEPTION: &str = "ValidationException";
+
+/// The `@length` maximum the model gives `DurableExecutionArn` itself
+/// (`smithy_query(query="shape",shape="DurableExecutionArn")` — 1..1024): the width a value AT
+/// the bound still carries, and the one the clause states for a value past it.
+const DURABLE_EXECUTION_ARN_MAX: usize = 1_024;
 
 /// The unpublished version label, as the model's `Version` pattern spells it.
 const LATEST: &str = "$LATEST";
@@ -288,6 +300,16 @@ async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
         let prefix = handle.rsplit_once('/').map_or("", |(head, _)| head);
         format!("{prefix}/{id}")
     };
+    // The same identifier with its id segment PADDED until the whole value is `width`
+    // characters wide, which is how a value at (and past) the member's own `@length` maximum
+    // is written while still inside its `@pattern`.
+    let padded_to = |width: usize| {
+        let prefix = handle.rsplit_once('/').map_or("", |(head, _)| head);
+        let id_width = width
+            .checked_sub(prefix.len() + 1)
+            .expect("the identifier's prefix is narrower than the width being built");
+        under_id(&"x".repeat(id_width))
+    };
     let rows = vec![
         // The Region field: a durable execution is a resource of the Region its ARN names,
         // so every spelling other than the one this endpoint serves addresses nothing here —
@@ -330,9 +352,14 @@ async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
         },
         // The FORM each free part of the composite identifier may carry is the member's own
         // `@pattern`, walked by the framework ahead of every handler, and it bounds none of
-        // the free parts by WIDTH. So a part of that form is looked UP however wide it is —
-        // the widths the values this service mints happen to have are no part of the
-        // identifier's grammar — and what is reported is the resource that is really missing.
+        // the free parts by WIDTH itself. The widths the values this service mints happen to
+        // have are no part of the identifier's grammar either, so a part of that form is
+        // looked UP however wide it is — up to the width the MODEL declares elsewhere for the
+        // thing that part names, which is the one width the identifier is read on: the
+        // execution's name is the member's own value (`DurableExecutionName`, 1..64) and the
+        // execution's id is the id its own operation is identified by (`Operation$Id`, 1..64),
+        // so a name or id past that bound names nothing this endpoint could ever have minted
+        // and the value is the parameter violation it is.
         IdentifierRow {
             case: "an execution name at the maximum its own name shape declares",
             arn: handle.replace("/live-execution/", &format!("/{}/", "e".repeat(64))),
@@ -341,7 +368,7 @@ async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
         IdentifierRow {
             case: "an execution name wider than that maximum",
             arn: handle.replace("/live-execution/", &format!("/{}/", "e".repeat(65))),
-            unresolvable: Unresolvable::Execution,
+            unresolvable: Unresolvable::Identifier,
         },
         IdentifierRow {
             case: "a function name at the documented limit on a bare name",
@@ -382,6 +409,21 @@ async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
             case: "an execution id carrying a glyph the minted form never does",
             arn: under_id("0123456789ABCDEF0123456789abcdef"),
             unresolvable: Unresolvable::Execution,
+        },
+        IdentifierRow {
+            case: "an execution id at the maximum its own operation id shape declares",
+            arn: under_id(&"a".repeat(64)),
+            unresolvable: Unresolvable::Execution,
+        },
+        IdentifierRow {
+            case: "an execution id one character wider than that maximum",
+            arn: under_id(&"a".repeat(65)),
+            unresolvable: Unresolvable::Identifier,
+        },
+        IdentifierRow {
+            case: "an identifier at the member's own maximum width, padded in its id",
+            arn: padded_to(DURABLE_EXECUTION_ARN_MAX),
+            unresolvable: Unresolvable::Identifier,
         },
     ];
 
@@ -435,6 +477,34 @@ async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
             );
         }
     }
+
+    // One character PAST the member's own `@length` maximum is a different refusal: the
+    // framework's constraint walk answers it ahead of every handler, with the envelope that
+    // quotes the value and states the bound the model declares — the identifier is never read
+    // at all, so this service's own sentence is not the one that is given.
+    let past_the_member = padded_to(DURABLE_EXECUTION_ARN_MAX + 1);
+    let over_length = drive_durable(&router, "GetDurableExecution", &past_the_member, &token).await;
+    assert_eq!(
+        (
+            over_length.status,
+            over_length.error_code().contains(VALIDATION_EXCEPTION)
+        ),
+        (400, true),
+        "case \"an identifier one character past the member's maximum\": expected 400 \
+         {VALIDATION_EXCEPTION}, got {} {}",
+        over_length.status,
+        body_of(&over_length)
+    );
+    let stated = message(&over_length);
+    assert!(
+        stated.contains(&past_the_member)
+            && stated.contains("durableExecutionArn")
+            && stated.contains(&format!(
+                "Member must have length less than or equal to {DURABLE_EXECUTION_ARN_MAX}"
+            )),
+        "case \"an identifier one character past the member's maximum\": expected the member's \
+         own length clause quoting the value, got {stated:?}"
+    );
 
     // The live execution every row was derived from is untouched by all of them: the refusals
     // above resolved nothing, so nothing moved.
