@@ -41,10 +41,13 @@
 //! ([`unresolved_arn_decision`]) and report that class through its own shape.
 //!
 //! Not every operation reports absence at all, so not every operation resolves an ARN
-//! through this rule: `DescribeAppInstanceAdmin` is addressed by a PAIR of ARNs naming a
+//! through this rule. `DescribeAppInstanceAdmin` is addressed by a PAIR of ARNs naming a
 //! promotion rather than by the ARN of a resource of this store, and holding no promotion for
 //! that pair means the caller administers nothing here, so that read answers the permanent
-//! refusal and has no absence arm to decide.
+//! refusal and has no absence arm to decide. `DescribeAppInstanceBot` is the other: it
+//! discloses nothing about whether a bot is held under the ARN it is asked about, so it
+//! refuses such a read outright rather than reporting it — see that handler for the rule it
+//! follows.
 //!
 //! Reads only: whichever way it answers, nothing is written.
 
