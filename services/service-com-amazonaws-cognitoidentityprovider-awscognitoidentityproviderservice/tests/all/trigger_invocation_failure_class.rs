@@ -195,8 +195,11 @@ async fn release_concurrency(router: &MultiServiceRouter, name: &str) {
 
 /// Which `LambdaConfig` member a row fails the invocation of, which is the name the refusal's
 /// sentence states.
+///
+/// Shared with `crate::trigger_invalid_response_class`, which drives the SAME members through
+/// the opposite outcome — a function that answered, with output no verdict can be read out of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Member {
+pub(crate) enum Member {
     /// The trigger that GATES a registration.
     PreSignUp,
     /// The trigger that FOLLOWS a confirmation.
@@ -209,7 +212,7 @@ enum Member {
 
 impl Member {
     /// The trigger name a failure of this member states.
-    fn trigger(self) -> &'static str {
+    pub(crate) fn trigger(self) -> &'static str {
         match self {
             Self::PreSignUp => "PreSignUp",
             Self::PostConfirmation => "PostConfirmation",
@@ -219,7 +222,7 @@ impl Member {
     }
 
     /// The `LambdaConfig` a pool configures this member with, around `function_arn`.
-    fn lambda_config(self, function_arn: &str) -> Value {
+    pub(crate) fn lambda_config(self, function_arn: &str) -> Value {
         match self {
             Self::PreTokenGeneration => json!({
                 "PreTokenGenerationConfig": {
