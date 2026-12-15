@@ -22,8 +22,9 @@
 //! create filled in (nothing, the required field alone, the required field with a subject
 //! type, every field — spanning both values of `TipSubjectType` and both of
 //! `TipSubjectSource`), which other optional members the create carried, how many profiles
-//! the one store holds, how large a page the listing is asked for, and whether the settings
-//! were written by the create or by a later update.
+//! the one store holds, how large a page the listing is asked for, and which operation
+//! wrote the record last (the create, a partial update, the enablement pair or the
+//! attribute-mapping pair).
 //!
 //! The harness below is local to this suite, as in each sibling suite.
 
@@ -124,6 +125,52 @@ impl Client {
     async fn update_profile(&self, id: &str, body: Value) -> Answer {
         self.send("PATCH", &format!("/profile/{id}"), Some(body))
             .await
+    }
+
+    async fn enable_profile(&self, id: &str) -> Answer {
+        self.send("POST", &format!("/profile/{id}/enable"), None)
+            .await
+    }
+
+    async fn disable_profile(&self, id: &str) -> Answer {
+        self.send("POST", &format!("/profile/{id}/disable"), None)
+            .await
+    }
+
+    /// `PUT /profiles/{profileId}/mappings` — `certificateField` and `mappingRules` travel
+    /// in the body, neither carrying an HTTP binding.
+    async fn put_attribute_mapping(
+        &self,
+        id: &str,
+        certificate_field: &str,
+        specifiers: &[&str],
+    ) -> Answer {
+        let rules: Vec<Value> = specifiers
+            .iter()
+            .map(|specifier| json!({"specifier": specifier}))
+            .collect();
+        self.send(
+            "PUT",
+            &format!("/profiles/{id}/mappings"),
+            Some(json!({"certificateField": certificate_field, "mappingRules": rules})),
+        )
+        .await
+    }
+
+    /// `DELETE /profiles/{profileId}/mappings` — `certificateField` and `specifiers` are
+    /// `@httpQuery` members, and a list-typed one repeats its name once per element.
+    async fn delete_attribute_mapping(
+        &self,
+        id: &str,
+        certificate_field: &str,
+        specifiers: &[&str],
+    ) -> Answer {
+        let mut uri = format!("/profiles/{id}/mappings?certificateField={certificate_field}");
+        for specifier in specifiers {
+            uri.push_str("&specifiers=");
+            uri.push_str(specifier);
+        }
+        self.send("DELETE", &uri, None).await
     }
 
     async fn list_profiles(&self, query: &str) -> Answer {
@@ -439,5 +486,121 @@ async fn a_listed_element_reports_the_tip_settings_a_later_update_wrote() {
                  tipConfiguration {expected_other:?}, got {actual_other:?}"
             );
         }
+    }
+}
+
+/// The projection is the stored record, whichever operation wrote it last: every operation
+/// that answers with a `ProfileDetail` answers with the same record the listing projects,
+/// so a listed element never lags behind, and never drops a member, after a write the
+/// listing itself did not perform.
+///
+/// The rows span the write paths that touch a stored profile: the enablement pair, a
+/// partial update, and the attribute-mapping pair. None of them names TIP settings, and
+/// none of them is modelled to change any ("If you omit this parameter, the TIP settings
+/// don't change", `smithy_query(query="doc", shape="UpdateProfileRequest",
+/// member="tipConfiguration")`), so each listed element still reports the settings its own
+/// create wrote.
+#[tokio::test]
+async fn a_listed_element_is_the_record_every_write_path_answers_with() {
+    // `x509Subject` is a value of `CertificateField`
+    // (`smithy_query(query="shape", shape="CertificateField")`) and `CN` a specifier of that
+    // field, as `PutAttributeMapping` documents its mapping rules.
+    const CERTIFICATE_FIELD: &str = "x509Subject";
+    const SPECIFIERS: &[&str] = &["CN"];
+
+    let writes = [
+        "enable",
+        "disable",
+        "update",
+        "put-attribute-mapping",
+        "delete-attribute-mapping",
+    ];
+
+    for case in writes {
+        let client = Client::new();
+        let stored = stored_profiles(&client).await;
+        // The written row is the one whose create carried every TIP field, so the
+        // assertion about the settings is about a complete structure and not about the
+        // defaults alone.
+        let (_, written_body, id) = stored
+            .iter()
+            .find(|(row, _, _)| *row == "tip-every-field")
+            .expect("the every-field row is stored");
+
+        let written = match case {
+            "enable" => client.enable_profile(id).await,
+            "disable" => client.disable_profile(id).await,
+            "update" => {
+                client
+                    .update_profile(id, json!({"name": "renamed profile", "durationSeconds": 3600}))
+                    .await
+            }
+            "put-attribute-mapping" => {
+                client
+                    .put_attribute_mapping(id, CERTIFICATE_FIELD, SPECIFIERS)
+                    .await
+            }
+            "delete-attribute-mapping" => {
+                // A delete can only remove a mapping some put placed, so seed one first.
+                let seeded = client
+                    .put_attribute_mapping(id, CERTIFICATE_FIELD, SPECIFIERS)
+                    .await;
+                assert_eq!(
+                    seeded.status, 200,
+                    "case {case:?}: expected PutAttributeMapping 200, got {seeded:?}"
+                );
+                client
+                    .delete_attribute_mapping(id, CERTIFICATE_FIELD, SPECIFIERS)
+                    .await
+            }
+            other => panic!("case {other:?}: this suite drives no such write"),
+        };
+        assert_eq!(
+            written.status, 200,
+            "case {case:?}: expected the write to be served with 200, got {written:?}"
+        );
+
+        let elements = client.listed_elements(case, Some(2)).await;
+        let listed = element_for(case, &elements, id);
+        assert_eq!(
+            listed,
+            written.profile(case),
+            "case {case:?}: the listed element must equal the record the write answered \
+             with, got {listed:?}"
+        );
+        let read = client.get_profile(id).await;
+        assert_eq!(
+            read.status, 200,
+            "case {case:?}: expected GetProfile 200, got {read:?}"
+        );
+        assert_eq!(
+            listed,
+            read.profile(case),
+            "case {case:?}: the listed element must equal the record the scalar read \
+             answers with, got {listed:?}"
+        );
+
+        // Every element, written or not, still reports the TIP settings its create wrote.
+        for (row, body, each) in &stored {
+            let element = element_for(case, &elements, each);
+            let expected = expected_tip_configuration(body.get("tipConfiguration"));
+            let actual = element.get("tipConfiguration").cloned();
+            assert_eq!(
+                actual.as_ref(),
+                Some(&expected),
+                "case {case:?}/{row}: the listed element must carry tipConfiguration \
+                 {expected:?}, got {actual:?}"
+            );
+        }
+        // Stated once more for the written row, so a failure names the write that dropped
+        // the settings rather than only the row.
+        let expected_written = expected_tip_configuration(written_body.get("tipConfiguration"));
+        let actual_written = listed.get("tipConfiguration").cloned();
+        assert_eq!(
+            actual_written.as_ref(),
+            Some(&expected_written),
+            "case {case:?}: a write naming no TIP settings must leave the listed element \
+             carrying tipConfiguration {expected_written:?}, got {actual_written:?}"
+        );
     }
 }
