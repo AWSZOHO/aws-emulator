@@ -205,9 +205,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(violation) = crate::state::scope_docs_violation(&scope_docs) {
             return Err(refused("scopeDocs", &violation));
         }
-        // A threat model is analysed over what it names, so a request that names neither
-        // an asset nor a scoped document configures nothing to analyse and is refused
-        // rather than stored (see `crate::state::threat_model_inputs_violation`).
+        // A threat model is analysed over the documents and the code it is pointed at, so
+        // a request naming none of those three input paths configures nothing to analyse
+        // and is refused rather than stored — naming only an asset list the analysis does
+        // not read (an endpoint, an actor) configures nothing either (see
+        // `crate::state::threat_model_inputs_violation`).
         if let Some(violation) = crate::state::threat_model_inputs_violation(&assets, &scope_docs) {
             return Err(invalid(violation));
         }

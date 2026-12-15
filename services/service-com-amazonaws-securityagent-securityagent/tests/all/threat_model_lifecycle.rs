@@ -137,8 +137,11 @@ async fn a_created_threat_model_reads_back_member_for_member() {
     // in.
     let rows: Vec<(&str, Value)> = vec![
         (
-            "the required members and one endpoint",
-            json!({"assets": {"endpoints": [{"uri": "https://alpha.example.com/api"}]}}),
+            "one endpoint beside a scoped document",
+            json!({
+                "assets": {"endpoints": [{"uri": "https://alpha.example.com/api"}]},
+                "scopeDocs": [{"s3Location": "s3://sec-agent/alpha-scope.md"}],
+            }),
         ),
         (
             "scoped documents alone",
@@ -199,6 +202,7 @@ async fn a_created_threat_model_reads_back_member_for_member() {
             "a log configuration naming only the log group",
             json!({
                 "assets": {"actors": [{"identifier": "service-user"}]},
+                "scopeDocs": [{"artifactId": "af-9"}],
                 "logConfig": {"logGroup": "/aws/securityagent/threats"},
             }),
         ),
@@ -413,7 +417,7 @@ async fn a_read_resolves_only_the_threat_models_of_the_agent_space_it_names() {
                 "agentSpaceId": here,
                 "title": title,
                 "serviceRole": LISTED_ROLE,
-                "assets": {"endpoints": [{"uri": "https://alpha.example.com"}]},
+                "assets": {"sourceCode": [{"s3Location": "s3://sec-agent/alpha.zip"}]},
             }),
             title,
         )
@@ -429,7 +433,7 @@ async fn a_read_resolves_only_the_threat_models_of_the_agent_space_it_names() {
             "agentSpaceId": elsewhere,
             "title": "neighbour model",
             "serviceRole": LISTED_ROLE,
-            "assets": {"endpoints": [{"uri": "https://beta.example.com"}]},
+            "assets": {"sourceCode": [{"s3Location": "s3://sec-agent/beta.zip"}]},
         }),
         "seed",
     )
@@ -565,7 +569,9 @@ async fn a_read_resolves_only_the_threat_models_of_the_agent_space_it_names() {
 async fn a_refused_create_stores_nothing() {
     let router = emulator();
     let agent_space_id = create_agent_space(&router, "threat-refusals", "seed").await;
-    let one_asset = json!({"endpoints": [{"uri": "https://alpha.example.com"}]});
+    // An asset bag naming an input the threat model analysis READS, so each row below
+    // fails on the member it is about rather than on the service's input rule.
+    let one_asset = json!({"sourceCode": [{"s3Location": "s3://sec-agent/service.zip"}]});
 
     // The rows differ along which member is at fault and the form of its value.
     let refusals: Vec<(&str, Value, u16, &str, &str)> = vec![
@@ -736,7 +742,7 @@ async fn a_refused_create_stores_nothing() {
     // and the space holds those and no more.
     let accepted: Vec<(&str, Value)> = vec![
         (
-            "one endpoint and no scoped document",
+            "one source code repository and no scoped document",
             json!({"assets": one_asset}),
         ),
         (
@@ -828,7 +834,7 @@ async fn a_service_role_the_agent_space_does_not_list_is_refused() {
                 "agentSpaceId": agent_space_id,
                 "title": format!("role case {case}"),
                 "serviceRole": service_role,
-                "assets": {"endpoints": [{"uri": "https://alpha.example.com"}]},
+                "assets": {"sourceCode": [{"s3Location": "s3://sec-agent/service.zip"}]},
             }),
         )
         .await;
@@ -948,6 +954,10 @@ async fn a_list_past_the_ceiling_is_refused() {
                 request["scopeDocs"] = json!(list);
             } else {
                 request["assets"] = json!({member_name: list});
+                // One scoped document beside the list under test, so a row about a list
+                // the analysis does not read is about the CEILING rather than about the
+                // service's input rule.
+                request["scopeDocs"] = json!([{"s3Location": "s3://sec-agent/scope.md"}]);
             }
             let answer = call(&router, "CreateThreatModel", &request).await;
             if accepted {
@@ -1020,7 +1030,7 @@ async fn a_create_past_the_agent_space_quota_is_refused() {
     let router = emulator();
     let full = create_agent_space(&router, "threats-at-the-quota", "seed").await;
     let spare = create_agent_space(&router, "threats-below-the-quota", "seed").await;
-    let assets = json!({"endpoints": [{"uri": "https://alpha.example.com"}]});
+    let assets = json!({"sourceCode": [{"s3Location": "s3://sec-agent/service.zip"}]});
 
     let mut stored: Vec<String> = Vec::new();
     for index in 0..MAX_THREAT_MODELS_PER_AGENT_SPACE {

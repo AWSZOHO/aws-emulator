@@ -77,54 +77,57 @@ pub fn scope_docs_violation(scope_docs: &[DocumentInfo]) -> Option<String> {
     })
 }
 
-/// Whether `assets` names nothing at all: every list of the shape absent or empty.
+/// Whether `assets` names an input the threat model analysis READS: a source code
+/// repository or an integrated repository.
 ///
-/// A threat model is analysed over what it names, so this is what tells a configuration
-/// that has something to analyse from one that has nothing (see
-/// [`threat_model_inputs_violation`]).
-pub fn assets_are_empty(assets: &Assets) -> bool {
-    // The lists are the members of `Assets`
-    // (`smithy_query(query="shape",shape="Assets")`); `clientCertificates` is counted too,
-    // so a configuration that names only mTLS material still counts as naming something.
-    let lists = [
-        assets.endpoints.as_ref().map_or(0, Vec::len),
-        assets.actors.as_ref().map_or(0, Vec::len),
-        assets.documents.as_ref().map_or(0, Vec::len),
+/// `Assets` is a bag of seven lists shared with the pentest configuration
+/// (`smithy_query(query="shape",shape="Assets")`), and only two of them name material a
+/// threat model is analysed over: `sourceCode`, "the list of source code repositories to
+/// analyze", and `integratedRepositories`, "the list of integrated repositories". The
+/// other five — endpoints, actors, documents, trusted CA certificates and client
+/// certificates — configure how a target is reached or who acts against it, so naming only
+/// those still configures nothing to analyse (see [`threat_model_inputs_violation`]).
+pub fn assets_name_analysable_inputs(assets: &Assets) -> bool {
+    let analysable = [
         assets.source_code.as_ref().map_or(0, Vec::len),
         assets.integrated_repositories.as_ref().map_or(0, Vec::len),
-        assets.trusted_ca_certificates.as_ref().map_or(0, Vec::len),
-        assets.client_certificates.as_ref().map_or(0, Vec::len),
     ];
-    lists.iter().all(|entries| *entries == 0)
+    analysable.iter().any(|entries| *entries > 0)
 }
 
 /// The violation a threat model that would name nothing to analyse fails, or `None` when
-/// the configuration names something.
+/// the configuration names at least one of the three inputs the analysis reads.
 ///
-/// MODELLED: a threat model "defines the parameters for automated threat analysis,
-/// including target assets" (source: the `ThreatModel` shape doc) and `ThreatModel$assets`
-/// is `@required`, so a stored threat model always has assets; the agent threat models
-/// either the assets or the scoped documents it is given ("The scoped documents for the
-/// agent to focus on during threat modeling", source: `CreateThreatModelInput$scopeDocs`),
-/// so a request that names neither has nothing to analyse and is refused rather than
-/// stored. Stated here once, so every operation that writes the inputs of a threat model
-/// refuses the same empty configuration with the same sentence.
+/// A threat model "defines the parameters for automated threat analysis" (source: the
+/// `CreateThreatModel` operation doc) over the documents and the code it is pointed at:
+/// the scoped documents ("The scoped documents for the agent to focus on during threat
+/// modeling", source: `CreateThreatModelInput$scopeDocs`) and, of the asset bag, the
+/// source code repositories and the integrated repositories (see
+/// [`assets_name_analysable_inputs`]). A request naming none of those three paths has
+/// nothing to analyse and is refused rather than stored, with the sentence that states
+/// exactly those three paths. Stated here once, so every operation that writes the inputs
+/// of a threat model enforces the one rule and answers the one sentence.
 pub fn threat_model_inputs_violation(
     assets: &Assets,
     scope_docs: &[DocumentInfo],
 ) -> Option<&'static str> {
-    (assets_are_empty(assets) && scope_docs.is_empty()).then_some(THREAT_MODEL_INPUTS_REQUIRED)
+    (!assets_name_analysable_inputs(assets) && scope_docs.is_empty())
+        .then_some(THREAT_MODEL_INPUTS_REQUIRED)
 }
 
 /// The sentence a refusal of a threat model naming nothing to analyse states; see
 /// [`threat_model_inputs_violation`] for when it is stated.
 ///
-/// CHOSEN: the status (HTTP 400) and the `ValidationException` code are what the service
-/// answers a request naming no input with, and the sentence states that rule in the
-/// service's own member names, carrying nothing the caller sent — so two requests that
-/// name no input are refused with one sentence, whichever members they left out.
+/// RECORDED, not modelled: the model declares no error for a configuration naming nothing
+/// to analyse, and the recorded 400 `ValidationException` for one states this sentence —
+/// wholly fixed text naming the three request paths that satisfy the rule, by the member
+/// PATHS the service's own shapes give them (`assets` is a bag of lists, so the two of its
+/// members that count are named under it), and carrying nothing the caller sent. So two
+/// requests that name no input are refused with one sentence, whichever members they left
+/// out.
 pub const THREAT_MODEL_INPUTS_REQUIRED: &str =
-    "At least one of scopeDocs or assets must be provided";
+    "At least one of scopeDocs, assets.sourceCode, or assets.integratedRepositories \
+     must be provided";
 
 /// The sentence a refusal of a `serviceRole` the agent space does not associate with
 /// itself states: fixed text naming the list the role is not in, with the role the request
