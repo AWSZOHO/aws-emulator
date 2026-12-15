@@ -85,6 +85,14 @@ pub use compute_optimizer_opt_in::*;
 mod preview_fingerprint;
 pub use preview_fingerprint::*;
 
+// The organization an operation observes, and the enabling half of the stored
+// organization enrollment configurations that observation applies to it: one
+// concern, so one file — and one home, so no two operations disagree about what
+// a stored configuration has enabled. Re-exported, so a handler reaches it under
+// `crate::state::…` exactly like everything else here.
+mod observed_organization;
+pub use observed_organization::*;
+
 /// The ARN namespace this service stamps on a rule ARN, from the model's
 /// `aws.api#service` trait (`arnNamespace: compute-optimizer`). The `RuleArn`
 /// pattern (`^arn:aws:compute-optimizer::[0-9]{12}:automation-rule/[a-zA-Z0-9_-]+$`)
@@ -4134,8 +4142,13 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
     /// `StartAutomationEvent` all read that output, so an enrolled account has
     /// an inventory to list, preview and automate without any call having
     /// supplied one. Called from the one write that enabling Automation for an
-    /// account consists of ([`Self::enable_automation`]) — never from a read
-    /// path, so what a reader sees does not depend on who read before it.
+    /// account consists of ([`Self::enable_automation`]) and from nowhere else —
+    /// including where an operation brings the enabling half of the stored
+    /// organization enrollment configurations up to date with the organization it
+    /// observes ([`Self::enable_automation_where_configured`]), which records the
+    /// inventory of an account that configuration already owed the enablement to.
+    /// So what a reader sees depends on the stored configurations, the
+    /// organization and the opt-ins, never on who read before it.
     ///
     /// Idempotent: the inventory of an account is a pure function of its id
     /// ([`recommended_action_inventory`]), and an entry already recorded is left

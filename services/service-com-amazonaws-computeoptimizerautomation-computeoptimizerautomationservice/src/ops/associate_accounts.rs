@@ -222,7 +222,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // assumed here (`crate::state::OrganizationHierarchy`), because a
         // configuration an account INHERITS applies to it through that
         // hierarchy.
-        let hierarchy = crate::state::OrganizationHierarchy::read(&*self.engine);
+        // Observing the organization also applies the enabling half of the
+        // stored organization enrollment configurations to it as it stands now,
+        // which is how such a configuration reaches a member account the
+        // organization placed under its target, or that opted in to Compute
+        // Optimizer, after the put (`crate::state::ObservedOrganization`).
+        let hierarchy = crate::state::ObservedOrganization::observe(&*self.engine).hierarchy;
 
         // The request as THIS handler reads it, which is what its client token
         // ties (`crate::state::request_fingerprint`): the accounts it names, so

@@ -210,16 +210,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::page_size(input.max_results, crate::state::DEFAULT_MAX_RESULTS);
 
         // The organization the effective organization rule mode of each account
-        // is resolved through, read from the Organizations store BEFORE this
-        // service's store is locked, so no call holds two stores at once:
-        // `crate::state::OrganizationHierarchy`.
-        let hierarchy = crate::state::OrganizationHierarchy::read(&*self.engine);
-        // WHICH accounts this listing reports: "the accounts in your
-        // organization that are enrolled in Compute Optimizer", a fact the
-        // service that owns it records rather than this one
-        // (`crate::state::ComputeOptimizerOptIns`), read BEFORE this service's
-        // store is locked, so no call holds two stores at once.
-        let opt_ins = crate::state::ComputeOptimizerOptIns::read(&*self.engine);
+        // is resolved through, and WHICH accounts this listing reports: "the
+        // accounts in your organization that are enrolled in Compute Optimizer",
+        // a fact the service that owns it records rather than this one. Both are
+        // read BEFORE this service's store is locked, so no call holds two
+        // stores at once, and observing them also applies the enabling half of
+        // the stored organization enrollment configurations to the organization
+        // as it stands now — which is how such a configuration reaches a member
+        // account the organization placed under its target, or that opted in to
+        // Compute Optimizer, after the put, and so why this listing reports that
+        // account with the enabled status
+        // (`crate::state::ObservedOrganization`).
+        let crate::state::ObservedOrganization { hierarchy, opt_ins } =
+            crate::state::ObservedOrganization::observe(&*self.engine);
 
         let guard = state.lock();
         // The clock is read AFTER the store lock is taken, so the instant this

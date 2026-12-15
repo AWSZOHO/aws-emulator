@@ -186,7 +186,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the Organizations store — which owns the root, the OUs and the node
         // each member account sits under — before this service's store is
         // locked, so no call holds two stores at once.
-        let hierarchy = crate::state::OrganizationHierarchy::read(&*self.engine);
+        // Observing the organization also applies the enabling half of the
+        // stored organization enrollment configurations to it as it stands now,
+        // which is how such a configuration reaches a member account the
+        // organization placed under its target, or that opted in to Compute
+        // Optimizer, after the put (`crate::state::ObservedOrganization`).
+        let hierarchy = crate::state::ObservedOrganization::observe(&*self.engine).hierarchy;
         let guard = state.lock();
         let stored = guard.enrollment(&account_id);
         let effective = guard.effective_rule_mode_for_account(&hierarchy, &account_id);

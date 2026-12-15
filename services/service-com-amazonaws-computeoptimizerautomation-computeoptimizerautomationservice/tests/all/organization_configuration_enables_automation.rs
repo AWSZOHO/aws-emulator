@@ -158,30 +158,7 @@ pub(crate) fn seed_organization(engine: &Arc<engine::InMemoryEngine>) -> Organiz
         (UNDER_SIBLING, sibling.as_str()),
         (UNDER_ROOT, root.id.as_str()),
     ] {
-        guard.accounts.insert(
-            account_id.to_string(),
-            organizations_state::AccountRecord {
-                arn: engine::emulator_arn(
-                    organizations_state::ARN_SERVICE,
-                    organizations_state::ARN_REGION,
-                    &format!("account/{organization_id}/{account_id}"),
-                ),
-                id: account_id.to_string(),
-                email: format!("{account_id}@example.com"),
-                name: format!("member-{account_id}"),
-                status: organizations_state::ACCOUNT_STATUS_ACTIVE.to_string(),
-                joined_method: organizations_state::ACCOUNT_JOINED_METHOD_CREATED.to_string(),
-                joined_timestamp: state::now(),
-            },
-        );
-        guard
-            .children
-            .entry(parent_id.to_string())
-            .or_default()
-            .push(organizations_state::ChildRef {
-                id: account_id.to_string(),
-                child_type: organizations_state::CHILD_TYPE_ACCOUNT.to_string(),
-            });
+        place_member_account(&mut guard, &organization_id, account_id, parent_id);
     }
 
     Organization {
@@ -190,6 +167,48 @@ pub(crate) fn seed_organization(engine: &Arc<engine::InMemoryEngine>) -> Organiz
         inner,
         sibling,
     }
+}
+
+/// Record `account_id` as a member account of the organization, placed under
+/// `parent_id`.
+///
+/// The way `CreateOrganization` records the management account: an
+/// `AccountRecord` plus the hierarchy edge that says which node holds it. One
+/// writer, so a fixture that seeds the organization up front and one that has an
+/// account JOIN it later place an account identically.
+///
+/// `pub(crate)` so the suite about a configuration reaching an account that
+/// joined after the put places that account through it.
+pub(crate) fn place_member_account(
+    guard: &mut organizations_state::ComAmazonawsOrganizationsAwsorganizationsv20161128State,
+    organization_id: &str,
+    account_id: &str,
+    parent_id: &str,
+) {
+    guard.accounts.insert(
+        account_id.to_string(),
+        organizations_state::AccountRecord {
+            arn: engine::emulator_arn(
+                organizations_state::ARN_SERVICE,
+                organizations_state::ARN_REGION,
+                &format!("account/{organization_id}/{account_id}"),
+            ),
+            id: account_id.to_string(),
+            email: format!("{account_id}@example.com"),
+            name: format!("member-{account_id}"),
+            status: organizations_state::ACCOUNT_STATUS_ACTIVE.to_string(),
+            joined_method: organizations_state::ACCOUNT_JOINED_METHOD_CREATED.to_string(),
+            joined_timestamp: state::now(),
+        },
+    );
+    guard
+        .children
+        .entry(parent_id.to_string())
+        .or_default()
+        .push(organizations_state::ChildRef {
+            id: account_id.to_string(),
+            child_type: organizations_state::CHILD_TYPE_ACCOUNT.to_string(),
+        });
 }
 
 /// The `accountId` member of the `OrganizationTarget` union.
@@ -281,7 +300,10 @@ pub(crate) fn stored_action_ids(
 
 /// The `recommendedActionId`s `ListRecommendedActions` reports for `account_id`,
 /// walked to the end so no case depends on a page size.
-async fn listed_action_ids(
+///
+/// `pub(crate)` so the sibling suites assert what the organization retrieves of
+/// an account over the wire through ONE reader.
+pub(crate) async fn listed_action_ids(
     router: &MultiServiceRouter,
     account_id: &str,
     case: &str,

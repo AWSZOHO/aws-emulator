@@ -27,7 +27,11 @@
 //! target affects, and `AssociateAccounts` for every account it names, beside
 //! the `AnyAllowed` organization rule mode the association itself records
 //! ([`super::ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceState::associate_account`])
-//! — so a change to what "enabled" means reaches every one of them.
+//! — so a change to what "enabled" means reaches every one of them. The
+//! configuration's half goes on reaching the accounts it affects for as long as
+//! it is stored, "including accounts that join later", which is applied over the
+//! organization every operation observes
+//! ([`super::ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceState::enable_automation_where_configured`]).
 
 use super::{
     ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceState, ENROLLED_STATUS,

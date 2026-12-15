@@ -10,7 +10,12 @@
 //! reader of an organization rule mode resolves it through those stored
 //! configurations ([`crate::state::ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceState::effective_rule_mode_for_account`]),
 //! so a configuration takes effect for every account its target covers,
-//! including accounts the organization places under it later.
+//! including accounts the organization places under it later — and so does its
+//! enabling half, which every operation that observes the organization applies
+//! to the organization as it then stands
+//! ([`crate::state::ObservedOrganization`]), so an account that joins the target
+//! or opts in to Compute Optimizer after this call is enabled by the stored
+//! configuration too.
 //!
 //! Two requests the model's constraints cannot refuse are refused here: one that
 //! names no configuration at all ("You must specify at least one configuration
@@ -210,20 +215,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let target_type = crate::state::target_type_of(&input.target);
 
         // The organization the target is resolved through, read from the store
-        // the Organizations control plane owns — before this service's store is
-        // locked, so no call holds two stores at once. Nothing is DECIDED from
-        // it until the enrollment gate below has answered: the snapshot is only
-        // taken here.
-        let hierarchy = crate::state::OrganizationHierarchy::read(&*self.engine);
-
-        // Which accounts have opted in to Compute Optimizer, read from the
-        // service that owns that record: the configuration enables Automation
-        // for the affected member accounts "that have opted in to Compute
-        // Optimizer", so the accounts it may enable are those
-        // (`crate::state::ComputeOptimizerOptIns`). Taken as a snapshot here,
-        // beside the hierarchy, so neither sibling store's lock is held while
-        // this service's is.
-        let opt_ins = crate::state::ComputeOptimizerOptIns::read(&*self.engine);
+        // the Organizations control plane owns, and which accounts have opted in
+        // to Compute Optimizer, read from the service that owns that record: the
+        // configuration enables Automation for the affected member accounts
+        // "that have opted in to Compute Optimizer", so the accounts it may
+        // enable are those. Both are read before this service's store is locked,
+        // so no call holds two stores at once. Nothing is DECIDED from them until
+        // the enrollment gate below has answered: observing them only takes the
+        // snapshots and applies the enabling half of the configurations already
+        // stored (`crate::state::ObservedOrganization`).
+        let crate::state::ObservedOrganization { hierarchy, opt_ins } =
+            crate::state::ObservedOrganization::observe(&*self.engine);
 
         // The request as THIS handler reads it, which is what its client token
         // ties (`crate::state::request_fingerprint`): only the token itself is

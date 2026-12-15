@@ -9,7 +9,7 @@
 //! "The organization enrollment configuration sets the organization rule mode on
 //! the specified account, organizational unit (OU), or organization root and
 //! enables Automation for affected member accounts that have opted in to Compute
-//! Optimizer"
+//! Optimizer, including accounts that join later"
 //! (`smithy_query(query="doc",shape="PutOrganizationEnrollmentConfiguration")`),
 //! and a target the configuration does not sit on directly "inherit[s] the
 //! organization rule mode from the closest parent that has an organization
@@ -25,7 +25,7 @@
 //! organization therefore has no root and no OU, which is what an empty
 //! hierarchy says.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use service_com_amazonaws_organizations_awsorganizationsv20161128::state as organizations_state;
 
@@ -652,15 +652,17 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
     /// no such account at all — while the rule-mode half of the put still applies
     /// to it.
     ///
-    /// Each eligible account is enabled through the one write that enabling
-    /// Automation for an account
-    /// consists of ([`Self::enable_automation`]), which `UpdateEnrollmentConfiguration`
-    /// performs for the caller's own account and which `AssociateAccounts`
-    /// records for a member account it associates — which is why a node a
-    /// configuration applies to reports `autoEnrollMemberAccounts: All` and the
-    /// accounts under it report the enabled status rather than contradicting it.
-    /// A later DELETE leaves those statuses alone, which is what "Automation
-    /// stays enabled for affected accounts" after a delete means.
+    /// Each eligible account is enabled through the one path that applies that
+    /// half of a STORED configuration ([`Self::enable_automation_where_configured`],
+    /// which performs the one write enabling Automation for an account consists
+    /// of) — the same path every later observation of the organization goes
+    /// through, so the accounts this put enables are exactly the accounts the
+    /// configuration keeps enabling while it is stored, "including accounts that
+    /// join later". That is why a node a configuration applies to reports
+    /// `autoEnrollMemberAccounts: All` and the accounts under it report the
+    /// enabled status rather than contradicting it. A later DELETE leaves those
+    /// statuses alone, which is what "Automation stays enabled for affected
+    /// accounts" after a delete means.
     ///
     /// Answers whether the stored configuration CHANGED. `at` is stamped only
     /// when it did, so a put that repeats the configuration the target already
@@ -674,19 +676,6 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
         mode: &str,
         at: ::aws_smithy_types::DateTime,
     ) -> bool {
-        // The enabling half of the documented sentence, over the accounts its
-        // relative clause leaves: the affected member accounts that have opted in
-        // to Compute Optimizer. The accounts come from the organization's own
-        // records and the opt-ins from Compute Optimizer's, rather than from the
-        // request, so this grows the enrollment store by no more than the member
-        // accounts that organization holds an opt-in for.
-        for account_id in hierarchy
-            .member_accounts_affected_by(target_id)
-            .into_iter()
-            .filter(|account_id| opt_ins.includes(account_id))
-        {
-            self.enable_automation(&account_id, at);
-        }
         // The rule-mode half: the setting an association wrote on each account
         // the target covers is dropped, the configuration supplying it from now
         // on.
@@ -697,20 +686,102 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
                 }
             }
         }
-        if let Some(stored) = self.organization_enrollment_configurations.get(target_id) {
-            if stored.target_type == target_type && stored.organization_rule_mode == mode {
-                return false;
+        let changed = match self.organization_enrollment_configurations.get(target_id) {
+            Some(stored)
+                if stored.target_type == target_type && stored.organization_rule_mode == mode =>
+            {
+                false
             }
+            _ => {
+                self.organization_enrollment_configurations.insert(
+                    target_id.to_string(),
+                    StoredOrganizationEnrollmentConfiguration {
+                        target_type: target_type.to_string(),
+                        organization_rule_mode: mode.to_string(),
+                        last_updated_timestamp: at,
+                    },
+                );
+                true
+            }
+        };
+        // The enabling half of the documented sentence, applied over the stored
+        // configurations — this one now among them — through the one path that
+        // applies it, so a put enables exactly what the configuration goes on
+        // enabling. A put that repeated the stored configuration still goes
+        // through it: the accounts the configuration affects are read from the
+        // organization's own records, which may have gained one since the put
+        // that stored it.
+        self.enable_automation_where_configured(hierarchy, opt_ins, at);
+        changed
+    }
+
+    /// Enable Automation for every member account a STORED organization
+    /// enrollment configuration affects that has opted in to Compute Optimizer,
+    /// resolved against the organization and the opt-ins as they stand NOW.
+    ///
+    /// The enabling half of a configuration is CONTINUOUS, not a pass over the
+    /// organization as it stood when one call stored it: a configuration
+    /// "enables Automation for affected member accounts that have opted in to
+    /// Compute Optimizer, including accounts that join later"
+    /// (`smithy_query(query="doc",shape="PutOrganizationEnrollmentConfiguration")`),
+    /// and the node it sits on reports exactly that — "`All` - An organization
+    /// enrollment configuration applies and enables Automation for affected
+    /// member accounts, including accounts that join later"
+    /// (`smithy_query(query="doc",shape="OrganizationalUnitInfo",member="autoEnrollMemberAccounts")`).
+    /// So an account the organization places under a configured OU or root after
+    /// the put, and an affected account that opts in to Compute Optimizer after
+    /// it, are enabled by that stored configuration just as an account present
+    /// when it was stored is — the same reach the rule-mode half of the same
+    /// configuration already has over such an account
+    /// ([`Self::effective_rule_mode_for_account`]).
+    ///
+    /// Both facts it resolves are records OTHER services own — which node holds
+    /// each member account ([`OrganizationHierarchy`]) and which accounts have
+    /// opted in ([`ComputeOptimizerOptIns`]) — and nothing tells this service
+    /// when one of them changes, so the enabling is brought up to date wherever
+    /// this service OBSERVES the organization ([`ObservedOrganization`]). The
+    /// write it makes there was owed from the instant the account became
+    /// affected and opted in, whether or not anybody called, so it materialises
+    /// an enablement the stored configuration already owed that account rather
+    /// than one the call produced: the accounts it reaches are a function of the
+    /// two stores and of the configurations, never of who called or of what the
+    /// request said.
+    ///
+    /// Each account is enabled through the one write that enabling Automation
+    /// for an account consists of ([`Self::enable_automation`]), which
+    /// `UpdateEnrollmentConfiguration` performs for the caller's own account and
+    /// which `AssociateAccounts` records for a member account it associates, and
+    /// which is idempotent — so an account already enabled is left exactly as it
+    /// is, its update instant included, however often this runs. The management
+    /// account is reached by no configuration
+    /// ([`OrganizationHierarchy::member_accounts_affected_by`]), so this never
+    /// enables the caller's own account and no enrollment gate can be opened by
+    /// it.
+    ///
+    /// Answers whether any stored enrollment CHANGED.
+    pub fn enable_automation_where_configured(
+        &mut self,
+        hierarchy: &OrganizationHierarchy,
+        opt_ins: &ComputeOptimizerOptIns,
+        at: ::aws_smithy_types::DateTime,
+    ) -> bool {
+        // Collected first, so the accounts come out in one ascending order with
+        // no account enabled twice when two configurations (one on an OU and one
+        // on the root above it, say) both affect it — and so the borrow of the
+        // configurations is spent before the enrollments are written. Bounded by
+        // the member accounts the organization holds an opt-in for, the accounts
+        // the two sibling stores agree on rather than any the request named.
+        let eligible: BTreeSet<String> = self
+            .organization_enrollment_configurations
+            .keys()
+            .flat_map(|target_id| hierarchy.member_accounts_affected_by(target_id))
+            .filter(|account_id| opt_ins.includes(account_id))
+            .collect();
+        let mut changed = false;
+        for account_id in eligible {
+            changed |= self.enable_automation(&account_id, at);
         }
-        self.organization_enrollment_configurations.insert(
-            target_id.to_string(),
-            StoredOrganizationEnrollmentConfiguration {
-                target_type: target_type.to_string(),
-                organization_rule_mode: mode.to_string(),
-                last_updated_timestamp: at,
-            },
-        );
-        true
+        changed
     }
 
     /// Remove the configuration types `types` names from `target_id`'s
